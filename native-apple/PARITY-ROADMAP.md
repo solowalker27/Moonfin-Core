@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Studio row visibility and native edit access | Audit the pinned Display Studio Row and its retained configuration | Verify conditional native Studio options, exact authorized stock shelf, save and restore with per-viewer settings, and independent genre rows. |
 | Jellyfin iPhone Live TV portrait player controls | Fix the measured overflow when the rolling window and live actions become available | Verify touch-reachable Timeline, Guide, AirPlay and Close at compact widths, normal hide and reveal, and exact stock tuner lifecycle. |
-| Jellyfin Apple TV secondary subtitle timing | Audit pinned secondary delay, reset and track scope | Verify exact stock cues across an EDL edit at the same source clock, independent primary delay and native Remote Back and playback. |
+| Jellyfin Apple TV in-player Queue editing | Audit the pinned Siri Remote reorder and removal paths after opening Queue | Verify exact queue occurrence identity, native focus and Back, and actual continuation without replacing the current playback during edits. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV secondary timing ruler, `b118a3210`. Signed stock verified the 100 and 500 ms controls, Reset and Off at the exact same EDL pause, fixed independent primary delay and caption geometry, native controls and one accepted Stop. Twelve model cases, original primary Delay and PGS and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV discovered genre shelf paging, `96e2f5672`. Thirty-seven signed checks verified stock 0, 15 and 30 offsets, exact page-two bookmark playback and focus after Back, held former-sort isolation, and stock denial after access changed. Media-scope transition and Series continuation were checked in signed models. Relevant Home regressions and the signed iPhone build passed. Dedicated resources were retired.
 
