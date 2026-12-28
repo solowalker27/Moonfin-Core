@@ -185,7 +185,7 @@ final class DualSubtitleTests: XCTestCase {
     }
 
     func testAppleTVJellyfinRelativeSecondarySizeResolvesAgainstTheActivePrimaryAndCapsTheRenderedPoints() {
-        let sizes = JellyfinTVSecondaryCaptionSizes.self
+        let sizes = JellyfinSecondaryCaptionSizes.self
         XCTAssertEqual(sizes.steppedAdjustment(0, increasing: true), 10)
         XCTAssertEqual(sizes.steppedAdjustment(0, increasing: false), -10)
         XCTAssertEqual(sizes.steppedAdjustment(-42.25, increasing: false), -50)
@@ -216,7 +216,7 @@ final class DualSubtitleTests: XCTestCase {
     }
 
     func testAppleTVJellyfinRelativeSecondarySizePreservesLegacyAbsoluteUntilTheFirstScopedEdit() {
-        let sizes = JellyfinTVSecondaryCaptionSizes.self
+        let sizes = JellyfinSecondaryCaptionSizes.self
         var preferences = sizes.init(data: Data(#"{"malformed":100}"#.utf8))
         var legacy = SecondarySubtitleAppearance()
         legacy.textSize = 26
@@ -243,6 +243,38 @@ final class DualSubtitleTests: XCTestCase {
         XCTAssertEqual(legacy.renderedSeparation, 0.04)
         preferences.setAdjustment(0, for: "first")
         XCTAssertEqual(legacy.style(basedOn: primary, sizeAdjustment: preferences.adjustment(for: "first")).renderedTextSize, 20)
+    }
+
+    func testIPhoneJellyfinSecondarySizePreservesOffGridGlobalLegacyUntilThatViewerEdits() {
+        var legacy = SecondarySubtitleAppearance()
+        legacy.textSize = 23
+        legacy.foreground = .cyan
+        legacy.separation = 0.04
+        let legacyData = legacy.data
+        var standard = CaptionAppearance()
+        standard.textSize = 20
+        var hdr = CaptionAppearance()
+        hdr.textSize = 30
+
+        XCTAssertNotEqual(JellyfinSecondaryCaptionSizes.iPhoneStorageKey, JellyfinSecondaryCaptionSizes.tvStorageKey)
+        var sizes = JellyfinSecondaryCaptionSizes()
+        XCTAssertNil(sizes.adjustment(for: "first"))
+        XCTAssertEqual(legacy.style(basedOn: standard, sizeAdjustment: sizes.adjustment(for: "first")).renderedTextSize, 23)
+        let displayed = JellyfinSecondaryCaptionSizes.legacyAdjustment(absolute: legacy.textSize, primary: standard.renderedTextSize)
+        XCTAssertEqual(displayed, 15, accuracy: 0.0001)
+        sizes.setAdjustment(JellyfinSecondaryCaptionSizes.steppedAdjustment(displayed, increasing: true), for: "first")
+
+        let reopened = JellyfinSecondaryCaptionSizes(data: sizes.data)
+        let first = reopened.adjustment(for: "first")
+        XCTAssertEqual(first, 25)
+        XCTAssertNil(reopened.adjustment(for: "peer"))
+        XCTAssertEqual(legacy.style(basedOn: standard, sizeAdjustment: first).renderedTextSize, 25)
+        XCTAssertEqual(legacy.style(basedOn: hdr, sizeAdjustment: first).renderedTextSize, 37.5)
+        XCTAssertEqual(legacy.style(basedOn: hdr, sizeAdjustment: reopened.adjustment(for: "peer")).renderedTextSize, 23)
+        XCTAssertEqual(SecondarySubtitleAppearance(data: legacyData), legacy)
+        XCTAssertEqual(legacy.style(basedOn: standard, sizeAdjustment: first).foreground, .cyan)
+        XCTAssertEqual(legacy.renderedSeparation, 0.04)
+        XCTAssertEqual(standard.renderedTextSize, 20)
     }
 
     func testAppleTVJellyfinSecondarySpacingNormalizesLegacyValuesInThePressedDirection() {

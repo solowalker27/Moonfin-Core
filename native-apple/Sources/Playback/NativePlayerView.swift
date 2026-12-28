@@ -8,10 +8,12 @@ struct NativePlayerView: View {
     @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
     @AppStorage(JellyfinSeriesAudioChoices.storageKey) private var seriesAudioChoices = Data()
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
+    @AppStorage(SecondarySubtitleAppearance.storageKey) private var legacySecondarySubtitleAppearance = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
     #if os(iOS)
     @AppStorage(JellyfinIPhoneCaptionProfiles.storageKey) private var jellyfinIPhoneCaptionProfiles = Data()
+    @AppStorage(JellyfinSecondaryCaptionSizes.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionSizes = Data()
     #endif
     @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
@@ -24,9 +26,8 @@ struct NativePlayerView: View {
     @AppStorage(TVClickpadSeekMode.storageKey) private var clickpadSeekMode = TVClickpadSeekMode.always
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @AppStorage(JellyfinTVSecondaryCaptionColors.storageKey) private var jellyfinTVSecondaryCaptionColors = Data()
-    @AppStorage(JellyfinTVSecondaryCaptionSizes.storageKey) private var jellyfinTVSecondaryCaptionSizes = Data()
+    @AppStorage(JellyfinSecondaryCaptionSizes.tvStorageKey) private var jellyfinTVSecondaryCaptionSizes = Data()
     @AppStorage(JellyfinTVSecondaryCaptionSpacing.storageKey) private var jellyfinTVSecondaryCaptionSpacing = Data()
-    @AppStorage(SecondarySubtitleAppearance.storageKey) private var legacySecondarySubtitleAppearance = Data()
     @State private var fullTVTimelinePreview: CGImage?
     @State private var tvVideoFitOverride: PlaybackVideoFit?
     @State private var showsTVPrimaryCaptionPositionPreview = false
@@ -379,7 +380,31 @@ struct NativePlayerView: View {
               !request.isLive, !request.isAudio else { return nil }
         return active.accountID
     }
+
+    private var iPhoneSecondaryCaptionSizeAdjustment: Double? {
+        guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
+        return JellyfinSecondaryCaptionSizes(data: jellyfinIPhoneSecondaryCaptionSizes).adjustment(for: accountID)
+    }
     #endif
+
+    private var iPhoneSecondaryCaptionSizeBinding: Binding<Double>? {
+        #if os(iOS)
+        guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
+        return Binding(get: {
+            iPhoneSecondaryCaptionSizeAdjustment ?? JellyfinSecondaryCaptionSizes.legacyAdjustment(
+                absolute: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).textSize,
+                primary: primaryCaptionAppearance.renderedTextSize
+            )
+        }, set: { adjustment in
+            guard jellyfinIPhoneCaptionAccountID == accountID else { return }
+            var sizes = JellyfinSecondaryCaptionSizes(data: jellyfinIPhoneSecondaryCaptionSizes)
+            sizes.setAdjustment(adjustment, for: accountID)
+            jellyfinIPhoneSecondaryCaptionSizes = sizes.data
+        })
+        #else
+        return nil
+        #endif
+    }
 
     private struct SecondarySubtitleTimingTarget: Equatable {
         let item: ObjectIdentifier
@@ -699,6 +724,7 @@ struct NativePlayerView: View {
                         download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
                         adjustPrimaryDelay: { activeSubtitleDelayTrack = .primary },
                         adjustSecondaryDelay: secondarySubtitleTimingTarget != nil ? { activeSubtitleDelayTrack = .secondary } : nil,
+                        secondarySize: iPhoneSecondaryCaptionSizeBinding,
                         onInteraction: revealPlayerActions,
                         onPrimarySeriesChoice: standalonePhoneSubtitleMemory
                     )
@@ -932,6 +958,7 @@ struct NativePlayerView: View {
                                   secondarySpacing: tvSecondaryCaptionSpacing)
             #elseif os(iOS)
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
+                                  secondarySizeAdjustment: iPhoneSecondaryCaptionSizeAdjustment,
                                   usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil)
             #endif
         }
@@ -1890,17 +1917,17 @@ struct NativePlayerView: View {
 
     private var tvSecondaryCaptionSizeAdjustment: Double? {
         guard let accountID = jellyfinTVCaptionAccountID else { return nil }
-        return JellyfinTVSecondaryCaptionSizes(data: jellyfinTVSecondaryCaptionSizes).adjustment(for: accountID)
+        return JellyfinSecondaryCaptionSizes(data: jellyfinTVSecondaryCaptionSizes).adjustment(for: accountID)
     }
 
     private var tvSecondaryCaptionSizeBinding: Binding<Double>? {
         tvSecondaryCaptionBinding(read: {
-            tvSecondaryCaptionSizeAdjustment ?? JellyfinTVSecondaryCaptionSizes.legacyAdjustment(
+            tvSecondaryCaptionSizeAdjustment ?? JellyfinSecondaryCaptionSizes.legacyAdjustment(
                 absolute: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).textSize,
                 primary: primaryCaptionAppearance.renderedTextSize
             )
         }) { accountID, adjustment in
-            var preferences = JellyfinTVSecondaryCaptionSizes(data: jellyfinTVSecondaryCaptionSizes)
+            var preferences = JellyfinSecondaryCaptionSizes(data: jellyfinTVSecondaryCaptionSizes)
             preferences.setAdjustment(adjustment, for: accountID)
             jellyfinTVSecondaryCaptionSizes = preferences.data
         }

@@ -180,9 +180,9 @@ final class LiveTVChannelPickerTests: XCTestCase {
             var colors = JellyfinTVSecondaryCaptionColors()
             colors.set(.green, for: viewer.accountID)
             defaults.set(colors.data, forKey: JellyfinTVSecondaryCaptionColors.storageKey)
-            var sizes = JellyfinTVSecondaryCaptionSizes()
+            var sizes = JellyfinSecondaryCaptionSizes()
             sizes.setAdjustment(20, for: viewer.accountID)
-            defaults.set(sizes.data, forKey: JellyfinTVSecondaryCaptionSizes.storageKey)
+            defaults.set(sizes.data, forKey: JellyfinSecondaryCaptionSizes.tvStorageKey)
         } else if sheet == "subtitles-offset-paused" {
             defaults.removeObject(forKey: SecondarySubtitleAppearance.storageKey)
         } else if sheet == "subtitles-pgs-paused" {

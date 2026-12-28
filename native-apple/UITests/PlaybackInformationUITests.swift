@@ -1108,6 +1108,221 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertFalse(ended.contains { $0.event == "hls" || $0.event == "encoderRelease" })
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneSecondarySizeScalesOnlyTheAuthorizedFrenchCue() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_IPHONE_SECONDARY_SIZE"] == "1",
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"], let viewer = fixture["MOONFIN_TV_CAPTION_PRIMARY_ID"],
+              let peer = fixture["MOONFIN_TV_CAPTION_PEER_NAME"], let peerPassword = fixture["MOONFIN_TV_CAPTION_PEER_PASSWORD"],
+              let peerID = fixture["MOONFIN_TV_CAPTION_PEER_ID"], let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"],
+              let textTracks = fixture["MOONFIN_TV_PRIMARY_TEXT_TRACKS"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone secondary size fixture.")
+        }
+        struct Tracks: Decodable {
+            let primary: Int
+            let primaryName: String
+            let secondary: Int
+            let secondaryName: String
+        }
+        struct Picture {
+            let primaryHeight: CGFloat
+            let primaryFrame: CGRect
+            let secondaryHeight: CGFloat
+            let secondaryFrame: CGRect
+            var gap: CGFloat { primaryFrame.minY - secondaryFrame.maxY }
+        }
+        let tracks = try JSONDecoder().decode(Tracks.self, from: Data(textTracks.utf8))
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO", "-applyEDL", "YES",
+                               "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+
+        func tap(_ control: XCUIElement) {
+            XCTAssertTrue(control.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
+        }
+        let captions = app.buttons["playback.externalSubtitles"].firstMatch
+        func openCaptions(secondary: Bool = false) {
+            if !captions.isHittable { tapPicture(in: app) }
+            tap(captions)
+            if secondary { tap(app.buttons["playback.secondarySubtitle"].firstMatch) }
+        }
+        func chooseTrack(_ name: String) {
+            let option = app.buttons[name].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5), app.debugDescription)
+            for _ in 0..<3 where option.isHittable {
+                option.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if option.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertFalse(option.exists, "Choosing the exact track must close the native menu.")
+        }
+        func assertTitle(_ label: String, on button: XCUIElement) {
+            let title = NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", label, label)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: title, object: button)], timeout: 6),
+                           .completed, app.debugDescription)
+        }
+        let secondarySettings = app.navigationBars["Secondary Subtitle"]
+        let sizeSettings = app.navigationBars["Subtitle Size"]
+        let size = app.buttons["playback.captions.secondary.size.open"].firstMatch
+        let sizeValue = app.staticTexts["playback.captions.secondary.size.value"].firstMatch
+        func openSize(_ expected: String) {
+            openCaptions(secondary: true)
+            tap(app.buttons["Secondary Subtitle Settings"].firstMatch)
+            XCTAssertTrue(secondarySettings.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(size.waitForExistence(timeout: 6),
+                          "The current secondary settings must offer relative Subtitle Size. \(app.debugDescription)")
+            assertTitle(expected, on: size)
+            tap(size)
+            XCTAssertTrue(sizeSettings.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(sizeValue.wait(for: \.label, toEqual: expected, timeout: 5), app.debugDescription)
+        }
+        func closeSize(_ expected: String) {
+            tap(sizeSettings.buttons.firstMatch)
+            XCTAssertTrue(secondarySettings.waitForExistence(timeout: 5), app.debugDescription)
+            assertTitle(expected, on: size)
+            tap(app.buttons["Done"].firstMatch)
+            XCTAssertTrue(secondarySettings.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+
+        func play(viewer expectedViewer: String, size expectedSize: String, editing: Bool = false) async throws -> Picture {
+            let title = "Playback Diagnostics Fixture"
+            openStockResultFromSearch(title, item: item, in: app)
+            let version = app.buttons["detail.version"].firstMatch
+            for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+            tap(version)
+            tap(app.buttons[edition].firstMatch)
+            assertTitle(edition, on: version)
+            let play = app.buttons["detail.play"].firstMatch
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            let offset = try await stockSubtitleReports(address: address, key: key).count
+            func reports() async throws -> [SubtitleReport] {
+                Array(try await stockSubtitleReports(address: address, key: key).dropFirst(offset))
+            }
+            func waitForReport(_ message: String, matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+                let deadline = ContinuousClock.now + .seconds(10)
+                repeat {
+                    if let event = try await reports().first(where: predicate) { return event }
+                    try await Task.sleep(for: .milliseconds(120))
+                } while ContinuousClock.now < deadline
+                return try XCTUnwrap(nil as SubtitleReport?, message)
+            }
+            openPlayback(in: app)
+            let start = try await waitForReport("The exact authorized viewer must start playback.") { $0.event == "start" }
+            let session = try XCTUnwrap(start.session)
+            func isExact(_ event: SubtitleReport) -> Bool {
+                func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+                return event.item == item && event.source.map(normalized) == normalized(source)
+                    && event.captionViewer == expectedViewer && event.authorized
+            }
+            XCTAssertTrue(isExact(start))
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.ticks, 80_000_000)
+            let pause = nativeTransport(in: app, paused: false).firstMatch
+            let resume = nativeTransport(in: app, paused: true).firstMatch
+            PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            XCTAssertTrue(resume.isHittable, app.debugDescription)
+            let held = try await waitForReport("The same source clock must actually pause.") {
+                $0.event == "progress" && $0.paused == true && $0.session == session && isExact($0)
+            }
+            let heldTicks = try XCTUnwrap(held.ticks)
+            let english = app.staticTexts["playback.subtitleText"].firstMatch
+            let french = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+            openCaptions()
+            chooseTrack(tracks.primaryName)
+            openCaptions(secondary: true)
+            chooseTrack(tracks.secondaryName)
+
+            func picture(_ name: String) throws -> Picture {
+                XCTAssertTrue(english.wait(for: \.label, toEqual: "ENGLISH CUE", timeout: 8), app.debugDescription)
+                XCTAssertTrue(french.wait(for: \.label, toEqual: "FRENCH CUE", timeout: 8), app.debugDescription)
+                let primary = try measureIPhoneCaptionFill(english, in: app, as: .white, background: nil)
+                let secondary = try measureIPhoneCaptionFill(french, in: app, as: .white, background: nil)
+                XCTAssertGreaterThan(primary.matching, 100)
+                XCTAssertGreaterThan(secondary.matching, 100)
+                let result = Picture(primaryHeight: primary.glyphHeight, primaryFrame: english.frame,
+                                     secondaryHeight: secondary.glyphHeight, secondaryFrame: french.frame)
+                XCTAssertGreaterThan(result.gap, 0)
+                attach(XCUIScreen.main.screenshot(), named: "\(name) English \(primary.glyphHeight)pt French \(secondary.glyphHeight)pt")
+                return result
+            }
+            let original = try picture(editing ? "First viewer default" : "Saved \(expectedSize) output")
+            openSize(expectedSize)
+            var output = original
+            if editing {
+                let up = app.buttons["playback.captions.secondary.size.increase"].firstMatch
+                for step in [10, 20, 30, 40] {
+                    tap(up)
+                    XCTAssertTrue(sizeValue.wait(for: \.label, toEqual: "+\(step)%", timeout: 5), app.debugDescription)
+                }
+                closeSize("+40%")
+                let larger = try picture("First viewer plus 40%")
+                XCTAssertGreaterThan(larger.secondaryHeight, original.secondaryHeight * 1.25)
+                XCTAssertLessThan(larger.secondaryHeight, original.secondaryHeight * 1.60,
+                                  "The short authored cue should remain a single line in portrait.")
+                openSize("+40%")
+                tap(app.buttons["playback.captions.secondary.size.decrease"].firstMatch)
+                XCTAssertTrue(sizeValue.wait(for: \.label, toEqual: "+30%", timeout: 5), app.debugDescription)
+                closeSize("+30%")
+                output = try picture("First viewer plus 30%")
+                XCTAssertGreaterThan(output.secondaryHeight, original.secondaryHeight * 1.15)
+                XCTAssertLessThan(output.secondaryHeight, larger.secondaryHeight)
+                for sample in [larger, output] {
+                    XCTAssertEqual(sample.primaryHeight, original.primaryHeight, accuracy: 1)
+                    XCTAssertEqual(sample.primaryFrame.maxY, original.primaryFrame.maxY, accuracy: 1)
+                    XCTAssertEqual(sample.secondaryFrame.midX, original.secondaryFrame.midX, accuracy: 1)
+                    XCTAssertEqual(sample.gap, original.gap, accuracy: 1)
+                }
+            } else {
+                closeSize(expectedSize)
+            }
+            let beforeClose = try await reports()
+            XCTAssertEqual(beforeClose.last { $0.event == "progress" }?.ticks, heldTicks)
+            XCTAssertFalse(beforeClose.contains { $0.event == "stop" })
+            await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
+            let stop = try await waitForReport("Close must report exactly one accepted original Stop.") {
+                $0.event == "stop" && $0.status == 204 && $0.session == session && isExact($0)
+            }
+            XCTAssertEqual(stop.ticks, heldTicks)
+            let events = try await reports()
+            XCTAssertEqual(events.filter { $0.event == "negotiate" }.count, 1)
+            XCTAssertEqual(events.filter { $0.event == "edl" && $0.status == 200 }.count, 1)
+            XCTAssertEqual(events.filter { $0.event == "start" }.map(\.session), [session])
+            XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.session), [session])
+            let reads = events.filter { $0.event == "subtitle" }
+            XCTAssertEqual(reads.compactMap(\.subtitleIndex).sorted(), [tracks.primary, tracks.secondary].sorted())
+            XCTAssertTrue(reads.allSatisfy { $0.status == 200 })
+            XCTAssertTrue(events.filter { ["start", "progress", "stop", "edl", "subtitle"].contains($0.event) }.allSatisfy(isExact))
+            XCTAssertFalse(events.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+            return output
+        }
+
+        let first = try await play(viewer: viewer, size: "Default", editing: true)
+        openStockTab("Settings", in: app)
+        tap(app.buttons["Switch or Add Account"].firstMatch)
+        signInToStockJellyfin(in: app, address: address, username: peer, password: peerPassword)
+        let second = try await play(viewer: peerID, size: "Default")
+        XCTAssertEqual(second.primaryHeight, first.primaryHeight, accuracy: 1)
+        XCTAssertLessThan(second.secondaryHeight, first.secondaryHeight)
+
+        app.terminate()
+        app.launch()
+        tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", username)).firstMatch)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        let reopened = try await play(viewer: viewer, size: "+30%")
+        XCTAssertEqual(reopened.primaryHeight, first.primaryHeight, accuracy: 1)
+        XCTAssertEqual(reopened.secondaryHeight, first.secondaryHeight, accuracy: 1)
+        XCTAssertEqual(reopened.gap, first.gap, accuracy: 1)
+    }
+
     private struct SubtitleReport: Decodable {
         let event: String
         let item: String

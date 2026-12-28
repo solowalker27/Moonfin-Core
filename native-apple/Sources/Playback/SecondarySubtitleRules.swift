@@ -197,7 +197,7 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
             style.paletteForeground = nil
         }
         if let sizeAdjustment {
-            style.textSize = JellyfinTVSecondaryCaptionSizes.resolvedSize(primary: primary.renderedTextSize, adjustment: sizeAdjustment)
+            style.textSize = JellyfinSecondaryCaptionSizes.resolvedSize(primary: primary.renderedTextSize, adjustment: sizeAdjustment)
         } else if let textSize, textSize.isFinite {
             style.textSize = textSize
         }
@@ -235,8 +235,9 @@ struct JellyfinTVSecondaryCaptionSpacing {
     }
 }
 
-struct JellyfinTVSecondaryCaptionSizes {
-    static let storageKey = "nativeTVJellyfinSecondaryCaptionSizes"
+struct JellyfinSecondaryCaptionSizes {
+    static let tvStorageKey = "nativeTVJellyfinSecondaryCaptionSizes"
+    static let iPhoneStorageKey = "nativeIPhoneJellyfinSecondaryCaptionSizes"
     static let minimumAdjustment = -50.0
     static let maximumAdjustment = 50.0
     private static let step = 10.0

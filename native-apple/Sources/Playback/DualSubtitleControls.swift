@@ -56,6 +56,7 @@ struct NativeSubtitleMenu: View {
     var download: (() -> Void)? = nil
     var adjustPrimaryDelay: (() -> Void)? = nil
     var adjustSecondaryDelay: (() -> Void)? = nil
+    var secondarySize: Binding<Double>? = nil
     var onInteraction: () -> Void = {}
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
     @State private var showsSecondarySettings = false
@@ -97,7 +98,7 @@ struct NativeSubtitleMenu: View {
         .accessibilityIdentifier("playback.externalSubtitles")
         .disabled(session.isSwitchingBurnedSubtitle)
         .sheet(isPresented: $showsSecondarySettings, onDismiss: onInteraction) {
-            SecondarySubtitleSettingsPresentation(session: session, adjustDelay: adjustSecondaryDelay)
+            SecondarySubtitleSettingsPresentation(session: session, adjustDelay: adjustSecondaryDelay, size: secondarySize)
         }
     }
 
@@ -533,32 +534,6 @@ private struct TVPrimarySubtitleSize: View {
     }
 }
 
-private struct TVSecondarySubtitleSize: View {
-    @Binding var adjustment: Double
-
-    var body: some View {
-        Form {
-            Text(Self.title(for: adjustment))
-                .accessibilityIdentifier("playback.captions.secondary.size.value")
-            Button("Decrease", systemImage: "minus") { step(increasing: false) }
-                .disabled(adjustment <= JellyfinTVSecondaryCaptionSizes.minimumAdjustment)
-                .accessibilityIdentifier("playback.captions.secondary.size.decrease")
-            Button("Increase", systemImage: "plus") { step(increasing: true) }
-                .disabled(adjustment >= JellyfinTVSecondaryCaptionSizes.maximumAdjustment)
-                .accessibilityIdentifier("playback.captions.secondary.size.increase")
-        }
-        .navigationTitle("Subtitle Size")
-    }
-
-    static func title(for adjustment: Double) -> String {
-        adjustment == 0 ? String(localized: "Default") : String(format: "%+.0f%%", adjustment)
-    }
-
-    private func step(increasing: Bool) {
-        adjustment = JellyfinTVSecondaryCaptionSizes.steppedAdjustment(adjustment, increasing: increasing)
-    }
-}
-
 private struct TVSecondarySubtitleOffset: View {
     @Binding var offset: Double
 
@@ -618,6 +593,32 @@ private struct TVSecondarySubtitleTiming: View {
     }
 }
 #endif
+
+private struct SecondarySubtitleSize: View {
+    @Binding var adjustment: Double
+
+    var body: some View {
+        Form {
+            Text(Self.title(for: adjustment))
+                .accessibilityIdentifier("playback.captions.secondary.size.value")
+            Button("Decrease", systemImage: "minus") { step(increasing: false) }
+                .disabled(adjustment <= JellyfinSecondaryCaptionSizes.minimumAdjustment)
+                .accessibilityIdentifier("playback.captions.secondary.size.decrease")
+            Button("Increase", systemImage: "plus") { step(increasing: true) }
+                .disabled(adjustment >= JellyfinSecondaryCaptionSizes.maximumAdjustment)
+                .accessibilityIdentifier("playback.captions.secondary.size.increase")
+        }
+        .navigationTitle("Subtitle Size")
+    }
+
+    static func title(for adjustment: Double) -> String {
+        adjustment == 0 ? String(localized: "Default") : String(format: "%+.0f%%", adjustment)
+    }
+
+    private func step(increasing: Bool) {
+        adjustment = JellyfinSecondaryCaptionSizes.steppedAdjustment(adjustment, increasing: increasing)
+    }
+}
 
 struct NativeSubtitleOverlay: View {
     let session: NativePlayerSession
@@ -739,6 +740,7 @@ struct NativeSubtitleOverlay: View {
 private struct SecondarySubtitleSettingsPresentation: View {
     let session: NativePlayerSession
     var adjustDelay: (() -> Void)?
+    var size: Binding<Double>?
     @Environment(\.dismiss) private var dismiss
 
     private var openDelay: (() -> Void)? {
@@ -751,7 +753,7 @@ private struct SecondarySubtitleSettingsPresentation: View {
 
     var body: some View {
         NavigationStack {
-            SecondarySubtitleSettingsView(session: session, adjustDelay: openDelay)
+            SecondarySubtitleSettingsView(session: session, scopedSize: size, adjustDelay: openDelay)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
@@ -875,20 +877,16 @@ private struct SecondarySubtitleSettingsView: View {
     }
 
     @ViewBuilder private var sizePicker: some View {
-        #if os(tvOS)
         if let scopedSize {
             NavigationLink {
-                TVSecondarySubtitleSize(adjustment: scopedSize)
+                SecondarySubtitleSize(adjustment: scopedSize)
             } label: {
-                LabeledContent("Subtitle Size", value: TVSecondarySubtitleSize.title(for: scopedSize.wrappedValue))
+                LabeledContent("Subtitle Size", value: SecondarySubtitleSize.title(for: scopedSize.wrappedValue))
             }
             .accessibilityIdentifier("playback.captions.secondary.size.open")
         } else if !showsEnableSwitch {
             legacySizePicker
         }
-        #else
-        legacySizePicker
-        #endif
     }
 
     private var legacySizePicker: some View {
