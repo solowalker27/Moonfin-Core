@@ -38,6 +38,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_CAPTION_POSITION_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                                "testStockJellyfinIPhonePrimarySubtitlePositionUsesPictureHeight")
 IPHONE_CAPTION_BACKGROUND_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                                   "testStockJellyfinIPhoneCaptionBackgroundFollowsTheViewerAndOutput")
 IPHONE_CAPTION_FILL_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -573,7 +575,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
                 if track.get("Codec", "").lower() not in codecs:
                     raise RuntimeError(f"Expected real {role} stream in the selected cut: {list(by_language)!r}")
                 delay_tracks[role] = track["Index"]
-                if role == "primary" or (preplay_pgs and role == "bitmap") or (iphone_pgs and role in {"bitmap", "secondary"}):
+                if (role == "primary" or (primary_text and role == "secondary")
+                        or (preplay_pgs and role == "bitmap") or (iphone_pgs and role in {"bitmap", "secondary"})):
                     delay_tracks[role + "Name"] = track.get("DisplayTitle") or track["Title"]
         if preplay_pgs:
             japanese, = (track for track in selected["MediaStreams"]
@@ -656,6 +659,8 @@ def main():
                           help="Verify iPhone Details PGS, native audio, Cancel, and Off on the selected edition.")
     scenario.add_argument("--iphone-pip", choices=("foreground", "manual", "automatic"),
                           help="Check the exact iPhone Direct Play session through foregrounding or Picture in Picture.")
+    scenario.add_argument("--iphone-caption-position", action="store_true",
+                          help="Verify picture-relative text position through actual stock iPhone subtitle playback.")
     scenario.add_argument("--iphone-caption-background", action="store_true",
                           help="Verify named backgrounds on real stock iPhone SRT captions for two viewers.")
     scenario.add_argument("--iphone-caption-fill", action="store_true",
@@ -711,7 +716,8 @@ def main():
     secondary_appearance = arguments.tv_player_sheet in {
         "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused", "subtitles-secondary-spacing-paused",
     }
-    iphone_caption = arguments.iphone_caption_fill or arguments.iphone_caption_background
+    iphone_caption = (arguments.iphone_caption_fill or arguments.iphone_caption_background
+                      or arguments.iphone_caption_position)
     caption_peer = primary_colors or secondary_appearance or iphone_caption
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch
@@ -838,6 +844,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_TEXT_TRACKS": json.dumps(delay_tracks),
                     "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_POSITION": "1" if arguments.iphone_caption_position else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_BACKGROUND": "1" if arguments.iphone_caption_background else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_FILL": "1" if arguments.iphone_caption_fill else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PIP": arguments.iphone_pip or "",
@@ -864,7 +871,9 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
                 scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption else "MoonfinNativeTV"
-                if arguments.iphone_caption_background:
+                if arguments.iphone_caption_position:
+                    tests = [IPHONE_CAPTION_POSITION_TEST]
+                elif arguments.iphone_caption_background:
                     tests = [IPHONE_CAPTION_BACKGROUND_TEST]
                 elif arguments.iphone_caption_fill:
                     tests = [IPHONE_CAPTION_FILL_TEST]

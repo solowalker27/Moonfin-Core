@@ -620,6 +620,7 @@ struct NativeSubtitleOverlay: View {
     var secondaryColor: JellyfinTVSecondaryCaptionColors.Choice? = nil
     var secondarySizeAdjustment: Double? = nil
     var secondarySpacing: Double? = nil
+    var usesPictureRelativeTextOffset = false
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -648,7 +649,7 @@ struct NativeSubtitleOverlay: View {
                             }
                         }
                         .padding(.horizontal)
-                        .padding(previewsTextAboveControls ? .top : .bottom, textInset(forHeight: geometry.size.height))
+                        .padding(previewsTextAboveControls ? .top : .bottom, textInset(in: geometry.size))
                         .frame(maxWidth: .infinity, maxHeight: .infinity,
                                alignment: previewsTextAboveControls ? .top : .bottom)
                     }
@@ -658,12 +659,23 @@ struct NativeSubtitleOverlay: View {
         .allowsHitTesting(false)
     }
 
-    private func textInset(forHeight height: CGFloat) -> CGFloat {
-        guard previewsTextAboveControls else { return 44 + height * primaryAppearance.renderedOffset }
+    private func textInset(in size: CGSize) -> CGFloat {
+        guard previewsTextAboveControls else {
+            let height = usesPictureRelativeTextOffset ? visiblePictureHeight(in: size) : size.height
+            return 44 + height * primaryAppearance.renderedOffset
+        }
         guard previewsPrimaryPosition else { return 68 }
         // Keep the real cue above AVKit's tab while previewing the same upward movement.
         let distanceFromHighest = CaptionAppearance.maximumVerticalOffset - primaryAppearance.renderedOffset
-        return 68 + height * 0.75 * distanceFromHighest
+        return 68 + size.height * 0.75 * distanceFromHighest
+    }
+
+    private func visiblePictureHeight(in size: CGSize) -> CGFloat {
+        let presentation = session.subtitlePresentationSize
+        guard presentation.width > 0, presentation.height > 0 else { return size.height }
+        let viewport = CGRect(origin: .zero, size: size)
+        let picture = videoRect(size: presentation, in: viewport).intersection(viewport)
+        return picture.isEmpty ? size.height : picture.height
     }
 
     private func bitmapOverlay(_ frame: PGSSubtitleFrame) -> some View {

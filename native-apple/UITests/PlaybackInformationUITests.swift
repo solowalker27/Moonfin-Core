@@ -457,19 +457,28 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneCaptionFillFollowsTheViewerAndOutput() async throws {
-        try await verifyStockJellyfinIPhoneCaptionProfiles(checksBackground: false)
+        try await verifyStockJellyfinIPhoneCaptionProfiles(.fill)
     }
 
     @MainActor
     func testStockJellyfinIPhoneCaptionBackgroundFollowsTheViewerAndOutput() async throws {
-        try await verifyStockJellyfinIPhoneCaptionProfiles(checksBackground: true)
+        try await verifyStockJellyfinIPhoneCaptionProfiles(.background)
     }
 
-    // The reference saves the fill and background for each viewer and output.
     @MainActor
-    private func verifyStockJellyfinIPhoneCaptionProfiles(checksBackground: Bool) async throws {
+    func testStockJellyfinIPhonePrimarySubtitlePositionUsesPictureHeight() async throws {
+        try await verifyStockJellyfinIPhoneCaptionProfiles(.position)
+    }
+
+    private enum IPhoneCaptionProfileCheck: String { case fill, background, position }
+
+    // The reference saves subtitle appearance and position for each viewer and output.
+    @MainActor
+    private func verifyStockJellyfinIPhoneCaptionProfiles(_ check: IPhoneCaptionProfileCheck) async throws {
         let fixture = ProcessInfo.processInfo.environment
-        let mode = checksBackground ? "MOONFIN_IPHONE_CAPTION_BACKGROUND" : "MOONFIN_IPHONE_CAPTION_FILL"
+        let mode = "MOONFIN_IPHONE_CAPTION_" + check.rawValue.uppercased()
+        let checksBackground = check == .background
+        let checksPosition = check == .position
         guard fixture[mode] == "1",
               let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
@@ -480,7 +489,12 @@ final class PlaybackInformationUITests: XCTestCase {
               let textTracks = fixture["MOONFIN_TV_PRIMARY_TEXT_TRACKS"] else {
             throw XCTSkip("Run the corresponding disposable stock Jellyfin iPhone caption appearance fixture.")
         }
-        struct TextTracks: Decodable { let primary: Int; let primaryName: String }
+        struct TextTracks: Decodable {
+            let primary: Int
+            let primaryName: String
+            let secondary: Int
+            let secondaryName: String
+        }
         let tracks = try JSONDecoder().decode(TextTracks.self, from: Data(textTracks.utf8))
         continueAfterFailure = false
 
@@ -496,6 +510,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let appearance = app.navigationBars["Subtitle Appearance"]
         let fill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Text Fill Color' OR label BEGINSWITH 'Text Color'")).firstMatch
         let background = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Background Color'")).firstMatch
+        let position = app.descendants(matching: .any)["settings.captions.verticalOffset"].firstMatch
         let separate = app.switches["captions.hdr.toggle"].firstMatch
         func tap(_ element: XCUIElement) {
             XCTAssertTrue(element.waitForExistence(timeout: 5), app.debugDescription)
@@ -519,7 +534,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8), app.debugDescription)
         }
         func assertChoice(_ label: String, in control: XCUIElement, message: String) {
-            let labelOrValue = NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", label, label)
+            let labelOrValue = label.hasSuffix("%")
+                ? NSPredicate(format: "value == %@ OR label == %@ OR label ENDSWITH %@", label, label, ", " + label)
+                : NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", label, label)
             let condition = NSPredicate { _, _ in
                 control.exists && (labelOrValue.evaluate(with: control) || control.staticTexts[label].exists)
             }
@@ -534,8 +551,20 @@ final class PlaybackInformationUITests: XCTestCase {
             else { tap(alternate) }
             assertChoice(label, in: control, message: "The selected native picker value should be visible.")
         }
+        func choosePosition(_ percent: String) {
+            for _ in 0..<4 where !position.isHittable { app.swipeUp(velocity: .slow) }
+            choose(percent, from: position)
+        }
+        func switchToPeer() {
+            openStockTab("Settings", in: app)
+            tap(app.buttons["Switch or Add Account"].firstMatch)
+            signInToStockJellyfin(in: app, address: address, username: peer, password: peerPassword)
+        }
+
+        @discardableResult
         func playAndVerifyFill(_ expected: IPhoneCaptionFillColor, viewer expectedViewer: String,
-                               background expectedBackground: IPhoneCaptionBackground? = nil) async throws {
+                               background expectedBackground: IPhoneCaptionBackground? = nil) async throws
+            -> (primaryY: CGFloat, secondaryGap: CGFloat?, pictureHeight: CGFloat) {
             openRootSettings()
             let title = "Playback Diagnostics Fixture"
             openStockResultFromSearch(title, item: item, in: app)
@@ -552,15 +581,26 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             openPlayback(in: app)
             let captions = app.buttons["playback.externalSubtitles"].firstMatch
-            if !captions.isHittable { tapPicture(in: app) }
-            tap(captions)
-            let text = app.buttons[tracks.primaryName].firstMatch
-            XCTAssertTrue(text.waitForExistence(timeout: 6), app.debugDescription)
-            for _ in 0..<3 where text.isHittable {
-                text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-                if text.waitForNonExistence(timeout: 2) { break }
+            func openCaptions() {
+                if !captions.isHittable { tapPicture(in: app) }
+                tap(captions)
             }
-            XCTAssertFalse(text.exists, "Choosing the exact English track must dismiss its native menu.")
+            func chooseCaption(_ name: String) {
+                let text = app.buttons[name].firstMatch
+                XCTAssertTrue(text.waitForExistence(timeout: 6), app.debugDescription)
+                for _ in 0..<3 where text.isHittable {
+                    text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    if text.waitForNonExistence(timeout: 2) { break }
+                }
+                XCTAssertFalse(text.exists, "Choosing the exact track must dismiss its native menu.")
+            }
+            openCaptions()
+            chooseCaption(tracks.primaryName)
+            if checksPosition {
+                openCaptions()
+                tap(app.buttons["playback.secondarySubtitle"].firstMatch)
+                chooseCaption(tracks.secondaryName)
+            }
             let cue = app.staticTexts["playback.subtitleText"].firstMatch
             XCTAssertTrue(cue.waitForExistence(timeout: 18), app.debugDescription)
             XCTAssertEqual(cue.label, "Original primary glyphs")
@@ -570,6 +610,19 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(resume.isHittable, app.debugDescription)
             let ink = try measureIPhoneCaptionFill(cue, in: app, as: expected, background: expectedBackground)
             XCTAssertGreaterThan(ink.matching, 100, "Expected real \(expected.rawValue) glyphs, found \(ink).")
+            let primaryY = cue.frame.midY
+            var secondaryGap: CGFloat?
+            // The position fixture is a 640 × 360 movie, aspect-fit into portrait.
+            let pictureHeight = app.frame.width * 9 / 16
+            if checksPosition {
+                let secondary = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+                XCTAssertTrue(secondary.waitForExistence(timeout: 5), app.debugDescription)
+                XCTAssertEqual(secondary.label, "Independent secondary cue")
+                secondaryGap = cue.frame.minY - secondary.frame.maxY
+                XCTAssertGreaterThan(try XCTUnwrap(secondaryGap), 0)
+                attach(XCUIScreen.main.screenshot(),
+                       named: "Stock iPhone caption position y \(primaryY), picture height \(pictureHeight), secondary gap \(secondaryGap ?? 0)")
+            }
 
             await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
             let deadline = ContinuousClock.now + .seconds(12)
@@ -597,10 +650,12 @@ final class PlaybackInformationUITests: XCTestCase {
                     && $0.captionViewer == expectedViewer && $0.authorized
             })
             let reads = events.filter { $0.event == "subtitle" }
-            XCTAssertEqual(reads.compactMap(\.subtitleIndex), [tracks.primary])
-            XCTAssertEqual(reads.first?.status, 200)
+            let expectedReads = checksPosition ? [tracks.primary, tracks.secondary] : [tracks.primary]
+            XCTAssertEqual(reads.compactMap(\.subtitleIndex).sorted(), expectedReads.sorted())
+            XCTAssertTrue(reads.allSatisfy { $0.status == 200 })
             XCTAssertEqual(events.filter { $0.event == "edl" && $0.status == 200 }.count, 1)
             XCTAssertFalse(events.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+            return (primaryY, secondaryGap, pictureHeight)
         }
 
         func relaunch(as name: String) {
@@ -611,7 +666,60 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
         }
 
+        func chooseOutput(_ name: String) {
+            let control = app.buttons["captions.profile"].firstMatch
+            for _ in 0..<3 where !control.isHittable { app.swipeDown(velocity: .slow) }
+            choose(name, from: control)
+        }
+        func enableSeparateHDR() {
+            for _ in 0..<3 where !separate.isHittable { app.swipeDown(velocity: .slow) }
+            XCTAssertEqual(separate.value as? String, "0")
+            let toggle = separate.switches.firstMatch
+            if toggle.exists { tap(toggle) }
+            else { separate.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+            XCTAssertEqual(separate.value as? String, "1")
+        }
+
         openAppearance()
+        if checksPosition {
+            choose("Yellow", from: fill)
+            choose("Red", from: background)
+            for _ in 0..<4 where !position.isHittable { app.swipeUp(velocity: .slow) }
+            let initial = position.value as? String
+            choosePosition("0%")
+            let original = try await playAndVerifyFill(.yellow, viewer: viewer, background: .red)
+
+            relaunch(as: username)
+            openAppearance()
+            assertChoice("0%", in: position, message: "The first picture position survives relaunch.")
+            choosePosition("24%")
+            let raised = try await playAndVerifyFill(.yellow, viewer: viewer, background: .red)
+            XCTAssertEqual(original.primaryY - raised.primaryY, original.pictureHeight * 0.24, accuracy: 6,
+                           "The primary glyphs must move by 24% of the letterboxed picture height.")
+            XCTAssertEqual(try XCTUnwrap(raised.secondaryGap), try XCTUnwrap(original.secondaryGap), accuracy: 2,
+                           "The visible secondary cue keeps its spacing from the primary.")
+            XCTAssertEqual(initial, "4%", "An unsaved SDR slot should start at the pinned four-percent position.")
+
+            switchToPeer()
+            openAppearance()
+            assertChoice("4%", in: position, message: "The other stock viewer starts at their own four-percent position.")
+            assertChoice("Transparent", in: background, message: "The other stock viewer retains their own backing.")
+            let peerPosition = try await playAndVerifyFill(.white, viewer: peerID)
+            XCTAssertEqual(original.primaryY - peerPosition.primaryY, original.pictureHeight * 0.04, accuracy: 6)
+
+            relaunch(as: username)
+            openAppearance()
+            assertChoice("24%", in: position, message: "The first viewer's position survives the profile switch.")
+            enableSeparateHDR()
+            chooseOutput("HDR")
+            for _ in 0..<4 where !position.isHittable { app.swipeUp(velocity: .slow) }
+            assertChoice("4%", in: position, message: "A new HDR slot starts at four percent independently.")
+            choosePosition("2%")
+            chooseOutput("Standard")
+            for _ in 0..<4 where !position.isHittable { app.swipeUp(velocity: .slow) }
+            assertChoice("24%", in: position, message: "Editing HDR does not move the SDR position.")
+            return
+        }
         assertChoice("White", in: fill, message: "A fresh ordinary Jellyfin viewer starts with white SDR text.")
         choose("Yellow", from: fill)
         if checksBackground {
@@ -623,9 +731,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         try await playAndVerifyFill(.yellow, viewer: viewer, background: checksBackground ? .red : nil)
 
-        openStockTab("Settings", in: app)
-        tap(app.buttons["Switch or Add Account"].firstMatch)
-        signInToStockJellyfin(in: app, address: address, username: peer, password: peerPassword)
+        switchToPeer()
         openAppearance()
         assertChoice("White", in: fill, message: "The second ordinary Jellyfin viewer must not inherit the first viewer's yellow.")
         if checksBackground {
@@ -639,13 +745,8 @@ final class PlaybackInformationUITests: XCTestCase {
         relaunch(as: username)
         openAppearance()
         assertChoice("Yellow", in: fill, message: "The first viewer's separate choice should survive relaunch.")
-        XCTAssertEqual(separate.value as? String, "0")
-        let toggle = separate.switches.firstMatch
-        if toggle.exists { tap(toggle) }
-        else { separate.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
-        XCTAssertEqual(separate.value as? String, "1")
-        let output = app.buttons["captions.profile"].firstMatch
-        choose("HDR", from: output)
+        enableSeparateHDR()
+        chooseOutput("HDR")
         assertChoice("Gray", in: fill, message: "A new HDR profile has its own default.")
         if checksBackground {
             assertChoice("Transparent", in: background, message: "A new HDR slot has its own Transparent background.")
@@ -653,7 +754,7 @@ final class PlaybackInformationUITests: XCTestCase {
         } else {
             choose("Green", from: fill)
         }
-        choose("Standard", from: output)
+        chooseOutput("Standard")
         assertChoice("Yellow", in: fill, message: "Editing HDR must not change SDR fill.")
         if checksBackground {
             assertChoice("Red", in: background, message: "Editing HDR must not change the saved SDR background.")

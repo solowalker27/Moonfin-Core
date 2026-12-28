@@ -362,16 +362,23 @@ struct NativePlayerView: View {
         return JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences).appearance(from: profiles, isHDR: isHDR,
                                                                                accountID: jellyfinTVCaptionAccountID)
         #elseif os(iOS)
-        let request = session.request
-        if UIDevice.current.userInterfaceIdiom == .phone, let active = accounts?.active, active.kind == .jellyfin,
-           !active.token.isEmpty, request.matchesServerSession(active), request.localURL == nil,
-           !request.isLive, !request.isAudio {
+        if let accountID = jellyfinIPhoneCaptionAccountID {
             return JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
-                .appearance(for: active.accountID, isHDR: isHDR, legacy: profiles)
+                .appearance(for: accountID, isHDR: isHDR, legacy: profiles)
         }
         return profiles.appearance(isHDR: isHDR)
         #endif
     }
+
+    #if os(iOS)
+    private var jellyfinIPhoneCaptionAccountID: String? {
+        let request = session.request
+        guard UIDevice.current.userInterfaceIdiom == .phone, let active = accounts?.active, active.kind == .jellyfin,
+              !active.token.isEmpty, request.matchesServerSession(active), request.localURL == nil,
+              !request.isLive, !request.isAudio else { return nil }
+        return active.accountID
+    }
+    #endif
 
     private var captionVideoGravity: AVLayerVideoGravity {
         #if os(iOS)
@@ -870,8 +877,9 @@ struct NativePlayerView: View {
                                   previewsPrimaryPosition: showsTVPrimaryCaptionPositionPreview,
                                   secondaryColor: tvSecondaryCaptionColor, secondarySizeAdjustment: tvSecondaryCaptionSizeAdjustment,
                                   secondarySpacing: tvSecondaryCaptionSpacing)
-            #else
-            NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity)
+            #elseif os(iOS)
+            NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
+                                  usesPictureRelativeTextOffset: jellyfinIPhoneCaptionAccountID != nil)
             #endif
         }
         .overlay(alignment: .top) {

@@ -130,6 +130,7 @@ struct CaptionProfiles {
     private let storedHDR: LegacyAppearance?
     fileprivate let hasSavedHDRFill: Bool
     fileprivate let hasSavedHDRBackground: Bool
+    fileprivate let hasSavedHDROffset: Bool
 
     private struct LegacyAppearance: Decodable {
         let verticalOffset: Double?
@@ -156,6 +157,7 @@ struct CaptionProfiles {
         storedHDR = alternate.isEmpty ? storedStandard : dedicatedHDR
         hasSavedHDRFill = dedicatedHDR?.foreground != nil
         hasSavedHDRBackground = dedicatedHDR?.backgroundOpacity != nil
+        hasSavedHDROffset = dedicatedHDR?.verticalOffset != nil
     }
 
     func savedVerticalOffset(isHDR: Bool) -> Double? {
@@ -187,6 +189,7 @@ struct CaptionProfiles {
 struct JellyfinIPhoneCaptionProfiles {
     static let storageKey = "nativeIPhoneJellyfinCaptionProfiles"
     static let defaultBackground = CaptionPaletteColor.transparent
+    static let defaultVerticalOffset = 0.04
 
     private struct Profile: Codable {
         var standard: CaptionAppearance?
@@ -214,6 +217,8 @@ struct JellyfinIPhoneCaptionProfiles {
         if usesHDR && !legacy.hasSavedHDRFill { appearance.paletteForeground = .gray }
         let hasLegacyBackground = usesHDR ? legacy.hasSavedHDRBackground : legacy.savedBackgroundOpacity(isHDR: false) != nil
         if !hasLegacyBackground { appearance.paletteBackground = Self.defaultBackground }
+        let hasLegacyOffset = usesHDR ? legacy.hasSavedHDROffset : legacy.savedVerticalOffset(isHDR: false) != nil
+        if !hasLegacyOffset { appearance.verticalOffset = Self.defaultVerticalOffset }
         return appearance
     }
 
@@ -613,11 +618,14 @@ struct CaptionSettingsView: View {
 
     private var verticalOffsets: [Double] {
         #if os(tvOS)
-        if jellyfinTVAccountID != nil {
+        let usesScopedPosition = jellyfinTVAccountID != nil
+        #elseif os(iOS)
+        let usesScopedPosition = jellyfinIPhoneAccountID != nil
+        #endif
+        if usesScopedPosition {
             let choices = stride(from: 0, through: 36, by: 2).map { Double($0) / 100 }
             return Array(Set(choices + [style.renderedOffset])).sorted()
         }
-        #endif
         return [0, 0.06, 0.12, 0.18, 0.24, 0.30, 0.36]
     }
 
@@ -642,6 +650,7 @@ struct CaptionSettingsView: View {
             let isHDR = separateAppearance.wrappedValue && editsHDR
             if isHDR { defaults.paletteForeground = .gray }
             defaults.paletteBackground = JellyfinIPhoneCaptionProfiles.defaultBackground
+            defaults.verticalOffset = JellyfinIPhoneCaptionProfiles.defaultVerticalOffset
             saveIPhone(defaults, for: accountID, isHDR: isHDR)
             return
         }

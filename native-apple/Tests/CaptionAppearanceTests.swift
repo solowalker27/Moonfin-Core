@@ -30,7 +30,9 @@ final class CaptionAppearanceTests: XCTestCase {
         )
         let fresh = JellyfinIPhoneCaptionProfiles(data: Data())
         XCTAssertTrue(fresh.separatesHDR(for: "viewer", legacy: legacy))
-        XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: false, legacy: legacy), legacy.standard)
+        var expectedStandard = legacy.standard
+        expectedStandard.verticalOffset = 0.04
+        XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: false, legacy: legacy), expectedStandard)
         var expectedHDR = legacy.highDynamicRange
         expectedHDR.paletteBackground = .transparent
         XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: true, legacy: legacy), expectedHDR)
@@ -64,6 +66,7 @@ final class CaptionAppearanceTests: XCTestCase {
         XCTAssertEqual(reloaded.appearance(for: "peer", isHDR: true, legacy: legacy), second)
         var defaults = CaptionAppearance()
         defaults.paletteBackground = .transparent
+        defaults.verticalOffset = 0.04
         XCTAssertEqual(reloaded.appearance(for: "unseen", isHDR: false, legacy: legacy), defaults)
         reloaded.setSeparatesHDR(false, for: "viewer")
         XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: true, legacy: legacy), first)
@@ -125,5 +128,30 @@ final class CaptionAppearanceTests: XCTestCase {
         let restored = JellyfinIPhoneCaptionProfiles(data: profiles.data)
         XCTAssertEqual(restored.appearance(for: "one", isHDR: false, legacy: legacy), cleared)
         XCTAssertEqual(restored.appearance(for: "one", isHDR: true, legacy: legacy), hdr)
+    }
+
+    func testJellyfinPhonePositionKeepsLegacyOffsetsAndDefaultsOnlyUnsavedSlots() {
+        let legacy = CaptionProfiles(
+            standard: Data(#"{"verticalOffset":0.05}"#.utf8),
+            alternate: Data(#"{"verticalOffset":0}"#.utf8),
+            separateHDR: true
+        )
+        var profiles = JellyfinIPhoneCaptionProfiles(data: Data())
+        XCTAssertEqual(profiles.appearance(for: "viewer", isHDR: false, legacy: legacy).verticalOffset, 0.05)
+        XCTAssertEqual(profiles.appearance(for: "viewer", isHDR: true, legacy: legacy).verticalOffset, 0)
+        let withoutHDRPosition = CaptionProfiles(standard: legacy.standard.data, separateHDR: true)
+        XCTAssertEqual(profiles.appearance(for: "viewer", isHDR: true, legacy: withoutHDRPosition).verticalOffset, 0.04)
+
+        var standard = CaptionAppearance()
+        standard.verticalOffset = 0
+        profiles.save(standard, for: "viewer", isHDR: false)
+        profiles.setSeparatesHDR(true, for: "viewer")
+        var hdr = CaptionAppearance()
+        hdr.verticalOffset = 0.24
+        profiles.save(hdr, for: "viewer", isHDR: true)
+        let restored = JellyfinIPhoneCaptionProfiles(data: profiles.data)
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: false, legacy: legacy).verticalOffset, 0)
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: true, legacy: legacy).verticalOffset, 0.24)
+        XCTAssertEqual(restored.appearance(for: "peer", isHDR: false, legacy: CaptionProfiles()).verticalOffset, 0.04)
     }
 }
