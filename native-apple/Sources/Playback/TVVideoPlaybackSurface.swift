@@ -138,13 +138,14 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
         coordinator.onSelectMediaOption = onSelectMediaOption
-        controller.delegate = onSelectMediaOption == nil && clickpadSeekMode == .always ? nil : coordinator
-        coordinator.updateClickpadMode(clickpadSeekMode, on: controller)
-        configureLiveOverlay(controller, coordinator: coordinator)
-        configurePlaybackInfoTabs(controller, coordinator: coordinator)
         let chapterItem = chapters.isEmpty ? nil : player.currentItem
         coordinator.chapterItem = chapterItem
         coordinator.onSelectChapter = onSelectChapter
+        controller.delegate = onSelectMediaOption == nil && clickpadSeekMode == .always && chapterItem == nil
+            ? nil : coordinator
+        coordinator.updateClickpadMode(clickpadSeekMode, on: controller)
+        configureLiveOverlay(controller, coordinator: coordinator)
+        configurePlaybackInfoTabs(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
                                               videoFit: onCycleVideoFit == nil ? nil : videoFit,
@@ -393,14 +394,30 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
         var configuration: MenuConfiguration?
         var managesVideoFit = false
-        weak var chapterItem: AVPlayerItem?
+        weak var chapterItem: AVPlayerItem? {
+            didSet {
+                if oldValue !== chapterItem { clearChapterResume() }
+            }
+        }
         var onSelectChapter: ((TVPlaybackChapter, AVPlayerItem) async -> Void)?
         private weak var seekingChapterItem: AVPlayerItem?
+        private var chapterResume: ChapterResume?
+        private var chapterResumeObservation: NSKeyValueObservation?
+
+        private struct ChapterResume {
+            let id = UUID()
+            weak var item: AVPlayerItem?
+            let previousTime: CMTime
+            let selectedTime: CMTime
+        }
 
         func selectChapter(_ chapter: TVPlaybackChapter, on item: AVPlayerItem, controller: AVPlayerViewController) async {
-            guard chapterItem === item, controller.player?.currentItem === item,
+            guard chapterItem === item, let player = controller.player, player.currentItem === item,
                   seekingChapterItem == nil, let onSelectChapter else { return }
-            // Clear AVKit's pending scrub position while committing the selected chapter.
+            clearChapterResume()
+            let previousTime = player.currentTime()
+            let wasPaused = player.timeControlStatus == .paused
+            // Keep AVKit from committing a scrub while this exact chapter seek is in flight.
             seekingChapterItem = item
             updateClickpadAvailability(on: controller)
             defer {
@@ -408,7 +425,44 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 updateClickpadAvailability(on: controller)
             }
             await onSelectChapter(chapter, item)
+            let selectedTime = player.currentTime()
+            guard wasPaused, player.timeControlStatus == .paused, player === controller.player,
+                  chapterItem === item, player.currentItem === item, previousTime.seconds.isFinite,
+                  selectedTime.seconds.isFinite, abs((selectedTime - previousTime).seconds) > 0.01 else { return }
+            let pending = ChapterResume(item: item, previousTime: previousTime, selectedTime: selectedTime)
+            chapterResume = pending
+            let resumeID = pending.id
+            chapterResumeObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, change in
+                guard change.newValue == .playing else { return }
+                Task { @MainActor in
+                    guard let self, self.chapterResume?.id == resumeID else { return }
+                    self.clearChapterResume()
+                }
+            }
         }
+
+        private func clearChapterResume() {
+            chapterResume = nil
+            chapterResumeObservation = nil
+        }
+
+        nonisolated func playerViewController(_ controller: AVPlayerViewController,
+                                              timeToSeekAfterUserNavigatedFrom oldTime: CMTime,
+                                              to targetTime: CMTime) -> CMTime {
+            guard Thread.isMainThread else { return targetTime }
+            return MainActor.assumeIsolated {
+                guard let pending = chapterResume, let item = pending.item, chapterItem === item,
+                      let player = controller.player, player.currentItem === item else { return targetTime }
+                clearChapterResume()
+                // AVKit can round its abandoned cursor to milliseconds when it resumes after a paused chapter jump.
+                let tolerance = 0.005
+                guard abs((targetTime - pending.previousTime).seconds) < tolerance,
+                      abs((oldTime - pending.selectedTime).seconds) < tolerance,
+                      abs((player.currentTime() - pending.selectedTime).seconds) < tolerance else { return targetTime }
+                return pending.selectedTime
+            }
+        }
+
         var liveChannels: LiveChannels?
         var externalSubtitleTab: ExternalSubtitlesTabController?
         var castTab: UIHostingController<TVPlaybackCastCredits>?

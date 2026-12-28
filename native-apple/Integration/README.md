@@ -474,6 +474,8 @@ Use `--mode manual` to choose the exact successor in the iPhone player's Episode
 
 For named Chapters on Apple TV Jellyfin HLS, run `run-live-jellyfin-tvos-named-chapters.py` with the dedicated simulator ID, an EDL plugin build, Derived Data and a fresh result bundle. Stock Jellyfin indexes named chapters on the authorized MKV while its delivered HLS manifests omit those names. The signed test checks the native Chapters transport menu, Cancel and immediate Play/Pause, an original-source jump past the EDL cuts, immediate Play/Pause at the new clock, and one accepted Stop without another negotiation. A hosted test separately checks edition provenance.
 
+Use `--neutral` to replay the authored stock source that reproduced AVKit’s old-cursor rollback. The first bare Play/Pause must resume from the committed original chapter, advance, and pause again on the same session. Use `--scrub-after-chapter` to verify that a deliberately staged native scrub takes precedence. The `--paused-only` option exercises the same stock route with Only while paused.
+
 For Cast & Crew in the iPhone Jellyfin Movie player, use `--iphone-player-cast select` or `unavailable`. The signed test uses the same stock duplicate-name credits on a selected EDL edition. It checks moving and paused dismissal, the selected Person and appearances through the viewer's catalog, a denied Person read, Back to the paused original player, explicit resume, and one exact accepted Stop after native Close.
 
 ## Apple TV external subtitles

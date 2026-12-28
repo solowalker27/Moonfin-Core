@@ -5700,6 +5700,9 @@ final class PlaybackInformationUITests: XCTestCase {
             let item: String
             let source: String
             let chapters: [Chapter]
+            let neutral: Bool
+            let pausedOnly: Bool
+            let scrubAfterChapter: Bool
         }
         struct Receipt: Decodable {
             struct Manifest: Decodable {
@@ -5735,6 +5738,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        if stock.pausedOnly { app.launchArguments += ["-appleTvClickpadSeekMode", "pausedOnly"] }
         app.launch()
         defer { app.terminate() }
         func element(_ identifier: String) -> XCUIElement {
@@ -5781,7 +5785,9 @@ final class PlaybackInformationUITests: XCTestCase {
         let anchor = try XCTUnwrap(paused.events.last { progress($0) && $0.paused == true }?.ticks)
         XCTAssertGreaterThan(anchor, 40_000_000)
         XCTAssertLessThan(anchor, stock.chapters[1].startTicks)
-        let farTitle = stock.chapters[2].name
+        let lastChapter = stock.chapters[2]
+        let farTitle = lastChapter.name
+        let chapterStart = lastChapter.startTicks
         func chapterAction(_ title: String) -> XCUIElement {
             app.cells.containing(.staticText, identifier: title).firstMatch
         }
@@ -5812,7 +5818,16 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(actions.allSatisfy(\.exists), app.debugDescription)
             XCTAssertEqual(actions.map { $0.frame.midY }, actions.map { $0.frame.midY }.sorted())
         }
+        func captureNeutralChapterMenu(named name: String) async throws {
+            guard stock.neutral else { return }
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            _ = try await receipt()
+        }
         openChapters()
+        try await captureNeutralChapterMenu(named: "Native title-only Chapters before Back")
         remote.press(.menu)
         XCTAssertTrue(close.exists && !chapterAction(farTitle).exists, app.debugDescription)
         let canceled = try await receipt()
@@ -5828,36 +5843,74 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         openChapters()
+        try await captureNeutralChapterMenu(named: "Native title-only Chapters before Select")
         let finalChapter = chapterAction(farTitle)
         select(finalChapter, [.down, .down, .down, .down])
         let jumped = try await wait("One chapter Select seeks to original source second 58 on the existing HLS session.") {
             $0.events.dropFirst(held.events.count).contains {
-                progress($0) && $0.paused == true && (580_000_000...581_000_000).contains($0.ticks ?? 0)
+                progress($0) && $0.paused == true && (chapterStart...chapterStart + 1_000_000).contains($0.ticks ?? 0)
             }
         }
         XCTAssertTrue(close.exists && !chapterAction(farTitle).exists, app.debugDescription)
         XCTAssertEqual(jumped.events.filter { $0.event == "start" }.count, 1)
         XCTAssertFalse(jumped.events.contains { $0.event == "stop" })
 
-        remote.press(.playPause)
-        let movingAfterJump = try await wait("The first Play/Pause after Chapter Select resumes the same HLS source.") {
-            $0.events.dropFirst(jumped.events.count).contains { progress($0) && $0.paused == false && ($0.ticks ?? 0) >= 580_000_000 }
+        let deliberateRange = (chapterStart - 105_000_000)...(chapterStart - 95_000_000)
+        let resumeFloor = stock.scrubAfterChapter ? deliberateRange.lowerBound : chapterStart
+        let movingAfterJump: Receipt
+        if stock.scrubAfterChapter {
+            if focused(chapters) { remote.press(.down) }
+            remote.press(.left)
+            try await Task.sleep(for: .milliseconds(550))
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = "Deliberate native paused seek after Chapters"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let staged = try await receipt()
+            XCTAssertEqual(staged.events.last(where: progress)?.ticks, jumped.events.last(where: progress)?.ticks)
+            remote.press(.select)
+            movingAfterJump = try await wait("One native Select resumes ten seconds before the chapter.") {
+                $0.events.dropFirst(staged.events.count).contains {
+                    progress($0) && $0.paused == false && deliberateRange.contains($0.ticks ?? 0)
+                }
+            }
+        } else {
+            remote.press(.playPause)
+            movingAfterJump = try await wait("The first bare Play/Pause after Chapter Select resumes the same HLS source.") {
+                $0.events.dropFirst(jumped.events.count).contains { progress($0) && $0.paused == false }
+            }
         }
-        remote.press(.playPause)
-        _ = try await wait("The next Play/Pause still pauses that original HLS source.") {
-            $0.events.dropFirst(movingAfterJump.events.count).contains { progress($0) && $0.paused == true && ($0.ticks ?? 0) >= 580_000_000 }
+        let firstPlay = try XCTUnwrap(movingAfterJump.events.dropFirst(jumped.events.count).first {
+            progress($0) && $0.paused == false
+        })
+        let firstPlayingTicks = try XCTUnwrap(firstPlay.ticks)
+        if stock.scrubAfterChapter {
+            XCTAssertTrue(deliberateRange.contains(firstPlayingTicks), "The deliberate native seek must take precedence.")
+        } else {
+            XCTAssertGreaterThanOrEqual(firstPlayingTicks, chapterStart,
+                                        "First Play must use the selected chapter instead of the old paused scrub cursor.")
         }
+        try await Task.sleep(for: .milliseconds(650))
+        remote.press(.playPause)
+        let pausedAfterJump = try await wait("The next bare Play/Pause pauses that original HLS source.") {
+            $0.events.dropFirst(movingAfterJump.events.count).contains { progress($0) && $0.paused == true }
+        }
+        let lastPaused = try XCTUnwrap(pausedAfterJump.events.last { progress($0) && $0.paused == true })
+        XCTAssertGreaterThan(try XCTUnwrap(lastPaused.ticks), firstPlayingTicks,
+                             "Real playback must advance from the first Play before the repeated native Pause.")
 
         for _ in 0..<3 where close.exists { remote.press(.menu) }
         XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
         let finished = try await wait("Close accepts exactly one Stop on the original authorized HLS source.") {
             $0.events.contains { original($0) && $0.event == "stop" && $0.status == 204 }
         }
-        XCTAssertEqual(finished.events.filter { $0.event == "stop" }.count, 1)
+        let stops = finished.events.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(try XCTUnwrap(stops.first).ticks, lastPaused.ticks)
         XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, 1)
         XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 1)
         XCTAssertTrue(finished.events.dropFirst(jumped.events.count).filter(progress).allSatisfy {
-            ($0.ticks ?? 0) >= 580_000_000
+            ($0.ticks ?? 0) >= resumeFloor
         }, "AVKit must never recommit the pre-chapter scrub position.")
     }
 

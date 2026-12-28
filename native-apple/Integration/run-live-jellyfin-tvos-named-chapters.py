@@ -29,11 +29,23 @@ TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVNamedC
 EDITION_TEST = "MoonfinNativeTVTests/PlaybackInformationTests/testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback"
 
 
-def create_media(root):
+def create_media(root, neutral):
     folder = root / "media" / f"{TITLE} (2025)"
     (folder / "edl").mkdir(parents=True)
     original = root / "synthetic.mkv"
-    DIAGNOSTICS["write_movie"](original, "libx264", "640x360", duration=RUNTIME, color="navy")
+    if neutral:
+        # Retain the authored HLS source that reproduced the native old-cursor rollback.
+        bands = ",".join(f"drawbox=c={color}:t=fill:enable='between(t,{start},{start + 3})'"
+                         for (start, _), color in zip(CHAPTERS, ("gray", "lime", "blue")))
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", f"color=c=gray:s=640x360:r=24:d={RUNTIME}",
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-vf", bands, "-shortest", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+            "-preset", "ultrafast", "-c:a", "aac", str(original),
+        ], check=True)
+    else:
+        DIAGNOSTICS["write_movie"](original, "libx264", "640x360", duration=RUNTIME, color="navy")
     metadata = root / "chapters.ffmetadata"
     ends = [start for start, _ in CHAPTERS[1:]] + [RUNTIME]
     metadata.write_text(";FFMETADATA1\n" + "".join(
@@ -114,12 +126,15 @@ def main():
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--neutral", action="store_true", help="Use the source that reproduces the old-cursor rollback.")
+    parser.add_argument("--paused-only", action="store_true", help="Use the native paused-only clickpad policy.")
+    parser.add_argument("--scrub-after-chapter", action="store_true", help="Select a different native seek after the chapter.")
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-named-chapters-") as temp:
         root = Path(temp)
-        create_media(root)
+        create_media(root, args.neutral)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -132,6 +147,7 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address)
+            stock.update(neutral=args.neutral, pausedOnly=args.paused_only, scrubAfterChapter=args.scrub_after_chapter)
             print("Stock authorized MKV and exact named Chapters verified with real EDL.", flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), NamedChaptersRelay) as relay:
                 relay.upstream = urlsplit(address)
