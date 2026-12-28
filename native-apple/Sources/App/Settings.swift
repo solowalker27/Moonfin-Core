@@ -16,6 +16,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackMarkerAutoHide.storageKey) private var markerAutoHide = PlaybackMarkerAutoHide.defaultValue
     #if os(tvOS)
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
+    @AppStorage(TVPlayerButtons.hiddenStorageKey) private var hiddenTVPlayerButtons = ""
     @AppStorage(TVClickpadSeekMode.storageKey) private var clickpadSeekMode = TVClickpadSeekMode.always
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
@@ -416,6 +417,11 @@ struct MoonfinSettingsView: View {
             return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
+        case .playerButtons:
+            #if os(tvOS)
+            if let viewer = accounts.active { return AnyView(tvPlayerButtonsSettings(for: viewer)) }
+            #endif
+            return AnyView(EmptyView())
         case .clickpadSeeking:
             #if os(tvOS)
             if let viewer = accounts.active { return AnyView(tvClickpadSeekingSettings(for: viewer)) }
@@ -725,6 +731,22 @@ struct MoonfinSettingsView: View {
     }
 
     #if os(tvOS)
+    private func tvPlayerButtonsSettings(for viewer: ServerSession) -> some View {
+        let revision = accounts.activeProfileRevision
+        let showsSpeed = Binding(get: {
+            TVPlayerButtons.showsSpeed(in: hiddenTVPlayerButtons)
+        }, set: { show in
+            guard accounts.active == viewer, accounts.activeProfileRevision == revision,
+                  viewer.kind == .jellyfin, !kidsModePolicy.enabled else { return }
+            hiddenTVPlayerButtons = TVPlayerButtons.settingSpeedShown(show, in: hiddenTVPlayerButtons)
+        })
+        return List {
+            Toggle("Playback Speed", isOn: showsSpeed)
+                .accessibilityIdentifier("settings.playback.playerButtons.speed")
+        }
+        .navigationTitle("Player Buttons")
+    }
+
     private func tvClickpadSeekingSettings(for viewer: ServerSession) -> some View {
         let revision = accounts.activeProfileRevision
         let choice = Binding(get: {
@@ -931,6 +953,13 @@ struct MoonfinSettingsView: View {
             .id("skip-forward")
             #if os(tvOS)
             if let account = accounts.active, account.kind == .jellyfin {
+                if searchScope.permits(.playerButtons) {
+                    NavigationLink {
+                        tvPlayerButtonsSettings(for: account)
+                    } label: {
+                        Label("Player Buttons", systemImage: "slider.horizontal.3")
+                    }
+                }
                 if searchScope.permits(.clickpadSeeking) {
                     NavigationLink {
                         tvClickpadSeekingSettings(for: account)

@@ -15,6 +15,8 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "Player Buttons": "osdButtons",
+    "Playback Speed": "playerTooltipPlaybackSpeed",
     "Allow Clickpad Seeking": "clickpadSeeking",
     "When Left, Right and touchpad swipes can seek. Otherwise the first one brings up the controls.": "clickpadSeekingDescription",
     "When controls are showing": "clickpadSeekingControlsVisible",

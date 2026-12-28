@@ -3208,25 +3208,43 @@ final class PlaybackInformationUITests: XCTestCase {
         let captionViewer: String?
     }
 
+    // Translates the pinned TV OSD test that removing Speed preserves the other transport controls.
+    @MainActor
+    func testStockJellyfinPlayerButtonsControlOnlyNativeSpeed() async throws {
+        try await verifyStockJellyfinStandaloneMovie(.playerButtons)
+    }
+
     // Translates the pinned Apple TV OSD tests for hidden controls and paused-only clickpad seeking.
     @MainActor
     func testStockJellyfinClickpadPolicyPreservesTheSelectedEDLSource() async throws {
-        try await verifyStockJellyfinStandaloneMovie(clickpadPolicy: true)
+        try await verifyStockJellyfinStandaloneMovie(.clickpad)
     }
 
     // Translates the pinned native VOD Previous and Next and the playback core's chapter grace test.
     @MainActor
     func testStockJellyfinStandaloneMovieChapterControlsPreserveTheSelectedEDLSource() async throws {
-        try await verifyStockJellyfinStandaloneMovie(clickpadPolicy: false)
+        try await verifyStockJellyfinStandaloneMovie(.chapters)
+    }
+
+    private enum StockTVMovieWorkflow {
+        case chapters, clickpad, playerButtons
+
+        var scenarios: Set<String> {
+            switch self {
+            case .chapters: ["chapters", "chapterless-close", "chapterless-finish"]
+            case .clickpad: ["always", "controlsVisible", "controlsVisibleHold", "pausedOnly", "persisted"]
+            case .playerButtons: ["speed-hidden", "speed-restored", "speed-configured-hidden"]
+            }
+        }
     }
 
     @MainActor
-    private func verifyStockJellyfinStandaloneMovie(clickpadPolicy: Bool) async throws {
+    private func verifyStockJellyfinStandaloneMovie(_ workflow: StockTVMovieWorkflow) async throws {
+        let clickpadPolicy = workflow == .clickpad
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let scenario = environment["MOONFIN_TV_STANDALONE_STEPS"],
-              (clickpadPolicy ? ["always", "controlsVisible", "controlsVisibleHold", "pausedOnly", "persisted"]
-                             : ["chapters", "chapterless-close", "chapterless-finish"]).contains(scenario),
+              workflow.scenarios.contains(scenario),
               let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty else {
             throw XCTSkip("Run with the disposable stock Jellyfin standalone Apple TV movie fixture.")
@@ -3281,13 +3299,16 @@ final class PlaybackInformationUITests: XCTestCase {
         let chapterTwo: Int64 = 580_000_000
         let initial = try await receipt()
         XCTAssertEqual(initial.standalone.chapters,
-                       scenario == "chapters" || clickpadPolicy ? [0, chapterOne, chapterTwo] : [])
+                       scenario == "chapters" || workflow != .chapters ? [0, chapterOne, chapterTwo] : [])
         XCTAssertNotEqual(initial.standalone.alternate, source)
         XCTAssertTrue(initial.events.isEmpty)
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
         if clickpadPolicy && scenario != "persisted" {
             let mode = scenario == "controlsVisibleHold" ? "controlsVisible" : scenario
             app.launchArguments += ["-appleTvClickpadSeekMode", mode]
+        }
+        if scenario == "speed-configured-hidden" {
+            app.launchArguments += ["-hiddenOsdButtonsTv", "favorite,speed,info"]
         }
         app.launch()
         defer { app.terminate() }
@@ -3314,6 +3335,30 @@ final class PlaybackInformationUITests: XCTestCase {
             openClickpadSettings()
             selected("Only while paused")
             choose("When controls are showing")
+            app.terminate()
+            app.launch()
+        }
+        if workflow == .playerButtons && scenario != "speed-configured-hidden" {
+            func openPlayerButtons() {
+                openStockPlaybackSetting(in: app, remote: remote, query: "Player Buttons", resultID: "player-buttons")
+            }
+            let setting = element("settings.playback.playerButtons.speed")
+            func assertSpeedToggle(_ value: String) {
+                XCTAssertTrue(setting.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(setting.value as? String, value, "Playback Speed's saved TV switch must show its current value.")
+            }
+            openPlayerButtons()
+            assertSpeedToggle("1")
+            selectCaptionPaneControl(setting, in: app, remote: remote, moving: [.down, .up, .down])
+            assertSpeedToggle("0")
+            app.terminate()
+            app.launch()
+            openPlayerButtons()
+            assertSpeedToggle("0")
+            if scenario == "speed-restored" {
+                selectCaptionPaneControl(setting, in: app, remote: remote, moving: [.down, .up, .down])
+                assertSpeedToggle("1")
+            }
             app.terminate()
             app.launch()
         }
@@ -3485,18 +3530,22 @@ final class PlaybackInformationUITests: XCTestCase {
         let transport = [options, speed, app.cells["Playback Timeline"].firstMatch,
                          app.cells["Playback Info"].firstMatch, app.cells["Quality"].firstMatch,
                          app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
-        func openOptions() {
-            if !speed.exists { remote.press(.up) }
-            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+        let transportIndicator = workflow == .playerButtons && scenario != "speed-restored" ? options : speed
+        func focusTransport(_ item: XCUIElement) {
+            if !transportIndicator.exists { remote.press(.up) }
+            XCTAssertTrue(transportIndicator.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(options.waitForExistence(timeout: 8), app.debugDescription)
             for direction in [XCUIRemote.Button.up, .up, .down, .up, .up] where !transport.contains(where: focused) {
                 remote.press(direction)
             }
-            for _ in 0..<7 where !focused(options) {
+            for _ in 0..<7 where !focused(item) {
                 guard let current = transport.first(where: focused) else { break }
-                remote.press(current.frame.midX < options.frame.midX ? .right : .left)
+                remote.press(current.frame.midX < item.frame.midX ? .right : .left)
             }
-            XCTAssertTrue(focused(options), app.debugDescription)
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func openOptions() {
+            focusTransport(options)
             remote.press(.select)
         }
         func invoke(_ title: String) {
@@ -3506,7 +3555,7 @@ final class PlaybackInformationUITests: XCTestCase {
             if !actions.firstMatch.waitForExistence(timeout: 3) && !timelineAction.exists {
                 // Leave an AVKit transport level that opened without the actual menu rows.
                 remote.press(.menu)
-                XCTAssertTrue(speed.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                XCTAssertTrue(transportIndicator.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
                 openOptions()
             }
             XCTAssertTrue(actions.firstMatch.waitForExistence(timeout: 8),
@@ -3529,6 +3578,59 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(reports.contains { $0.event == "stop" })
             XCTAssertEqual(reports.filter { $0.event == "negotiate" }.count, 1)
             return reports
+        }
+        if workflow == .playerButtons {
+            focusTransport(options)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = "Visible native AVKit transport with saved \(scenario) preference"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertEqual(speed.exists, scenario == "speed-restored",
+                           "The saved choice must control the visible native Playback Speed item.")
+            let firstChapter = try await seek("Next", to: chapterOne, after: paused)
+            let chapter = try await seek("Next", to: chapterTwo, after: firstChapter)
+            if scenario == "speed-restored" {
+                focusTransport(speed)
+                remote.press(.select)
+                let rate = app.cells["2×"].firstMatch
+                selectCaptionPaneControl(rate, in: app, remote: remote, moving: Array(repeating: .down, count: 7))
+                if !rate.waitForNonExistence(timeout: 3) {
+                    remote.press(.menu)
+                    XCTAssertTrue(rate.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                }
+                let unchanged = try await receipt().events
+                XCTAssertEqual(unchanged.last(where: progress)?.ticks, chapterTwo)
+            }
+            remote.press(.playPause)
+            let (resumed, playing) = try await waitFor("One native Play/Pause resumes the same selected chapter.", after: chapter.count) {
+                progress($0) && $0.paused == false
+            }
+            let firstSample = ContinuousClock.now
+            let (later, advanced) = try await waitFor("The exact original source must advance with native controls working.",
+                                                     after: playing.count) {
+                progress($0) && $0.paused == false && ($0.ticks ?? 0) >= chapterTwo + 80_000_000
+            }
+            let elapsed = firstSample.duration(to: .now).components
+            let wallSeconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            let laterTicks = try XCTUnwrap(later.ticks)
+            let resumedTicks = try XCTUnwrap(resumed.ticks)
+            let delta = Double(laterTicks - resumedTicks) / 10_000_000
+            let measuredRate = delta / wallSeconds
+            XCTAssertEqual(measuredRate, scenario == "speed-restored" ? 2 : 1, accuracy: 0.45)
+            print("Player Buttons \(scenario) measured playback rate \(measuredRate).")
+            remote.press(.playPause)
+            _ = try await waitFor("The next native Play/Pause still pauses the same source.", after: advanced.count) {
+                progress($0) && $0.paused == true
+            }
+            let screen = element("playback-screen")
+            for _ in 0..<3 where screen.exists { remote.press(.menu) }
+            XCTAssertTrue(screen.waitForNonExistence(timeout: 8), app.debugDescription)
+            let (_, closed) = try await waitFor("One accepted Stop retires the original playback session.") {
+                $0.event == "stop" && $0.item == item && $0.source == source && $0.session == active && $0.authorized && $0.status == 204
+            }
+            XCTAssertEqual(closed.filter { $0.event == "start" }.count, 1)
+            XCTAssertEqual(closed.filter { $0.event == "stop" }.count, 1)
+            return
         }
         if scenario == "chapters" {
             let first = try await seek("Next", to: chapterOne, after: paused)

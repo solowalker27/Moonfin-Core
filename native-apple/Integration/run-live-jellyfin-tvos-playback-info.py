@@ -31,6 +31,8 @@ STANDALONE_EDL = EDL + "34 38 0\n"
 STANDALONE_CHAPTERS = (0, 24, 58)
 STANDALONE_STEPS_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
                          "testStockJellyfinStandaloneMovieChapterControlsPreserveTheSelectedEDLSource")
+PLAYER_BUTTONS_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
+                       "testStockJellyfinPlayerButtonsControlOnlyNativeSpeed")
 CLICKPAD_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
                 "testStockJellyfinClickpadPolicyPreservesTheSelectedEDLSource")
 PRIMARY_DELAY_EDL = "0 8 0\n"
@@ -668,6 +670,8 @@ def main():
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--tv-standalone-steps", choices=("chapters", "chapterless-close", "chapterless-finish"),
                           help="Verify native movie Next and Previous on the exact authorized stock EDL edition.")
+    scenario.add_argument("--tv-player-speed", choices=("hidden", "restored", "configured-hidden"),
+                          help="Verify saved native Speed visibility in a stock Jellyfin EDL movie.")
     scenario.add_argument("--tv-clickpad-policy", choices=("always", "controlsVisible", "controlsVisibleHold", "pausedOnly", "persisted"),
                           help="Exercise the exact Apple TV clickpad rules on an authorized stock EDL movie.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
@@ -767,7 +771,7 @@ def main():
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
-    standalone_steps = "chapters" if arguments.tv_clickpad_policy else arguments.tv_standalone_steps
+    standalone_steps = "chapters" if arguments.tv_clickpad_policy or arguments.tv_player_speed else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
                            arguments.iphone_controls_lock, standalone_steps))
     if requires_direct and arguments.mode != "direct":
@@ -859,7 +863,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
-                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (arguments.tv_clickpad_policy or arguments.tv_standalone_steps or ""),
+                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (f"speed-{arguments.tv_player_speed}" if arguments.tv_player_speed
+                                                            else arguments.tv_clickpad_policy or arguments.tv_standalone_steps or ""),
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_appearance or iphone_caption else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer else "",
@@ -936,6 +941,8 @@ def main():
                     tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
+                elif arguments.tv_player_speed:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_BUTTONS_TEST]
                 elif arguments.tv_clickpad_policy:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], CLICKPAD_TEST]
                 elif arguments.tv_standalone_steps:

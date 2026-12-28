@@ -23,6 +23,7 @@ struct NativePlayerView: View {
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
     #if os(tvOS)
+    @AppStorage(TVPlayerButtons.hiddenStorageKey) private var hiddenTVPlayerButtons = ""
     @AppStorage(TVClickpadSeekMode.storageKey) private var clickpadSeekMode = TVClickpadSeekMode.always
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @AppStorage(JellyfinTVSecondaryCaptionColors.storageKey) private var jellyfinTVSecondaryCaptionColors = Data()
@@ -1615,7 +1616,9 @@ struct NativePlayerView: View {
             TVVideoPlaybackSurface.LiveFavorite(state: liveChannelFavorite.favorite,
                                                 updating: liveChannelFavorite.operation != nil)
         }
-        return TVVideoPlaybackSurface(player: session.player, speeds: session.request.isLive ? [] : session.videoPlaybackSpeedOptions,
+        let hidesSpeed = usesTVJellyfinVideoPreferences && !TVPlayerButtons.showsSpeed(in: hiddenTVPlayerButtons)
+        let speeds = session.request.isLive || hidesSpeed ? [] : session.videoPlaybackSpeedOptions
+        return TVVideoPlaybackSurface(player: session.player, speeds: speeds,
                                       selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                       onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
                                       onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
@@ -1659,10 +1662,14 @@ struct NativePlayerView: View {
     }
 
     private var tvClickpadSeekMode: TVClickpadSeekMode {
+        usesTVJellyfinVideoPreferences ? clickpadSeekMode : .always
+    }
+
+    private var usesTVJellyfinVideoPreferences: Bool {
         guard isStandaloneJellyfinVideo, !hasCompatibilityPlayback,
               session.request.cinemaPreroll == nil, session.request.activeRecording == nil,
-              let active = accounts?.active, session.request.matchesServerSession(active) else { return .always }
-        return clickpadSeekMode
+              let active = accounts?.active else { return false }
+        return session.request.matchesServerSession(active)
     }
     #endif
 

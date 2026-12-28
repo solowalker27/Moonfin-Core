@@ -2,6 +2,25 @@
 import AVKit
 import SwiftUI
 
+enum TVPlayerButtons {
+    static let hiddenStorageKey = "hiddenOsdButtonsTv"
+    private static let speedID = "speed"
+
+    static func showsSpeed(in stored: String) -> Bool {
+        !stored.split(separator: ",").contains(Substring(speedID))
+    }
+
+    static func settingSpeedShown(_ show: Bool, in stored: String) -> String {
+        var hidden = stored.split(separator: ",").map(String.init)
+        if show {
+            hidden.removeAll { $0 == speedID }
+        } else if !hidden.contains(speedID) {
+            hidden.append(speedID)
+        }
+        return hidden.joined(separator: ",")
+    }
+}
+
 enum TVClickpadSeekMode: String, CaseIterable {
     static let storageKey = "appleTvClickpadSeekMode"
 
