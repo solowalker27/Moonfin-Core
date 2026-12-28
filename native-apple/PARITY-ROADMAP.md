@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Edit Home row movement | Match the pinned order of visible rows | Verify one remote Move Up across disabled rows, persisted order, exact focus and Back. |
+| Jellyfin Apple TV Edit Home disabled groups | Verify the pinned collapsed groups and initial enabled-row focus | Check native remote expansion, exact enable/disable and Back without losing persisted enabled order. |
 | Jellyfin iPhone external PGS in early Next Up | Verify the opt-in offer during Credits with the same caption identity | Check deliberate and timed offer, exact edited successor, refusal, Off and unambiguous matching. |
 | Jellyfin Apple TV embedded PGS in terminal Next Up | Verify the exact embedded selection and audio on natural or timed succession | Check accepted Stop first, the authorized reordered bitmap, EDL and safe outcomes for refusal, Off and unavailable extraction. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Edit Home row movement, `4e2b27cf2`. Signed stock verified separately focusable native Move controls, one move across a disabled row, same-row actionable focus, preserved flags and Home order after relaunch. Move Down, exact bookmark playback, Next Up and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV manual Episodes embedded PGS, `1f6a64bba`. Stock signed verified the exact held Stop and released encoder before the successor’s one caption-free HLS plan, rendered the reordered full bitmap and Japanese at its original EDL position, and proved refusal, Off, ambiguity and unavailable extraction. External carry, Details fallback and signed iPhone builds passed. Dedicated resources were retired.
 
