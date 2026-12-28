@@ -474,9 +474,12 @@ def main():
                         item["ImageTags"] = tags
                         if "Thumb" not in tags:
                             item["BackdropImageTags"] = ["fixture-backdrop-without-thumb-priority"]
-            CINEMA["TITLES"].update(server.recordings)
+            server.apple_tv = False
+            server.titles = {**CINEMA["TITLES"], **server.recordings}
             server.lock = Lock()
             server.sessions = {}
+            server.intro_requests = []
+            server.events = []
             server.state = {field: [] for field in (
                 "collections", "details", "streams", "negotiations", "reports",
                 "invalidReads", "invalidWrites", "incompleteReads",

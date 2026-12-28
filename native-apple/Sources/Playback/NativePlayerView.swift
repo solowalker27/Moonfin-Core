@@ -2515,8 +2515,14 @@ struct NativePlayerView: View {
 
     private func stopPlayerSession() {
         // The confirmed Stop request owns the tuner release while leaving the live Guide.
-        if preparesGuideRecording { defersGuideRecordingTeardown = true }
-        else { session.stop() }
+        if preparesGuideRecording {
+            defersGuideRecordingTeardown = true
+        } else if let recordingReturn = session.request.recordingPlaybackReturn {
+            let request = session.request
+            recordingReturn.finish(after: session.stopWithReport(), for: request)
+        } else {
+            session.stop()
+        }
     }
 }
 

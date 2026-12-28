@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 struct LiveTVSavedRecordingsView: View {
     private struct RecordingSection: Identifiable {
@@ -310,6 +313,11 @@ private struct LiveTVSavedRecordingDetail: View {
         let resumes: Bool
     }
 
+    private enum UserDataSelection: Equatable {
+        case favorite(Bool)
+        case played(Bool)
+    }
+
     private struct LoadedHero {
         let artwork: LiveTVRecordingArtwork
         let image: CGImage
@@ -323,6 +331,7 @@ private struct LiveTVSavedRecordingDetail: View {
     let onStatusDismissed: () -> Void
 
     @Environment(Accounts.self) private var accounts
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var primaryPlaybackFocused: Bool
@@ -333,14 +342,27 @@ private struct LiveTVSavedRecordingDetail: View {
     @State private var confirmedRecording: LiveTVRecordingDetails?
     @State private var loadedHero: LoadedHero?
     @State private var playbackRequest: PlaybackSelection?
-    @State private var favoriteRequest: Bool?
+    @State private var userDataRequest: UserDataSelection?
+    @State private var recordingPlaybackReturn: LiveTVRecordingPlaybackReturn?
     @State private var actionError: String?
 
     private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
-    private var canResume: Bool { resumeEnabled && (confirmedRecording ?? recording).bookmark != nil }
-    private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? (confirmedRecording ?? recording).heroArtwork : nil }
-    private var favorite: Bool? { (confirmedRecording ?? recording).item.userData?.isFavorite }
+    private var currentRecording: LiveTVRecordingDetails { confirmedRecording ?? recording }
+    private var canResume: Bool { resumeEnabled && currentRecording.bookmark != nil }
+    private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? currentRecording.heroArtwork : nil }
+    private var favorite: Bool? { currentRecording.item.userData?.isFavorite }
+    private var actionPending: Bool { playbackRequest != nil || userDataRequest != nil }
+
+    private var watched: Bool? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, client.session.kind == .jellyfin,
+              kidsModePolicy.allows(.markWatched) else { return nil }
+        return currentRecording.completedWatched
+        #else
+        return nil
+        #endif
+    }
 
     var body: some View {
         let artwork = heroArtwork
@@ -370,25 +392,34 @@ private struct LiveTVSavedRecordingDetail: View {
                     #if os(tvOS)
                     .focused($primaryPlaybackFocused)
                     #endif
-                    .disabled(playbackRequest != nil || favoriteRequest != nil)
+                    .disabled(actionPending)
                     if canResume {
                         Button("Restart", systemImage: "restart") {
                             playbackRequest = PlaybackSelection(resumes: false)
                         }
                         .accessibilityIdentifier("dvr.recording.restart")
-                        .disabled(playbackRequest != nil || favoriteRequest != nil)
+                        .disabled(actionPending)
                     }
                 }
                 if play != nil {
                     if let favorite {
                         Button {
-                            guard favoriteRequest == nil, playbackRequest == nil else { return }
-                            favoriteRequest = !favorite
+                            guard !actionPending else { return }
+                            userDataRequest = .favorite(!favorite)
                         } label: {
                             Label(favorite ? "Remove from Favorites" : "Add to Favorites",
                                   systemImage: favorite ? "heart.fill" : "heart")
                         }
                         .accessibilityIdentifier("dvr.recording.favorite")
+                    }
+                    if let watched {
+                        Button(watched ? "Mark Unwatched" : "Mark Watched",
+                               systemImage: watched ? "checkmark.circle.fill" : "checkmark.circle") {
+                            guard !actionPending else { return }
+                            userDataRequest = .played(!watched)
+                        }
+                        .accessibilityIdentifier("dvr.recording.watched")
+                        .disabled(actionPending)
                     }
                     if let status {
                         MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.item.id) {
@@ -413,8 +444,13 @@ private struct LiveTVSavedRecordingDetail: View {
         .task(id: playbackRequest) {
             if let playbackRequest { await preparePlayback(playbackRequest) }
         }
-        .task(id: favoriteRequest) {
-            if let favoriteRequest { await updateFavorite(favoriteRequest) }
+        .task(id: userDataRequest) {
+            if let userDataRequest { await updateUserData(userDataRequest) }
+        }
+        .task(id: recordingPlaybackReturn?.finished == true ? recordingPlaybackReturn?.id : nil) {
+            if let recordingPlaybackReturn, recordingPlaybackReturn.finished {
+                await refreshAfterPlayback(recordingPlaybackReturn)
+            }
         }
         #if os(tvOS)
         .task(id: tvPlaybackIsPresented) {
@@ -427,7 +463,7 @@ private struct LiveTVSavedRecordingDetail: View {
         #endif
         .onDisappear {
             playbackRequest = nil
-            favoriteRequest = nil
+            userDataRequest = nil
             #if os(tvOS)
             restoresPlaybackFocus = false
             #endif
@@ -478,6 +514,7 @@ private struct LiveTVSavedRecordingDetail: View {
     private func preparePlayback(_ request: PlaybackSelection) async {
         defer { if playbackRequest == request { playbackRequest = nil } }
         guard !Task.isCancelled, play != nil || watchInPlayer != nil, isCurrent, playbackRequest == request else { return }
+        recordingPlaybackReturn = nil
         do {
             let authorized = try await client.recordedItem(id: recording.item.id)
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
@@ -498,25 +535,56 @@ private struct LiveTVSavedRecordingDetail: View {
             #if os(tvOS)
             restoresPlaybackFocus = true
             #endif
-            if let watchInPlayer { try await watchInPlayer(item, resumeTicks) }
-            else { play?(item, resumeTicks) }
+            if let watchInPlayer {
+                try await watchInPlayer(item, resumeTicks)
+            } else {
+                if watched != nil {
+                    let recordingReturn = LiveTVRecordingPlaybackReturn(scope: scope, recordingID: item.id)
+                    item.recordingPlaybackReturn = recordingReturn
+                    recordingPlaybackReturn = recordingReturn
+                }
+                play?(item, resumeTicks)
+            }
         } catch {
             guard !Task.isCancelled, isCurrent, playbackRequest == request else { return }
             actionError = error.localizedDescription
         }
     }
 
-    private func updateFavorite(_ enabled: Bool) async {
-        defer { if favoriteRequest == enabled { favoriteRequest = nil } }
-        guard !Task.isCancelled, play != nil, isCurrent, favoriteRequest == enabled else { return }
+    private func refreshAfterPlayback(_ returned: LiveTVRecordingPlaybackReturn) async {
+        defer { if recordingPlaybackReturn === returned { recordingPlaybackReturn = nil } }
+        func stillAuthorizes() -> Bool {
+            isCurrent && returned.scope == scope && JellyfinActiveRecording.sameID(returned.recordingID, recording.item.id)
+                && recordingPlaybackReturn === returned && watched != nil && !actionPending
+        }
+        guard !Task.isCancelled, stillAuthorizes(),
+              let updated = try? await client.recordedItem(id: returned.recordingID),
+              !Task.isCancelled, stillAuthorizes() else { return }
+        confirmedRecording = updated
+    }
+
+    private func updateUserData(_ request: UserDataSelection) async {
+        defer { if userDataRequest == request { userDataRequest = nil } }
+        func stillAuthorizes() -> Bool {
+            guard isCurrent, play != nil, userDataRequest == request else { return false }
+            if case .played = request { return watched != nil }
+            return true
+        }
+        guard !Task.isCancelled, stillAuthorizes() else { return }
         do {
-            let updated = try await client.updateRecordingFavorite(id: recording.item.id, enabled: enabled) {
-                isCurrent && favoriteRequest == enabled
+            let updated: LiveTVRecordingDetails
+            switch request {
+            case .favorite(let enabled):
+                updated = try await client.updateRecordingFavorite(id: recording.item.id, enabled: enabled,
+                                                                   isCurrent: stillAuthorizes)
+            case .played(let enabled):
+                updated = try await client.updateRecordingPlayed(id: recording.item.id, enabled: enabled,
+                                                                 isCurrent: stillAuthorizes)
             }
-            guard !Task.isCancelled, isCurrent, favoriteRequest == enabled else { return }
+            guard !Task.isCancelled, stillAuthorizes() else { return }
             confirmedRecording = updated
         } catch {
-            guard !Task.isCancelled, isCurrent, favoriteRequest == enabled else { return }
+            guard !Task.isCancelled, stillAuthorizes() else { return }
             actionError = error.localizedDescription
         }
     }

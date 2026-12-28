@@ -138,14 +138,14 @@ def start_recording(administrator, user):
     )
 
 
-def authorize_viewer(administrator, address, can_manage=False):
+def authorize_viewer(administrator, address, can_manage=False, name="dvr-viewer"):
     password = secrets.token_urlsafe(18)
-    account = administrator.request("/Users/New", "POST", {"Name": "dvr-viewer", "Password": password})
+    account = administrator.request("/Users/New", "POST", {"Name": name, "Password": password})
     policy = administrator.request("/Users/" + account["Id"])["Policy"]
     policy.update(IsAdministrator=False, EnableLiveTvAccess=True, EnableLiveTvManagement=can_manage)
     administrator.request("/Users/" + account["Id"] + "/Policy", "POST", policy)
     viewer = DVR["Jellyfin"](address)
-    signed_in = viewer.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
+    signed_in = viewer.request("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": password})
     if signed_in["User"]["Policy"]["IsAdministrator"]:
         raise RuntimeError("The fixture must play under an ordinary viewer.")
     token = signed_in["AccessToken"]

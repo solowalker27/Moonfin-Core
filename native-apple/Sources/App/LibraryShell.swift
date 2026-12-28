@@ -659,7 +659,7 @@ struct MoonfinLibraryShell: View {
                     guard authorizesGuideRecordings(handoff), guideRecordingsHandoff?.id == handoff.id,
                           playback == nil else { return }
                     play(itemID: item.id, title: item.name, resumeTicks: ticks, runtimeTicks: item.runtimeTicks,
-                         activeRecording: item.activeRecording)
+                         activeRecording: item.activeRecording, recordingPlaybackReturn: item.recordingPlaybackReturn)
                 }
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
@@ -689,7 +689,8 @@ struct MoonfinLibraryShell: View {
                              open: open, playLiveTV: { item, origin, isLive, resumeTicks in
                                  guard kidsModePolicy.allows(.liveTV), accounts.active == origin, session == origin else { return }
                                  play(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
-                                      runtimeTicks: item.runtimeTicks, isLive: isLive, activeRecording: item.activeRecording)
+                                      runtimeTicks: item.runtimeTicks, isLive: isLive, activeRecording: item.activeRecording,
+                                      recordingPlaybackReturn: item.recordingPlaybackReturn)
                              })
                         .toolbar {
                             if !kidsModePolicy.enabled {
@@ -747,10 +748,11 @@ struct MoonfinLibraryShell: View {
                                                     && kidsModePolicy.allows(.liveTV)
                                             }
                                             LiveTVView(session: session, authorizesFilteredChannelWatch: authorized) {
-                                                id, title, runtime, live, resumeTicks, activeRecording in
+                                                item, isLive, resumeTicks in
                                                 guard authorized() else { return }
-                                                play(itemID: id, title: title, resumeTicks: resumeTicks,
-                                                     runtimeTicks: runtime, isLive: live, activeRecording: activeRecording)
+                                                play(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
+                                                     runtimeTicks: isLive ? nil : item.runtimeTicks, isLive: isLive,
+                                                     activeRecording: item.activeRecording, recordingPlaybackReturn: item.recordingPlaybackReturn)
                                             }
                                             .id(revision)
                                         } label: {
@@ -1057,10 +1059,13 @@ struct MoonfinLibraryShell: View {
 
     private func play(
         itemID: String, title: String, resumeTicks: Int64 = 0, runtimeTicks: Int64? = nil,
-        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, activeRecording: JellyfinActiveRecording? = nil
+        localURL: URL? = nil, isAudio: Bool = false, isLive: Bool = false, activeRecording: JellyfinActiveRecording? = nil,
+        recordingPlaybackReturn: LiveTVRecordingPlaybackReturn? = nil
     ) {
-        presentPlayback(makeRequest(itemID: itemID, title: title, resumeTicks: resumeTicks, runtimeTicks: runtimeTicks,
-                                    localURL: localURL, isAudio: isAudio, isLive: isLive, activeRecording: activeRecording))
+        var request = makeRequest(itemID: itemID, title: title, resumeTicks: resumeTicks, runtimeTicks: runtimeTicks,
+                                  localURL: localURL, isAudio: isAudio, isLive: isLive, activeRecording: activeRecording)
+        request.recordingPlaybackReturn = recordingPlaybackReturn
+        presentPlayback(request)
     }
 
     private func makeRequest(

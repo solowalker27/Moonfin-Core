@@ -2132,9 +2132,13 @@ final class NativePlayerSession {
         return .stopped
     }
 
-    func stopAndWaitForReporting() async {
+    func stopWithReport() -> Task<Bool, Never>? {
         stop()
-        _ = await reportTask?.value
+        return reportTask
+    }
+
+    func stopAndWaitForReporting() async {
+        _ = await stopWithReport()?.value
     }
 
     func stopForEpisodeSwitch(requiring requirement: PlaybackEpisodeStop.Requirement) async -> PlaybackEpisodeStop.Result {

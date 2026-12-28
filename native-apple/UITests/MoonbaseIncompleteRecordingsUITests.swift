@@ -18,6 +18,239 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
             throw XCTSkip("Run the disposable Jellyfin active recording integration.")
         }
         continueAfterFailure = false
+        let app = openStockRecordingDetails(address: address, password: password, title: "Growing DVR Fixture")
+        defer { app.terminate() }
+        XCTAssertFalse(app.buttons["dvr.recording.watched"].exists,
+                       "A growing recording should retain its own playback and timer flow.")
+        let play = app.buttons["dvr.recording.play"]
+        tap(play)
+
+        let first = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
+                                                 sourceID: sourceID, viewerID: viewerID, after: 0)
+        let next = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
+                                                sourceID: sourceID, viewerID: viewerID, after: first + 10_000_000)
+        XCTAssertGreaterThan(next, first)
+        XCTAssertTrue(try hasRecordingPixels(), "The signed player must display the genuine tuner picture.")
+        let image = XCTAttachment(screenshot: app.screenshot())
+        image.name = "Stock Jellyfin plays the growing recording"
+        image.lifetime = .keepAlways
+        add(image)
+
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(play.waitForExistence(timeout: 8))
+        let timerURL = url.appending(path: "LiveTv/Timers").appending(component: timerID)
+            .appending(queryItems: [URLQueryItem(name: "UserId", value: viewerID)])
+        let timer = try await dvrObject(at: timerURL, authorization: authorization)
+        XCTAssertEqual(timer["Id"] as? String, timerID)
+        XCTAssertEqual(timer["Status"] as? String, "InProgress")
+    }
+
+    private struct WatchedDVRReceipt: Decodable {
+        struct Event: Decodable {
+            let phase: String
+            let item: String?
+            let source: String?
+            let session: String?
+            let viewer: String?
+            let verb: String?
+            let status: Int?
+            let authorized: Bool?
+            let played: Bool?
+            let ticks: Int64?
+            let sources: [String]?
+        }
+
+        let version: String
+        let recording: String
+        let title: String
+        let fileSource: String
+        let bytes: Int64
+        let runtime: Int64
+        let initialTunerOpens: Int
+        let tunerOpens: Int
+        let viewerPlayed: Bool
+        let peerPlayed: Bool
+        let recordingWrites: Int
+        let events: [Event]
+
+        var playedWrites: [Event] { events.filter { $0.phase == "playedWrite" } }
+    }
+
+    @MainActor
+    func testStockJellyfinCompletedRecordingTogglesOnlyTheExactViewersWatchedState() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_DVR_WATCHED_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = environment["MOONFIN_DVR_WATCHED_PASSWORD"],
+              let key = environment["MOONFIN_DVR_WATCHED_KEY"],
+              let mode = environment["MOONFIN_DVR_WATCHED_MODE"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin completed recording Watched fixture.")
+        }
+        continueAfterFailure = false
+
+        func fixture(path: String = "state", method: String = "GET", status: Int = 200) async throws -> Data {
+            var request = URLRequest(url: url.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)
+            return data
+        }
+        func read() async throws -> WatchedDVRReceipt {
+            try await JSONDecoder().decode(WatchedDVRReceipt.self, from: fixture())
+        }
+        func wait(_ explanation: String,
+                  until matches: (WatchedDVRReceipt) -> Bool) async throws -> WatchedDVRReceipt {
+            let deadline = ContinuousClock.now + .seconds(22)
+            var result = try await read()
+            while !matches(result), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                result = try await read()
+            }
+            XCTAssertTrue(matches(result), explanation)
+            return result
+        }
+
+        let stock = try await read()
+        XCTAssertTrue(stock.version.hasPrefix("12.4"))
+        XCTAssertEqual(stock.fileSource, stock.recording)
+        XCTAssertGreaterThan(stock.bytes, 100_000)
+        XCTAssertGreaterThan(stock.runtime, 120_000_000)
+        XCTAssertGreaterThan(stock.initialTunerOpens, 0)
+        XCTAssertFalse(stock.viewerPlayed)
+        XCTAssertTrue(stock.peerPlayed)
+
+        let app = openStockRecordingDetails(address: address, password: password, title: stock.title)
+        defer { app.terminate() }
+        let details = app.navigationBars[stock.title]
+        let recordings = app.navigationBars["Recordings"]
+        let row = app.buttons[stock.title].firstMatch
+        let play = app.buttons["dvr.recording.play"].firstMatch
+        let watched = app.buttons["dvr.recording.watched"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.isHittable, app.debugDescription)
+        let opened = try await wait("Details must read the exact authorized completed recording.") {
+            $0.events.contains { $0.phase == "recording" && $0.item == stock.recording && $0.authorized == true && $0.status == 200 }
+        }
+        XCTAssertTrue(opened.playedWrites.isEmpty)
+        XCTAssertFalse(opened.events.contains { $0.phase == "negotiate" || $0.phase == "start" })
+        XCTAssertTrue(watched.waitForExistence(timeout: 5), "Completed recording Details needs the ordinary Watched action.")
+        XCTAssertTrue(watched.isHittable, app.debugDescription)
+        XCTAssertEqual(watched.label, "Mark Watched")
+
+        if mode == "revoked" {
+            _ = try await fixture(path: "revoke-detail", method: "POST", status: 204)
+            tap(watched)
+            let alert = app.alerts["Recordings"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            tap(alert.buttons["OK"])
+            let refused = try await wait("The action must recheck the exact recording before writing.") {
+                $0.events.dropFirst(opened.events.count).contains {
+                    $0.phase == "recording" && $0.item == stock.recording && $0.authorized == true && $0.status == 403
+                }
+            }
+            XCTAssertTrue(refused.playedWrites.isEmpty)
+            XCTAssertFalse(refused.viewerPlayed)
+            XCTAssertTrue(refused.peerPlayed)
+            XCTAssertEqual(refused.recordingWrites, 0)
+            XCTAssertEqual(refused.tunerOpens, stock.initialTunerOpens)
+            XCTAssertEqual(watched.label, "Mark Watched")
+            tap(details.buttons.firstMatch)
+            XCTAssertTrue(recordings.waitForExistence(timeout: 8))
+            XCTAssertTrue(row.isHittable)
+            return
+        }
+
+        tap(watched)
+        let marked = try await wait("Stock must store Watched for the exact recording while preserving the other viewer.") {
+            $0.viewerPlayed && $0.peerPlayed && $0.playedWrites.count == 1
+                && $0.playedWrites.first?.played == true
+        }
+        XCTAssertEqual(marked.playedWrites.map(\.verb), ["POST"])
+        XCTAssertEqual(marked.playedWrites.map(\.item), [stock.recording])
+        XCTAssertTrue(marked.playedWrites.allSatisfy { $0.authorized == true && $0.status == 200 })
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                       "dvr.recording.watched", "Mark Unwatched"))
+            .firstMatch.waitForExistence(timeout: 8))
+        let markedState = XCTAttachment(screenshot: app.screenshot())
+        markedState.name = "Completed DVR Details after stock confirmed Watched"
+        markedState.lifetime = .keepAlways
+        add(markedState)
+        tap(details.buttons.firstMatch)
+        XCTAssertTrue(recordings.waitForExistence(timeout: 8))
+        tap(row)
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        XCTAssertEqual(watched.label, "Mark Unwatched")
+        let reopened = try await read()
+        XCTAssertEqual(reopened.playedWrites.count, 1)
+
+        tap(watched)
+        let cleared = try await wait("Stock must clear the exact viewer's Watched state and preserve the peer has watched it.") {
+            !$0.viewerPlayed && $0.peerPlayed && $0.playedWrites.count == 2
+                && $0.playedWrites.last?.played == false
+        }
+        XCTAssertEqual(cleared.playedWrites.map(\.verb), ["POST", "DELETE"])
+        XCTAssertEqual(cleared.playedWrites.map(\.item), [stock.recording, stock.recording])
+        XCTAssertTrue(cleared.playedWrites.allSatisfy { $0.authorized == true && $0.status == 200 })
+        XCTAssertFalse(cleared.events.contains { $0.phase == "negotiate" || $0.phase == "start" })
+        XCTAssertEqual(cleared.tunerOpens, stock.initialTunerOpens)
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                       "dvr.recording.watched", "Mark Watched"))
+            .firstMatch.waitForExistence(timeout: 8))
+
+        tap(play)
+        let started = try await wait("The exact recorded archive must play after explicit Play.") {
+            $0.events.contains { $0.phase == "start" && $0.item == stock.recording && $0.source == stock.fileSource
+                && $0.authorized == true && $0.status == 204 }
+                && $0.events.contains { $0.phase == "recordingMedia" && $0.item == stock.recording && $0.authorized == true }
+        }
+        let session = try XCTUnwrap(started.events.first { $0.phase == "start" }?.session)
+        XCTAssertTrue(started.events.contains {
+            $0.phase == "negotiate" && $0.session == session && $0.item == stock.recording && $0.authorized == true
+                && $0.sources?.contains(stock.fileSource) == true
+        })
+        _ = try await wait("The completed source must report advancing playback in the same session.") {
+            $0.events.contains { $0.phase == "progress" && $0.session == session && $0.source == stock.fileSource
+                && ($0.ticks ?? 0) >= 10_000_000 && $0.authorized == true }
+        }
+        XCTAssertTrue(try hasRecordingPixels(), "The signed player must display the real tuner recording.")
+        let picture = XCTAttachment(screenshot: app.screenshot())
+        picture.name = "Exact completed DVR recording plays after the Watched changes"
+        picture.lifetime = .keepAlways
+        add(picture)
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let stopped = try await wait("Native Close must stop the exact completed recording once.") {
+            $0.events.contains {
+                $0.phase == "stop" && $0.session == session && $0.source == stock.fileSource && $0.item == stock.recording
+                    && $0.status == 204 && $0.authorized == true
+            }
+        }
+        XCTAssertEqual(stopped.events.filter { $0.phase == "start" }.map(\.session), [session])
+        XCTAssertEqual(stopped.events.filter { $0.phase == "stop" }.map(\.session), [session])
+        XCTAssertTrue(stopped.viewerPlayed, "Stock Jellyfin marks this short completed recording played after playback.")
+        let refreshedWatched = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                                                               "dvr.recording.watched", "Mark Unwatched")).firstMatch
+        XCTAssertTrue(refreshedWatched.waitForExistence(timeout: 8),
+                      "Returning from playback must refresh Watched on the same completed recording.")
+        let returned = try await read()
+        let stopIndex = try XCTUnwrap(returned.events.firstIndex { $0.phase == "stop" && $0.session == session })
+        XCTAssertTrue(returned.events.dropFirst(stopIndex + 1).contains {
+            $0.phase == "recording" && $0.item == stock.recording && $0.authorized == true && $0.status == 200
+        })
+        XCTAssertEqual(returned.playedWrites.count, 2)
+        tap(details.buttons.firstMatch)
+        XCTAssertTrue(recordings.waitForExistence(timeout: 8))
+        XCTAssertTrue(row.isHittable)
+        let finished = try await read()
+        XCTAssertEqual(finished.playedWrites.count, 2)
+        XCTAssertEqual(finished.recordingWrites, 0)
+        XCTAssertEqual(finished.tunerOpens, stock.initialTunerOpens)
+        XCTAssertTrue(finished.peerPlayed)
+    }
+
+    @MainActor
+    private func openStockRecordingDetails(address: String, password: String, title: String) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
         app.launch()
@@ -42,29 +275,8 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         }
         tap(liveTV)
         tap(app.buttons["Recordings"])
-        let title = "Growing DVR Fixture"
         tap(app.buttons[title].firstMatch)
-        let play = app.buttons["dvr.recording.play"]
-        tap(play)
-
-        let first = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
-                                                 sourceID: sourceID, viewerID: viewerID, after: 0)
-        let next = try await dvrPlaybackPosition(at: url, authorization: authorization, itemID: itemID,
-                                                sourceID: sourceID, viewerID: viewerID, after: first + 10_000_000)
-        XCTAssertGreaterThan(next, first)
-        XCTAssertTrue(try hasRecordingPixels(), "The signed player must display the genuine tuner picture.")
-        let image = XCTAttachment(screenshot: app.screenshot())
-        image.name = "Stock Jellyfin plays the growing recording"
-        image.lifetime = .keepAlways
-        add(image)
-
-        tap(app.revealPlayerCloseControl())
-        XCTAssertTrue(play.waitForExistence(timeout: 8))
-        let timerURL = url.appending(path: "LiveTv/Timers").appending(component: timerID)
-            .appending(queryItems: [URLQueryItem(name: "UserId", value: viewerID)])
-        let timer = try await dvrObject(at: timerURL, authorization: authorization)
-        XCTAssertEqual(timer["Id"] as? String, timerID)
-        XCTAssertEqual(timer["Status"] as? String, "InProgress")
+        return app
     }
 
     #else

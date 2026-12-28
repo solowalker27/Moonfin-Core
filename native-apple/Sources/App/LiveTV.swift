@@ -78,6 +78,7 @@ struct LiveTVItem: Decodable, Identifiable {
     var userData: MediaItem.UserData?
     let timerID: String?
     var activeRecording: JellyfinActiveRecording? = nil
+    var recordingPlaybackReturn: LiveTVRecordingPlaybackReturn? = nil
 
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", channelNumber = "ChannelNumber", currentProgram = "CurrentProgram"
@@ -156,9 +157,39 @@ struct LiveTVRecordingDetails: Decodable {
         return ticks
     }
 
+    var completedWatched: Bool? {
+        guard playAccess == "Full", item.timerID?.isEmpty != false,
+              status == nil || status == "Completed" else { return nil }
+        return item.userData?.played
+    }
+
     private func date(_ value: String?) -> Date? {
         guard let value else { return nil }
         return try? Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+    }
+}
+
+@MainActor @Observable
+final class LiveTVRecordingPlaybackReturn {
+    let id = UUID()
+    let scope: HomeLiveTV.Scope
+    let recordingID: String
+    private(set) var finished = false
+    private var awaitingReport = false
+
+    init(scope: HomeLiveTV.Scope, recordingID: String) {
+        self.scope = scope
+        self.recordingID = recordingID
+    }
+
+    func finish(after report: Task<Bool, Never>?, for request: PlaybackRequest) {
+        guard !awaitingReport, request.matchesServerSession(scope.session),
+              JellyfinActiveRecording.sameID(request.itemID, recordingID) else { return }
+        awaitingReport = true
+        Task {
+            _ = await report?.value
+            finished = true
+        }
     }
 }
 
@@ -666,14 +697,29 @@ struct LiveTVClient {
     }
 
     func updateRecordingFavorite(id: String, enabled: Bool, isCurrent: () -> Bool) async throws -> LiveTVRecordingDetails {
+        try await updateRecordingUserData(id: id, enabled: enabled, isCurrent: isCurrent,
+                                          value: { $0.item.userData?.isFavorite },
+                                          endpoint: { .favorite($0, enabled: enabled) })
+    }
+
+    func updateRecordingPlayed(id: String, enabled: Bool, isCurrent: () -> Bool) async throws -> LiveTVRecordingDetails {
+        guard session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        return try await updateRecordingUserData(id: id, enabled: enabled, isCurrent: isCurrent,
+                                                 value: { $0.completedWatched },
+                                                 endpoint: { .played($0, enabled: enabled) })
+    }
+
+    private func updateRecordingUserData(id: String, enabled: Bool, isCurrent: () -> Bool,
+                                         value: (LiveTVRecordingDetails) -> Bool?,
+                                         endpoint: (String) -> MediaServer.Endpoint) async throws -> LiveTVRecordingDetails {
         guard session.kind == .jellyfin || session.kind == .emby else { throw MediaServerError.invalidURL }
         let recording = try await recordedItem(id: id)
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
-        guard let favorite = recording.item.userData?.isFavorite else { throw MediaServerError.invalidResponse }
-        if favorite == enabled { return recording }
+        guard let original = value(recording) else { throw MediaServerError.invalidResponse }
+        if original == enabled { return recording }
 
-        var request = try server.request(for: .favorite(recording.item.id, enabled: enabled))
+        var request = try server.request(for: endpoint(recording.item.id))
         guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
             throw MediaServerError.invalidURL
         }
@@ -686,7 +732,9 @@ struct LiveTVClient {
         guard isCurrent() else { throw CancellationError() }
 
         let updated = try await recordedItem(id: id)
-        guard updated.item.userData?.isFavorite == enabled else { throw MediaServerError.invalidResponse }
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        guard value(updated) == enabled else { throw MediaServerError.invalidResponse }
         return updated
     }
 
@@ -832,8 +880,7 @@ struct LiveTVDestinationView: View {
 struct LiveTVView: View {
     let session: ServerSession
     var authorizesFilteredChannelWatch: (() -> Bool)? = nil
-    let play: (_ id: String, _ title: String, _ runtimeTicks: Int64?, _ isLive: Bool, _ resumeTicks: Int64,
-               _ activeRecording: JellyfinActiveRecording?) -> Void
+    let play: (_ item: LiveTVItem, _ isLive: Bool, _ resumeTicks: Int64) -> Void
     private var client: LiveTVClient { LiveTVClient(session: session) }
 
     var body: some View {
@@ -875,7 +922,7 @@ struct LiveTVView: View {
             LiveTVDestinationView(destination: destination, client: client,
                                   authorizesFilteredChannelWatch: authorizesFilteredChannelWatch) { item, isLive, resumeTicks in
                 if isLive { tune(item) }
-                else { play(item.id, item.name, item.runtimeTicks, false, resumeTicks, item.activeRecording) }
+                else { play(item, false, resumeTicks) }
             }
         } label: {
             Label { Text(destination.title) } icon: { Image(systemName: destination.icon) }
@@ -883,7 +930,7 @@ struct LiveTVView: View {
     }
 
     private func tune(_ channel: LiveTVItem) {
-        play(channel.id, channel.name, nil, true, 0, nil)
+        play(channel, true, 0)
     }
 }
 
