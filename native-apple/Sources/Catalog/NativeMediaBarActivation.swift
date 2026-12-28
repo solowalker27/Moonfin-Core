@@ -4,7 +4,7 @@ enum NativeMediaBarActivation {
     enum Source {
         case featured, activity
         #if os(tvOS)
-        case topShelf, libraryMovie
+        case topShelf, libraryMovie, latestMovie
         #endif
     }
 
@@ -22,6 +22,10 @@ enum NativeMediaBarActivation {
     }
 
     #if os(tvOS)
+    static func latestPlayableMovie(_ item: MediaItem, policy: KidsModePolicy) -> MediaItem? {
+        allowsPlayback(item, source: .latestMovie, policy: policy) ? item : nil
+    }
+
     static func libraryPlayableMovie(_ item: MediaItem, policy: KidsModePolicy) -> MediaItem? {
         allowsPlayback(item, source: .libraryMovie, policy: policy) ? item : nil
     }
@@ -35,7 +39,7 @@ enum NativeMediaBarActivation {
         case .activity: return !policy.enabled && !item.isTrailer && (isFeaturedType || item.type == "Episode")
         #if os(tvOS)
         case .topShelf: return !policy.enabled && JellyfinTVTopShelfSelection.offersPlay(for: item)
-        case .libraryMovie: return !policy.enabled && !item.isTrailer && item.type == "Movie"
+        case .libraryMovie, .latestMovie: return !policy.enabled && !item.isTrailer && item.type == "Movie"
         #endif
         }
     }
@@ -62,7 +66,7 @@ enum NativeMediaBarActivation {
         nonisolated func hash(into hasher: inout Hasher) { hasher.combine(identity) }
 
         #if os(tvOS)
-        var isHomeActivity: Bool { source == .activity }
+        var restoresHomeDetailsFocus: Bool { source == .activity || source == .latestMovie }
         #endif
 
         func eligible(policy: KidsModePolicy) -> Bool {

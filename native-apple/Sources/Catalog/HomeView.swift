@@ -183,19 +183,19 @@ struct HomeView: View {
         var ready: Bool
     }
 
-    private struct LatestMovieFavoriteScope: Equatable {
+    private struct LatestMovieScope: Equatable {
         let row: String
         let session: ServerSession
         let profileRevision: UUID
     }
 
-    private enum LocalFavoriteScope: Equatable {
+    private enum LocalHomeCardScope: Equatable {
         case shelf(HomeFavoriteShelfScope)
-        case latest(LatestMovieFavoriteScope)
+        case latest(LatestMovieScope)
     }
 
-    private struct LocalFavoriteCard {
-        let scope: LocalFavoriteScope
+    private struct LocalScopedCard {
+        let scope: LocalHomeCardScope
         let id: String
     }
     #endif
@@ -306,9 +306,10 @@ struct HomeView: View {
     @State private var failedEpisodeWatch: LocalHomeEpisodeSelection?
     @State private var unavailableEpisodeSeries: LocalHomeEpisodeSelection?
     @State private var localHomeCardReturn: LocalHomeCardReturn?
-    @State private var pendingFavoriteChange: LocalFavoriteScope?
-    @State private var failedFavoriteChange: LocalFavoriteCard?
-    @State private var localFavoriteFocus: LocalFavoriteCard?
+    @State private var pendingFavoriteChange: LocalHomeCardScope?
+    @State private var failedFavoriteChange: LocalScopedCard?
+    @State private var localScopedCardFocus: LocalScopedCard?
+    @State private var latestMoviePlaybackReturn: LocalScopedCard?
     #endif
     @State private var linkedFavoriteResults: [HomeSupplement: LinkedFavorites.Snapshot] = [:]
     @State private var linkedFavoritePages: [HomeSupplement: Task<Void, Never>] = [:]
@@ -1580,13 +1581,13 @@ struct HomeView: View {
             if case .shelf(let scope)? = failedFavoriteChange?.scope, scopes?[scope.section] != scope {
                 failedFavoriteChange = nil
             }
-            if case .shelf(let scope)? = localFavoriteFocus?.scope, scopes?[scope.section] != scope {
-                localFavoriteFocus = nil
+            if case .shelf(let scope)? = localScopedCardFocus?.scope, scopes?[scope.section] != scope {
+                localScopedCardFocus = nil
             }
         }
         .onChange(of: layout.latestOptions(accountID: accountID)) { _, _ in
             if case .latest(_)? = failedFavoriteChange?.scope { failedFavoriteChange = nil }
-            if case .latest(_)? = localFavoriteFocus?.scope { localFavoriteFocus = nil }
+            if case .latest(_)? = localScopedCardFocus?.scope { localScopedCardFocus = nil }
         }
         #endif
         .onChange(of: liveTVScope) { _, _ in
@@ -1618,6 +1619,10 @@ struct HomeView: View {
                 latestLibraryFocusReturn?.ready = true
                 #if os(tvOS)
                 localHomeCardReturn?.ready = true
+                if let target = latestMoviePlaybackReturn {
+                    latestMoviePlaybackReturn = nil
+                    if isCurrentLocalHomeCardScope(target.scope) { localScopedCardFocus = target }
+                }
                 #endif
             } else {
                 cancelActivityPaging()
@@ -2105,13 +2110,13 @@ struct HomeView: View {
             accounts.activeProfileRevision == scope.profileRevision && favoriteShelf(for: scope.section)?.scope == scope
     }
 
-    private func latestMovieFavoriteScope(for row: String) -> LatestMovieFavoriteScope? {
+    private func latestMovieScope(for row: String) -> LatestMovieScope? {
         guard localLatestLibrary(for: row)?.collectionType?.lowercased() == "movies",
               let session = catalog.server?.session else { return nil }
         return .init(row: row, session: session, profileRevision: accounts.activeProfileRevision)
     }
 
-    private func isCurrentLocalFavoriteScope(_ scope: LocalFavoriteScope, item: MediaItem? = nil) -> Bool {
+    private func isCurrentLocalHomeCardScope(_ scope: LocalHomeCardScope, item: MediaItem? = nil) -> Bool {
         switch scope {
         case .shelf(let shelf):
             guard isCurrentLocalFavoriteShelf(shelf) else { return false }
@@ -2119,18 +2124,30 @@ struct HomeView: View {
             return item.type == shelf.section.mediaType &&
                 favoriteShelf(for: shelf.section)?.items.contains(where: { $0.id == item.id }) == true
         case .latest(let latest):
-            guard latestMovieFavoriteScope(for: latest.row) == latest else { return false }
+            guard latestMovieScope(for: latest.row) == latest else { return false }
             guard let item else { return true }
-            return item.type == "Movie" && catalog.shelves.contains { shelf in
-                shelf.id == latest.row && shelf.items.contains { $0.id == item.id && $0.type == "Movie" }
-            }
+            return item.type == "Movie" && visibleShelves[latest.row]?.items.contains {
+                $0.id == item.id && $0.type == "Movie"
+            } == true
         }
     }
 
-    private func changeLocalFavorite(_ item: MediaItem, scope: LocalFavoriteScope) {
+    private func playLocalLatestMovie(_ item: MediaItem, scope: LatestMovieScope) {
+        let cardScope = LocalHomeCardScope.latest(scope)
+        guard atCatalogRoot, let catalogPlayFromHome,
+              let movie = NativeMediaBarActivation.latestPlayableMovie(catalog.resolved(item), policy: kidsModePolicy),
+              isCurrentLocalHomeCardScope(cardScope, item: movie) else { return }
+        let intent = NativeMediaBarActivation.Intent(item: movie, accountID: scope.session.accountID, source: .latestMovie) {
+            isCurrentLocalHomeCardScope(cardScope, item: movie)
+        }
+        latestMoviePlaybackReturn = .init(scope: cardScope, id: movie.id)
+        catalogPlayFromHome(intent)
+    }
+
+    private func changeLocalFavorite(_ item: MediaItem, scope: LocalHomeCardScope) {
         let enabled: Bool
         if case .latest = scope { enabled = true } else { enabled = false }
-        guard atCatalogRoot, pendingFavoriteChange == nil, isCurrentLocalFavoriteScope(scope, item: item),
+        guard atCatalogRoot, pendingFavoriteChange == nil, isCurrentLocalHomeCardScope(scope, item: item),
               catalog.resolved(item).userData?.isFavorite == !enabled else { return }
         pendingFavoriteChange = scope
         if case .shelf(let shelf) = scope { cancelFavoriteShelfPage(shelf.section) }
@@ -2138,20 +2155,20 @@ struct HomeView: View {
             defer { pendingFavoriteChange = nil }
             do {
                 try await catalog.updateJellyfinFavorite(itemID: item.id, type: item.type, enabled: enabled) {
-                    isCurrentLocalFavoriteScope(scope, item: item)
+                    isCurrentLocalHomeCardScope(scope, item: item)
                 }
-                guard isCurrentLocalFavoriteScope(scope, item: item) else { return }
+                guard isCurrentLocalHomeCardScope(scope, item: item) else { return }
                 let target: String? = if case .shelf(let shelf) = scope {
                     favoriteShelfPaging[shelf.section]?.removeLoadedItem(item.id)
                 } else {
                     item.id
                 }
                 if atCatalogRoot, let target {
-                    localFavoriteFocus = LocalFavoriteCard(scope: scope, id: target)
+                    localScopedCardFocus = LocalScopedCard(scope: scope, id: target)
                 }
             } catch {
-                guard atCatalogRoot, isCurrentLocalFavoriteScope(scope, item: item) else { return }
-                failedFavoriteChange = LocalFavoriteCard(scope: scope, id: item.id)
+                guard atCatalogRoot, isCurrentLocalHomeCardScope(scope, item: item) else { return }
+                failedFavoriteChange = LocalScopedCard(scope: scope, id: item.id)
             }
         }
     }
@@ -2159,22 +2176,22 @@ struct HomeView: View {
     private var favoriteChangeAlert: Binding<Bool> {
         Binding {
             guard atCatalogRoot, let failedFavoriteChange else { return false }
-            return isCurrentLocalFavoriteScope(failedFavoriteChange.scope)
+            return isCurrentLocalHomeCardScope(failedFavoriteChange.scope)
         } set: { shown in
             guard !shown, let failedFavoriteChange else { return }
-            if atCatalogRoot, isCurrentLocalFavoriteScope(failedFavoriteChange.scope) {
-                localFavoriteFocus = failedFavoriteChange
+            if atCatalogRoot, isCurrentLocalHomeCardScope(failedFavoriteChange.scope) {
+                localScopedCardFocus = failedFavoriteChange
             }
             self.failedFavoriteChange = nil
         }
     }
 
-    private func localFavoriteReturnFocus(_ scope: LocalFavoriteScope) -> Binding<String?> {
+    private func localScopedCardReturnFocus(_ scope: LocalHomeCardScope) -> Binding<String?> {
         Binding {
-            guard atCatalogRoot, localFavoriteFocus?.scope == scope, isCurrentLocalFavoriteScope(scope) else { return nil }
-            return localFavoriteFocus?.id
+            guard atCatalogRoot, localScopedCardFocus?.scope == scope, isCurrentLocalHomeCardScope(scope) else { return nil }
+            return localScopedCardFocus?.id
         } set: { id in
-            if id == nil, localFavoriteFocus?.scope == scope { localFavoriteFocus = nil }
+            if id == nil, localScopedCardFocus?.scope == scope { localScopedCardFocus = nil }
         }
     }
     #endif
@@ -2559,7 +2576,7 @@ struct HomeView: View {
             #if os(tvOS)
             if isCurrentLocalFavoriteShelf(paging.scope) {
                 removeFromFavorites = { changeLocalFavorite($0, scope: .shelf(paging.scope)) }
-                let favoriteFocus = localFavoriteReturnFocus(.shelf(paging.scope))
+                let favoriteFocus = localScopedCardReturnFocus(.shelf(paging.scope))
                 if let episodeScope = localHomeEpisodeScope(for: row), catalogOpenFullDetails != nil {
                     openSeries = { openLocalEpisodeSeries($0, scope: episodeScope) }
                     returnFocus = localHomeCardReturnFocus(for: row, fallback: favoriteFocus)
@@ -2619,6 +2636,7 @@ struct HomeView: View {
         let offersAlternatePlayback = supportsActivityPlaybackMenu && isActivity && !playsOnSelect
             && allowsActivityAction && catalogPlayFromHome != nil && catalog.server?.session.kind == .jellyfin
         let addToFavorites: ((MediaItem) -> Void)?
+        let playLatestMovie: ((MediaItem) -> Void)?
         let openSeries: ((MediaItem) -> Void)?
         let markActivityWatched: ((MediaItem) -> Void)?
         let returnFocus: Binding<String?>?
@@ -2630,15 +2648,18 @@ struct HomeView: View {
             openSeries = nil
             markActivityWatched = nil
         }
-        if let favoriteScope = latestMovieFavoriteScope(for: row) {
-            addToFavorites = { changeLocalFavorite($0, scope: .latest(favoriteScope)) }
-            returnFocus = localFavoriteReturnFocus(.latest(favoriteScope))
+        if let latestScope = latestMovieScope(for: row) {
+            addToFavorites = { changeLocalFavorite($0, scope: .latest(latestScope)) }
+            playLatestMovie = catalogPlayFromHome == nil ? nil : { playLocalLatestMovie($0, scope: latestScope) }
+            returnFocus = localScopedCardReturnFocus(.latest(latestScope))
         } else {
             addToFavorites = nil
+            playLatestMovie = nil
             returnFocus = openSeries == nil && markActivityWatched == nil ? nil : localHomeCardReturnFocus(for: row)
         }
         #else
         addToFavorites = nil
+        playLatestMovie = nil
         openSeries = nil
         markActivityWatched = nil
         returnFocus = nil
@@ -2657,7 +2678,8 @@ struct HomeView: View {
             preservesPlaylistOccurrences: row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix),
             retryingMore: paging?.hasFailure == true,
             loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore",
-            seeAllCard: localLatestSeeAll(for: row), addToFavorites: addToFavorites, openSeries: openSeries,
+            seeAllCard: localLatestSeeAll(for: row), addToFavorites: addToFavorites, playLatestMovie: playLatestMovie,
+            openSeries: openSeries,
             markActivityWatched: markActivityWatched, returnFocus: returnFocus
         )
     }

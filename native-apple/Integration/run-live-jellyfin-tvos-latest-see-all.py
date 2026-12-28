@@ -22,6 +22,7 @@ BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-brow
 DVR = BROWSE["DVR"]
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinLatestSeeAllViewer"
 UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLatestSeeAllOpensTheExactLibrary"
+CONTEXT_PLAY_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLatestMovieContextPlaysOnlyTheExactOriginal"
 FAVORITE_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLatestMovieAddsOnlyTheExactFavorite"
 MERGED_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinMergedLatestKeepsFavoriteActionsLocal"
 PEER_NAME = "Latest Peer Viewer"
@@ -60,6 +61,13 @@ class LatestRelay(BROWSE["TVLibraryCardPlaybackRelay"]):
         parent = query.get("parentid")
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
         authorized = bool(token and token[1] in self.server.tokens)
+        if self.command == "GET" and self.server.context_ids:
+            detail = re.fullmatch(r"/Users/([^/]+)/Items/([^/]+)", route.path)
+            if detail and detail[2] in self.server.context_ids:
+                with self.server.lock:
+                    self.server.receipt["contextDetails"].append(dict(
+                        item=detail[2], status=status, authorized=authorized and detail[1] == self.server.viewer_id,
+                    ))
         target = self.server.favorite_item
         if target:
             detail = self.command == "GET" and route.path.endswith(f"/Items/{target}")
@@ -102,7 +110,7 @@ class LatestRelay(BROWSE["TVLibraryCardPlaybackRelay"]):
         return super().reply(status, body, content_type, headers)
 
 
-def build_fixture(root, admin, base_url, favorite_mode):
+def build_fixture(root, admin, base_url, favorite_mode, context_play=None):
     clip = root / "source.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=s=320x180:r=24:d=80",
@@ -185,15 +193,19 @@ def build_fixture(root, admin, base_url, favorite_mode):
     target = movies[TARGET]
     assert target["Overview"] == SYNOPSIS
     user_data = f"/UserItems/{target['Id']}/UserData"
-    viewer.request(user_data, "POST", {"PlaybackPositionTicks": TICKS,
-                                      "LastPlayedDate": datetime.now(timezone.utc).isoformat()})
+    bookmark = 0 if context_play == "play" else TICKS
+    if bookmark:
+        viewer.request(user_data, "POST", {"PlaybackPositionTicks": bookmark,
+                                         "LastPlayedDate": datetime.now(timezone.utc).isoformat()})
 
     stock = {"viewer": viewer_id, "version": version, "username": USERNAME, "target": target["Id"],
-             "source": target["MediaSources"][0]["Id"], "ticks": TICKS, "synopsis": SYNOPSIS,
+             "source": target["MediaSources"][0]["Id"], "ticks": bookmark, "synopsis": SYNOPSIS,
              "library": {key: {"id": ids[key], "name": LIBRARIES[key][0]} for key in ids},
              "latestMovies": [item["Id"] for item in latest_movies],
              "latestShows": [item["Id"] for item in latest_shows],
              "movieIDs": [item["Id"] for item in movies.values()], "showID": shows[SERIES]["Id"]}
+    if context_play:
+        stock["contextPlay"] = context_play
     sibling_data = f"/UserItems/{movies[SIBLING]['Id']}/UserData"
     if favorite_mode:
         for _ in range(35):
@@ -228,7 +240,7 @@ def build_fixture(root, admin, base_url, favorite_mode):
         return state
 
     before = readback()
-    assert before["bookmark"] == TICKS and before["siblingBookmark"] == 0
+    assert before["bookmark"] == bookmark and before["siblingBookmark"] == 0
     if favorite_mode:
         assert not before["favorite"] and not before["watched"] and not before["siblingFavorite"]
         assert before["peerFavorite"] == (favorite_mode != "merged")
@@ -237,7 +249,7 @@ def build_fixture(root, admin, base_url, favorite_mode):
 
 
 @contextmanager
-def latest_relay(address, viewer, target, refuses=False):
+def latest_relay(address, viewer, target, refuses=False, context_ids=()):
     with ThreadingHTTPServer(("127.0.0.1", 0), LatestRelay) as relay:
         relay.upstream = urlsplit(address)
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -248,7 +260,8 @@ def latest_relay(address, viewer, target, refuses=False):
         relay.favorite_item = target
         relay.favorite_path = f"/UserFavoriteItems/{target}" if target else None
         relay.refuse_first = refuses
-        relay.receipt = {key: [] for key in ("catalog", "transport", "writes", "favoriteFlow", "favoriteLists")}
+        relay.context_ids = set(context_ids)
+        relay.receipt = {key: [] for key in ("catalog", "transport", "writes", "favoriteFlow", "favoriteLists", "contextDetails")}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         try:
@@ -261,8 +274,11 @@ def latest_relay(address, viewer, target, refuses=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--favorite", choices=("accept", "refused", "merged"),
-                        help="Verify exact local Add to Favorites or its owning-source boundary.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--favorite", choices=("accept", "refused", "merged"),
+                      help="Verify exact local Add to Favorites or its owning-source boundary.")
+    mode.add_argument("--context-play", choices=("resume", "play"),
+                      help="Verify the explicit native Latest Movie playback action on this exact local movie.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -281,13 +297,18 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password, peer_password, readback = build_fixture(root, DVR["Jellyfin"](address), address, args.favorite)
+            favorite_mode = args.favorite or ("context-play" if args.context_play else None)
+            stock, password, peer_password, readback = build_fixture(
+                root, DVR["Jellyfin"](address), address, favorite_mode, context_play=args.context_play,
+            )
             print("Stock Jellyfin verified the authorized Latest libraries and the restricted library.", flush=True)
             with ExitStack() as stack:
                 actor_target = stock["target"] if args.favorite else None
-                relay = stack.enter_context(latest_relay(address, stock["viewer"], actor_target, args.favorite == "refused"))
-                peer = (stack.enter_context(latest_relay(address, stock["favorite"]["peerViewer"], stock["favorite"]["peerItem"]))
-                        if args.favorite else None)
+                tracked_ids = [*stock["movieIDs"], stock["favorite"]["peerItem"], stock["favorite"]["deniedItem"]] if args.context_play else []
+                relay = stack.enter_context(latest_relay(address, stock["viewer"], actor_target, args.favorite == "refused",
+                                                         context_ids=tracked_ids))
+                peer = (stack.enter_context(latest_relay(address, stock["favorite"]["peerViewer"], stock["favorite"]["peerItem"],
+                                                        context_ids=tracked_ids)) if favorite_mode else None)
                 prefix = "TEST_RUNNER_MOONFIN_TV_LATEST_SEE_ALL_"
                 environment = dict(os.environ, **{
                     prefix + "STOCK": json.dumps(stock), prefix + "PASSWORD": password,
@@ -296,7 +317,8 @@ def main():
                 if peer:
                     environment.update({prefix + "PEER_PASSWORD": peer_password, prefix + "PEER_KEY": peer.fixture_key,
                                         prefix + "PEER_URL": f"http://127.0.0.1:{peer.server_port}"})
-                ui = MERGED_UI if args.favorite == "merged" else FAVORITE_UI if args.favorite else UI
+                ui = (CONTEXT_PLAY_UI if args.context_play else MERGED_UI if args.favorite == "merged"
+                      else FAVORITE_UI if args.favorite else UI)
                 try:
                     status = subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
@@ -317,7 +339,10 @@ def main():
                             assert final["bookmark"] == TICKS and not final["favorite"] and not final["peerFavorite"]
                             assert not relay.receipt["writes"] and not relay.receipt["transport"]
                         else:
-                            assert final["bookmark"] > TICKS
+                            assert final["bookmark"] > stock["ticks"]
+                            if args.context_play:
+                                assert not final["favorite"] and not final["watched"] and final["peerFavorite"]
+                                assert not relay.receipt["writes"] and not peer.receipt["contextDetails"]
                             if args.favorite:
                                 assert final["favorite"] and final["peerFavorite"] and not final["watched"]
                         if peer:
