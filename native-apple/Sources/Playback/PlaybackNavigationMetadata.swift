@@ -17,6 +17,11 @@ struct PlaybackPreview {
 }
 
 struct PlaybackNavigationMetadata {
+    enum PlaylistPreviousStep: Equatable {
+        case seek(Double)
+        case previousOccurrence
+    }
+
     let chapters: [PlaybackChapter]
     let previewManifest: PlaybackPreviewManifest?
     let embyMarkers: [PlaybackServer.Segment]
@@ -38,6 +43,13 @@ struct PlaybackNavigationMetadata {
 
     func previousChapter(at position: Double) -> PlaybackChapter? {
         chapters.last { $0.start <= position - 3 }
+    }
+
+    func playlistPreviousStep(at position: Double, hasPrevious: Bool) -> PlaylistPreviousStep {
+        if let chapter = previousChapter(at: position) { return .seek(chapter.start) }
+        // The reference's restart rule compares elapsed whole seconds with three.
+        if position >= 4 || !hasPrevious { return .seek(0) }
+        return .previousOccurrence
     }
 
     func audioChapter(at position: Double) -> PlaybackChapter? {

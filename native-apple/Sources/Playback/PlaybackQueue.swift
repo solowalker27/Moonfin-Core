@@ -164,6 +164,10 @@ struct PlaybackQueue {
         }
     }
 
+    enum AdjacentDirection {
+        case previous, next
+    }
+
     private struct Entry {
         let id = UUID()
         var request: PlaybackRequest
@@ -245,7 +249,12 @@ struct PlaybackQueue {
     var preceding: [PlaybackRequest] { items.prefix(position).map(\.request) }
     var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
     var upcoming: [PlaybackRequest] { upcomingEntries.map(\.request) }
-    var nextOccurrenceID: UUID? { upcomingEntries.first?.id }
+    func adjacentOccurrence(_ direction: AdjacentDirection) -> (id: UUID, request: PlaybackRequest)? {
+        let index = direction == .next ? position + 1 : position - 1
+        guard items.indices.contains(index) else { return nil }
+        let entry = items[index]
+        return (entry.id, entry.request)
+    }
 
     private var upcomingEntries: ArraySlice<Entry> { items.dropFirst(position + 1) }
 
@@ -458,9 +467,9 @@ struct PlaybackQueue {
         return true
     }
 
-    mutating func playNextOccurrence(_ id: UUID) -> Bool {
-        guard nextOccurrenceID == id else { return false }
-        return playUpcoming(at: 0)
+    mutating func playAdjacentOccurrence(_ direction: AdjacentDirection, matching id: UUID) -> Bool {
+        guard adjacentOccurrence(direction)?.id == id else { return false }
+        return direction == .next ? playUpcoming(at: 0) : playPrevious()
     }
 
     @discardableResult

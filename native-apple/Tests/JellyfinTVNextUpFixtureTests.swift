@@ -963,16 +963,49 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         var queue = PlaybackQueue(request: repeated)
         queue.append([repeated, repeated, finale], allowRepeats: true)
         let currentPlayback = queue.playbackID
-        let oldTarget = try XCTUnwrap(queue.nextOccurrenceID)
+        let oldTarget = try XCTUnwrap(queue.adjacentOccurrence(.next)?.id)
         queue.removeUpcoming(at: IndexSet(integer: 0))
-        let currentTarget = try XCTUnwrap(queue.nextOccurrenceID)
+        let currentTarget = try XCTUnwrap(queue.adjacentOccurrence(.next)?.id)
         XCTAssertNotEqual(oldTarget, currentTarget)
-        XCTAssertFalse(queue.playNextOccurrence(oldTarget))
+        XCTAssertFalse(queue.playAdjacentOccurrence(.next, matching: oldTarget))
         XCTAssertEqual(queue.playbackID, currentPlayback)
-        XCTAssertTrue(queue.playNextOccurrence(currentTarget))
+        XCTAssertTrue(queue.playAdjacentOccurrence(.next, matching: currentTarget))
         XCTAssertEqual(queue.current.itemID, repeated.itemID)
         XCTAssertNotEqual(queue.playbackID, currentPlayback)
         XCTAssertEqual(queue.upcoming.map(\.itemID), [finale.itemID])
+    }
+
+    func testAppleTVJellyfinPlaylistPreviousUsesTheChapterGraceAndElapsedWholeSeconds() {
+        let chapters = PlaybackNavigationMetadata(chapters: [
+            PlaybackChapter(title: "Opening", start: 0), PlaybackChapter(title: "Last Chapter", start: 64),
+        ])
+        XCTAssertEqual(chapters.playlistPreviousStep(at: 66.999, hasPrevious: true), .seek(0))
+        XCTAssertEqual(chapters.playlistPreviousStep(at: 67, hasPrevious: true), .seek(64))
+        XCTAssertEqual(chapters.playlistPreviousStep(at: 3, hasPrevious: true), .seek(0))
+        XCTAssertEqual(chapters.playlistPreviousStep(at: 2.999, hasPrevious: true), .previousOccurrence)
+        let unchaptered = PlaybackNavigationMetadata()
+        XCTAssertEqual(unchaptered.playlistPreviousStep(at: 3.999, hasPrevious: true), .previousOccurrence)
+        XCTAssertEqual(unchaptered.playlistPreviousStep(at: 4, hasPrevious: true), .seek(0))
+        XCTAssertEqual(unchaptered.playlistPreviousStep(at: 0, hasPrevious: false), .seek(0))
+    }
+
+    func testAppleTVJellyfinManualPlaylistPreviousKeepsRepeatedOccurrencesSeparate() throws {
+        let repeated = PlaybackRequest(title: "Repeat", itemID: "repeat", serverURL: nil, userID: "",
+                                       authorization: "", accessToken: "", usesJellyfinEDL: false)
+        let current = PlaybackRequest(title: "Current", itemID: "current", serverURL: nil, userID: "",
+                                      authorization: "", accessToken: "", usesJellyfinEDL: false)
+        var queue = PlaybackQueue(request: current, preceding: [repeated, repeated])
+        let former = try XCTUnwrap(queue.adjacentOccurrence(.previous)?.id)
+        XCTAssertTrue(queue.playPrevious())
+        let now = queue.playbackID
+        let earlier = try XCTUnwrap(queue.adjacentOccurrence(.previous)?.id)
+        XCTAssertNotEqual(former, earlier)
+        XCTAssertFalse(queue.playAdjacentOccurrence(.previous, matching: former))
+        XCTAssertEqual(queue.playbackID, now)
+        XCTAssertTrue(queue.playAdjacentOccurrence(.previous, matching: earlier))
+        XCTAssertNil(queue.previous)
+        XCTAssertEqual(queue.current.itemID, repeated.itemID)
+        XCTAssertEqual(queue.upcoming.map(\.itemID), [repeated.itemID, current.itemID])
     }
 
     @MainActor

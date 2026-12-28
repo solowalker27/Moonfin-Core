@@ -274,7 +274,7 @@ struct QueuePlayerView: View {
                    playlistQueueStop = stop.map { (playbackID, $0) }
                    showsQueue = true
                } : nil,
-           onAdvanceTVPlaylistItem: tvPlaylistNextHandler(for: request, playbackID: playbackID),
+           tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
@@ -827,22 +827,27 @@ struct QueuePlayerView: View {
         }
     }
 
-    private func tvPlaylistNextHandler(for request: PlaybackRequest, playbackID: UUID)
-        -> ((@escaping NativePlayerView.QueueSelectionStop) -> Void)? {
+    private func tvPlaylistSteps(for request: PlaybackRequest, playbackID: UUID) -> NativePlayerView.TVPlaylistSteps? {
         #if os(tvOS)
         guard allowRepeats, finishedLoadingQueue, stillWatching.pending == nil,
               request.serverKind == .jellyfin, request.serverURL != nil, request.localURL == nil,
-              !request.isLive, !request.isAudio, authorizesAutomation(),
-              let occurrence = queue.nextOccurrenceID, let next = queue.upcoming.first,
-              next.serverKind == .jellyfin, next.serverURL == request.serverURL,
-              next.userID == request.userID, next.accountID == request.accountID, !next.isLive, next.localURL == nil else { return nil }
-        return { stop in
-            confirmQueueSelection(playbackID: playbackID, stop: stop, stillEligible: {
-                !showsQueue && !showsEpisodes && stillWatching.pending == nil && queue.nextOccurrenceID == occurrence
-            }) {
-                queue.playNextOccurrence(occurrence)
+              !request.isLive, !request.isAudio, authorizesAutomation() else { return nil }
+
+        func select(_ direction: PlaybackQueue.AdjacentDirection) -> NativePlayerView.PlaylistStep? {
+            guard let target = queue.adjacentOccurrence(direction), target.request.serverKind == .jellyfin,
+                  target.request.serverURL == request.serverURL, target.request.userID == request.userID,
+                  target.request.accountID == request.accountID, !target.request.isLive, target.request.localURL == nil else { return nil }
+            return { stop in
+                confirmQueueSelection(playbackID: playbackID, stop: stop, stillEligible: {
+                    !showsQueue && !showsEpisodes && stillWatching.pending == nil
+                        && queue.adjacentOccurrence(direction)?.id == target.id
+                }) {
+                    queue.playAdjacentOccurrence(direction, matching: target.id)
+                }
             }
         }
+
+        return .init(next: select(.next), previous: select(.previous))
         #else
         nil
         #endif

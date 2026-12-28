@@ -1115,10 +1115,11 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
-    var canStepPlaylistVideo: Bool {
-        navigationLoaded && !isLoading && !seeking && !isFinished && prompt == nil
-            && player.currentItem?.status == .readyToPlay
+    var offersPlaylistVideoSteps: Bool {
+        navigationLoaded && !isLoading && !isFinished && prompt == nil && player.currentItem?.status == .readyToPlay
     }
+
+    var canStepPlaylistVideo: Bool { offersPlaylistVideoSteps && !seeking }
     #endif
 
     @discardableResult

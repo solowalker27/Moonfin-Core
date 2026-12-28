@@ -48,6 +48,8 @@ TV_PLAYLIST_ROW_PLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                              "testAppleTVStockJellyfinPlaylistRowPlaysTheExactOccurrenceAndKeepsItsQueue")
 TV_PLAYLIST_NEXT_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                          "testAppleTVStockJellyfinPlaylistNextStepsItsChapterBeforeTheExactQueueOccurrence")
+TV_PLAYLIST_PREVIOUS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                             "testAppleTVStockJellyfinPlaylistPreviousStepsChaptersAndTheExactPriorOccurrence")
 TV_TYPED_FOLDER_DEFAULTS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides")
 TV_TYPED_FOLDER_DEFAULTS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -386,7 +388,7 @@ def arrange_tv_clear_filters(root, administrator, viewer, viewer_id):
 PLAYLIST_CHAPTER_TICKS = 640_000_000
 
 
-def arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=False):
+def arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=False, chapter_on_preview=False):
     template = root / "playback-template.mp4"
     picture = "testsrc2=s=320x180:r=24:d=100" if chapters else "color=c=navy:s=320x180:r=24:d=60"
     subprocess.run([
@@ -408,6 +410,7 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=F
             "-map", "0", "-map_chapters", "1", "-c", "copy", "-movflags", "+faststart", str(chapter_movie),
         ], check=True)
     resume_title, play_title, outside_title = "Amber Matinee", "Amber Preview", "Amber Outside"
+    chapter_title = play_title if chapter_on_preview else resume_title
     for key, library, titles in (
         ("playback", "Playback Archive", (resume_title, play_title)),
         ("outside", "Outside Playback Archive", (outside_title,)),
@@ -415,7 +418,7 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=F
         for title in titles:
             path = root / "media" / key / f"{title} (2025)"
             path.mkdir(parents=True)
-            os.link(chapter_movie if title == resume_title and chapter_movie else template, path / f"{path.name}.mp4")
+            os.link(chapter_movie if title == chapter_title and chapter_movie else template, path / f"{path.name}.mp4")
             (path / f"{path.name}.nfo").write_text(
                 f"<movie><title>{title}</title><year>2025</year></movie>\n"
             )
@@ -436,7 +439,8 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=F
                 resume, play = [viewer.request(f"/Users/{viewer_id}/Items/{movies[name]}?Fields=MediaSources,Chapters")
                                 for name in (resume_title, play_title)]
                 if resume.get("MediaSources") and play.get("MediaSources"):
-                    if chapters and [row["StartPositionTicks"] for row in resume.get("Chapters", [])] != [0, PLAYLIST_CHAPTER_TICKS]:
+                    chapter_item = play if chapter_on_preview else resume
+                    if chapters and [row["StartPositionTicks"] for row in chapter_item.get("Chapters", [])] != [0, PLAYLIST_CHAPTER_TICKS]:
                         time.sleep(1)
                         continue
                     bookmark = f"/UserItems/{resume['Id']}/UserData"
@@ -674,7 +678,7 @@ class TVPlaylistRowPlayRelay(TVLibraryCardPlaybackRelay):
                 ))
 
 
-class TVPlaylistNextRelay(TVPlaylistRowPlayRelay):
+class TVPlaylistStepRelay(TVPlaylistRowPlayRelay):
     do_DELETE = LibraryRelay.exchange
     do_PUT = LibraryRelay.exchange
 
@@ -819,8 +823,11 @@ def main():
     mode.add_argument("--tv-playlist-row-play", action="store_true", help="Exercise Apple TV playlist row playback and queue.")
     mode.add_argument("--tv-playlist-next", choices=("held", "rejected"),
                       help="Exercise real Apple TV playlist Next through stock chapters and exact old Stop.")
+    mode.add_argument("--tv-playlist-previous", choices=("held", "rejected"),
+                      help="Exercise real Apple TV playlist Previous through stock chapters and the exact prior occurrence.")
     options = parser.parse_args()
-    uses_row_playlist = bool(options.tv_playlist_row_play or options.tv_playlist_next)
+    playlist_stop_mode = options.tv_playlist_next or options.tv_playlist_previous
+    uses_row_playlist = bool(options.tv_playlist_row_play or playlist_stop_mode)
     card_mutation = options.tv_library_card_watched or options.tv_library_card_favorite
     uses_playlist_movies = (options.tv_library_card_play or options.tv_library_card_playlist
                             or uses_row_playlist or card_mutation)
@@ -842,7 +849,9 @@ def main():
     elif options.iphone_info_touch:
         fixture, test, handler = "iphone-info-touch", IPHONE_INFO_TOUCH_TEST, TVLibraryCardPlaybackRelay
     elif options.tv_playlist_next:
-        fixture, test, handler = "tv-playlist-next", TV_PLAYLIST_NEXT_TEST, TVPlaylistNextRelay
+        fixture, test, handler = "tv-playlist-next", TV_PLAYLIST_NEXT_TEST, TVPlaylistStepRelay
+    elif options.tv_playlist_previous:
+        fixture, test, handler = "tv-playlist-previous", TV_PLAYLIST_PREVIOUS_TEST, TVPlaylistStepRelay
     elif options.tv_playlist_row_play:
         fixture, test, handler = "tv-playlist-row-play", TV_PLAYLIST_ROW_PLAY_TEST, TVPlaylistRowPlayRelay
     elif options.tv_library_card_playlist:
@@ -890,12 +899,15 @@ def main():
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif uses_playback_movies:
-                fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=bool(options.tv_playlist_next))
+                fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id,
+                                                           chapters=bool(playlist_stop_mode),
+                                                           chapter_on_preview=bool(options.tv_playlist_previous))
                 if uses_row_playlist:
                     playlist, row_order = arrange_playlist_row_play(viewer, viewer_id, fixture_values)
                     fixture_values.update(playlist)
-                if options.tv_playlist_next:
-                    fixture_values["PLAYLIST_NEXT_STOP"] = options.tv_playlist_next
+                if playlist_stop_mode:
+                    direction = "PREVIOUS" if options.tv_playlist_previous else "NEXT"
+                    fixture_values[f"PLAYLIST_{direction}_STOP"] = playlist_stop_mode
                     fixture_values["PLAYLIST_CHAPTER_TICKS"] = str(PLAYLIST_CHAPTER_TICKS)
                     playlist_items_path = f"/Playlists/{fixture_values['PLAYBACK_PLAYLIST']}/Items?" + urlencode({"UserId": viewer_id})
                     def playlist_occurrences():
@@ -965,11 +977,12 @@ def main():
                     relay.released.set()
                     if uses_row_playlist:
                         relay.receipt.update(playlistRequests=[], displayedOrder=row_order)
-                    if options.tv_playlist_next:
+                    if playlist_stop_mode:
                         relay.released.clear()
-                        relay.stop_mode = options.tv_playlist_next
-                        relay.stop_item = fixture_values["RESUME"]
-                        relay.stop_source = fixture_values["RESUME_SOURCE"]
+                        relay.stop_mode = playlist_stop_mode
+                        item_key = "FRESH" if options.tv_playlist_previous else "RESUME"
+                        relay.stop_item = fixture_values[item_key]
+                        relay.stop_source = fixture_values[item_key + "_SOURCE"]
                         relay.intercepted = False
                         relay.receipt.update(playlistWrites=[], initialOccurrences=initial_occurrences,
                                              chapterTicks=PLAYLIST_CHAPTER_TICKS)
@@ -993,7 +1006,7 @@ def main():
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
                 if options.tv_letter_index or options.tv_library_search:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
-                elif options.tv_playlist_next:
+                elif playlist_stop_mode:
                     print("Stock Jellyfin verified the 64-second chapter, repeated movie occurrences, and the exact 18-second bookmark.", flush=True)
                 elif options.tv_playlist_row_play:
                     print("Stock Jellyfin verified both repeated occurrences, their order, and the original bookmark.", flush=True)
@@ -1062,14 +1075,14 @@ def main():
                     relay.released.set()
                     relay.shutdown()
                     thread.join()
-                    if options.tv_playlist_next:
+                    if playlist_stop_mode:
                         relay.receipt["finalOccurrences"] = playlist_occurrences()
                     snapshot = json.dumps(relay.receipt, sort_keys=True)
                     if options.receipt:
                         options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
                     print(snapshot, flush=True)
-                    if options.tv_playlist_next and relay.receipt["finalOccurrences"] != initial_occurrences:
-                        raise RuntimeError("In-player Next must leave every stock playlist occurrence unchanged.")
+                    if playlist_stop_mode and relay.receipt["finalOccurrences"] != initial_occurrences:
+                        raise RuntimeError("In-player playlist transport must leave every stock playlist occurrence unchanged.")
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 

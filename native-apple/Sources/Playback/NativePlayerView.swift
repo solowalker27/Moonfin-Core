@@ -241,8 +241,15 @@ struct NativePlayerView: View {
     let requiresCollectionAudioQueueStop: Bool
     let audiobookFileStopRejected: Bool
     typealias QueueSelectionStop = @MainActor () async -> Bool
+    typealias PlaylistStep = (@escaping QueueSelectionStop) -> Void
+
+    struct TVPlaylistSteps {
+        let next: PlaylistStep?
+        let previous: PlaylistStep?
+    }
+
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
-    let onAdvanceTVPlaylistItem: ((@escaping QueueSelectionStop) -> Void)?
+    let tvPlaylistSteps: TVPlaylistSteps?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
@@ -279,7 +286,7 @@ struct NativePlayerView: View {
         requiresCollectionAudioQueueStop: Bool = false,
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
-        onAdvanceTVPlaylistItem: ((@escaping QueueSelectionStop) -> Void)? = nil,
+        tvPlaylistSteps: TVPlaylistSteps? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
@@ -324,7 +331,7 @@ struct NativePlayerView: View {
         self.requiresCollectionAudioQueueStop = requiresCollectionAudioQueueStop
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
-        self.onAdvanceTVPlaylistItem = onAdvanceTVPlaylistItem
+        self.tvPlaylistSteps = tvPlaylistSteps
         self.onShowEpisodes = onShowEpisodes
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
@@ -1519,6 +1526,7 @@ struct NativePlayerView: View {
                                           }) : nil,
                                       onOpenQueue: tvPlaylistQueueAction,
                                       onNextPlaylistItem: tvPlaylistNextAction,
+                                      onPreviousPlaylistItem: tvPlaylistPreviousAction,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation
                                         ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
@@ -1679,15 +1687,33 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
-    private var tvPlaylistNextAction: (() -> Void)? {
+    private var activeTVPlaylistSteps: TVPlaylistSteps? {
         guard isPlaylistQueue, isStandaloneJellyfinVideo, session.request.cinemaPreroll == nil,
-              !isPresentingNextUp, session.canStepPlaylistVideo, let onAdvanceTVPlaylistItem else { return nil }
+              !isPresentingNextUp, session.offersPlaylistVideoSteps else { return nil }
+        return tvPlaylistSteps
+    }
+
+    private var tvPlaylistNextAction: (() -> Void)? {
+        guard let advance = activeTVPlaylistSteps?.next else { return nil }
         return {
             guard session.canStepPlaylistVideo else { return }
             if let chapter = session.navigation.nextChapter(after: session.navigationPosition) {
                 Task { await session.seekFromNavigation(to: chapter.start) }
             } else {
-                onAdvanceTVPlaylistItem { await session.confirmJellyfinStopForQueueSelection() }
+                advance { await session.confirmJellyfinStopForQueueSelection() }
+            }
+        }
+    }
+
+    private var tvPlaylistPreviousAction: (() -> Void)? {
+        guard let steps = activeTVPlaylistSteps else { return nil }
+        return {
+            guard session.canStepPlaylistVideo else { return }
+            switch session.navigation.playlistPreviousStep(at: session.navigationPosition, hasPrevious: steps.previous != nil) {
+            case .seek(let position):
+                Task { await session.seekFromNavigation(to: position) }
+            case .previousOccurrence:
+                steps.previous? { await session.confirmJellyfinStopForQueueSelection() }
             }
         }
     }

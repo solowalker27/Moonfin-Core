@@ -15,6 +15,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
     var onOpenQueue: (() -> Void)?
     var onNextPlaylistItem: (() -> Void)?
+    var onPreviousPlaylistItem: (() -> Void)?
     var onOpenPlaybackInformation: (() -> Void)?
     var onOpenStreamingQuality: (() -> Void)?
     var onOpenChapters: (() -> Void)?
@@ -73,6 +74,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onCycleVideoFit = onCycleVideoFit
         coordinator.onOpenQueue = onOpenQueue
         coordinator.onNextPlaylistItem = onNextPlaylistItem
+        coordinator.onPreviousPlaylistItem = onPreviousPlaylistItem
         coordinator.onOpenPlaybackInformation = onOpenPlaybackInformation
         coordinator.onOpenStreamingQuality = onOpenStreamingQuality
         coordinator.onOpenChapters = onOpenChapters
@@ -93,6 +95,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               hasExternalSubtitlesTab: externalSubtitleTab != nil,
                                               showsQueue: onOpenQueue != nil,
                                               showsPlaylistNext: onNextPlaylistItem != nil,
+                                              showsPlaylistPrevious: onPreviousPlaylistItem != nil,
                                               showsPlaybackInformation: onOpenPlaybackInformation != nil,
                                               showsStreamingQuality: onOpenStreamingQuality != nil,
                                               showsChapters: onOpenChapters != nil,
@@ -121,6 +124,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             playbackOptions.append(UIAction(title: String(localized: "Playback Queue"), image: UIImage(systemName: "list.bullet.rectangle"),
                                             identifier: UIAction.Identifier("playback.queue.open")) { [weak coordinator] _ in
                 coordinator?.onOpenQueue?()
+            })
+        }
+        if configuration.showsPlaylistPrevious {
+            playbackOptions.append(UIAction(title: String(localized: "Previous"), image: UIImage(systemName: "backward.end"),
+                                            identifier: UIAction.Identifier("playback.queue.previous")) { [weak coordinator] _ in
+                coordinator?.onPreviousPlaylistItem?()
             })
         }
         if configuration.showsPlaylistNext {
@@ -269,6 +278,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let hasExternalSubtitlesTab: Bool
         let showsQueue: Bool
         let showsPlaylistNext: Bool
+        let showsPlaylistPrevious: Bool
         let showsPlaybackInformation: Bool
         let showsStreamingQuality: Bool
         let showsChapters: Bool
@@ -290,6 +300,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onCycleVideoFit: (() -> Void)?
         var onOpenQueue: (() -> Void)?
         var onNextPlaylistItem: (() -> Void)?
+        var onPreviousPlaylistItem: (() -> Void)?
         var onOpenPlaybackInformation: (() -> Void)?
         var onOpenStreamingQuality: (() -> Void)?
         var onOpenChapters: (() -> Void)?

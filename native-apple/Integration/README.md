@@ -1331,6 +1331,8 @@ A disposable Jellyfin 12.4 instance bookmarks a synthetic movie for an ordinary 
 
 Run `run-live-jellyfin-library-browse-search.py` on a dedicated Apple TV simulator with `--tv-playlist-next held` and `--tv-playlist-next rejected`, using a separate result bundle for each run. The stock fixture puts a real 64-second chapter in a movie that appears twice in the same saved playlist. The signed Siri Remote opens the second occurrence, verifies that the original video keeps playing while it inspects Queue, and selects Next in Playback Options. The first Next seeks to the exact chapter on the current source. The second waits for the same session's Stop before opening the actual final playlist member. The rejected command resumes the current video. The fixture reads back both repeated entries and their exact stored order.
 
+Use `--tv-playlist-previous held` and `--tv-playlist-previous rejected` with separate result bundles for Previous. In this fixture the middle movie has the embedded chapter. The signed remote goes back to its current chapter after the three-second grace, then to the earlier chapter on the same paused source. At the opening, Previous waits for the old Stop before adopting the exact first repeated occurrence. Its later repeat stays queued. If there is no preceding occurrence, Previous restarts the current video. A refused Stop preserves the old session. The signed remote dismisses the alert, returns focus to the native transport, and resumes with Play/Pause. When the transport is still visible, Back closes it before a further Back returns to the playlist. The original saved playlist is read again after each run.
+
 ## Watch an active Jellyfin recording
 
 ```sh
