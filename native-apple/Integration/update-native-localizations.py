@@ -15,6 +15,7 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "Playback Information": "playbackInformation",
     "Player Buttons": "osdButtons",
     "Playback Speed": "playerTooltipPlaybackSpeed",
     "Allow Clickpad Seeking": "clickpadSeeking",

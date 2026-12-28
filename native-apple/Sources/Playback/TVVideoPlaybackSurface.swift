@@ -2,20 +2,22 @@
 import AVKit
 import SwiftUI
 
-enum TVPlayerButtons {
+enum TVPlayerButtons: String {
     static let hiddenStorageKey = "hiddenOsdButtonsTv"
-    private static let speedID = "speed"
 
-    static func showsSpeed(in stored: String) -> Bool {
-        !stored.split(separator: ",").contains(Substring(speedID))
+    case speed
+    case info
+
+    func isShown(in stored: String) -> Bool {
+        !stored.split(separator: ",").contains(Substring(rawValue))
     }
 
-    static func settingSpeedShown(_ show: Bool, in stored: String) -> String {
+    func settingShown(_ show: Bool, in stored: String) -> String {
         var hidden = stored.split(separator: ",").map(String.init)
         if show {
-            hidden.removeAll { $0 == speedID }
-        } else if !hidden.contains(speedID) {
-            hidden.append(speedID)
+            hidden.removeAll { $0 == rawValue }
+        } else if !hidden.contains(rawValue) {
+            hidden.append(rawValue)
         }
         return hidden.joined(separator: ",")
     }

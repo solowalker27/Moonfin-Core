@@ -3268,6 +3268,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let status: Int
         let authorized: Bool
         let videoStreamCopy: String?
+        let offeredVideoCodec: String?
         let subtitleIndex: Int?
         let requestedSubtitleIndex: Int?
         let requestedAudioIndex: Int?
@@ -6409,9 +6410,20 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
     }
 
+    // The pinned Apple TV player offers Info only when its saved button choice allows it.
+    @MainActor
+    func testStockJellyfinPlayerButtonsControlOnlyNativeInformation() async throws {
+        try await verifyStockPlaybackInformation(playerButtons: true)
+    }
+
     // The pinned tvOS OSD opens the selected source's stream information over the same player.
     @MainActor
     func testStockJellyfinPlaybackInformationKeepsThePausedSource() async throws {
+        try await verifyStockPlaybackInformation(playerButtons: false)
+    }
+
+    @MainActor
+    private func verifyStockPlaybackInformation(playerButtons: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let value = environment["MOONFIN_BROWSE_SEARCH_URL"],
               let address = URL(string: value), address.host == "127.0.0.1",
@@ -6421,6 +6433,11 @@ final class PlaybackInformationUITests: XCTestCase {
               let mode = environment["MOONFIN_TV_PLAYBACK_INFO_MODE"] else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV playback diagnostics fixture.")
         }
+        let scenario = environment["MOONFIN_TV_STANDALONE_STEPS"]
+        guard !playerButtons || ["info-hidden", "info-restored", "info-configured-hidden", "info-restored-baseline"].contains(scenario) else {
+            throw XCTSkip("Run the stock Apple TV Playback Information visibility fixture.")
+        }
+        let hidesInformation = scenario == "info-hidden" || scenario == "info-configured-hidden"
         continueAfterFailure = false
         struct Receipt: Decodable { let events: [Event] }
         func events() async throws -> [Event] {
@@ -6430,14 +6447,14 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try JSONDecoder().decode(Receipt.self, from: data).events
         }
-        func waitForEvent(_ predicate: (Event) -> Bool) async throws -> Event {
+        func waitForEvent(after count: Int = 0, _ predicate: (Event) -> Bool) async throws -> Event {
             let deadline = ContinuousClock.now + .seconds(24)
             var last = try await events()
-            while !last.contains(where: predicate), ContinuousClock.now < deadline {
+            while !last.dropFirst(count).contains(where: predicate), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(150))
                 last = try await events()
             }
-            return try XCTUnwrap(last.last(where: predicate), "\(last)")
+            return try XCTUnwrap(last.dropFirst(count).last(where: predicate), "\(last)")
         }
 
         let app = XCUIApplication()
@@ -6452,8 +6469,35 @@ final class PlaybackInformationUITests: XCTestCase {
             app.descendants(matching: .any).matching(identifier: id).firstMatch
         }
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES"]
+        if scenario == "info-configured-hidden" {
+            app.launchArguments += ["-hiddenOsdButtonsTv", "favorite,info,zoom"]
+        }
         app.launch()
         defer { app.terminate() }
+        if playerButtons, scenario == "info-hidden" || scenario == "info-restored" {
+            func openPlayerButtons() {
+                openStockPlaybackSetting(in: app, remote: remote, query: "Player Buttons", resultID: "player-buttons")
+            }
+            let setting = element("settings.playback.playerButtons.info")
+            func assertInfoToggle(_ value: String) {
+                XCTAssertTrue(setting.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(setting.value as? String, value, "The native Playback Information switch must show its saved value.")
+            }
+            openPlayerButtons()
+            assertInfoToggle("1")
+            selectCaptionPaneControl(setting, in: app, remote: remote, moving: [.down, .down, .up, .down])
+            assertInfoToggle("0")
+            app.terminate()
+            app.launch()
+            openPlayerButtons()
+            assertInfoToggle("0")
+            if scenario == "info-restored" {
+                selectCaptionPaneControl(setting, in: app, remote: remote, moving: [.down, .down, .up, .down])
+                assertInfoToggle("1")
+            }
+            app.terminate()
+            app.launch()
+        }
         let featured = element("catalog.featured")
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
         let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
@@ -6509,22 +6553,109 @@ final class PlaybackInformationUITests: XCTestCase {
         let transport = [nativeOptions, nativeInfo, app.cells["Playback Timeline"].firstMatch, speed,
                          app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
         let navigated = nativeOptions.exists ? nativeOptions : nativeInfo
-        if navigated.exists {
+        func focusTransport(_ target: XCUIElement) {
+            guard target.exists else { return }
             if !transport.contains(where: focused) { remote.press(.up) }
             if !transport.contains(where: focused) { remote.press(.down) }
-            for _ in 0..<6 where !focused(navigated) {
+            for _ in 0..<6 where !focused(target) {
                 guard let current = transport.first(where: focused) else { break }
-                remote.press(current.frame.midX < navigated.frame.midX ? .right : .left)
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
             }
         }
-        if focused(nativeOptions) {
+
+        func exerciseTransport(after count: Int) async throws -> Event {
+            remote.press(.playPause)
+            let resumed = try await waitForEvent(after: count) {
+                $0.event == "progress" && $0.session == sessionID && $0.source == source && $0.paused == false
+            }
+            let elapsed = try XCTUnwrap(resumed.ticks)
+            _ = try await waitForEvent(after: count) {
+                $0.event == "progress" && $0.session == sessionID && $0.source == source
+                    && $0.paused == false && ($0.ticks ?? 0) > elapsed + 5_000_000
+            }
+            let playing = try await events()
+            remote.press(.playPause)
+            return try await waitForEvent(after: playing.count) {
+                $0.event == "progress" && $0.session == sessionID && $0.source == source && $0.paused == true
+            }
+        }
+
+        func closeOriginalPlayer(at finalTicks: Int64) async throws {
+            let screen = element("playback-screen")
+            for _ in 0..<3 where screen.exists { remote.press(.menu) }
+            XCTAssertTrue(screen.waitForNonExistence(timeout: 8), app.debugDescription)
+            let stop = try await waitForEvent { $0.event == "stop" }
+            XCTAssertTrue(stop.authorized)
+            XCTAssertEqual(stop.session, sessionID)
+            XCTAssertEqual(stop.item, item)
+            XCTAssertEqual(stop.source, source)
+            XCTAssertEqual(stop.status, 204)
+            XCTAssertEqual(Double(try XCTUnwrap(stop.ticks)) / 10_000_000, Double(finalTicks) / 10_000_000, accuracy: 0.25)
+            let final = try await events()
+            XCTAssertEqual(final.filter { $0.event == "negotiate" }.count, 1)
+            XCTAssertEqual(final.filter { $0.event == "start" }.count, 1)
+            XCTAssertEqual(final.filter { $0.event == "stop" }.count, 1)
+            XCTAssertTrue(final.contains { $0.event == (mode == "direct" ? "stream" : "hls") })
+        }
+
+        func openNativeOptions(containing item: XCUIElement) {
+            focusTransport(nativeOptions)
+            XCTAssertTrue(focused(nativeOptions), app.debugDescription)
             remote.press(.select)
+            if !item.waitForExistence(timeout: 2) {
+                remote.press(.menu)
+                XCTAssertTrue(close.exists, app.debugDescription)
+                focusTransport(nativeOptions)
+                XCTAssertTrue(focused(nativeOptions), app.debugDescription)
+                remote.press(.select)
+            }
+        }
+
+        if hidesInformation {
+            XCTAssertFalse(overlayInfo.exists, "Hidden native Info must not appear on the SwiftUI player overlay.")
+            XCTAssertTrue(speed.exists, "The other optional Speed control should remain available.")
+            let next = app.cells.containing(.staticText, identifier: "Next").firstMatch
+            openNativeOptions(containing: next)
+            XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
+            let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            attachment.name = "Native Playback Options with saved \(scenario ?? "")"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            let submenuInfo = app.cells.containing(.staticText, identifier: "Playback Info").firstMatch
+            XCTAssertFalse(nativeInfo.exists || submenuInfo.exists,
+                           "The saved hidden Info choice must remove the native action.")
+            XCTAssertFalse(overlayInfo.exists)
+            if mode == "direct" {
+                let pending = try await events()
+                move(to: next, with: [.up, .down, .down, .down, .down, .down])
+                XCTAssertTrue(focused(next), app.debugDescription)
+                remote.press(.select)
+                _ = try await waitForEvent(after: pending.count) {
+                    $0.event == "progress" && $0.session == sessionID && $0.source == source
+                        && $0.paused == true && $0.ticks == 240_000_000
+                }
+            } else {
+                remote.press(.menu)
+            }
+            let chapter = try await events()
+            let held = try await exerciseTransport(after: chapter.count)
+            try await closeOriginalPlayer(at: XCTUnwrap(held.ticks))
+            return
+        }
+        if playerButtons {
+            XCTAssertFalse(overlayInfo.exists, "Restored Info should remain in the native transport.")
+        }
+        focusTransport(navigated)
+        if focused(nativeOptions) {
             let submenuItem = app.cells.containing(.staticText, identifier: "Playback Info").firstMatch
+            if playerButtons { openNativeOptions(containing: submenuItem) }
+            else { remote.press(.select) }
             if submenuItem.waitForExistence(timeout: 2) {
                 move(to: submenuItem, with: Array(repeating: .down, count: 6))
                 XCTAssertTrue(focused(submenuItem), app.debugDescription)
                 remote.press(.select)
             } else {
+                XCTAssertFalse(playerButtons, "Restored Playback Information was absent from the native AVKit options.")
                 remote.press(.menu)
                 move(to: overlayInfo, with: [.up, .up, .up, .left, .right, .down, .up])
                 XCTAssertTrue(focused(overlayInfo),
@@ -6534,6 +6665,7 @@ final class PlaybackInformationUITests: XCTestCase {
         } else if focused(nativeInfo) {
             remote.press(.select)
         } else {
+            XCTAssertFalse(playerButtons, "Restored Playback Information must be reachable in AVKit.")
             move(to: overlayInfo, with: [.up, .up, .up, .left, .right, .down, .up])
             XCTAssertTrue(focused(overlayInfo), "Siri Remote cannot reach Playback Info. \(app.debugDescription)")
             remote.press(.select)
@@ -6567,6 +6699,36 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(process.exists, app.debugDescription)
             XCTAssertEqual(process.value as? String, "Encoding requested")
         }
+        if playerButtons {
+            let stage = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            stage.name = "Restored native Playback Information for stock \(mode)"
+            stage.lifetime = .keepAlways
+            add(stage)
+            if mode == "remux" {
+                let request = try XCTUnwrap(before.first {
+                    $0.event == "hls" && $0.session == sessionID && $0.source == source
+                        && $0.authorized && $0.offeredVideoCodec != nil
+                })
+                let offered = try XCTUnwrap(request.offeredVideoCodec?.lowercased())
+                let process = element("playback.information.requestedVideoProcessing")
+                if offered == "copy", request.videoStreamCopy?.lowercased() != "false" {
+                    for _ in 0..<10 where !process.exists { remote.press(.down) }
+                    XCTAssertTrue(process.exists, app.debugDescription)
+                    XCTAssertEqual(process.value as? String, "Stream copy requested")
+                    XCTAssertFalse(element("playback.information.outputVideoCodec").exists)
+                } else {
+                    let offeredCodec = element("playback.information.outputVideoCodec")
+                    for _ in 0..<10 where !offeredCodec.exists { remote.press(.down) }
+                    XCTAssertTrue(offeredCodec.exists, app.debugDescription)
+                    XCTAssertEqual(offeredCodec.label, "Offered Video Codecs")
+                    XCTAssertTrue(offered.split(separator: ",").contains("h264"))
+                    XCTAssertTrue((offeredCodec.value as? String)?.contains("H.264") == true)
+                    XCTAssertFalse(process.exists, "A permissive offer does not say how the server actually processed the video.")
+                }
+            } else {
+                XCTAssertFalse(element("playback.information.requestedVideoProcessing").exists)
+            }
+        }
         // HLS offers do not identify a single observed rendition. Direct playback reports the source tracks.
         XCTAssertFalse(element("playback.information.observedVideoCodec").exists)
 
@@ -6582,6 +6744,24 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(report.source, source)
             XCTAssertEqual(report.paused, true)
             XCTAssertEqual(Double(try XCTUnwrap(report.ticks)) / 10_000_000, Double(pauseTicks) / 10_000_000, accuracy: 0.25)
+        }
+        if playerButtons {
+            var transportEvents = returned
+            if scenario == "info-restored" {
+                remote.press(.up)
+                focusTransport(speed)
+                XCTAssertTrue(focused(speed), "One deliberate return of focus to native transport must be reachable.")
+                transportEvents = try await events()
+                let focusedReports = transportEvents.dropFirst(returned.count)
+                XCTAssertFalse(focusedReports.contains { stableEvents.contains($0.event) })
+                XCTAssertTrue(focusedReports.filter { $0.event == "progress" }.allSatisfy {
+                    $0.session == sessionID && $0.source == source && $0.paused == true
+                        && abs(($0.ticks ?? 0) - pauseTicks) <= 2_500_000
+                })
+            }
+            let held = try await exerciseTransport(after: transportEvents.count)
+            try await closeOriginalPlayer(at: XCTUnwrap(held.ticks))
+            return
         }
         remote.press(.menu)
         if close.exists && speed.exists { remote.press(.menu) }

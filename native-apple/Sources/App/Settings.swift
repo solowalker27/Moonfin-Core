@@ -733,16 +733,20 @@ struct MoonfinSettingsView: View {
     #if os(tvOS)
     private func tvPlayerButtonsSettings(for viewer: ServerSession) -> some View {
         let revision = accounts.activeProfileRevision
-        let showsSpeed = Binding(get: {
-            TVPlayerButtons.showsSpeed(in: hiddenTVPlayerButtons)
-        }, set: { show in
-            guard accounts.active == viewer, accounts.activeProfileRevision == revision,
-                  viewer.kind == .jellyfin, !kidsModePolicy.enabled else { return }
-            hiddenTVPlayerButtons = TVPlayerButtons.settingSpeedShown(show, in: hiddenTVPlayerButtons)
-        })
+        func visibility(for button: TVPlayerButtons) -> Binding<Bool> {
+            Binding(get: {
+                button.isShown(in: hiddenTVPlayerButtons)
+            }, set: { show in
+                guard accounts.active == viewer, accounts.activeProfileRevision == revision,
+                      viewer.kind == .jellyfin, !kidsModePolicy.enabled else { return }
+                hiddenTVPlayerButtons = button.settingShown(show, in: hiddenTVPlayerButtons)
+            })
+        }
         return List {
-            Toggle("Playback Speed", isOn: showsSpeed)
+            Toggle("Playback Speed", isOn: visibility(for: .speed))
                 .accessibilityIdentifier("settings.playback.playerButtons.speed")
+            Toggle("Playback Information", isOn: visibility(for: .info))
+                .accessibilityIdentifier("settings.playback.playerButtons.info")
         }
         .navigationTitle("Player Buttons")
     }
