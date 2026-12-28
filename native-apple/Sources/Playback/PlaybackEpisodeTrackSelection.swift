@@ -344,7 +344,7 @@ struct JellyfinSeriesAudioChoices {
         return matched.count == 1 ? matched.first : nil
     }
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     static func hlsEpisodeSelection(_ identity: PlaybackEpisodeTrackIdentity, episode: MediaItem,
                                     sourceID: String?) -> PlaybackTrackSelection? {
         let sources = episode.mediaSources ?? []

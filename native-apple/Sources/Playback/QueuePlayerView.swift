@@ -1390,7 +1390,7 @@ struct QueuePlayerView: View {
                     return
                 }
             }
-            #if os(tvOS)
+            #if os(iOS) || os(tvOS)
             if let audio = stopReport.report.jellyfinHLSAudio {
                 let successor = await verifiedNextUpEpisode()
                 guard !Task.isCancelled, !isClosing, authorizesAutomation(), queue.nextUp == prompt else { return }

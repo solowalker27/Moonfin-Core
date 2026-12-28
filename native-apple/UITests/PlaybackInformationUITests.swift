@@ -1939,9 +1939,15 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         continueAfterFailure = false
         let activeSRT = environment["MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] == "1"
-        let expectsReplacement = mode == "held"
-
         struct Episode: Decodable {
+            struct Successor: Decodable {
+                let item: String
+                let title: String
+                let source: String
+                let audioIndex: Int?
+                let startTicks: Int64
+                let originalEnd: Int64
+            }
             let title: String
             let seriesTitle: String
             let series: String
@@ -1949,10 +1955,12 @@ final class PlaybackInformationUITests: XCTestCase {
             let sibling: String
             let decoy: String
             let startTicks: Int64
+            let next: Successor?
         }
         let episode = try environment["MOONFIN_IPHONE_HLS_AUDIO_EPISODE"].map {
             try JSONDecoder().decode(Episode.self, from: Data($0.utf8))
         }
+        let expectsReplacement = mode == "held" || episode?.next != nil
         struct Receipt: Decodable {
             struct Signal: Decodable {
                 let session: String
@@ -1988,9 +1996,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try JSONDecoder().decode(Receipt.self, from: data)
         }
-        func wait(_ message: String, file: StaticString = #filePath, line: UInt = #line,
+        func wait(_ message: String, timeout: Duration = .seconds(21), file: StaticString = #filePath, line: UInt = #line,
                   until condition: (Receipt) -> Bool) async throws -> Receipt {
-            let deadline = ContinuousClock.now + .seconds(21)
+            let deadline = ContinuousClock.now + timeout
             var result = try await receipt()
             while !condition(result), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(160))
@@ -2013,6 +2021,10 @@ final class PlaybackInformationUITests: XCTestCase {
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000",
                                "-playback.skipForwardSeconds", "10"]
+        if episode?.next != nil {
+            app.launchArguments += ["-autoplayNextEpisode", "NO", "-playback.nextUpTimeout", "0",
+                                    "-playback.nextUpDisplay", "extended", "-replace_skip_outro_with_next_up", "NO"]
+        }
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: username, password: password)
@@ -2038,7 +2050,7 @@ final class PlaybackInformationUITests: XCTestCase {
             predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition),
             object: version)
         XCTAssertEqual(XCTWaiter.wait(for: [selectedCut], timeout: 6), .completed)
-        if activeSRT {
+        if activeSRT || episode?.next != nil {
             let detailsSubtitles = app.buttons["detail.subtitles"].firstMatch
             for _ in 0..<5 where !detailsSubtitles.isHittable { app.swipeUp() }
             XCTAssertTrue(detailsSubtitles.isHittable)
@@ -2165,7 +2177,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
             try checkCue(try XCTUnwrap(caption), at: "rejected mismatched descriptor")
             active = original
-        } else if mode == "refused" {
+        } else if !expectsReplacement {
             let refused = try await wait("The refusal applies to the exact original Stop.") {
                 $0.events.contains { $0.event == "stop" && $0.status == 409 && exact($0, in: original) }
             }
@@ -2214,6 +2226,126 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(captions.value as? String, "Off")
         }
 
+        func canonicalID(_ id: String) -> String {
+            (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
+        }
+        if let episode, let next = episode.next {
+            func nextPlaybackEvent(_ event: SubtitleReport) -> Bool {
+                ["negotiate", "edl", "hls", "start", "progress", "stop", "subtitle"].contains(event.event)
+                    && (canonicalID(event.item) == canonicalID(next.item) || event.source.map(canonicalID) == canonicalID(next.source))
+            }
+            XCTAssertEqual(next.item, episode.sibling)
+            PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+            let terminal = try await wait("The Japanese original Episode must naturally finish at its exact source end.",
+                                          timeout: .seconds(42)) {
+                $0.events.contains { $0.event == "stopPending" && exact($0, in: active) }
+            }
+            XCTAssertEqual(terminal.events.last { $0.event == "stopPending" && exact($0, in: active) }?.ticks, next.originalEnd)
+            let playNext = app.buttons["playback.next-up.play"].firstMatch
+            XCTAssertTrue(playNext.waitForExistence(timeout: 10) && playNext.isHittable, app.debugDescription)
+            XCTAssertTrue(playNext.label.contains(next.title) || app.staticTexts[next.title].firstMatch.exists)
+            XCTAssertFalse(app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch.exists)
+            playNext.tap()
+            let held = try await receipt()
+            XCTAssertFalse(held.events.contains(where: nextPlaybackEvent), "The successor must remain idle while the exact old Stop is held.")
+            XCTAssertFalse(held.events.contains { $0.event == "encoderRelease" && $0.session == active })
+            _ = try await receipt("release-next", method: "POST")
+
+            if mode == "refused" || mode == "release-refused" {
+                let deniedEvent = mode == "refused" ? "stop" : "encoderRelease"
+                let denial = try await wait("The exact terminal session cleanup must be refused by the controlled fixture.") {
+                    $0.events.contains { $0.event == deniedEvent && $0.session == active && $0.status == 409 && $0.authorized }
+                }
+                XCTAssertFalse(denial.events.contains(where: nextPlaybackEvent))
+                let alert = app.alerts["Playback Unavailable"].firstMatch
+                XCTAssertTrue(alert.waitForExistence(timeout: 10), app.debugDescription)
+                alert.buttons["Close Player"].tap()
+                XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+                let closed = try await receipt()
+                XCTAssertEqual(closed.events.filter { $0.event == "start" }.compactMap(\.session), [original, active])
+                XCTAssertFalse(closed.events.contains(where: nextPlaybackEvent))
+                XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.session == active }.map(\.status),
+                               [mode == "refused" ? 409 : 204])
+                XCTAssertEqual(closed.viewerConfigurationWrites, 0)
+                return
+            }
+
+            let changed = try await wait("The exact authorized successor must begin on its own HLS source.") {
+                $0.events.contains { $0.event == "start" && $0.item == next.item && $0.source == next.source && $0.authorized }
+            }
+            let opened = try XCTUnwrap(changed.events.first { $0.event == "start" && $0.item == next.item })
+            let nextSession = try XCTUnwrap(opened.session)
+            XCTAssertNotEqual(nextSession, active)
+            XCTAssertEqual(opened.method, "Transcode")
+            XCTAssertEqual(opened.ticks, next.startTicks)
+            let delivered = try await wait("Decode one actual single-rendition successor audio signal.") {
+                $0.signals.contains { $0.authorized && $0.session == nextSession && $0.source == next.source }
+            }
+            let frequency = try XCTUnwrap(delivered.signals.first { $0.session == nextSession && $0.source == next.source }?.frequency)
+            let ambiguous = mode == "ambiguous"
+            XCTAssertEqual(Double(frequency), ambiguous ? 520 : 960, accuracy: 35,
+                           "The iPhone terminal Next Up must carry the exact mapped HLS audio, or retain default English for ambiguous metadata.")
+            let stopped = try XCTUnwrap(delivered.events.firstIndex {
+                $0.event == "stop" && $0.status == 204 && exact($0, in: active)
+            })
+            let released = try XCTUnwrap(delivered.events.firstIndex {
+                $0.event == "encoderRelease" && $0.session == active && $0.status == 204 && $0.authorized
+            })
+            let firstSuccessorMedia = try XCTUnwrap(delivered.events.firstIndex(where: nextPlaybackEvent))
+            XCTAssertLessThan(stopped, released)
+            XCTAssertLessThan(released, firstSuccessorMedia)
+            let playlists = delivered.playlists.filter { $0.session == nextSession && $0.source == next.source }
+            XCTAssertFalse(playlists.isEmpty)
+            XCTAssertTrue(playlists.allSatisfy { $0.subtitleIndex == "-1" && $0.audioGroups <= 1 })
+            let verifiedMetadata = try XCTUnwrap(delivered.events.firstIndex {
+                $0.event == "metadata" && $0.item == next.item && $0.authorized && $0.status == 200
+            })
+            XCTAssertLessThan(released, verifiedMetadata)
+            XCTAssertTrue(delivered.events.contains {
+                $0.event == "negotiate" && $0.item == next.item && $0.source == next.source && $0.authorized
+                    && $0.requestedAudioIndex == next.audioIndex && $0.requestedSubtitleIndex == -1 && $0.status == 200
+            })
+            func nextProgress(_ event: SubtitleReport) -> Bool {
+                event.event == "progress" && event.item == next.item && event.source == next.source
+                    && event.session == nextSession && event.authorized
+            }
+            let movingNext = try await wait("The successor must play past its original EDL start before testing native controls.") {
+                $0.events.contains { nextProgress($0) && $0.paused == false && ($0.ticks ?? 0) > next.startTicks }
+            }
+            PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            let pausedNext = try await wait("Native Pause must hold the exact Next Up successor.") {
+                $0.events.dropFirst(movingNext.events.count).contains { nextProgress($0) && $0.paused == true }
+            }
+            let pausedAt = try XCTUnwrap(pausedNext.events.last { nextProgress($0) && $0.paused == true }?.ticks)
+            reveal(audio, message: "The successor must offer the native exact-source audio action.")
+            XCTAssertTrue((audio.value as? String)?.contains(ambiguous ? "English" : "Japanese") == true)
+            XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            attach(app.screenshot(), named: "Exact iPhone Next Up HLS successor")
+            PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+            _ = try await wait("Native Play resumes the same successor and its exact source clock.") {
+                $0.events.dropFirst(pausedNext.events.count).contains { nextProgress($0) && $0.paused == false && ($0.ticks ?? 0) > pausedAt }
+            }
+            await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+            let final = try await wait("Close must retire the exact successor and only its own encoder.") {
+                $0.events.contains { $0.event == "stop" && $0.item == next.item && $0.source == next.source
+                    && $0.session == nextSession && $0.status == 204 && $0.authorized && ($0.ticks ?? 0) > pausedAt }
+                && $0.events.contains { $0.event == "encoderRelease" && $0.session == nextSession && $0.status == 204 && $0.authorized }
+            }
+            XCTAssertEqual(final.events.filter { $0.event == "start" }.compactMap(\.session), [original, active, nextSession])
+            XCTAssertEqual(final.events.filter { $0.event == "stop" && $0.status == 204 }.compactMap(\.session),
+                           [original, active, nextSession])
+            XCTAssertEqual(final.events.filter { $0.event == "encoderRelease" && $0.status == 204 }.compactMap(\.session),
+                           [original, active, nextSession])
+            XCTAssertTrue(final.events.filter { ["start", "stop", "progress", "hls"].contains($0.event) }.allSatisfy {
+                let role = $0.session == nextSession ? (next.item, next.source) : (item, source)
+                return $0.authorized && canonicalID($0.item) == canonicalID(role.0)
+                    && $0.source.map(canonicalID) == canonicalID(role.1)
+            })
+            XCTAssertFalse(final.events.contains { $0.event == "subtitle" || $0.source.map(canonicalID) == canonicalID(episode.decoy) })
+            XCTAssertEqual(final.viewerConfigurationWrites, 0)
+            return
+        }
+
         let beforeResume = try await receipt().events.count
         PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
         _ = try await wait("Native Play moves the retained original source clock.") {
@@ -2236,9 +2368,6 @@ final class PlaybackInformationUITests: XCTestCase {
                        expectsReplacement ? [original, active] : [original])
         XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.status == 204 }.compactMap(\.session),
                        expectsReplacement ? [original, active] : [original])
-        func canonicalID(_ id: String) -> String {
-            (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
-        }
         XCTAssertTrue(closed.events.filter { ["start", "progress", "stop", "hls"].contains($0.event) }.allSatisfy {
             canonicalID($0.item) == canonicalID(item) && $0.source.map(canonicalID) == canonicalID(source) && $0.authorized
         })

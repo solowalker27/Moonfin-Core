@@ -419,6 +419,7 @@ def main():
     parser.add_argument("--iphone-episode", action="store_true", help="Use an exact iPhone Episode, alternate version and sibling.")
     parser.add_argument("--tv-episode", action="store_true", help="Use an exact Apple TV Episode, alternate version and sibling.")
     parser.add_argument("--tv-next-episode", action="store_true", help="Verify Episode HLS audio carries through Apple TV Next Up.")
+    parser.add_argument("--iphone-next-episode", action="store_true", help="Verify Episode HLS audio carries through iPhone Next Up.")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -435,16 +436,19 @@ def main():
         parser.error("--tv-episode requires tvos and subtitles Off")
     if args.tv_next_episode and (args.platform != "tvos" or args.caption_srt or args.tv_episode):
         parser.error("--tv-next-episode requires tvos and subtitles Off in place of --tv-episode")
-    if args.mode in {"release-refused", "ambiguous"} and not args.tv_next_episode:
-        parser.error(f"{args.mode} requires --tv-next-episode")
+    if args.iphone_next_episode and (args.platform != "iphone" or args.caption_srt or args.iphone_episode):
+        parser.error("--iphone-next-episode requires iphone and subtitles Off in place of --iphone-episode")
+    next_episode = args.tv_next_episode or args.iphone_next_episode
+    if args.mode in {"release-refused", "ambiguous"} and not next_episode:
+        parser.error(f"{args.mode} requires a Next Up Episode fixture")
     ambiguous = args.mode == "ambiguous"
-    episode = args.iphone_episode or args.tv_episode or args.tv_next_episode
+    episode = args.iphone_episode or args.tv_episode or next_episode
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
         root = Path(temp)
         if episode:
-            create_episode_media(root, next_episode=args.tv_next_episode, ambiguous=ambiguous)
+            create_episode_media(root, next_episode=next_episode, ambiguous=ambiguous)
         else:
             create_media(root, args.caption_srt)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
@@ -457,7 +461,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, args.caption_srt, episode=episode, next_episode=args.tv_next_episode, ambiguous=ambiguous)
+            stock, password = prepare(address, args.caption_srt, episode=episode, next_episode=next_episode, ambiguous=ambiguous)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
@@ -469,7 +473,7 @@ def main():
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None
-                if args.tv_next_episode:
+                if next_episode:
                     episode_scope["next"] = stock["next"]
                 relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
                                  "audioIndices": stock["audio"], "caption": stock["caption"], "episode": episode_scope, "mismatchedCaptions": 0,
@@ -499,7 +503,7 @@ def main():
                     env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"] = args.mode
                     if args.caption_srt:
                         env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] = "1"
-                if args.iphone_episode:
+                if args.iphone_episode or args.iphone_next_episode:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
                 tests = (IPHONE_TEST,) if iphone else (SEED, TEST)
