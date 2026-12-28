@@ -137,17 +137,14 @@ struct LibraryListsClient {
         return try JSONDecoder().decode(MediaPage.self, from: response).items
     }
 
-    func sortedJellyfinHomeCollections(_ options: HomeLibraryListRowOptions) async throws -> [MediaItem] {
-        let data = try await server.send(jellyfinHomeCollectionsRequest(options))
+    func sortedJellyfinHomeLists(_ kind: LibraryListKind, options: HomeLibraryListRowOptions) async throws -> [MediaItem] {
+        let data = try await server.send(jellyfinSortedHomeListsRequest(kind, options: options))
         return Array(try JSONDecoder().decode(MediaPage.self, from: data).items.prefix(HomeLibraryListRowOptions.limit))
     }
 
-    func jellyfinHomeCollectionsRequest(_ options: HomeLibraryListRowOptions) throws -> URLRequest {
-        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
-        return try server.request(path: ["Users", server.session.userID, "Items"],
-                                  query: query(("IncludeItemTypes", LibraryListKind.collection.itemType),
-                                               ("Recursive", "true"), ("SortBy", options.sort.sortBy),
-                                               ("SortOrder", options.sortOrder), ("Limit", String(HomeLibraryListRowOptions.limit))))
+    func jellyfinSortedHomeListsRequest(_ kind: LibraryListKind, options: HomeLibraryListRowOptions) throws -> URLRequest {
+        try jellyfinHomeListCatalogRequest(kind, sortBy: options.sort.sortBy, sortOrder: options.sortOrder,
+                                          limit: HomeLibraryListRowOptions.limit)
     }
 
     func discoveredJellyfinCollectionMembers(_ id: String, options: HomeLibraryListRowOptions,
@@ -240,13 +237,16 @@ struct LibraryListsClient {
     }
 
     func jellyfinHomeListDiscoveryRequest(_ kind: LibraryListKind, offset: Int, limit: Int) throws -> URLRequest {
+        try jellyfinHomeListCatalogRequest(kind, sortBy: "SortName", sortOrder: "Ascending", limit: limit, offset: offset)
+    }
+
+    private func jellyfinHomeListCatalogRequest(_ kind: LibraryListKind, sortBy: String, sortOrder: String,
+                                               limit: Int, offset: Int? = nil) throws -> URLRequest {
         guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
-        return try server.request(
-            path: ["Users", server.session.userID, "Items"],
-            query: query(("IncludeItemTypes", kind.itemType), ("Recursive", "true"),
-                         ("SortBy", "SortName"), ("SortOrder", "Ascending"),
-                         ("StartIndex", String(offset)), ("Limit", String(limit)))
-        )
+        var fields = query(("IncludeItemTypes", kind.itemType), ("Recursive", "true"), ("SortBy", sortBy),
+                           ("SortOrder", sortOrder), ("Limit", String(limit)))
+        if let offset { fields.append(URLQueryItem(name: "StartIndex", value: String(offset))) }
+        return try server.request(path: ["Users", server.session.userID, "Items"], query: fields)
     }
 
     static func collectJellyfinHomeListRows(_ kind: LibraryListKind,

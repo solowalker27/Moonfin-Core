@@ -32,7 +32,8 @@ struct HomeView: View {
         let revision: Int
     }
 
-    private struct CollectionShelfLoad: Equatable {
+    private struct LibraryListShelfLoad: Equatable {
+        let kind: LibraryListKind
         let session: ServerSession
         let profileRevision: UUID
         let revision: Int
@@ -203,7 +204,7 @@ struct HomeView: View {
     @State private var liveTVWatchUnavailable = false
     @State private var liveTVRefresh = 0
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
-    @State private var sortedCollections: (load: CollectionShelfLoad, items: [MediaItem])?
+    @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
     @State private var customItems: [String: [MediaItem]] = [:]
@@ -953,21 +954,22 @@ struct HomeView: View {
     }
 
     private var supplementLoadSections: Set<HomeSupplement> {
-        allowsLibraryListDiscovery ? enabledSupplements.subtracting([.collections]) : enabledSupplements
+        allowsLibraryListDiscovery ? enabledSupplements.subtracting([.collections, .playlists]) : enabledSupplements
     }
 
-    private var collectionShelfLoad: CollectionShelfLoad? {
-        guard allowsLibraryListDiscovery, enabledSupplements.contains(.collections),
+    private func libraryListShelfLoad(_ kind: LibraryListKind) -> LibraryListShelfLoad? {
+        let section: HomeSupplement = kind == .playlist ? .playlists : .collections
+        guard allowsLibraryListDiscovery, enabledSupplements.contains(section),
               let session = catalog.server?.session, accounts.active == session, catalog.homeRevision > 0 else { return nil }
-        return .init(session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision,
-                     options: layout.collectionRowOptions(accountID: accountID))
+        let options = kind == .playlist ? layout.playlistRowOptions(accountID: accountID) : layout.collectionRowOptions(accountID: accountID)
+        return .init(kind: kind, session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision,
+                     options: options)
     }
 
-    private var collectionShelfItems: [MediaItem] {
-        guard let load = collectionShelfLoad, let sortedCollections,
-              load.session == sortedCollections.load.session,
-              load.profileRevision == sortedCollections.load.profileRevision else { return [] }
-        return sortedCollections.items
+    private func libraryListShelfItems(_ kind: LibraryListKind) -> [MediaItem] {
+        guard let load = libraryListShelfLoad(kind), let sorted = sortedLibraryListShelves[kind],
+              load.session == sorted.load.session, load.profileRevision == sorted.load.profileRevision else { return [] }
+        return sorted.items
     }
 
     private var imageTypeRows: [HomeLayoutEditor.Row] {
@@ -1030,7 +1032,11 @@ struct HomeView: View {
             }
         }
         for section in enabledSupplements {
-            let loaded = section == .collections && allowsLibraryListDiscovery ? collectionShelfItems : supplements[section] ?? []
+            let loaded = switch section {
+            case .collections where allowsLibraryListDiscovery: libraryListShelfItems(.collection)
+            case .playlists where allowsLibraryListDiscovery: libraryListShelfItems(.playlist)
+            default: supplements[section] ?? []
+            }
             let items = loaded.map(catalog.resolved).filter { item in
                 section == .playlists || section == .collections || item.userData?.isFavorite != false
             }
@@ -1358,7 +1364,8 @@ struct HomeView: View {
             if let load = gameLoad, let client = gamesClient(for: load.context) { await gamesHome.load(load.shelves, client: client) }
         }
         .task(id: supplementLoadSections) { await loadSupplements(supplementLoadSections) }
-        .task(id: collectionShelfLoad) { await loadSortedCollections(collectionShelfLoad) }
+        .task(id: libraryListShelfLoad(.collection)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.collection)) }
+        .task(id: libraryListShelfLoad(.playlist)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.playlist)) }
         .task(id: libraryListDiscoveryLoad(.collection)) { await discoverLibraryLists(libraryListDiscoveryLoad(.collection)) }
         .task(id: libraryListDiscoveryLoad(.playlist)) { await discoverLibraryLists(libraryListDiscoveryLoad(.playlist)) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
@@ -1619,11 +1626,11 @@ struct HomeView: View {
         if !Task.isCancelled, sections == supplementLoadSections { supplements = results }
     }
 
-    private func loadSortedCollections(_ load: CollectionShelfLoad?) async {
+    private func loadSortedLibraryListShelf(_ load: LibraryListShelfLoad?) async {
         guard let load, let server = catalog.server, server.session == load.session else { return }
-        guard let items = try? await LibraryListsClient(server: server).sortedJellyfinHomeCollections(load.options),
-              !Task.isCancelled, load == collectionShelfLoad else { return }
-        sortedCollections = (load, items)
+        guard let items = try? await LibraryListsClient(server: server).sortedJellyfinHomeLists(load.kind, options: load.options),
+              !Task.isCancelled, load == libraryListShelfLoad(load.kind) else { return }
+        sortedLibraryListShelves[load.kind] = (load, items)
     }
 
     private func discoverLibraryLists(_ load: LibraryListDiscoveryLoad?) async {
@@ -2547,7 +2554,8 @@ struct HomeLayoutEditor: View {
                             .focused($rowFocus, equals: .playlistDiscovery)
                             .id(RowFocus.playlistDiscovery)
                             #endif
-                            if layout.discoversPlaylistRows(accountID: accountID) {
+                            if layout.discoversPlaylistRows(accountID: accountID) ||
+                                layout.isEnabled(row: HomeSupplement.playlists.id, accountID: accountID) {
                                 libraryListSortingControls(.playlist)
                             }
                         }

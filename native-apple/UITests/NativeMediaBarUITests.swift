@@ -2552,6 +2552,313 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinAggregatePlaylistSortKeepsExactFocusAndViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin aggregate playlist-sorting fixture.")
+        }
+        struct Stock: Decodable {
+            struct Playlists: Decodable {
+                struct Aggregate: Decodable {
+                    let alpha: [String]
+                    let dateAscending: [String]
+                    let dateDescending: [String]
+                    let peerAlpha: [String]
+                    let collection: String
+                    let titles: [String: String]
+                    let members: [String: [String]]
+                }
+                let aggregateSort: Aggregate
+                let manual: String
+                let selected: String
+                let shared: String
+                let privateID: String
+                let manualMovie: String
+                let targetMovie: String
+                let peerName: String
+            }
+            let editPlaylists: Playlists
+            let rawResume: [Movie]
+            struct Movie: Decodable {
+                let id: String
+                let title: String
+            }
+        }
+        struct Receipt: Decodable {
+            struct ListRead: Decodable {
+                let viewer: String
+                let status: Int
+                let limit: Int
+                let offset: Int
+                let recursive: String?
+                let sortBy: String?
+                let sortOrder: String?
+                let ids: [String]
+            }
+            struct MemberRead: Decodable {
+                let playlist: String
+                let viewer: String
+                let status: Int
+                let limit: Int
+                let scoped: Bool
+                let resource: String
+            }
+            struct ParentRead: Decodable {
+                let playlist: String
+                let viewer: String
+                let status: Int
+                let sortBy: String?
+                let sortOrder: String?
+            }
+            struct CollectionRead: Decodable {
+                let collection: String?
+                let viewer: String
+                let status: Int
+                let limit: Int
+                let sortBy: String?
+                let sortOrder: String?
+            }
+            struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
+            struct UnusedEvent: Decodable {}
+            let playlistDiscovery: [ListRead]
+            let playlistReads: [MemberRead]
+            let playlistParentReads: [ParentRead]
+            let collections: [CollectionRead]
+            let details: [Detail]
+            let transport: [UnusedEvent]
+            let unexpectedWrites: [UnusedEvent]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let playlists = stock.editPlaylists
+        let expected = playlists.aggregateSort
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            var state = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(15)
+            while !predicate(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), "Expected the exact authenticated stock aggregate or detail read.")
+            return state
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let field = app.buttons["home.playlists.sort"].firstMatch
+        let direction = app.buttons["home.playlists.sort-order"].firstMatch
+        let collectionSort = app.buttons["home.collections.sort"].firstMatch
+        let aggregate = app.staticTexts["catalog.shelf.heading.supplement:playlists"].firstMatch
+        let manualID = "home-custom:8:playlist\(playlists.manual.utf8.count):\(playlists.manual)"
+        let discoveredID = "home-discovered-playlist:\(playlists.selected.lowercased())"
+        let manual = app.staticTexts["catalog.shelf.heading.\(manualID)"].firstMatch
+        let discovered = app.staticTexts["catalog.shelf.heading.\(discoveredID)"].firstMatch
+
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let identifier = element.identifier
+            let cell = identifier.isEmpty ? app.cells[element.label].firstMatch :
+                app.cells.containing(element.elementType, identifier: identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ element: XCUIElement, using direction: XCUIRemote.Button, moves: Int = 34) {
+            for _ in 0..<moves {
+                if focused(element) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func waitForFocus(_ element: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while !focused(element), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func assertOrder(_ order: [String], using direction: XCUIRemote.Button = .down) {
+            XCTAssertTrue(home.waitForExistence(timeout: 12))
+            for _ in 0..<8 {
+                if aggregate.exists && order.allSatisfy({ card($0).exists }) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(aggregate.exists, app.debugDescription)
+            let cards = order.map(card)
+            XCTAssertTrue(cards.allSatisfy(\.exists), app.debugDescription)
+            XCTAssertEqual(cards.map(\.label), order.compactMap { expected.titles[$0] })
+            let centers = cards.map { $0.frame.midX }
+            XCTAssertEqual(centers, centers.sorted(), "The aggregate shelf must render the scoped stock order.")
+            XCTAssertEqual(Set(centers).count, order.count)
+        }
+        func openEditor() {
+            reach(options, using: .down, moves: 12)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Edit Home")).firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8))
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8))
+        }
+        func leaveEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        }
+        func select(_ label: String, from picker: XCUIElement, title: String) async throws {
+            reach(picker, using: .down)
+            remote.press(.select)
+            let choices = app.navigationBars[title].firstMatch
+            XCTAssertTrue(choices.waitForExistence(timeout: 8))
+            let option = app.buttons[label].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 8))
+            reach(option, using: .down, moves: 8)
+            remote.press(.select)
+            XCTAssertTrue(choices.waitForNonExistence(timeout: 8))
+            try await waitForFocus(picker)
+        }
+        func aggregateRead(_ read: Receipt, viewer: String, order: [String], field: String, direction: String) -> Bool {
+            let authorizedIDs = Set(order)
+            return read.playlistDiscovery.contains {
+                $0.viewer == viewer && $0.recursive == "true" && $0.status == 200 && $0.limit == 18 && $0.offset == 0
+                    && $0.sortBy == field && $0.sortOrder == direction && Set($0.ids) == authorizedIDs
+            }
+        }
+
+        assertOrder(expected.alpha)
+        let before = try await received { read in
+            read.collections.contains { $0.collection == nil && $0.viewer == "active" && $0.limit == 18 && $0.status == 200 }
+                && read.playlistReads.contains { $0.playlist == playlists.manual && $0.viewer == "active" }
+        }
+        XCTAssertFalse(card(playlists.privateID).exists)
+        openEditor()
+        XCTAssertTrue(collectionSort.label.contains("Playlist Order"), collectionSort.debugDescription)
+        try await select("Date Added", from: field, title: "Playlist Row Sorting")
+        let ascending = try await received {
+            aggregateRead($0, viewer: "active", order: expected.dateAscending, field: "DateCreated,SortName", direction: "Ascending")
+                && $0.playlistParentReads.contains {
+                    $0.playlist == playlists.selected && $0.viewer == "active" && $0.status == 200
+                        && $0.sortBy == "DateCreated,SortName" && $0.sortOrder == "Ascending"
+                }
+        }
+        XCTAssertEqual(ascending.collections.count, before.collections.count)
+        XCTAssertEqual(ascending.playlistReads.filter { $0.playlist == playlists.manual }.count,
+                       before.playlistReads.filter { $0.playlist == playlists.manual }.count)
+        leaveEditor()
+        assertOrder(expected.dateAscending, using: .up)
+        openEditor()
+        try await select("Descending", from: direction, title: "Sort Order")
+        let descending = try await received {
+            aggregateRead($0, viewer: "active", order: expected.dateDescending, field: "DateCreated,SortName", direction: "Descending")
+                && $0.playlistParentReads.contains {
+                    $0.playlist == playlists.selected && $0.viewer == "active" && $0.status == 200
+                        && $0.sortBy == "DateCreated,SortName" && $0.sortOrder == "Descending"
+                }
+        }
+        XCTAssertEqual(descending.collections.count, before.collections.count)
+        leaveEditor()
+        assertOrder(expected.dateDescending, using: .up)
+        app.terminate()
+        app.launch()
+        assertOrder(expected.dateDescending)
+
+        let selected = try XCTUnwrap(expected.dateDescending.first)
+        XCTAssertEqual(selected, playlists.shared)
+        let selectedCard = card(selected)
+        reach(selectedCard, using: .down, moves: 8)
+        remote.press(.select)
+        let details = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        let memberID = try XCTUnwrap(expected.members[selected]?.first)
+        let member = try XCTUnwrap(stock.rawResume.first { $0.id == memberID }?.title)
+        XCTAssertTrue(app.buttons[member].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        let entered = try await received {
+            $0.details.contains { $0.item == selected && $0.authorized && $0.status == 200 }
+                && $0.playlistReads.contains {
+                    $0.playlist == selected && $0.viewer == "active" && $0.resource == "Items" && $0.scoped && $0.status == 200
+                }
+        }
+        XCTAssertTrue(entered.transport.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8))
+        try await waitForFocus(selectedCard)
+        assertOrder(expected.dateDescending)
+        reach(card(playlists.manualMovie), using: .down, moves: 8)
+        XCTAssertTrue(manual.exists)
+        let discoveredMember = card(playlists.targetMovie)
+        for _ in 0..<8 {
+            if discovered.exists && discoveredMember.exists { break }
+            remote.press(.down)
+        }
+        XCTAssertTrue(discovered.exists && discoveredMember.exists, app.debugDescription)
+        let active = try await receipt()
+        XCTAssertTrue(active.collections.allSatisfy {
+            $0.collection == nil && $0.viewer == "active" && $0.limit == 18
+                && $0.sortBy == "SortName" && $0.sortOrder == "Ascending" && $0.status == 200
+        })
+        XCTAssertTrue(active.playlistDiscovery.filter { $0.limit == 250 }.allSatisfy {
+            $0.sortBy == "SortName" && $0.sortOrder == "Ascending" && $0.viewer == "active"
+        })
+
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let switchProfile = app.buttons["Switch or Add Account"].firstMatch
+        let peer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", playlists.peerName)).firstMatch
+        for _ in 0..<9 {
+            if focused(home) || focused(settings) { break }
+            remote.press(.up)
+        }
+        reach(settings, using: .right, moves: 5)
+        if !switchProfile.waitForExistence(timeout: 2) { remote.press(.select) }
+        for _ in 0..<8 {
+            if focused(switchProfile) { break }
+            remote.press(.up)
+        }
+        reach(switchProfile, using: .down, moves: 8)
+        remote.press(.select)
+        XCTAssertTrue(peer.waitForExistence(timeout: 8))
+        reach(peer, using: .down, moves: 5)
+        remote.press(.select)
+        _ = try await received {
+            aggregateRead($0, viewer: "peer", order: expected.peerAlpha, field: "SortName", direction: "Ascending")
+        }
+        assertOrder(expected.peerAlpha)
+        XCTAssertFalse(card(playlists.manual).exists || card(playlists.selected).exists)
+        for _ in 0..<15 {
+            if focused(options) { break }
+            let needsLeft = expected.peerAlpha.dropFirst().contains { card($0).hasFocus }
+            remote.press(needsLeft ? .left : .down)
+        }
+        openEditor()
+        reach(field, using: .down)
+        XCTAssertTrue(field.waitForExistence(timeout: 8))
+        XCTAssertTrue(field.label.contains("Playlist Order"), field.debugDescription)
+        XCTAssertTrue(direction.label.contains("Ascending"), direction.debugDescription)
+        XCTAssertEqual(app.switches["home.playlists.discovery"].firstMatch.value as? String, "0")
+        let final = try await receipt()
+        XCTAssertTrue(final.playlistDiscovery.filter { $0.viewer == "peer" }.allSatisfy { $0.limit == 18 })
+        XCTAssertTrue(final.playlistReads.allSatisfy {
+            $0.viewer == "active" && $0.resource == "Items" && $0.status == 200 && $0.scoped
+                && [playlists.manual, playlists.selected, playlists.shared].contains($0.playlist)
+        })
+        XCTAssertTrue(final.playlistParentReads.allSatisfy {
+            $0.playlist == playlists.selected && $0.viewer == "active" && $0.status == 200
+        })
+        XCTAssertTrue(final.transport.isEmpty && final.unexpectedWrites.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinDiscoveredPlaylistSortPreservesStoredOccurrencesAndExactBack() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),

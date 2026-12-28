@@ -299,7 +299,7 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
         XCTAssertEqual(HomeLibraryListRowOptions.Sort.allCases.map(\.sortBy), expectedSorts)
 
         for (option, expected) in zip(HomeLibraryListRowOptions.Sort.allCases, expectedSorts) {
-            let request = try client.jellyfinHomeCollectionsRequest(.init(sort: option, descending: true))
+            let request = try client.jellyfinSortedHomeListsRequest(.collection, options: .init(sort: option, descending: true))
             XCTAssertEqual(request.httpMethod, "GET")
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(url.path, "/prefix/Users/selected-viewer/Items")
@@ -307,6 +307,25 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
             XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") }), [
                 "IncludeItemTypes": "BoxSet", "Recursive": "true", "SortBy": expected,
                 "SortOrder": "Descending", "Limit": "18",
+            ])
+        }
+    }
+
+    func testAggregatePlaylistUsesBoundedAuthorizedCatalogWithDedicatedSortFallback() throws {
+        let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!,
+            serverName: "Fixture", kind: .jellyfin, userID: "selected-viewer", userName: "Viewer",
+            token: "fixture-aggregate-playlist-token", deviceID: "fixture-device"))
+        let client = LibraryListsClient(server: server)
+        for (sort, field) in [(HomeLibraryListRowOptions.Sort.playlistOrder, "SortName"),
+                              (.myRating, "SortName"), (.items(.dateAdded), "DateCreated,SortName")] {
+            let request = try client.jellyfinSortedHomeListsRequest(.playlist, options: .init(sort: sort, descending: true))
+            XCTAssertEqual(request.httpMethod, "GET")
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/prefix/Users/selected-viewer/Items")
+            XCTAssertNotNil(request.value(forHTTPHeaderField: "Authorization"))
+            let parameters = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: parameters.map { ($0.name, $0.value ?? "") }), [
+                "IncludeItemTypes": "Playlist", "Recursive": "true", "SortBy": field, "SortOrder": "Descending", "Limit": "18",
             ])
         }
     }
@@ -561,7 +580,9 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                 let peer: String
                 let peerName: String
                 struct Ordering: Decodable { let defaultOrder: [String] }
+                struct AggregateSort: Decodable { let alpha: [String] }
                 let ordering: Ordering?
+                let aggregateSort: AggregateSort?
             }
             let editPlaylists: Playlists?
             let collectionSort: SortFixture?
@@ -632,11 +653,18 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             XCTAssertNotEqual(viewer.accountID, second.accountID)
             layout.saveCustomRow(.init(source: .playlist(playlists.manual), title: playlists.manualTitle),
                                  accountID: viewer.accountID)
-            if playlists.ordering != nil {
+            if playlists.ordering != nil || playlists.aggregateSort != nil {
                 layout.setDiscoversPlaylistRows(true, accountID: viewer.accountID)
-                layout.setDiscoversPlaylistRows(true, accountID: second.accountID)
                 let row = HomeCustomRow(source: .discoveredPlaylist(playlists.selected), title: "Evening Queue")
                 layout.setEnabled(true, row: row.id, accountID: viewer.accountID)
+            }
+            if playlists.ordering != nil {
+                layout.setDiscoversPlaylistRows(true, accountID: second.accountID)
+            }
+            if playlists.aggregateSort != nil {
+                layout.setEnabled(true, row: HomeSupplement.playlists.id, accountID: viewer.accountID)
+                layout.setEnabled(true, row: HomeSupplement.playlists.id, accountID: second.accountID)
+                layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: viewer.accountID)
             }
             layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: second.accountID)
             if let order = stock.editOrder {
