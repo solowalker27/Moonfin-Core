@@ -74,7 +74,7 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         case .discoveredGenre(let id, let scope):
             let genre = GenreCategory(id: id, name: title, count: nil)
             return try await GenreBrowser(server: server)
-                .discoveredJellyfinHomeGenreMembers(genre, scope: scope, options: discoveredGenreOptions)
+                .discoveredJellyfinHomeGenreMembers(genre, scope: scope, options: discoveredGenreOptions).items
         case .genre(let libraryID, let genreID, let scope):
             let genre = GenreCategory(id: genreID, name: title, count: nil)
             return try await GenreBrowser(server: server).items(parentID: libraryID, genre: genre, scope: scope,

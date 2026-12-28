@@ -57,33 +57,12 @@ struct CombinedHomeActivityPaging {
         let id = UUID()
     }
 
-    private struct Cursor {
-        var nextOffset: Int? = 0
-        private var previousIDs: Set<String> = []
-
-        init(firstPage: MediaPage?) {
-            if let firstPage { consume(firstPage, offset: 0) }
-        }
-
-        mutating func consume(_ page: MediaPage, offset: Int) {
-            let rawIDs = Set(page.items.map(\.id))
-            let (advanced, overflow) = offset.addingReportingOverflow(page.items.count)
-            let reachesEnd = if let total = page.total, total >= 0 {
-                advanced >= total
-            } else {
-                page.items.count < CombinedHomeActivityPaging.pageSize || rawIDs == previousIDs
-            }
-            nextOffset = page.items.isEmpty || reachesEnd || overflow ? nil : advanced
-            previousIDs = rawIDs
-        }
-    }
-
     let scope: Scope
     private(set) var items: [MediaItem]
     private(set) var resumeIDs: Set<String>
     private(set) var request: Request?
     private(set) var hasFailure = false
-    private var cursors: [Source: Cursor]
+    private var cursors: [Source: HomeShelfPageCursor]
 
     init(scope: Scope, resume: MediaPage?, nextUp: MediaPage?) {
         self.scope = scope
@@ -91,11 +70,14 @@ struct CombinedHomeActivityPaging {
         resumeIDs = Set(continuing.map(\.id))
         if let source = scope.row.standaloneSource {
             let page = source == .resume ? resume : nextUp
-            cursors = [source: Cursor(firstPage: page)]
+            cursors = [source: HomeShelfPageCursor(pageSize: Self.pageSize, firstPage: page)]
             items = []
             appendStandaloneItems(page?.items ?? [])
         } else {
-            cursors = [.resume: Cursor(firstPage: resume), .nextUp: Cursor(firstPage: nextUp)]
+            cursors = [
+                .resume: HomeShelfPageCursor(pageSize: Self.pageSize, firstPage: resume),
+                .nextUp: HomeShelfPageCursor(pageSize: Self.pageSize, firstPage: nextUp)
+            ]
             items = CombinedHomeActivity.titles(resume: continuing, nextUp: nextUp?.items ?? [])
         }
     }
@@ -146,5 +128,28 @@ struct CombinedHomeActivityPaging {
     private static func load(_ source: Source, request: Request, server: MediaServer) async -> MediaPage? {
         guard !Task.isCancelled, let offset = request.offsets[source] else { return nil }
         return try? await server.page(source.endpoint(offset: offset, nextUpCutoff: request.scope.nextUpCutoff))
+    }
+}
+
+struct HomeShelfPageCursor {
+    private let pageSize: Int
+    private(set) var nextOffset: Int? = 0
+    private var previousIDs: Set<String> = []
+
+    init(pageSize: Int, firstPage: MediaPage?) {
+        self.pageSize = pageSize
+        if let firstPage { consume(firstPage, offset: 0) }
+    }
+
+    mutating func consume(_ page: MediaPage, offset: Int) {
+        let rawIDs = Set(page.items.map(\.id))
+        let (advanced, overflow) = offset.addingReportingOverflow(page.items.count)
+        let reachesEnd = if let total = page.total, total >= 0 {
+            advanced >= total
+        } else {
+            page.items.count < pageSize || rawIDs == previousIDs
+        }
+        nextOffset = page.items.isEmpty || reachesEnd || overflow ? nil : advanced
+        previousIDs = rawIDs
     }
 }

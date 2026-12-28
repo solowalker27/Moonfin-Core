@@ -153,3 +153,66 @@ struct FederatedHomeGenres: Sendable {
         return next
     }
 }
+
+struct HomeGenreShelfPaging {
+    private static let focusLookAhead = 8
+    private static let itemLimit = 100
+
+    struct Scope: Equatable, Sendable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let genreID: String
+        let options: FederatedHomeGenres.Options
+    }
+
+    struct Request: Equatable, Sendable {
+        let scope: Scope
+        let offset: Int
+        let id = UUID()
+    }
+
+    let scope: Scope
+    private(set) var items: [MediaItem] = []
+    private(set) var request: Request?
+    private(set) var hasFailure = false
+    private var sawNoNewItems = false
+    private var cursor: HomeShelfPageCursor
+
+    init(scope: Scope, firstPage: MediaPage) {
+        self.scope = scope
+        cursor = HomeShelfPageCursor(pageSize: FederatedHomeGenres.pageSize, firstPage: firstPage)
+        append(firstPage.items)
+    }
+
+    func shouldLoad(near focusedID: String) -> Bool {
+        !hasFailure && items.suffix(Self.focusLookAhead).contains { $0.id == focusedID }
+    }
+
+    mutating func start() -> Request? {
+        guard request == nil, !sawNoNewItems, items.count < Self.itemLimit, let offset = cursor.nextOffset else {
+            return nil
+        }
+        let request = Request(scope: scope, offset: offset)
+        self.request = request
+        return request
+    }
+
+    mutating func cancel() { request = nil }
+
+    mutating func finish(_ request: Request, page: MediaPage?, currentScope: Scope?) {
+        guard self.request == request, scope == currentScope else { return }
+        self.request = nil
+        hasFailure = page == nil
+        guard let page else { return }
+        cursor.consume(page, offset: request.offset)
+        let previousCount = items.count
+        append(page.items)
+        sawNoNewItems = previousCount == items.count
+    }
+
+    private mutating func append(_ page: [MediaItem]) {
+        var seen = Set(items.map(\.id))
+        let additions = page.filter { seen.insert($0.id).inserted }
+        items.append(contentsOf: additions.prefix(Self.itemLimit - items.count))
+    }
+}

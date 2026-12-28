@@ -153,6 +153,7 @@ struct MediaShelf: View {
     var retryingMore = false
     var loadMoreIdentifier = "home.activity.loadMore"
     var hideActionTitle: LocalizedStringKey = "Hide from Continue Watching"
+    var onItemFocused: ((String) -> Void)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -168,12 +169,8 @@ struct MediaShelf: View {
                     .nativeThemeTextGlow()
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("catalog.shelf.heading.\(shelf.id)")
-                if let seeAll {
-                    Spacer()
-                    Button("See All", systemImage: "chevron.forward", action: seeAll)
-                        .accessibilityLabel("See All in \(shelf.title)")
-                } else if let loadMore {
-                    Spacer()
+                if seeAll != nil || loadMore != nil { Spacer() }
+                if let loadMore {
                     Button(action: loadMore) {
                         if loadingMore {
                             ProgressView("Loading More")
@@ -185,6 +182,10 @@ struct MediaShelf: View {
                     }
                     .disabled(loadingMore)
                     .accessibilityIdentifier(loadMoreIdentifier)
+                }
+                if let seeAll {
+                    Button("See All", systemImage: "chevron.forward", action: seeAll)
+                        .accessibilityLabel("See All in \(shelf.title)")
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)
@@ -198,7 +199,7 @@ struct MediaShelf: View {
             } else {
                 NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
                     identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
-                    imageType: imageType) { item, wide, artwork in
+                    imageType: imageType, onItemFocused: onItemFocused) { item, wide, artwork in
                     tileWithMenu(item, wide: wide, artwork: artwork)
                 }
             }

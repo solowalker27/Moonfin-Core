@@ -122,15 +122,15 @@ struct GenreBrowser: Sendable {
     }
 
     func discoveredJellyfinHomeGenreMembers(_ genre: GenreCategory, scope: GenreScope,
-                                           options: FederatedHomeGenres.Options) async throws -> [MediaItem] {
-        let request = try discoveredJellyfinHomeGenreMembersRequest(genre, scope: scope, options: options)
-        return try JSONDecoder().decode(MediaPage.self, from: await server.send(request)).items
+                                           options: FederatedHomeGenres.Options, offset: Int = 0) async throws -> MediaPage {
+        let request = try discoveredJellyfinHomeGenreMembersRequest(genre, scope: scope, options: options, offset: offset)
+        return try JSONDecoder().decode(MediaPage.self, from: await server.send(request))
     }
 
     func discoveredJellyfinHomeGenreMembersRequest(_ genre: GenreCategory, scope: GenreScope,
-                                                  options: FederatedHomeGenres.Options) throws -> URLRequest {
+                                                  options: FederatedHomeGenres.Options, offset: Int = 0) throws -> URLRequest {
         guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
-        return try catalogItemsRequest(parentID: nil, genre: genre, scope: scope, offset: 0,
+        return try catalogItemsRequest(parentID: nil, genre: genre, scope: scope, offset: offset,
                                        sortBy: options.rowSort.rawValue, sortOrder: options.sortOrder,
                                        fields: LibrarySort.title.browseCardFields, filters: [],
                                        limit: FederatedHomeGenres.pageSize, excludesEpisodes: true)

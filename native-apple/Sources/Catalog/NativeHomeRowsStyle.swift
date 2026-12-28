@@ -52,6 +52,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     var carouselMetadata: ((Item) -> String)? = nil
     var carouselDidScroll: (() -> Void)? = nil
     var returnFocus: Binding<Item.ID?>? = nil
+    var onItemFocused: ((Item.ID) -> Void)? = nil
     @ViewBuilder let tile: (Item, Bool, NativeHomeRowImageType?) -> Tile
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visible: Item.ID?
@@ -89,6 +90,9 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
             }
         }
         #if os(tvOS)
+        .onChange(of: focused) { _, id in
+            if let id { onItemFocused?(id) }
+        }
         .task(id: returnFocusTarget) {
             guard let returnFocusTarget else { return }
             await Task.yield()
@@ -122,7 +126,9 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
         let widthScale = artwork == .banner ? 1.4 : presentation.widthScale
         let content = tile(item, presentation.wide, artwork).frame(width: width * widthScale)
         #if os(tvOS)
-        if presentation.showsDetails || returnFocus != nil { content.focused($focused, equals: item.id) }
+        if presentation.showsDetails || returnFocus != nil || onItemFocused != nil {
+            content.focused($focused, equals: item.id)
+        }
         else { content }
         #else
         content

@@ -223,6 +223,94 @@ final class AppleTVHomeRowOrderTests: XCTestCase {
 }
 
 final class AppleTVGenreDiscoveryTests: XCTestCase {
+    func testGenreShelfCursorUsesRawOffsetsAndStopsAtStockEndOrRepeatedItems() throws {
+        let scope = genrePagingScope()
+        let first = genrePagingItems(0..<14)
+        var paging = HomeGenreShelfPaging(scope: scope, firstPage: .init(items: first + [first[0]], total: 44))
+        XCTAssertFalse(paging.shouldLoad(near: first[5].id))
+        XCTAssertTrue(paging.shouldLoad(near: first[6].id))
+        XCTAssertFalse(paging.shouldLoad(near: "another-rail"))
+        let second = try XCTUnwrap(paging.start())
+        XCTAssertEqual(second.offset, 15)
+        XCTAssertNil(paging.start())
+        paging.finish(second, page: .init(items: genrePagingItems(13..<28), total: 44), currentScope: scope)
+        XCTAssertEqual(paging.items.map(\.id), genrePagingItems(0..<28).map(\.id))
+        let third = try XCTUnwrap(paging.start())
+        XCTAssertEqual(third.offset, 30)
+        paging.finish(third, page: .init(items: genrePagingItems(13..<27), total: 44), currentScope: scope)
+        XCTAssertNil(paging.start())
+
+        var repeated = HomeGenreShelfPaging(scope: scope, firstPage: .init(items: genrePagingItems(0..<15), total: 90))
+        let request = try XCTUnwrap(repeated.start())
+        repeated.finish(request, page: .init(items: genrePagingItems(0..<15), total: 90), currentScope: scope)
+        XCTAssertNil(repeated.start())
+    }
+
+    func testGenreShelfCursorRejectsObsoleteScopeAndAllowsExactRetry() throws {
+        let scope = genrePagingScope()
+        let initial = MediaPage(items: genrePagingItems(0..<15), total: nil)
+        let next = MediaPage(items: genrePagingItems(15..<30), total: nil)
+        var paging = HomeGenreShelfPaging(scope: scope, firstPage: initial)
+        let original = try XCTUnwrap(paging.start())
+        for changed in [genrePagingScope(sort: .dateAdded), genrePagingScope(media: .shows),
+                        genrePagingScope(userID: "peer"), genrePagingScope(profileRevision: UUID())] {
+            paging.finish(original, page: next, currentScope: changed)
+            XCTAssertEqual(paging.items.map(\.id), initial.items.map(\.id))
+        }
+        paging.finish(original, page: nil, currentScope: scope)
+        XCTAssertTrue(paging.hasFailure)
+        XCTAssertFalse(paging.shouldLoad(near: "item14"))
+        let retry = try XCTUnwrap(paging.start())
+        XCTAssertNotEqual(retry, original)
+        XCTAssertEqual(retry.offset, original.offset)
+        paging.finish(original, page: next, currentScope: scope)
+        XCTAssertEqual(paging.request, retry)
+        paging.finish(retry, page: next, currentScope: scope)
+        XCTAssertFalse(paging.hasFailure)
+        XCTAssertEqual(paging.items.map(\.id), genrePagingItems(0..<30).map(\.id))
+    }
+
+    func testGenreShelfCursorBoundsHomePreviewAndQueriesExactShowContinuation() throws {
+        let scope = genrePagingScope(media: .shows, sort: .dateAdded)
+        let browser = GenreBrowser(server: MediaServer(session: scope.session))
+        let genre = GenreCategory(id: scope.genreID, name: "Harbor", count: nil)
+        let url = try XCTUnwrap(browser.discoveredJellyfinHomeGenreMembersRequest(
+            genre, scope: scope.options.videoScope, options: scope.options, offset: 30
+        ).url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        let parameters = Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value) })
+        XCTAssertEqual(url.path, "/genre-api/Users/viewer/Items")
+        XCTAssertEqual(parameters["GenreIds"], scope.genreID)
+        XCTAssertEqual(parameters["IncludeItemTypes"], "Series")
+        XCTAssertEqual(parameters["ExcludeItemTypes"], "Episode")
+        XCTAssertEqual(parameters["StartIndex"], "30")
+        XCTAssertEqual(parameters["Limit"], "15")
+        XCTAssertEqual(parameters["SortBy"], "DateCreated,SortName")
+        XCTAssertNil(parameters["ParentId"])
+
+        var paging = HomeGenreShelfPaging(scope: scope, firstPage: .init(items: genrePagingItems(0..<15), total: 300))
+        for offset in stride(from: 15, through: 90, by: 15) {
+            let request = try XCTUnwrap(paging.start())
+            XCTAssertEqual(request.offset, offset)
+            paging.finish(request, page: .init(items: genrePagingItems(offset..<(offset + 15)), total: 300), currentScope: scope)
+        }
+        XCTAssertEqual(paging.items.map(\.id), genrePagingItems(0..<100).map(\.id))
+        XCTAssertNil(paging.start())
+    }
+
+    private func genrePagingScope(media: GenreScope = .movies, sort: HomeStudioShelf.Sort = .name,
+                                  userID: String = "viewer",
+                                  profileRevision: UUID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!) -> HomeGenreShelfPaging.Scope {
+        let session = ServerSession(baseURL: URL(string: "https://example.test/genre-api")!, serverName: "Fixture",
+                                    kind: .jellyfin, userID: userID, userName: "Viewer", token: "fixture", deviceID: "test")
+        return .init(session: session, profileRevision: profileRevision, genreID: "genre-id",
+                     options: .init(scope: media, sort: sort))
+    }
+
+    private func genrePagingItems(_ indices: Range<Int>) -> [MediaItem] {
+        indices.map { MediaItem(id: "item\($0)", name: "Item \($0)", type: "Movie") }
+    }
+
     func testNewGenreDiscoveryStaysOffAndExistingAggregateOptInPersists() {
         let scope = GenreScope.movies
         let discovered = HomeCustomRow(source: .discoveredGenre(id: "Harbor", scope: scope), title: "Harbor")
@@ -993,6 +1081,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let manualLibrary: String
             let hiddenLibraries: [String]
             let orders: [String: [String]]?
+            let pages: [String: [String]]?
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         func signIn(_ name: String, passwordKey: String, expectedID: String) async throws -> ServerSession {
@@ -1023,6 +1112,11 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                 layout.setDiscoversGenreRows(true, accountID: session.accountID)
                 layout.setEnabled(true, row: HomeLayout.genres, accountID: session.accountID)
                 layout.setEnabled(true, row: "home-discovered-genre:\(stock.genre.lowercased())", accountID: session.accountID)
+            }
+            if stock.pages != nil && session == viewer {
+                layout.setDiscoversGenreRows(true, accountID: session.accountID)
+                layout.setEnabled(true, row: "home-discovered-genre:\(stock.genre.lowercased())", accountID: session.accountID)
+                layout.setGenreOptions(.init(scope: .movies), accountID: session.accountID)
             }
         }
         layout.saveCustomRow(

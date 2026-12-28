@@ -27,9 +27,12 @@ struct HomeView: View {
         let showsDiscoveredCollectionEpisodes: Bool
         let showsDiscoveredPlaylistEpisodes: Bool
 
-        func genreOptions(for row: HomeCustomRow) -> FederatedHomeGenres.Options? {
-            guard case .discoveredGenre = row.source else { return nil }
-            return discoveredGenreOptions
+        func genreScope(for row: HomeCustomRow) -> HomeGenreShelfPaging.Scope? {
+            guard case .discoveredGenre(let genreID, let mediaScope) = row.source,
+                  let session, let discoveredProfileRevision, let discoveredGenreOptions,
+                  discoveredGenreOptions.videoScope == mediaScope else { return nil }
+            return .init(session: session, profileRevision: discoveredProfileRevision,
+                         genreID: genreID, options: discoveredGenreOptions)
         }
 
         func owner(for row: HomeCustomRow) -> ServerSession? {
@@ -232,8 +235,9 @@ struct HomeView: View {
     @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
-    @State private var customItems: [String: (owner: ServerSession, source: HomeCustomRow.Source,
-                                             genreOptions: FederatedHomeGenres.Options?, items: [MediaItem])] = [:]
+    @State private var customItems: [String: (owner: ServerSession, source: HomeCustomRow.Source, items: [MediaItem])] = [:]
+    @State private var genreShelfPaging: [String: HomeGenreShelfPaging] = [:]
+    @State private var genreShelfPageTasks: [String: Task<Void, Never>] = [:]
     @State private var customItemsOwner: ServerSession?
     @State private var completedCustomLoad: CustomLoad?
     @State private var discoveredLibraryLists: [LibraryListKind: (load: LibraryListDiscoveryLoad, rows: [HomeCustomRow])] = [:]
@@ -1142,10 +1146,17 @@ struct HomeView: View {
         }
         let custom = customLoad
         for row in custom.rows where custom.session == customItemsOwner {
-            guard let cached = customItems[row.id], cached.owner == custom.owner(for: row),
-                  cached.source == row.source, cached.genreOptions == custom.genreOptions(for: row),
-                  !cached.items.isEmpty else { continue }
-            let items = row.linkedCollectionAccountID == nil ? cached.items.map(catalog.resolved) : cached.items
+            let rowItems: [MediaItem]
+            if let scope = custom.genreScope(for: row) {
+                guard let paging = genreShelfPaging[row.id], paging.scope == scope else { continue }
+                rowItems = paging.items
+            } else {
+                guard let cached = customItems[row.id], cached.owner == custom.owner(for: row),
+                      cached.source == row.source else { continue }
+                rowItems = cached.items
+            }
+            guard !rowItems.isEmpty else { continue }
+            let items = row.linkedCollectionAccountID == nil ? rowItems.map(catalog.resolved) : rowItems
             shelves[row.id] = CatalogModel.Shelf(title: customRowTitle(row), items: items, stableID: row.id)
         }
         if mergesActivity {
@@ -1399,7 +1410,10 @@ struct HomeView: View {
 
         return observeActivityPaging(content)
         .onChange(of: catalog.loadingHome) { _, loading in
-            if loading { cancelActivityPaging() }
+            if loading {
+                cancelActivityPaging()
+                for rowID in Array(genreShelfPageTasks.keys) { cancelGenreShelfPage(rowID) }
+            }
         }
         .onChange(of: localNextUpWindow) { _, window in
             Task { await catalog.updateHomeNextUpWindow(window) }
@@ -1431,6 +1445,7 @@ struct HomeView: View {
         .task(id: liveTVWatch) { await watchLiveTV(liveTVWatch) }
         .task(id: studioLoad) { await loadStudios(studioLoad) }
         .onDisappear {
+            for rowID in Array(genreShelfPageTasks.keys) { cancelGenreShelfPage(rowID) }
             cancelActivityPaging()
             cancelLatestPages()
             genrePage?.cancel()
@@ -1772,7 +1787,15 @@ struct HomeView: View {
     }
 
     private func loadCustomRows(_ load: CustomLoad) async {
-        guard !Task.isCancelled, load == customLoad, let server = catalog.server else { return }
+        guard !Task.isCancelled, load == customLoad else { return }
+        let genreScopes = Dictionary(uniqueKeysWithValues: load.rows.compactMap { row in
+            load.genreScope(for: row).map { (row.id, $0) }
+        })
+        for rowID in Array(genreShelfPaging.keys) where genreShelfPaging[rowID]?.scope != genreScopes[rowID] {
+            cancelGenreShelfPage(rowID)
+            genreShelfPaging[rowID] = nil
+        }
+        guard let server = catalog.server else { return }
         if customItemsOwner != server.session {
             customItemsOwner = server.session
             customItems = [:]
@@ -1798,30 +1821,87 @@ struct HomeView: View {
                 }
             }
         }
-        await withTaskGroup(of: (HomeCustomRow, ServerSession, [MediaItem]?).self) { group in
+        rows.removeAll { row in
+            guard let genreScope = genreScopes[row.id] else { return false }
+            // A playback progress refresh does not change this shelf's viewer, filter or order.
+            return genreShelfPaging[row.id]?.scope == genreScope
+        }
+        await withTaskGroup(of: (HomeCustomRow, ServerSession, CustomRowContent?).self) { group in
             var pending = rows.makeIterator()
             func enqueue() {
                 guard let row = pending.next(), let owner = load.owner(for: row) else { return }
                 let rowServer = owner == server.session ? server : MediaServer(session: owner)
                 group.addTask {
+                    if let scope = genreScopes[row.id] {
+                        let page = await Self.genreShelfPage(scope, title: row.title, offset: 0)
+                        return (row, owner, page.map { .genre(scope, $0) })
+                    }
                     let items = try? await row.items(on: rowServer,
                                                      discoveredCollectionOptions: load.discoveredCollectionOptions ?? .init(),
                                                      discoveredPlaylistOptions: load.discoveredPlaylistOptions ?? .init(),
-                                                     discoveredGenreOptions: load.genreOptions(for: row) ?? .init(),
                                                      showsDiscoveredCollectionEpisodes: load.showsDiscoveredCollectionEpisodes,
                                                      showsDiscoveredPlaylistEpisodes: load.showsDiscoveredPlaylistEpisodes)
                     let preservesOccurrences = row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix)
-                    return (row, owner, items.map { HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences) })
+                    return (row, owner, items.map { .items(HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences)) })
                 }
             }
             for _ in 0..<4 { enqueue() }
-            for await (row, owner, items) in group {
+            for await (row, owner, content) in group {
                 guard !Task.isCancelled, load == customLoad else { return }
-                if let items { customItems[row.id] = (owner, row.source, load.genreOptions(for: row), items) }
+                switch content {
+                case .items(let items): customItems[row.id] = (owner, row.source, items)
+                case .genre(let scope, let page): genreShelfPaging[row.id] = .init(scope: scope, firstPage: page)
+                case nil: break
+                }
                 enqueue()
             }
         }
         if !Task.isCancelled, load == customLoad { completedCustomLoad = load }
+    }
+
+    private enum CustomRowContent: Sendable {
+        case items([MediaItem])
+        case genre(HomeGenreShelfPaging.Scope, MediaPage)
+    }
+
+    private nonisolated static func genreShelfPage(_ scope: HomeGenreShelfPaging.Scope, title: String, offset: Int) async -> MediaPage? {
+        let genre = GenreCategory(id: scope.genreID, name: title, count: nil)
+        let browser = GenreBrowser(server: MediaServer(session: scope.session))
+        return try? await browser.discoveredJellyfinHomeGenreMembers(
+            genre, scope: scope.options.videoScope, options: scope.options, offset: offset
+        )
+    }
+
+    private func currentGenreShelfScope(_ rowID: String) -> HomeGenreShelfPaging.Scope? {
+        guard rowID.hasPrefix(HomeCustomRow.discoveredGenrePrefix) else { return nil }
+        let load = customLoad
+        guard let row = load.rows.first(where: { $0.id == rowID }) else { return nil }
+        return load.genreScope(for: row)
+    }
+
+    private func loadMoreGenreShelf(_ rowID: String, title: String, focusedID: String? = nil) {
+        guard scenePhase == .active, atCatalogRoot, !editingLayout, !catalog.loadingHome,
+              let scope = currentGenreShelfScope(rowID), let paging = genreShelfPaging[rowID], paging.scope == scope,
+              focusedID.map(paging.shouldLoad(near:)) ?? paging.hasFailure,
+              let request = genreShelfPaging[rowID]?.start() else { return }
+        let homeRevision = catalog.homeRevision
+        genreShelfPageTasks[rowID] = Task {
+            guard !Task.isCancelled, currentGenreShelfScope(rowID) == scope else { return }
+            let page = await Self.genreShelfPage(scope, title: title, offset: request.offset)
+            guard !Task.isCancelled, genreShelfPaging[rowID]?.request == request else { return }
+            genreShelfPageTasks[rowID] = nil
+            guard !catalog.loadingHome, catalog.homeRevision == homeRevision,
+                  currentGenreShelfScope(rowID) == scope else {
+                genreShelfPaging[rowID]?.cancel()
+                return
+            }
+            genreShelfPaging[rowID]?.finish(request, page: page, currentScope: scope)
+        }
+    }
+
+    private func cancelGenreShelfPage(_ rowID: String) {
+        genreShelfPageTasks.removeValue(forKey: rowID)?.cancel()
+        genreShelfPaging[rowID]?.cancel()
     }
 
     #if os(iOS)
@@ -1991,6 +2071,18 @@ struct HomeView: View {
                 loadMore: listeningSnapshot?.nextOffset != nil ? loadMoreListening : nil,
                 loadingMore: listeningPageTask != nil, retryingMore: listeningPageFailed,
                 loadMoreIdentifier: "home.listening.loadMore", hideActionTitle: "Hide from Continue Listening"
+            )
+        }
+
+        if let scope = currentGenreShelfScope(row), let paging = genreShelfPaging[row], paging.scope == scope {
+            return MediaShelf(
+                catalog: catalog, shelf: shelf, open: open,
+                seeAll: customRows.first { $0.id == row }.map(customRowAction),
+                rowStyle: rowStyle, imageType: rowImageType(row),
+                loadMore: paging.hasFailure ? { loadMoreGenreShelf(row, title: shelf.title) } : nil,
+                loadingMore: paging.request != nil, retryingMore: paging.hasFailure,
+                loadMoreIdentifier: "home.genres.retryPage",
+                onItemFocused: { loadMoreGenreShelf(row, title: shelf.title, focusedID: $0) }
             )
         }
 

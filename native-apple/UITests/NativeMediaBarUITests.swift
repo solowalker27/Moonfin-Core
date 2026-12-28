@@ -4752,6 +4752,275 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinGenreShelfContinuesAtTheFocusedTail() async throws {
+        try await stockJellyfinGenrePaging(holdsFirstPage: false)
+    }
+
+    @MainActor
+    func testStockJellyfinGenreShelfDiscardsHeldPageAfterSortChange() async throws {
+        try await stockJellyfinGenrePaging(holdsFirstPage: true)
+    }
+
+    @MainActor
+    private func stockJellyfinGenrePaging(holdsFirstPage: Bool) async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_GENRE_SHELF_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let fixture = environment[prefix + "STOCK"], let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Genre continuation fixture.")
+        }
+        struct Stock: Decodable {
+            struct Pages: Decodable {
+                let nameAscending: [String]
+                let dateAscending: [String]
+            }
+            let genre: String
+            let manualLibrary: String
+            let movie: String
+            let deniedItem: String
+            let series: String
+            let synopsis: String
+            let source: String
+            let ticks: Int64
+            let anchorID: String
+            let pages: Pages
+        }
+        struct Receipt: Decodable {
+            struct Request: Decodable {
+                let event: String
+                let status: Int
+                let authorized: Bool
+                let primary: Bool
+                let genre: String?
+                let parent: String?
+                let types: String?
+                let excluded: String?
+                let recursive: String?
+                let sort: String?
+                let direction: String?
+                let limit: Int
+                let start: Int
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let method: String?
+            }
+            let genres: [Request]
+            let transport: [Event]
+            let otherLists: [OtherList]
+            let held: Bool
+            let heldChunks: Int
+            let released: Bool
+
+            struct OtherList: Decodable { let status: Int }
+        }
+        func receipt(release: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: release ? "fixture/release" : "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if release { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ message: String, _ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let timeout = ContinuousClock.now + .seconds(15)
+            var current = try await receipt()
+            while !condition(current), ContinuousClock.now < timeout {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(condition(current), message)
+            return current
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        XCTAssertEqual(stock.pages.nameAscending.count, 32)
+        XCTAssertEqual(stock.pages.nameAscending[19], stock.movie)
+        XCTAssertEqual(stock.pages.dateAscending, Array(stock.pages.nameAscending.reversed()))
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let anchor = app.buttons["catalog.item.\(stock.anchorID)"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let master = app.switches["home.genres.discovery"].firstMatch
+        let sort = app.buttons["home.genres.sort"].firstMatch
+        let rowID = "home-discovered-genre:\(stock.genre.lowercased())"
+        let heading = app.staticTexts["catalog.shelf.heading.\(rowID)"].firstMatch
+        let details = app.staticTexts.matching(NSPredicate(format: "label == %@", stock.synopsis)).firstMatch
+        let player = app.playerCloseControl
+
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let identifier = item.identifier
+            let cell = identifier.isEmpty ? app.cells[item.label].firstMatch :
+                app.cells.containing(item.elementType, identifier: identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ item: XCUIElement, _ direction: XCUIRemote.Button, moves: Int = 24) {
+            for _ in 0..<moves where !focused(item) { remote.press(direction) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusAnchor() {
+            for _ in 0..<14 where !focused(home) && !focused(anchor) { remote.press(.up) }
+            reach(anchor, .down, moves: 6)
+        }
+        func enterShelf() {
+            focusAnchor()
+            reach(options, .down, moves: 12)
+            remote.press(.up)
+            XCTAssertTrue(heading.exists, app.debugDescription)
+        }
+        func pagingRequests(_ state: Receipt, sort: String) -> [Receipt.Request] {
+            state.genres.filter { $0.event == "members" && $0.genre == stock.genre && $0.parent == nil
+                && $0.limit == 15 && $0.sort == sort }
+        }
+        func exactPages(_ requests: [Receipt.Request], expected: [Int]) {
+            XCTAssertEqual(requests.map(\.start), expected)
+            XCTAssertTrue(requests.allSatisfy {
+                $0.authorized && $0.primary && $0.status == 200 && $0.types == "Movie" && $0.excluded == "Episode"
+                    && $0.recursive == "true" && $0.direction == "Ascending"
+            })
+        }
+        func manualRequests(_ state: Receipt) -> Int {
+            state.genres.filter { $0.event == "members" && $0.genre == stock.genre && $0.parent == stock.manualLibrary }.count
+        }
+        func exposesDeniedContent() -> Bool {
+            guard heading.exists else { return false }
+            let top = heading.frame.maxY
+            let seriesCards = app.buttons.matching(identifier: "catalog.item.\(stock.series)").allElementsBoundByIndex
+            return card(stock.deniedItem).exists || seriesCards.contains { (0...80).contains($0.frame.minY - top) }
+        }
+
+        let initial = try await received("The first authorized Genre page should have 15 entries.") {
+            !pagingRequests($0, sort: "SortName").isEmpty && manualRequests($0) > 0
+        }
+        exactPages(pagingRequests(initial, sort: "SortName"), expected: [0])
+        enterShelf()
+        reach(card(stock.pages.nameAscending[6]), .right, moves: 8)
+        let early = try await receipt()
+        exactPages(pagingRequests(early, sort: "SortName"), expected: [0])
+        XCTAssertFalse(card(stock.movie).exists)
+        remote.press(.right)
+        let initialContinuation = try await received("Focusing the eighth Genre card should request the exact next stock page.") {
+            pagingRequests($0, sort: "SortName").contains { $0.start == 15 } && (!holdsFirstPage || $0.held)
+        }
+        exactPages(pagingRequests(initialContinuation, sort: "SortName"), expected: [0, 15])
+        XCTAssertEqual(manualRequests(initialContinuation), manualRequests(initial))
+
+        if holdsFirstPage {
+            for _ in 0..<3 { remote.press(.right) }
+            let held = try await receipt()
+            exactPages(pagingRequests(held, sort: "SortName"), expected: [0, 15])
+            XCTAssertFalse(held.released)
+
+            reach(card(stock.pages.nameAscending[1]), .left, moves: 13)
+            remote.press(.left)
+            let firstCards = app.buttons.matching(identifier: "catalog.item.\(stock.pages.nameAscending[0])")
+            XCTAssertTrue(firstCards.allElementsBoundByIndex.contains(where: focused), app.debugDescription)
+            reach(options, .down, moves: 4)
+            remote.press(.select)
+            XCTAssertTrue(app.descendants(matching: .any)["Edit Home"].firstMatch.waitForExistence(timeout: 8))
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+            reach(master, .down, moves: 28)
+            reach(sort, .down, moves: 8)
+            remote.press(.select)
+            let picker = app.navigationBars["Genres Row Sorting"]
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            let dateAdded = app.buttons["Date Added"].firstMatch
+            reach(dateAdded, .down, moves: 7)
+            remote.press(.select)
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+            let changed = try await received("The explicit sort change should restart authorized members at zero.") {
+                pagingRequests($0, sort: "DateCreated,SortName").contains { $0.start == 0 }
+            }
+            exactPages(pagingRequests(changed, sort: "DateCreated,SortName"), expected: [0])
+            XCTAssertGreaterThanOrEqual(changed.heldChunks, 2)
+            XCTAssertFalse(changed.released)
+            _ = try await receipt(release: true)
+            _ = try await received("The relay should release the genuine former Name page.") { $0.released }
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+            enterShelf()
+            XCTAssertTrue(focused(card(stock.pages.dateAscending[0])), app.debugDescription)
+            let staleOnly = card(stock.pages.nameAscending[15])
+            XCTAssertFalse(staleOnly.exists, "A held Name result must not append after changing the shelf to Date Added.")
+            reach(card(stock.pages.dateAscending[6]), .right, moves: 8)
+            exactPages(pagingRequests(try await receipt(), sort: "DateCreated,SortName"), expected: [0])
+            remote.press(.right)
+            let next = try await received("Date Added should continue at 15 with the same Movies filter.") {
+                pagingRequests($0, sort: "DateCreated,SortName").contains { $0.start == 15 }
+            }
+            exactPages(pagingRequests(next, sort: "DateCreated,SortName"), expected: [0, 15])
+            exactPages(pagingRequests(next, sort: "SortName"), expected: [0, 15])
+            for item in stock.pages.dateAscending[8...20] {
+                remote.press(.right)
+                XCTAssertTrue(focused(card(item)), "Date Added order should remain exact across the page boundary.")
+            }
+            XCTAssertEqual(manualRequests(next), manualRequests(held))
+            XCTAssertTrue(next.otherLists.isEmpty && next.transport.isEmpty)
+            XCTAssertFalse(exposesDeniedContent())
+            return
+        }
+
+        reach(card(stock.movie), .right, moves: 17)
+        XCTAssertFalse(exposesDeniedContent(), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertEqual(play.label, "Resume")
+        let detailActions = [play, app.buttons["detail.favorite"].firstMatch,
+                             app.buttons["detail.personal-rating"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<6 where !detailActions.contains(where: focused) { remote.press(.down) }
+        reach(play, .left, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received("The later Genre title should start from its saved bookmark and advance.") {
+            $0.transport.contains { $0.event == "start" }
+                && $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.position, stock.ticks)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card(stock.movie).wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let stopped = try await received("The same later title must send one accepted Stop.") {
+            $0.transport.contains { $0.event == "stop" && $0.session == session }
+        }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.movie && $0.authorized && (200..<300).contains($0.status) })
+        exactPages(pagingRequests(stopped, sort: "SortName"), expected: [0, 15])
+        reach(card(stock.pages.nameAscending[31]), .right, moves: 19)
+        for _ in 0..<4 { remote.press(.right) }
+        let exhausted = try await receipt()
+        exactPages(pagingRequests(exhausted, sort: "SortName"), expected: [0, 15, 30])
+        XCTAssertEqual(manualRequests(exhausted), manualRequests(stopped))
+        XCTAssertTrue(exhausted.otherLists.isEmpty)
+        XCTAssertFalse(exposesDeniedContent())
+    }
+
+    @MainActor
     func testStockJellyfinGenreShelfSortPreservesScopeAndExactPlayback() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_GENRE_SHELF_"
