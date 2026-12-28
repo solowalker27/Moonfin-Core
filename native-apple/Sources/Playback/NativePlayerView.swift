@@ -20,6 +20,7 @@ struct NativePlayerView: View {
     #if os(tvOS)
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @State private var fullTVTimelinePreview: CGImage?
+    @State private var tvVideoFitOverride: PlaybackVideoFit?
     @State private var showsTVPrimaryCaptionPositionPreview = false
     @State private var showsTVStreamingQuality = false
     @State private var showsTVLiveTimeShift = false
@@ -38,8 +39,8 @@ struct NativePlayerView: View {
     @State private var defersGuideRecordingTeardown = false
     @State private var guideLiveChannelRetired = false
     @State private var channelError: String?
-    #if os(iOS)
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
+    #if os(iOS)
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoTimelineData = Data()
@@ -338,7 +339,7 @@ struct NativePlayerView: View {
         #if os(iOS)
         videoFitMode.gravity
         #else
-        .resizeAspect
+        tvVideoFit?.gravity ?? .resizeAspect
         #endif
     }
 
@@ -1421,6 +1422,8 @@ struct NativePlayerView: View {
                                       selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                       onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
                                       onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
+                                      videoFit: tvVideoFit,
+                                      onCycleVideoFit: offersTVJellyfinPlaybackActions && tvVideoFit != nil ? cycleTVVideoFit : nil,
                                       externalSubtitleTab: canOpenTVExternalSubtitles ? TVExternalSubtitleControls(
                                           session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
                                           initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
@@ -1506,6 +1509,17 @@ struct NativePlayerView: View {
         guard session.request.serverKind == .jellyfin, !synchronized, !session.isFinished, session.prompt == nil else { return false }
         let duration = session.navigationDuration ?? session.request.runtimeTicks.map { Double($0) / 10_000_000 }
         return CinemaSkipWindow.offersButton(preroll: session.request.cinemaPreroll, duration: duration)
+    }
+
+    private var tvVideoFit: PlaybackVideoFit? {
+        guard isStandaloneJellyfinVideo, !hasCompatibilityPlayback, session.request.cinemaPreroll == nil,
+              !session.request.accessToken.isEmpty, let accountID = session.request.accountID else { return nil }
+        return tvVideoFitOverride ?? PlaybackVideoFitPreferences(data: videoFitData).mode(for: accountID)
+    }
+
+    private func cycleTVVideoFit() {
+        guard offersTVJellyfinPlaybackActions, let mode = tvVideoFit else { return }
+        tvVideoFitOverride = mode.next
     }
 
     private var offersTVJellyfinPlaybackActions: Bool {

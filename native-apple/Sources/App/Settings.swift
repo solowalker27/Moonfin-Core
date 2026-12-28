@@ -17,6 +17,7 @@ struct MoonfinSettingsView: View {
     #if os(tvOS)
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
+    @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
     #endif
     @AppStorage(JellyfinSavedSubtitleSearchLanguages.storageKey) private var savedSubtitleSearchLanguages = ""
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
@@ -414,6 +415,11 @@ struct MoonfinSettingsView: View {
             return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
+        case .playerZoomMode:
+            #if os(tvOS)
+            if let viewer = accounts.active { return AnyView(tvPlayerZoomModeSettings(for: viewer)) }
+            #endif
+            return AnyView(EmptyView())
         case .videoTimeline:
             #if os(iOS)
             return AnyView(videoTimelineSettings(for: accounts.active?.accountID ?? "demo"))
@@ -713,6 +719,32 @@ struct MoonfinSettingsView: View {
     }
 
     #if os(tvOS)
+    private func tvPlayerZoomPreference(for viewer: ServerSession) -> Binding<PlaybackVideoFit> {
+        let revision = accounts.activeProfileRevision
+        return Binding(get: {
+            PlaybackVideoFitPreferences(data: videoFitData).mode(for: viewer.accountID)
+        }, set: { mode in
+            guard accounts.active?.accountID == viewer.accountID, accounts.activeProfileRevision == revision,
+                  viewer.kind == .jellyfin, !kidsModePolicy.enabled else { return }
+            var preferences = PlaybackVideoFitPreferences(data: videoFitData)
+            preferences.set(mode, for: viewer.accountID)
+            videoFitData = preferences.data
+        })
+    }
+
+    private func tvPlayerZoomModeSettings(for viewer: ServerSession) -> some View {
+        List {
+            Picker("Player Zoom Mode", selection: tvPlayerZoomPreference(for: viewer)) {
+                ForEach(PlaybackVideoFit.allCases) { mode in
+                    Label(mode.title, systemImage: mode.symbol).tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+        .navigationTitle("Player Zoom Mode")
+    }
+
     private var topShelfSettings: some View {
         Section("Apple TV Home Screen") { topShelfPicker }
     }
@@ -868,6 +900,17 @@ struct MoonfinSettingsView: View {
             .id("skip-forward")
             #if os(tvOS)
             if let account = accounts.active, account.kind == .jellyfin {
+                if searchScope.permits(.playerZoomMode) {
+                    NavigationLink {
+                        tvPlayerZoomModeSettings(for: account)
+                    } label: {
+                        LabeledContent {
+                            Text(tvPlayerZoomPreference(for: account).wrappedValue.title)
+                        } label: {
+                            Label("Player Zoom Mode", systemImage: "aspectratio")
+                        }
+                    }
+                }
                 let layout = tvTrickPlayPreferences(for: account)
                 let mode = layout.wrappedValue.storyboard.mode
                 NavigationLink {

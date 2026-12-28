@@ -193,7 +193,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
 
 def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False,
-                motion_marker=False, phone_filmstrip=False, dual_audio=False):
+                motion_marker=False, phone_filmstrip=False, dual_audio=False, framing_pattern=False):
     video = f"color=c={color}:s={size}:r=24:d={duration}" if color else f"testsrc2=size={size}:rate=24:duration={duration}"
     arguments = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
@@ -226,6 +226,11 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
             box = f"drawbox=x=90:y={marker_y}:w=72:h=72:t=fill"
             filters.extend([f"{box}:c=black", f"{box}:c=white:enable='not(mod(floor(t),2))'"])
         arguments += ["-vf", ",".join(filters)]
+    if framing_pattern:
+        # A centered square and top/bottom stripes distinguish proportional crop from stretch.
+        arguments += ["-vf", "drawbox=x=0:y=0:w=iw:h=48:c=red:t=fill,"
+                      "drawbox=x=0:y=ih-48:w=iw:h=48:c=red:t=fill,"
+                      "drawbox=x=270:y=190:w=100:h=100:c=lime:t=fill"]
     subprocess.run([*arguments, str(output)], check=True)
 
 
@@ -281,7 +286,8 @@ def write_external_pgs_fixture(folder, selected_stem, other_file, iphone_pgs):
 
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
-                  primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False, iphone_pgs=False):
+                  primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
+                  iphone_pgs=False, framing=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -300,11 +306,13 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         duration = 120 if motion_marker and not phone_motion else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
         if name == TITLE and player_sheet:
             duration = 100
-        size = "640x272" if testing_preview and fullscreen else "640x360"
+        tests_framing = framing and name == TITLE
+        size = "640x480" if tests_framing else "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
                     color="navy" if external_pgs or stable_primary_text else "red" if testing_preview else None,
                     preview_bands=testing_preview, motion_marker=motion_marker,
-                    phone_filmstrip=phone_filmstrip, dual_audio=preplay_pgs and name == TITLE)
+                    phone_filmstrip=phone_filmstrip, dual_audio=preplay_pgs and name == TITLE,
+                    framing_pattern=tests_framing)
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
         for movie in folder.glob(f"*.{extension}"):
             movie.with_suffix(".nfo").write_text(metadata)
@@ -395,7 +403,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
                    preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False,
-                   primary_text=False, expected_external_pgs=None, preplay_pgs=False, iphone_pgs=False):
+                   primary_text=False, expected_external_pgs=None, preplay_pgs=False, iphone_pgs=False, framing=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -449,6 +457,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
         raise RuntimeError("The stock quality fixture must start above the requested 2 Mbps cap.")
     video = next(track for track in source["MediaStreams"] if track["Type"] == "Video")
     assert video["Codec"] == ("mpeg4" if mode == "encode" else "h264")
+    if framing:
+        assert (video["Width"], video["Height"]) == (640, 480), video
     assert source["Container"] == ("mp4" if mode == "direct" else "mkv")
     delay_tracks = {}
     if player_sheet:
@@ -538,7 +548,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
                                                           "subtitles-pgs-paused", "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused",
-                                   "timeline-paused", "timeline-moving"),
+                                   "framing-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
                           help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
@@ -590,7 +600,8 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_colors = arguments.tv_player_sheet == "subtitles-colors-paused"
-    stable_primary_text = primary_colors or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
+    framing = arguments.tv_player_sheet == "framing-paused"
+    stable_primary_text = framing or primary_colors or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
     primary_text = stable_primary_text or arguments.tv_player_sheet == "subtitles-delay-paused"
     iphone_preplay_pgs = arguments.iphone_preplay_pgs
     preplay_pgs = arguments.tv_preplay_pgs or iphone_preplay_pgs
@@ -626,7 +637,7 @@ def main():
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip, player_sheet=player_sheet,
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
-                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs)
+                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing)
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -647,7 +658,7 @@ def main():
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or primary_colors,
                 player_sheet=player_sheet, primary_text=primary_text,
-                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs)
+                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)

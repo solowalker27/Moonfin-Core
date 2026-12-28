@@ -2059,7 +2059,7 @@ final class PlaybackInformationUITests: XCTestCase {
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty,
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
               ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "subtitles-pgs-paused",
-               "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
+               "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused", "framing-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
         continueAfterFailure = false
@@ -2068,7 +2068,8 @@ final class PlaybackInformationUITests: XCTestCase {
         let testsPrimarySize = scenario == "subtitles-size-paused"
         let testsPrimaryOffset = scenario == "subtitles-offset-paused"
         let testsPrimaryColors = scenario == "subtitles-colors-paused"
-        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset || testsPrimaryColors
+        let testsFraming = scenario == "framing-paused"
+        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset || testsPrimaryColors || testsFraming
         let testsExternalPGS = scenario == "subtitles-pgs-paused"
         var exactBitmapIndex: Int?
         var exactSecondaryIndex: Int?
@@ -2079,7 +2080,7 @@ final class PlaybackInformationUITests: XCTestCase {
             exactSecondaryIndex = try XCTUnwrap(stock["secondary"])
         }
         let expectsFirstPressLoss = environment["MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS"] == "1"
-        let sheetTitle = scenario.hasPrefix("subtitles-") ? "External Subtitles" : "Playback Timeline"
+        let sheetTitle = testsFraming ? "Playback Options" : scenario.hasPrefix("subtitles-") ? "External Subtitles" : "Playback Timeline"
         struct Receipt: Decodable { let events: [Event] }
         func events() async throws -> [Event] {
             var request = URLRequest(url: address.appending(path: "fixture/state"))
@@ -2182,7 +2183,7 @@ final class PlaybackInformationUITests: XCTestCase {
             originalPosition = moving
         }
         let originalTicks = try XCTUnwrap(originalPosition.ticks)
-        let testsSubtitles = scenario.hasPrefix("subtitles-")
+        let testsSubtitles = testsFraming || scenario.hasPrefix("subtitles-")
         if testsSubtitles {
             app.openTVExternalSubtitles(with: remote)
         } else {
@@ -2218,13 +2219,17 @@ final class PlaybackInformationUITests: XCTestCase {
             } else {
                 XCTAssertTrue((155_000_000..<235_000_000).contains(originalTicks),
                               "Pause at the authored text cue on the original clock after the eight-second opening cut.")
-                if !testsPrimaryColors {
+                if !testsPrimaryColors && !testsFraming {
                     let edit = element(testsPrimaryOffset ? "playback.primarySubtitleOffset.open" : "playback.primarySubtitleSize.open")
                     XCTAssertFalse(edit.exists, "Off must not offer appearance controls for the app’s text renderer.")
                 }
                 try await selectPrimaryCaptionPair(in: app, remote: remote, primaryIndex: primary,
                                                    secondaryIndex: secondary, requireSubtitle: requireSubtitle)
-                if testsPrimaryOffset {
+                if testsFraming {
+                    remote.press(.menu)
+                    XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 8))
+                    try verifyStockVideoFraming(in: app, remote: remote) { focusTransport(options) }
+                } else if testsPrimaryOffset {
                     raisedVideoPosition = try await verifyPrimarySubtitleOffset(in: app, remote: remote)
                 } else if testsPrimarySize {
                     try verifyPrimarySubtitleSize(in: app, remote: remote)
@@ -2255,8 +2260,10 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertEqual(inSheet.filter { $0.event == "start" }.count, 1)
         XCTAssertFalse(inSheet.contains { $0.event == "stop" })
-        remote.press(.menu)
-        XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 6), "One Back should dismiss only \(sheetTitle).")
+        if !testsFraming {
+            remote.press(.menu)
+            XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 6), "One Back should dismiss only \(sheetTitle).")
+        }
         XCTAssertTrue(close.exists, app.debugDescription)
         if testsExternalPGS {
             try await assertSubtitleBitmap(.yellow, in: app)
@@ -2361,6 +2368,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(item)
             && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
         if testsPrimaryOffset { verifySavedPrimaryOffsetInSettings(in: app, remote: remote) }
+        if testsFraming { verifyStockVideoFramingDefaultInSettings(in: app, remote: remote) }
     }
 
     @MainActor
@@ -3592,6 +3600,12 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     private func openStockCaptionSettings(in app: XCUIApplication, remote: XCUIRemote, signedInAs: String? = nil) {
+        openStockPlaybackSetting(in: app, remote: remote, query: "Subtitle Appearance", resultID: "subtitles", signedInAs: signedInAs)
+    }
+
+    @MainActor
+    private func openStockPlaybackSetting(in app: XCUIApplication, remote: XCUIRemote, query: String,
+                                          resultID: String, signedInAs: String? = nil) {
         func element(_ identifier: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         }
@@ -3611,8 +3625,8 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
         remote.press(.down)
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
-        search.typeText("Subtitle Appearance")
-        let result = element("settings.search.result.subtitles")
+        search.typeText(query)
+        let result = element("settings.search.result.\(resultID)")
         selectCaptionPaneControl(result, in: app, remote: remote, moving: Array(repeating: .down, count: 8))
     }
 
@@ -3702,6 +3716,95 @@ final class PlaybackInformationUITests: XCTestCase {
         assertValue(offset, "12%", "Palette changes must preserve the viewer’s saved vertical offset.")
         app.terminate()
         app.launch()
+    }
+
+    @MainActor
+    private func verifyStockVideoFraming(in app: XCUIApplication, remote: XCUIRemote,
+                                         focusOptions: () -> Void) throws {
+        let zoom = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "Zoom Mode")).firstMatch
+        func openOptions() {
+            focusOptions()
+            remote.press(.select)
+            XCTAssertTrue(zoom.waitForExistence(timeout: 6),
+                          "The native Playback Options must expose the reference Zoom Mode action. \(app.debugDescription)")
+        }
+        func measure(_ name: String, width expectedWidth: Double, height expectedHeight: Double,
+                     hasMatte: Bool, isCropped: Bool) throws {
+            XCTAssertEqual(app.staticTexts["playback.subtitleText"].label, "Original primary glyphs")
+            XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
+            let screenshot = XCUIScreen.main.screenshot()
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            let width = 192
+            let height = 108
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            var marker = CGRect.null
+            var red = 0
+            var visibleEdges = 0
+            for y in 0..<height {
+                for x in 0..<width {
+                    let index = (y * width + x) * 4
+                    let r = pixels[index], g = pixels[index+1], b = pixels[index+2]
+                    if (65..<127).contains(x), (26..<82).contains(y), g > 130 && r < 90 && b < 100 {
+                        marker = marker.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    }
+                    if (55..<137).contains(x), (y < 14 || y >= 94), r > 135 && g < 80 && b < 85 { red += 1 }
+                    if (x < 16 || x >= 176), (26..<82).contains(y), b > 65 && r < 60 && g < 75 { visibleEdges += 1 }
+                }
+            }
+            let proof = XCTAttachment(screenshot: screenshot)
+            proof.name = "Video framing \(name): marker \(marker.width)x\(marker.height), stripes \(red), visible edge \(visibleEdges)"
+            proof.lifetime = .keepAlways
+            add(proof)
+            XCTAssertEqual(marker.width, expectedWidth, accuracy: 3.5)
+            XCTAssertEqual(marker.height, expectedHeight, accuracy: 3.5)
+            if hasMatte { XCTAssertLessThan(visibleEdges, 40, "Fit must preserve the pillarbox matte.") }
+            else { XCTAssertGreaterThan(visibleEdges, 1_000, "Filled modes must paint the frame edges.") }
+            if isCropped { XCTAssertLessThan(red, 30, "Zoom to Fill must crop off the red source stripes.") }
+            else { XCTAssertGreaterThan(red, 350, "Fit and Stretch must keep the complete source frame.") }
+        }
+
+        try measure("Fit", width: 22.5, height: 22.5, hasMatte: true, isCropped: false)
+        openOptions()
+        selectCaptionPaneControl(zoom, in: app, remote: remote, moving: Array(repeating: .down, count: 6))
+        XCTAssertTrue(zoom.waitForNonExistence(timeout: 8))
+        try measure("Zoom to Fill", width: 30, height: 30, hasMatte: false, isCropped: true)
+        openOptions()
+        selectCaptionPaneControl(zoom, in: app, remote: remote, moving: Array(repeating: .down, count: 6))
+        XCTAssertTrue(zoom.waitForNonExistence(timeout: 8))
+        try measure("Stretch", width: 30, height: 22.5, hasMatte: false, isCropped: false)
+        openOptions()
+        selectCaptionPaneControl(zoom, in: app, remote: remote, moving: Array(repeating: .down, count: 6))
+        XCTAssertTrue(zoom.waitForNonExistence(timeout: 8))
+        try measure("Fit restored by cycling", width: 22.5, height: 22.5, hasMatte: true, isCropped: false)
+        openOptions()
+        selectCaptionPaneControl(zoom, in: app, remote: remote, moving: Array(repeating: .down, count: 6))
+        XCTAssertTrue(zoom.waitForNonExistence(timeout: 8))
+        openOptions()
+        remote.press(.menu)
+        XCTAssertTrue(zoom.waitForNonExistence(timeout: 8), "One Back cancels the menu and keeps the same player.")
+        XCTAssertTrue(app.playerCloseControl.exists)
+        try measure("Zoom to Fill retained after Back", width: 30, height: 30, hasMatte: false, isCropped: true)
+    }
+
+    @MainActor
+    private func verifyStockVideoFramingDefaultInSettings(in app: XCUIApplication, remote: XCUIRemote) {
+        XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        openStockPlaybackSetting(in: app, remote: remote, query: "Player Zoom Mode", resultID: "player-zoom-mode")
+        let fit = app.buttons["Fit"].firstMatch
+        let stretch = app.cells["Stretch"].firstMatch
+        XCTAssertTrue(fit.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(fit.isSelected, "The native session’s Zoom to Fill must leave the saved Fit default in Settings.")
+        selectCaptionPaneControl(stretch, in: app, remote: remote, moving: [.down, .down, .down, .up])
+        XCTAssertTrue(app.buttons["Stretch"].firstMatch.isSelected, app.debugDescription)
     }
 
     @MainActor

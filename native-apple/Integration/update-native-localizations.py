@@ -70,6 +70,8 @@ TRANSLATION_KEYS = {
     "Progress Bar": "settingsProgressBar",
     "Timer": "settingsTimer",
     "Both": "settingsBoth",
+    "Zoom Mode": "playerZoomMode",
+    "Zoom to Fill": "autoCrop",
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),

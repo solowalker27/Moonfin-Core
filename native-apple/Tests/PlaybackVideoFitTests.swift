@@ -21,6 +21,27 @@ final class PlaybackVideoFitTests: XCTestCase {
         XCTAssertEqual(legacy.mode(for: "kept"), .zoomToFill)
     }
 
+    func testAppleTVVideoZoomCyclesThePinnedNativeModes() {
+        XCTAssertEqual(PlaybackVideoFit.fit.next, .zoomToFill)
+        XCTAssertEqual(PlaybackVideoFit.zoomToFill.next, .stretch)
+        XCTAssertEqual(PlaybackVideoFit.stretch.next, .fit)
+        XCTAssertEqual(PlaybackVideoFit.fit.gravity, .resizeAspect)
+        XCTAssertEqual(PlaybackVideoFit.zoomToFill.gravity, .resizeAspectFill)
+        XCTAssertEqual(PlaybackVideoFit.stretch.gravity, .resize)
+    }
+
+    func testPlayerZoomSettingIsScopedToAnAuthorizedAppleTVJellyfinProfile() {
+        let revision = UUID()
+        let appleTV = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .tv)
+        let otherServer = SettingsSearchIndex.Scope(profileRevision: revision, kind: .plex, platform: .tv)
+        let phone = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile)
+        let kidsMode = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, kidsMode: true, platform: .tv)
+        XCTAssertTrue(appleTV.permits(.playerZoomMode))
+        XCTAssertFalse(otherServer.permits(.playerZoomMode))
+        XCTAssertFalse(phone.permits(.playerZoomMode))
+        XCTAssertFalse(kidsMode.permits(.playerZoomMode))
+    }
+
     func testFitAppliesToTheOrdinaryNativeVideoSurface() {
         XCTAssertTrue(PlaybackVideoFit.isAvailable(isAudio: false, isLive: false, synchronized: false))
         XCTAssertFalse(PlaybackVideoFit.isAvailable(isAudio: true, isLive: false, synchronized: false))

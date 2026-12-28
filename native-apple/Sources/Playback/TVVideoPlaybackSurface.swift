@@ -10,6 +10,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let onSelectSpeed: (PlaybackVideoSpeed) -> Void
     var onOpenEpisodes: (() -> Void)?
     var onOpenTimeline: (() -> Void)?
+    var videoFit: PlaybackVideoFit? = nil
+    var onCycleVideoFit: (() -> Void)? = nil
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
     var onOpenQueue: (() -> Void)?
     var onOpenPlaybackInformation: (() -> Void)?
@@ -58,8 +60,16 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         }
         if controller.player !== player { controller.player = player }
         let coordinator = context.coordinator
+        if let videoFit {
+            if controller.videoGravity != videoFit.gravity { controller.videoGravity = videoFit.gravity }
+            coordinator.managesVideoFit = true
+        } else if coordinator.managesVideoFit {
+            controller.videoGravity = .resizeAspect
+            coordinator.managesVideoFit = false
+        }
         coordinator.onOpenEpisodes = onOpenEpisodes
         coordinator.onOpenTimeline = onOpenTimeline
+        coordinator.onCycleVideoFit = onCycleVideoFit
         coordinator.onOpenQueue = onOpenQueue
         coordinator.onOpenPlaybackInformation = onOpenPlaybackInformation
         coordinator.onOpenStreamingQuality = onOpenStreamingQuality
@@ -77,6 +87,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         configureExternalSubtitlesTab(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
+                                              videoFit: onCycleVideoFit == nil ? nil : videoFit,
                                               hasExternalSubtitlesTab: externalSubtitleTab != nil,
                                               showsQueue: onOpenQueue != nil,
                                               showsPlaybackInformation: onOpenPlaybackInformation != nil,
@@ -108,6 +119,14 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                             identifier: UIAction.Identifier("playback.queue.open")) { [weak coordinator] _ in
                 coordinator?.onOpenQueue?()
             })
+        }
+        if let videoFit = configuration.videoFit {
+            let zoom = UIAction(title: String(localized: LocalizedStringResource("Zoom Mode")), image: UIImage(systemName: videoFit.symbol),
+                                identifier: UIAction.Identifier("playback.videoFit")) { [weak coordinator] _ in
+                coordinator?.onCycleVideoFit?()
+            }
+            zoom.subtitle = videoFit.title
+            playbackOptions.append(zoom)
         }
         let playbackInformation: UIAction? = configuration.showsPlaybackInformation
             ? UIAction(title: String(localized: "Playback Info"), image: UIImage(systemName: "info.circle"),
@@ -237,6 +256,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let selectedSpeed: PlaybackVideoSpeed
         let showsEpisodes: Bool
         let showsTimeline: Bool
+        let videoFit: PlaybackVideoFit?
         let hasExternalSubtitlesTab: Bool
         let showsQueue: Bool
         let showsPlaybackInformation: Bool
@@ -252,10 +272,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     @MainActor
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
         var configuration: MenuConfiguration?
+        var managesVideoFit = false
         var liveChannels: LiveChannels?
         var externalSubtitleTab: ExternalSubtitlesTabController?
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
+        var onCycleVideoFit: (() -> Void)?
         var onOpenQueue: (() -> Void)?
         var onOpenPlaybackInformation: (() -> Void)?
         var onOpenStreamingQuality: (() -> Void)?
