@@ -1679,6 +1679,8 @@ Use the same command with `--paging` and fresh result and receipt paths for focu
 
 Add `--hold` in a separate paging run to keep the stock Name continuation incomplete while the viewer chooses Date Added. Both typed shelves restart at zero. Releasing that former response leaves the new order intact, and focusing the new tail reads the exact next Date Added page. The peer keeps their own authorized default order.
 
+Use the same command with `--episodes` and fresh result and receipt paths for Favorite Episodes. The signed remote test enables the individual row under the Favorites master, then continues through 17 exact stock Episodes using the saved sort. It resumes the final Episode at its bookmark, checks one accepted Stop, and returns to the same card. The separate peer Series has a same-named favorite with a different source and bookmark. Both ordinary Favorites libraries remain available, and the stock readback checks the peer and non-favorite bookmarks.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

@@ -1063,7 +1063,7 @@ struct HomeView: View {
             catalog.libraries.map { HomeLayoutEditor.Row(id: HomeLayout.latestInLibrary($0.id), title: "Latest in \($0.name)") }
         }
         let optional = if catalog.server != nil {
-            HomeSupplement.allCases.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+            availableSupplements.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
                 + (allowsGenreShelf ? [.init(id: HomeLayout.genres, title: "Genres")] : [])
                 + [HomeLayoutEditor.Row(id: HomeLayout.studios, title: "Studios")]
         } else {
@@ -1081,10 +1081,14 @@ struct HomeView: View {
         return builtins + libraries + optional + custom + seerrRows + calendarRows + games + chartRows + seasonal + onNow
     }
 
+    private var availableSupplements: [HomeSupplement] {
+        HomeSupplement.allCases.filter { $0 != .favoriteEpisodes || allowsLibraryListDiscovery }
+    }
+
     private var enabledSupplements: Set<HomeSupplement> {
         guard !kidsModePolicy.enabled else { return [] }
         let displaysFavoriteRows = !allowsLibraryListDiscovery || layout.displaysFavoriteRows(accountID: accountID)
-        return Set(HomeSupplement.allCases.filter {
+        return Set(availableSupplements.filter {
             (!$0.isFavorite || displaysFavoriteRows) && layout.isEnabled(row: $0.id, accountID: accountID)
         })
     }

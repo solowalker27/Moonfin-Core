@@ -53,11 +53,11 @@ struct HomeFavoriteShelfScope: Equatable, Sendable {
 typealias HomeFavoriteShelfPaging = HomeFocusedShelfPaging<HomeFavoriteShelfScope>
 
 enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
-    case favoriteMovies, favoriteShows, favoriteAlbums, favoriteSongs, playlists, collections
+    case favoriteMovies, favoriteShows, favoriteEpisodes, favoriteAlbums, favoriteSongs, playlists, collections
 
     static let favoritePageSize = 15
 
-    var supportsFavoritePaging: Bool { self == .favoriteMovies || self == .favoriteShows }
+    var supportsFavoritePaging: Bool { self == .favoriteMovies || self == .favoriteShows || self == .favoriteEpisodes }
 
     var id: String { "supplement:" + rawValue }
 
@@ -67,6 +67,7 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         switch self {
         case .favoriteMovies: "Favorite Movies"
         case .favoriteShows: "Favorite Shows"
+        case .favoriteEpisodes: String(localized: "Favorite Episodes")
         case .favoriteAlbums: "Favorite Albums"
         case .favoriteSongs: "Favorite Songs"
         case .playlists: "Playlists"
@@ -78,6 +79,7 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         switch self {
         case .favoriteMovies: "Movie"
         case .favoriteShows: "Series"
+        case .favoriteEpisodes: "Episode"
         case .favoriteAlbums: "MusicAlbum"
         case .favoriteSongs: "Audio"
         case .playlists: "Playlist"
@@ -107,7 +109,9 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
 
     func favoriteRequest(server: MediaServer, favoriteOptions: HomeFavoriteRowOptions? = nil,
                          pageOffset: Int? = nil) throws -> URLRequest {
-        guard isFavorite else { throw MediaServerError.invalidURL }
+        guard isFavorite, self != .favoriteEpisodes || server.session.kind == .jellyfin else {
+            throw MediaServerError.invalidURL
+        }
         if let pageOffset, server.session.kind != .jellyfin || !supportsFavoritePaging || pageOffset < 0 {
             throw MediaServerError.invalidURL
         }
