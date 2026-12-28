@@ -343,6 +343,7 @@ struct TVExternalSubtitleControls: View {
     let session: NativePlayerSession
     let downloadTarget: RemoteSubtitleDownloadTarget?
     let initialDownloadLanguage: String
+    let primarySize: Binding<Double>?
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
     let onContentFocus: (Bool) -> Void
@@ -373,6 +374,14 @@ struct TVExternalSubtitleControls: View {
                         Label("Subtitle Delay", systemImage: "timer")
                     }
                     .accessibilityIdentifier("playback.primarySubtitleDelay.open")
+                    if let primarySize {
+                        NavigationLink {
+                            TVPrimarySubtitleSize(session: session, trackID: track.id, size: primarySize)
+                        } label: {
+                            Label("Subtitle Size", systemImage: "textformat.size")
+                        }
+                        .accessibilityIdentifier("playback.primarySubtitleSize.open")
+                    }
                 }
                 if session.canClearTVExternalSubtitle {
                     Button("Off", systemImage: "captions.bubble") {
@@ -435,6 +444,36 @@ struct TVExternalSubtitleControls: View {
     private var selectedSecondaryTitle: String {
         session.secondarySubtitleTracks.first { $0.id == session.selectedSecondaryExternalSubtitle }?.title
             ?? String(localized: "Off")
+    }
+}
+
+private struct TVPrimarySubtitleSize: View {
+    let session: NativePlayerSession
+    let trackID: Int
+    @Binding var size: Double
+    @Environment(\.dismiss) private var dismiss
+
+    private var canAdjust: Bool { session.offersPrimarySubtitleDelay && session.selectedExternalSubtitle == trackID }
+
+    var body: some View {
+        Form {
+            Text(size, format: .number.precision(.fractionLength(0)))
+                .accessibilityIdentifier("playback.primarySubtitleSize.value")
+            Button("Decrease", systemImage: "minus") { step(-2) }
+                .disabled(size <= CaptionAppearance.minimumTextSize)
+                .accessibilityIdentifier("playback.primarySubtitleSize.decrease")
+            Button("Increase", systemImage: "plus") { step(2) }
+                .disabled(size >= CaptionAppearance.maximumTextSize)
+                .accessibilityIdentifier("playback.primarySubtitleSize.increase")
+        }
+        .navigationTitle("Subtitle Size")
+        .onChange(of: canAdjust) { _, available in
+            if !available { dismiss() }
+        }
+    }
+
+    private func step(_ delta: Double) {
+        if canAdjust { size += delta }
     }
 }
 

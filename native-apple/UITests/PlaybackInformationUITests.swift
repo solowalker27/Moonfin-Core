@@ -1898,12 +1898,14 @@ final class PlaybackInformationUITests: XCTestCase {
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty,
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
               ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "subtitles-pgs-paused",
-               "timeline-paused", "timeline-moving"].contains(scenario) else {
+               "subtitles-size-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
         continueAfterFailure = false
         let beginsPaused = scenario.hasSuffix("-paused")
         let testsPrimaryDelay = scenario == "subtitles-delay-paused"
+        let testsPrimarySize = scenario == "subtitles-size-paused"
+        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize
         let testsExternalPGS = scenario == "subtitles-pgs-paused"
         var exactBitmapIndex: Int?
         var exactSecondaryIndex: Int?
@@ -1970,7 +1972,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
-        if testsPrimaryDelay || testsExternalPGS {
+        if testsPrimaryText || testsExternalPGS {
             app.launchArguments += ["-tvJellyfinSecondarySubtitlesEnabled", "YES"]
         }
         app.launch()
@@ -1996,7 +1998,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(start.source, source)
         XCTAssertEqual(start.method, "DirectPlay")
         XCTAssertEqual(start.status, 204)
-        XCTAssertEqual(Double(initialTicks) / 10_000_000, testsPrimaryDelay || testsExternalPGS ? 8 : 4, accuracy: 0.7)
+        XCTAssertEqual(Double(initialTicks) / 10_000_000, testsPrimaryText || testsExternalPGS ? 8 : 4, accuracy: 0.7)
         XCTAssertTrue(initial.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
         func progress(_ report: Event, paused: Bool) -> Bool {
             report.event == "progress" && report.session == session && report.source == source && report.paused == paused
@@ -2032,8 +2034,9 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let sheetContent = element(testsSubtitles ? "playback.captions.primary" : "playback.timeline.elapsed")
         XCTAssertTrue(sheetContent.waitForExistence(timeout: 8), app.debugDescription)
-        if testsPrimaryDelay {
-            let encoded = try XCTUnwrap(environment["MOONFIN_TV_PRIMARY_DELAY_TRACKS"])
+        var exactTextIndexes: [Int]?
+        if testsPrimaryText {
+            let encoded = try XCTUnwrap(environment["MOONFIN_TV_PRIMARY_TEXT_TRACKS"])
             let tracks = try JSONDecoder().decode([String: Int].self, from: Data(encoded.utf8))
             let primary = try XCTUnwrap(tracks["primary"])
             let secondary = try XCTUnwrap(tracks["secondary"])
@@ -2043,9 +2046,17 @@ final class PlaybackInformationUITests: XCTestCase {
                     $0.event == "subtitle" && $0.subtitleIndex == index && $0.authorized && $0.status == 200
                 }
             }
-            try await verifyPrimarySubtitleDelay(in: app, remote: remote, originalTicks: originalTicks,
-                                                 primaryIndex: primary, secondaryIndex: secondary,
-                                                 requireSubtitle: requireSubtitle)
+            if testsPrimaryDelay {
+                try await verifyPrimarySubtitleDelay(in: app, remote: remote, originalTicks: originalTicks,
+                                                     primaryIndex: primary, secondaryIndex: secondary,
+                                                     requireSubtitle: requireSubtitle)
+            } else {
+                XCTAssertTrue((155_000_000..<235_000_000).contains(originalTicks),
+                              "Pause at the authored text cue on the original clock after the eight-second opening cut.")
+                try await verifyPrimarySubtitleSize(in: app, remote: remote, primaryIndex: primary,
+                                                   secondaryIndex: secondary, requireSubtitle: requireSubtitle)
+                exactTextIndexes = [primary, secondary]
+            }
             let captionActivity = try await events()
             XCTAssertFalse(captionActivity.contains { $0.event == "subtitle" && $0.subtitleIndex == bitmap })
         }
@@ -2060,6 +2071,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 $0.event == "subtitle" && $0.subtitleIndex == exactSecondaryIndex && $0.authorized && $0.status == 200
             }
             XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
+            XCTAssertFalse(element("playback.primarySubtitleSize.open").exists)
         }
         let inSheet = try await events()
         XCTAssertEqual(inSheet.last(where: { $0.event == "progress" })?.paused, beginsPaused)
@@ -2076,6 +2088,10 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
         }
 
+        if testsPrimarySize {
+            XCTAssertEqual(app.staticTexts["playback.subtitleText"].label, "Original primary glyphs")
+            XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
+        }
         var ledger = try await events()
         XCTAssertEqual(ledger.last(where: { $0.event == "progress" })?.paused, beginsPaused,
                        "Dismissing the sheet by itself must preserve the underlying play state.")
@@ -2152,6 +2168,10 @@ final class PlaybackInformationUITests: XCTestCase {
             let selectedTracks = ended.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex)
             XCTAssertEqual(selectedTracks.sorted(), [exactBitmapIndex, exactSecondaryIndex].sorted(),
                            "Only the selected edition's exact PGS and independent text may be requested.")
+        }
+        if let exactTextIndexes {
+            XCTAssertEqual(ended.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex).sorted(), exactTextIndexes.sorted(),
+                           "Changing native text size must neither re-fetch captions nor select a different track.")
         }
         func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(item)
@@ -3225,6 +3245,110 @@ final class PlaybackInformationUITests: XCTestCase {
         receipt.lifetime = .keepAlways
         add(receipt)
         XCTFail("The selected exact PGS bitmap should render its authored source-clock color, then disappear when turned Off.")
+    }
+
+    @MainActor
+    // The pinned Apple TV player adjusts primary Size by two in the active output profile.
+    private func verifyPrimarySubtitleSize(in app: XCUIApplication, remote: XCUIRemote,
+                                           primaryIndex: Int, secondaryIndex: Int,
+                                           requireSubtitle: (Int) async throws -> Void) async throws {
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        let down = Array(repeating: XCUIRemote.Button.down, count: 7)
+        let up = Array(repeating: XCUIRemote.Button.up, count: 7)
+        func select(_ item: XCUIElement, _ directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(item, in: app, remote: remote, moving: directions)
+        }
+        let primary = element("playback.captions.primary")
+        let secondary = element("playback.captions.secondary")
+        let size = element("playback.primarySubtitleSize.open")
+        XCTAssertFalse(size.exists, "Off must not offer font controls for the app's renderer.")
+        select(secondary, down + up)
+        select(element("playback.captions.secondary.\(secondaryIndex)"), down + up)
+        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        try await requireSubtitle(secondaryIndex)
+        select(primary, up + down)
+        select(element("playback.captions.primary.external.\(primaryIndex)"), down + up)
+        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        try await requireSubtitle(primaryIndex)
+
+        let cue = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondCue = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(cue.label, "Original primary glyphs")
+        XCTAssertEqual(secondCue.label, "Independent secondary cue")
+        XCTAssertTrue(size.waitForExistence(timeout: 5),
+                      "The native External Subtitles tab must offer Subtitle Size for the exact selected Jellyfin text track.")
+        let value = element("playback.primarySubtitleSize.value")
+        let larger = element("playback.primarySubtitleSize.increase")
+        let smaller = element("playback.primarySubtitleSize.decrease")
+        func open() {
+            select(size, down + up)
+            XCTAssertTrue(value.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func assertSize(_ number: Int) {
+            XCTAssertTrue(value.wait(for: \.label, toEqual: String(number), timeout: 5), app.debugDescription)
+        }
+        func capture(_ name: String) throws -> Int {
+            XCTAssertEqual(cue.label, "Original primary glyphs")
+            XCTAssertEqual(secondCue.label, "Independent secondary cue")
+            let screenshot = XCUIScreen.main.screenshot()
+            let image = try XCTUnwrap(screenshot.image.cgImage)
+            let frame = cue.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+            let scaleX = CGFloat(image.width) / app.frame.width
+            let scaleY = CGFloat(image.height) / app.frame.height
+            let region = CGRect(x: frame.minX * scaleX, y: frame.minY * scaleY,
+                                width: frame.width * scaleX, height: frame.height * scaleY).integral
+            let cropped = try XCTUnwrap(image.cropping(to: region), "The exact cue must be on screen.")
+            let width = cropped.width
+            let height = cropped.height
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.draw(cropped, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            let ink = stride(from: 0, to: pixels.count, by: 4).filter {
+                pixels[$0] > 200 && pixels[$0 + 1] > 200 && pixels[$0 + 2] > 200
+            }.count
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = "Primary subtitle \(name): \(ink) bright glyph pixels"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertGreaterThan(ink, 35, "Visible white caption glyphs on the stock navy video are required.")
+            return ink
+        }
+
+        open()
+        assertSize(20)
+        let normal = try capture("20")
+        for number in [22, 24, 26, 28] {
+            select(larger, down + up)
+            assertSize(number)
+        }
+        let grown = try capture("28")
+        XCTAssertGreaterThan(grown, Int(Double(normal) * 1.22), "Changing size must enlarge the actual presented glyphs.")
+        remote.press(.menu)
+        XCTAssertTrue(size.waitForExistence(timeout: 8), "One Back should return to the same External Subtitles tab.")
+        XCTAssertFalse(value.exists)
+        open()
+        assertSize(28)
+        for number in [26, 24, 22, 20] {
+            select(smaller, up + down)
+            assertSize(number)
+        }
+        let restored = try capture("20 restored")
+        XCTAssertEqual(Double(restored), Double(normal), accuracy: max(25, Double(normal) * 0.09))
+        remote.press(.menu)
+        XCTAssertTrue(primary.waitForExistence(timeout: 8))
+        XCTAssertFalse(value.exists)
+        XCTAssertTrue(secondary.exists)
     }
 
     @MainActor

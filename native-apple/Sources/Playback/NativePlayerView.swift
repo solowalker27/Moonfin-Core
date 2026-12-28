@@ -18,6 +18,7 @@ struct NativePlayerView: View {
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
     #if os(tvOS)
+    @AppStorage(JellyfinTVCaptionSizes.storageKey) private var jellyfinTVCaptionSizes = Data()
     @State private var fullTVTimelinePreview: CGImage?
     @State private var showsTVStreamingQuality = false
     @State private var showsTVLiveTimeShift = false
@@ -318,6 +319,18 @@ struct NativePlayerView: View {
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
         self.reserveCinemaSkip = reserveCinemaSkip
+    }
+
+    private var primaryCaptionAppearance: CaptionAppearance {
+        let profiles = CaptionProfiles(standard: captionAppearanceData, alternate: hdrCaptionAppearanceData,
+                                       separateHDR: separatesHDRCaptionAppearance)
+        let isHDR = session.playbackInformation?.usesHDRCaptionProfile == true
+        #if os(tvOS)
+        return JellyfinTVCaptionSizes(data: jellyfinTVCaptionSizes).appearance(from: profiles, isHDR: isHDR,
+                                                                               accountID: jellyfinTVCaptionAccountID)
+        #else
+        return profiles.appearance(isHDR: isHDR)
+        #endif
     }
 
     private var captionVideoGravity: AVLayerVideoGravity {
@@ -786,9 +799,7 @@ struct NativePlayerView: View {
             #else
             let previewsTextAboveControls = false
             #endif
-            NativeSubtitleOverlay(session: session, primaryAppearance: CaptionProfiles(
-                standard: captionAppearanceData, alternate: hdrCaptionAppearanceData, separateHDR: separatesHDRCaptionAppearance
-            ).appearance(isHDR: session.playbackInformation?.usesHDRCaptionProfile == true), videoGravity: captionVideoGravity,
+            NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
                                   previewsTextAboveControls: previewsTextAboveControls)
         }
         .overlay(alignment: .top) {
@@ -1409,6 +1420,7 @@ struct NativePlayerView: View {
                                       externalSubtitleTab: canOpenTVExternalSubtitles ? TVExternalSubtitleControls(
                                           session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
                                           initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
+                                          primarySize: tvJellyfinPrimaryCaptionSize,
                                           isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
                                           onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle,
                                           onContentFocus: {
@@ -1584,6 +1596,23 @@ struct NativePlayerView: View {
               !session.isLoading, !session.isFinished, session.prompt == nil,
               session.player.currentItem?.status == .readyToPlay, let duration = session.navigationDuration else { return false }
         return duration.isFinite && duration > 0
+    }
+
+    private var jellyfinTVCaptionAccountID: String? {
+        guard isStandaloneJellyfinVideo, !session.request.accessToken.isEmpty, !session.request.userID.isEmpty,
+              let accountID = session.request.accountID, !accountID.isEmpty else { return nil }
+        return accountID
+    }
+
+    private var tvJellyfinPrimaryCaptionSize: Binding<Double>? {
+        guard let accountID = jellyfinTVCaptionAccountID else { return nil }
+        return Binding(get: { primaryCaptionAppearance.renderedTextSize }, set: { updated in
+            guard jellyfinTVCaptionAccountID == accountID, canOpenTVExternalSubtitles else { return }
+            var sizes = JellyfinTVCaptionSizes(data: jellyfinTVCaptionSizes)
+            sizes.setSize(updated, for: accountID, isHDR: session.playbackInformation?.usesHDRCaptionProfile == true,
+                          separatesHDR: separatesHDRCaptionAppearance)
+            jellyfinTVCaptionSizes = sizes.data
+        })
     }
 
     private var canOpenTVExternalSubtitles: Bool {
