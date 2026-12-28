@@ -455,6 +455,215 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(ended.contains { $0.event == "edl" && $0.item == item && $0.source == source && $0.status == 200 && $0.authorized })
     }
 
+    // The reference reads each signed-in viewer's saved fill and keeps SDR separate from HDR.
+    @MainActor
+    func testStockJellyfinIPhoneCaptionFillFollowsTheViewerAndOutput() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_IPHONE_CAPTION_FILL"] == "1",
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"], let viewer = fixture["MOONFIN_TV_CAPTION_PRIMARY_ID"],
+              let peer = fixture["MOONFIN_TV_CAPTION_PEER_NAME"], let peerPassword = fixture["MOONFIN_TV_CAPTION_PEER_PASSWORD"],
+              let peerID = fixture["MOONFIN_TV_CAPTION_PEER_ID"], let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"],
+              let textTracks = fixture["MOONFIN_TV_PRIMARY_TEXT_TRACKS"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone caption fill fixture.")
+        }
+        struct TextTracks: Decodable { let primary: Int; let primaryName: String }
+        let tracks = try JSONDecoder().decode(TextTracks.self, from: Data(textTracks.utf8))
+        continueAfterFailure = false
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO", "-applyEDL", "YES",
+                               "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+
+        let appearance = app.navigationBars["Subtitle Appearance"]
+        let fill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Text Fill Color' OR label BEGINSWITH 'Text Color'")).firstMatch
+        let separate = app.switches["captions.hdr.toggle"].firstMatch
+        func tap(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func openAppearance() {
+            if appearance.exists { return }
+            openStockTab("Settings", in: app)
+            let result = app.buttons["settings.search.result.subtitles"].firstMatch
+            if !result.isHittable {
+                let search = app.searchFields.firstMatch
+                tap(search)
+                if search.value as? String != "Subtitle Appearance" { search.typeText("Subtitle Appearance") }
+            }
+            tap(result)
+            XCTAssertTrue(appearance.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        func openRootSettings() {
+            if appearance.exists { tap(appearance.buttons.firstMatch) }
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func assertChoice(_ label: String, in control: XCUIElement, message: String) {
+            let labelOrValue = NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", label, label)
+            let condition = NSPredicate { _, _ in
+                control.exists && (labelOrValue.evaluate(with: control) || control.staticTexts[label].exists)
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: condition, object: control)],
+                                          timeout: 5), .completed, message + "\n" + app.debugDescription)
+        }
+        func choose(_ label: String, from control: XCUIElement) {
+            tap(control)
+            let row = app.buttons[label].firstMatch
+            let alternate = app.staticTexts[label].firstMatch
+            if row.waitForExistence(timeout: 2) { tap(row) }
+            else { tap(alternate) }
+            assertChoice(label, in: control, message: "The selected native picker value should be visible.")
+        }
+        func playAndVerifyFill(_ expected: IPhoneCaptionFillColor, viewer expectedViewer: String) async throws {
+            openRootSettings()
+            let title = "Playback Diagnostics Fixture"
+            openStockResultFromSearch(title, item: item, in: app)
+            let version = app.buttons["detail.version"].firstMatch
+            for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+            tap(version)
+            tap(app.buttons[edition].firstMatch)
+            assertChoice(edition, in: version, message: "Playback should use the selected edition.")
+            let play = app.buttons["detail.play"].firstMatch
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            let prior = try await stockSubtitleReports(address: address, key: key).count
+            func receipt() async throws -> [SubtitleReport] {
+                Array(try await stockSubtitleReports(address: address, key: key).dropFirst(prior))
+            }
+            openPlayback(in: app)
+            let captions = app.buttons["playback.externalSubtitles"].firstMatch
+            if !captions.isHittable { tapPicture(in: app) }
+            tap(captions)
+            let text = app.buttons[tracks.primaryName].firstMatch
+            XCTAssertTrue(text.waitForExistence(timeout: 6), app.debugDescription)
+            for _ in 0..<3 where text.isHittable {
+                text.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if text.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertFalse(text.exists, "Choosing the exact English track must dismiss its native menu.")
+            let cue = app.staticTexts["playback.subtitleText"].firstMatch
+            XCTAssertTrue(cue.waitForExistence(timeout: 18), app.debugDescription)
+            XCTAssertEqual(cue.label, "Original primary glyphs")
+            let pause = nativeTransport(in: app, paused: false).firstMatch
+            let resume = nativeTransport(in: app, paused: true).firstMatch
+            PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            XCTAssertTrue(resume.isHittable, app.debugDescription)
+            let ink = try measureIPhoneCaptionFill(cue, in: app, as: expected)
+            XCTAssertGreaterThan(ink.matching, 100, "Expected real \(expected.rawValue) glyphs, found \(ink).")
+
+            await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = try await receipt()
+            while !events.contains(where: { $0.event == "stop" && $0.status == 204 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                events = try await receipt()
+            }
+            let starts = events.filter { $0.event == "start" }
+            let stops = events.filter { $0.event == "stop" }
+            XCTAssertEqual(starts.count, 1)
+            XCTAssertEqual(stops.count, 1)
+            let start = try XCTUnwrap(starts.first)
+            let stop = try XCTUnwrap(stops.first)
+            XCTAssertNotNil(start.session)
+            XCTAssertEqual(start.session, stop.session)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.status, 204)
+            XCTAssertEqual(stop.status, 204)
+            XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, 8, accuracy: 0.8)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(stop.ticks), 155_000_000)
+            func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+            XCTAssertTrue(events.filter { ["start", "progress", "stop", "edl", "subtitle"].contains($0.event) }.allSatisfy {
+                $0.item == item && $0.source.map(normalized) == normalized(source)
+                    && $0.captionViewer == expectedViewer && $0.authorized
+            })
+            let reads = events.filter { $0.event == "subtitle" }
+            XCTAssertEqual(reads.compactMap(\.subtitleIndex), [tracks.primary])
+            XCTAssertEqual(reads.first?.status, 200)
+            XCTAssertEqual(events.filter { $0.event == "edl" && $0.status == 200 }.count, 1)
+            XCTAssertFalse(events.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+        }
+
+        func relaunch(as name: String) {
+            app.terminate()
+            app.launch()
+            let saved = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            tap(saved)
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        }
+
+        openAppearance()
+        assertChoice("White", in: fill, message: "A fresh ordinary Jellyfin viewer starts with white SDR text.")
+        choose("Yellow", from: fill)
+        try await playAndVerifyFill(.yellow, viewer: viewer)
+
+        openStockTab("Settings", in: app)
+        tap(app.buttons["Switch or Add Account"].firstMatch)
+        signInToStockJellyfin(in: app, address: address, username: peer, password: peerPassword)
+        openAppearance()
+        assertChoice("White", in: fill, message: "The second ordinary Jellyfin viewer must not inherit the first viewer's yellow.")
+        choose("Cyan", from: fill)
+        try await playAndVerifyFill(.cyan, viewer: peerID)
+
+        relaunch(as: username)
+        openAppearance()
+        assertChoice("Yellow", in: fill, message: "The first viewer's separate choice should survive relaunch.")
+        XCTAssertEqual(separate.value as? String, "0")
+        let toggle = separate.switches.firstMatch
+        if toggle.exists { tap(toggle) }
+        else { separate.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        XCTAssertEqual(separate.value as? String, "1")
+        let output = app.buttons["captions.profile"].firstMatch
+        choose("HDR", from: output)
+        assertChoice("Gray", in: fill, message: "A new HDR profile has its own default.")
+        choose("Green", from: fill)
+        choose("Standard", from: output)
+        assertChoice("Yellow", in: fill, message: "Editing HDR must not change SDR fill.")
+        try await playAndVerifyFill(.yellow, viewer: viewer)
+    }
+
+    private enum IPhoneCaptionFillColor: String { case yellow, white, cyan }
+
+    @MainActor
+    private func measureIPhoneCaptionFill(_ cue: XCUIElement, in app: XCUIApplication,
+                                          as expected: IPhoneCaptionFillColor) throws -> (matching: Int, other: Int) {
+        let screenshot = XCUIScreen.main.screenshot()
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        let frame = cue.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+        let x = CGFloat(image.width) / app.frame.width
+        let y = CGFloat(image.height) / app.frame.height
+        let area = CGRect(x: frame.minX*x, y: frame.minY*y, width: frame.width*x, height: frame.height*y).integral
+        let crop = try XCTUnwrap(image.cropping(to: area), "The original selected-edition glyphs must be visible in the picture.")
+        var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: crop.width, height: crop.height,
+                                          bitsPerComponent: 8, bytesPerRow: crop.width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        var counts: [IPhoneCaptionFillColor: Int] = [:]
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let r = pixels[index], g = pixels[index + 1], b = pixels[index + 2]
+            if r > 180 && g > 155 && b < 90 { counts[.yellow, default: 0] += 1 }
+            if r > 190 && g > 190 && b > 190 { counts[.white, default: 0] += 1 }
+            if r < 90 && g > 155 && b > 170 { counts[.cyan, default: 0] += 1 }
+        }
+        let matching = counts[expected, default: 0]
+        let other = counts.filter { $0.key != expected }.values.reduce(0, +)
+        attach(screenshot, named: "Stock iPhone \(expected.rawValue) caption fill \(matching) glyph pixels, \(other) other.")
+        XCTAssertLessThan(other, matching / 3, "The other viewers' previous fill must not be visible in this glyph crop.")
+        return (matching, other)
+    }
+
     private struct SubtitleReport: Decodable {
         let event: String
         let item: String
@@ -466,6 +675,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let status: Int
         let authorized: Bool
         let subtitleIndex: Int?
+        let captionViewer: String?
         let requestedSubtitleIndex: Int?
         let requestedAudioIndex: Int?
         let allowsDirectPlay: Bool?

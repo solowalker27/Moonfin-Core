@@ -10,6 +10,9 @@ struct NativePlayerView: View {
     @AppStorage(CaptionAppearance.storageKey) private var captionAppearanceData = Data()
     @AppStorage(CaptionProfiles.alternateKey) private var hdrCaptionAppearanceData = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
+    #if os(iOS)
+    @AppStorage(JellyfinIPhoneCaptionProfiles.storageKey) private var jellyfinIPhoneCaptionProfiles = Data()
+    #endif
     @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
     @AppStorage(PlaybackMarkerAutoHide.storageKey) private var markerAutoHide = PlaybackMarkerAutoHide.defaultValue
@@ -358,7 +361,14 @@ struct NativePlayerView: View {
         #if os(tvOS)
         return JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences).appearance(from: profiles, isHDR: isHDR,
                                                                                accountID: jellyfinTVCaptionAccountID)
-        #else
+        #elseif os(iOS)
+        let request = session.request
+        if UIDevice.current.userInterfaceIdiom == .phone, let active = accounts?.active, active.kind == .jellyfin,
+           !active.token.isEmpty, request.matchesServerSession(active), request.localURL == nil,
+           !request.isLive, !request.isAudio {
+            return JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+                .appearance(for: active.accountID, isHDR: isHDR, legacy: profiles)
+        }
         return profiles.appearance(isHDR: isHDR)
         #endif
     }

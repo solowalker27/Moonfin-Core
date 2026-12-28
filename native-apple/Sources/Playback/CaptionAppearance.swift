@@ -101,6 +101,9 @@ struct CaptionAppearance: Codable, Equatable {
         emphasis = (try? values.decode(Bool.self, forKey: .emphasis)) ?? emphasis
         backgroundOpacity = (try? values.decode(Double.self, forKey: .backgroundOpacity)) ?? backgroundOpacity
         verticalOffset = (try? values.decode(Double.self, forKey: .verticalOffset)) ?? verticalOffset
+        if let color = try? values.decode(CaptionPaletteColor.self, forKey: .paletteForeground), color != .transparent {
+            paletteForeground = color
+        }
     }
 
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
@@ -110,7 +113,9 @@ struct CaptionAppearance: Codable, Equatable {
     var renderedBackground: Color { paletteBackground?.color ?? .black.opacity(renderedOpacity) }
     var renderedOffset: Double { min(Self.maximumVerticalOffset, max(0, verticalOffset)) }
 
-    private enum CodingKeys: String, CodingKey { case textSize, foreground, emphasis, backgroundOpacity, verticalOffset }
+    private enum CodingKeys: String, CodingKey {
+        case textSize, foreground, emphasis, backgroundOpacity, verticalOffset, paletteForeground
+    }
 }
 
 struct CaptionProfiles {
@@ -122,6 +127,7 @@ struct CaptionProfiles {
     var separateHDR: Bool
     private let storedStandard: LegacyAppearance?
     private let storedHDR: LegacyAppearance?
+    fileprivate let hasSavedHDRFill: Bool
 
     private struct LegacyAppearance: Decodable {
         let verticalOffset: Double?
@@ -144,7 +150,9 @@ struct CaptionProfiles {
         self.separateHDR = separateHDR
         let decoder = JSONDecoder()
         storedStandard = try? decoder.decode(LegacyAppearance.self, from: standard)
-        storedHDR = alternate.isEmpty ? storedStandard : try? decoder.decode(LegacyAppearance.self, from: alternate)
+        let dedicatedHDR = try? decoder.decode(LegacyAppearance.self, from: alternate)
+        storedHDR = alternate.isEmpty ? storedStandard : dedicatedHDR
+        hasSavedHDRFill = dedicatedHDR?.foreground != nil
     }
 
     func savedVerticalOffset(isHDR: Bool) -> Double? {
@@ -171,6 +179,49 @@ struct CaptionProfiles {
         return range.caseInsensitiveCompare("SDR") != .orderedSame
     }
 }
+
+#if os(iOS)
+struct JellyfinIPhoneCaptionProfiles {
+    static let storageKey = "nativeIPhoneJellyfinCaptionProfiles"
+
+    private struct Profile: Codable {
+        var standard: CaptionAppearance?
+        var hdr: CaptionAppearance?
+        var separatesHDR: Bool?
+    }
+
+    private var profiles: [String: Profile]
+
+    init(data: Data) {
+        profiles = (try? JSONDecoder().decode([String: Profile].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(profiles)) ?? Data() }
+
+    func separatesHDR(for accountID: String, legacy: CaptionProfiles) -> Bool {
+        profiles[accountID]?.separatesHDR ?? legacy.separateHDR
+    }
+
+    func appearance(for accountID: String, isHDR: Bool, legacy: CaptionProfiles) -> CaptionAppearance {
+        let usesHDR = isHDR && separatesHDR(for: accountID, legacy: legacy)
+        let profile = profiles[accountID]
+        if let saved = usesHDR ? profile?.hdr : profile?.standard { return saved }
+        if !usesHDR { return legacy.standard }
+        var appearance = legacy.highDynamicRange
+        if !legacy.hasSavedHDRFill { appearance.paletteForeground = .gray }
+        return appearance
+    }
+
+    mutating func setSeparatesHDR(_ enabled: Bool, for accountID: String) {
+        profiles[accountID, default: Profile()].separatesHDR = enabled
+    }
+
+    mutating func save(_ appearance: CaptionAppearance, for accountID: String, isHDR: Bool) {
+        if isHDR { profiles[accountID, default: Profile()].hdr = appearance }
+        else { profiles[accountID, default: Profile()].standard = appearance }
+    }
+}
+#endif
 
 struct JellyfinTVCaptionPreferences {
     // Existing size and offset records use this key and can omit palette choices.
@@ -293,7 +344,16 @@ struct CaptionSettingsView: View {
     @AppStorage(CaptionProfiles.alternateKey) private var alternate = Data()
     @AppStorage(CaptionProfiles.separateHDRKey) private var separateHDR = false
     @State private var editsHDR = false
-    #if os(tvOS)
+    #if os(iOS)
+    @Environment(Accounts.self) private var accounts: Accounts?
+    @AppStorage(JellyfinIPhoneCaptionProfiles.storageKey) private var jellyfinIPhoneCaptionProfiles = Data()
+
+    private var jellyfinIPhoneAccountID: String? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let active = accounts?.active,
+              active.kind == .jellyfin, !active.token.isEmpty else { return nil }
+        return active.accountID
+    }
+    #elseif os(tvOS)
     @Environment(Accounts.self) private var accounts: Accounts?
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
 
@@ -307,12 +367,40 @@ struct CaptionSettingsView: View {
         CaptionProfiles(standard: stored, alternate: alternate, separateHDR: separateHDR)
     }
 
+    private var editedAppearance: CaptionAppearance {
+        #if os(iOS)
+        if let accountID = jellyfinIPhoneAccountID {
+            return JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+                .appearance(for: accountID, isHDR: editsHDR, legacy: profiles)
+        }
+        #endif
+        return profiles.appearance(isHDR: editsHDR)
+    }
+
+    private var separateAppearance: Binding<Bool> {
+        #if os(iOS)
+        if let accountID = jellyfinIPhoneAccountID {
+            return Binding(get: {
+                JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+                    .separatesHDR(for: accountID, legacy: profiles)
+            }, set: { separates in
+                guard jellyfinIPhoneAccountID == accountID else { return }
+                var saved = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+                saved.setSeparatesHDR(separates, for: accountID)
+                jellyfinIPhoneCaptionProfiles = saved.data
+                if !separates { editsHDR = false }
+            })
+        }
+        #endif
+        return $separateHDR
+    }
+
     private var style: CaptionAppearance {
         #if os(tvOS)
         JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences).appearance(from: profiles, isHDR: editsHDR,
                                                                                    accountID: jellyfinTVAccountID)
         #else
-        profiles.appearance(isHDR: editsHDR)
+        editedAppearance
         #endif
     }
 
@@ -337,9 +425,9 @@ struct CaptionSettingsView: View {
                 Text("These options apply to external text subtitles. Built-in tracks follow the device’s caption settings.")
             }
             Section {
-                Toggle("Separate HDR Appearance", isOn: $separateHDR)
+                Toggle("Separate HDR Appearance", isOn: separateAppearance)
                     .accessibilityIdentifier("captions.hdr.toggle")
-                if separateHDR {
+                if separateAppearance.wrappedValue {
                     Picker("Edit Profile", selection: $editsHDR) {
                         Text("Standard").tag(false)
                         Text("HDR").tag(true)
@@ -396,8 +484,19 @@ struct CaptionSettingsView: View {
         } else {
             legacyForegroundPicker
         }
-        #else
-        legacyForegroundPicker
+        #elseif os(iOS)
+        if jellyfinIPhoneAccountID != nil {
+            let fill = value(\.paletteForeground)
+            Picker("Text Fill Color", selection: Binding(get: {
+                fill.wrappedValue ?? CaptionPaletteColor(rawValue: style.foreground.rawValue) ?? .white
+            }, set: { color in fill.wrappedValue = color })) {
+                ForEach(CaptionPaletteColor.allCases.filter { $0 != .transparent }) { color in
+                    swatch(color).tag(color)
+                }
+            }
+        } else {
+            legacyForegroundPicker
+        }
         #endif
     }
 
@@ -453,7 +552,6 @@ struct CaptionSettingsView: View {
                      number: value(\.backgroundOpacity), label: { $0.formatted(.percent) })
     }
 
-    #if os(tvOS)
     private func swatch(_ preset: CaptionPaletteColor) -> some View {
         Label {
             Text(preset.title)
@@ -464,7 +562,6 @@ struct CaptionSettingsView: View {
                 .frame(width: 24, height: 24)
         }
     }
-    #endif
 
     private var textSizes: [Double] {
         let presets: [Double] = [14, 17, 20, 23, 26, 32, 40, 48]
@@ -475,7 +572,10 @@ struct CaptionSettingsView: View {
     }
 
     private var textSize: Binding<Double> {
-        Binding(get: { style.renderedTextSize }, set: { updated in
+        #if os(iOS)
+        if jellyfinIPhoneAccountID != nil { return value(\.textSize) }
+        #endif
+        return Binding(get: { style.renderedTextSize }, set: { updated in
             #if os(tvOS)
             if let accountID = jellyfinTVAccountID {
                 var preferences = JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences)
@@ -516,7 +616,14 @@ struct CaptionSettingsView: View {
 
     private func restoreDefaults() {
         var defaults = CaptionAppearance()
-        #if os(tvOS)
+        #if os(iOS)
+        if let accountID = jellyfinIPhoneAccountID {
+            let isHDR = separateAppearance.wrappedValue && editsHDR
+            if isHDR { defaults.paletteForeground = .gray }
+            saveIPhone(defaults, for: accountID, isHDR: isHDR)
+            return
+        }
+        #elseif os(tvOS)
         if let accountID = jellyfinTVAccountID {
             var preferences = JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences)
             preferences.setSize(defaults.textSize, for: accountID, isHDR: editsHDR, separatesHDR: separateHDR)
@@ -541,8 +648,26 @@ struct CaptionSettingsView: View {
         else { stored = updated.data }
     }
 
+    #if os(iOS)
+    private func saveIPhone(_ appearance: CaptionAppearance, for accountID: String, isHDR: Bool) {
+        guard jellyfinIPhoneAccountID == accountID else { return }
+        var saved = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+        saved.save(appearance, for: accountID, isHDR: isHDR)
+        jellyfinIPhoneCaptionProfiles = saved.data
+    }
+    #endif
+
     private func value<Value>(_ keyPath: WritableKeyPath<CaptionAppearance, Value>) -> Binding<Value> {
-        Binding(get: { profiles.appearance(isHDR: editsHDR)[keyPath: keyPath] }, set: { new in
+        #if os(iOS)
+        if let accountID = jellyfinIPhoneAccountID {
+            return Binding(get: { editedAppearance[keyPath: keyPath] }, set: { new in
+                var updated = editedAppearance
+                updated[keyPath: keyPath] = new
+                saveIPhone(updated, for: accountID, isHDR: separateAppearance.wrappedValue && editsHDR)
+            })
+        }
+        #endif
+        return Binding(get: { profiles.appearance(isHDR: editsHDR)[keyPath: keyPath] }, set: { new in
             var updated = profiles.appearance(isHDR: editsHDR)
             updated[keyPath: keyPath] = new
             save(updated)

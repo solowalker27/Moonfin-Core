@@ -21,4 +21,50 @@ final class CaptionAppearanceTests: XCTestCase {
         XCTAssertEqual(saved.renderedOpacity, CaptionAppearance().renderedOpacity)
         XCTAssertEqual(CaptionAppearance(data: Data("invalid".utf8)), CaptionAppearance())
     }
+
+    func testJellyfinPhoneProfilesKeepLegacyChoicesAndApplyThePinnedHDRDefault() {
+        let legacy = CaptionProfiles(
+            standard: Data(#"{"textSize":26,"foreground":"cyan","emphasis":true,"backgroundOpacity":0.5}"#.utf8),
+            alternate: Data(#"{"textSize":32,"foreground":"yellow","verticalOffset":0.12}"#.utf8),
+            separateHDR: true
+        )
+        let fresh = JellyfinIPhoneCaptionProfiles(data: Data())
+        XCTAssertTrue(fresh.separatesHDR(for: "viewer", legacy: legacy))
+        XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: false, legacy: legacy), legacy.standard)
+        XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: true, legacy: legacy), legacy.highDynamicRange)
+
+        let missingHDR = CaptionProfiles(standard: legacy.standard.data, separateHDR: true)
+        let newHDR = fresh.appearance(for: "viewer", isHDR: true, legacy: missingHDR)
+        XCTAssertEqual(newHDR.paletteForeground, .gray)
+        XCTAssertEqual(newHDR.textSize, 26)
+        XCTAssertTrue(newHDR.emphasis)
+    }
+
+    func testJellyfinPhoneProfilesPersistSeparatelyByViewerAndOutput() {
+        let legacy = CaptionProfiles()
+        var store = JellyfinIPhoneCaptionProfiles(data: Data())
+        var first = CaptionAppearance()
+        first.paletteForeground = .yellow
+        first.emphasis = true
+        store.save(first, for: "viewer", isHDR: false)
+        store.setSeparatesHDR(true, for: "viewer")
+        var hdr = CaptionAppearance()
+        hdr.paletteForeground = .green
+        store.save(hdr, for: "viewer", isHDR: true)
+        var second = CaptionAppearance()
+        second.paletteForeground = .cyan
+        store.save(second, for: "peer", isHDR: false)
+
+        var reloaded = JellyfinIPhoneCaptionProfiles(data: store.data)
+        XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: false, legacy: legacy), first)
+        XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: true, legacy: legacy), hdr)
+        XCTAssertFalse(reloaded.separatesHDR(for: "peer", legacy: legacy))
+        XCTAssertEqual(reloaded.appearance(for: "peer", isHDR: true, legacy: legacy), second)
+        XCTAssertEqual(reloaded.appearance(for: "unseen", isHDR: false, legacy: legacy), CaptionAppearance())
+        reloaded.setSeparatesHDR(false, for: "viewer")
+        XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: true, legacy: legacy), first)
+        reloaded.setSeparatesHDR(true, for: "viewer")
+        XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: true, legacy: legacy), hdr)
+        XCTAssertFalse(CaptionProfiles.isHDR(range: "HDR10", isTranscoding: true))
+    }
 }
