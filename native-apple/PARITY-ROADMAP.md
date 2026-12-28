@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite People Home shelf | Audit pinned People favorites, endpoint, settings and native title routes | Verify exact authorized person cards, independent viewer scope, and native Person Details and Back. |
-| Jellyfin iPhone caption appearance profiles | Audit pinned viewer and output scope for existing iPhone Subtitle Appearance | Verify the first settings or rendering gap with authorized stock text and same-session playback, preserving system caption settings. |
+| Jellyfin iPhone primary subtitle background color | Audit the pinned palette and legacy opacity for app-rendered text | Verify actual stock rendered fill and background, independent viewer and output profiles, and existing text and bitmap behavior. |
 | Jellyfin Apple TV native keyboard Back | Translate the pinned keyboard disposal and late-result tests | Verify one Back retains the right page and newer text under a delayed exact stock search or login suggestion. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone scoped subtitle fill, `74046e4c1`. Signed stock measured two viewer colors and first-viewer relaunch, verified independent SDR and HDR selection, and kept the exact EDL player and stock Close. Hosted model and PGS regressions and the signed Apple TV build passed. Live HDR display stays a hardware check. Dedicated resources were retired.
 
 - Jellyfin Apple TV explicit recent server removal, `67366b403`. Nine signed checks verified only the unused exact address can be removed, Cancel and Confirm preserve native focus, removal survives relaunch and failed auth, explicit sign-in alone restores its address, and the saved other credentials stay usable. Generic iPhone and old sign-in regressions passed. Dedicated resources were retired.
 
