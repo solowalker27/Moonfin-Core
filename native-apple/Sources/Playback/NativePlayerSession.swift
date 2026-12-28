@@ -4138,12 +4138,7 @@ final class NativePlayerSession {
         let includesEligibleIPhonePGS = carriesEpisodePGS && request.supportsTimedNextUpPreview
         finishedJellyfinPrimarySubtitle = observesNextUp
             ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesEligibleIPhonePGS) : nil
-        #if os(iOS)
-        let carriesEmbeddedEpisodePGS = trigger == .playbackEnd
-        #else
-        let carriesEmbeddedEpisodePGS = carriesEpisodePGS
-        #endif
-        finishedJellyfinEmbeddedTracks = observesNextUp && carriesEmbeddedEpisodePGS && canCarryJellyfinEmbeddedPGS()
+        finishedJellyfinEmbeddedTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinEmbeddedPGS()
             ? activeJellyfinEmbeddedPGSTracks() : nil
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
