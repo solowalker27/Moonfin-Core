@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Home Go to Series | Audit the pinned Episode card shortcut to its exact parent | Verify native parent Series and Seasons, direct Back to the correct Home Episode, separate authorization and existing Resume. |
-| Jellyfin iPhone Episode Cast after Next Up | Audit compact successor metadata and share the exact credit hydration with the Apple TV lane | Verify the new Episode’s own and inherited credits, exact Person and same paused session on Back after automatic Next Up. |
+| Jellyfin iPhone Episode Cast after manual pick | Audit the signed manual Episodes handoff using the full selected Episode | Verify the exact selected credits, old or successor source barriers, and Person Back to the same paused successor. |
 | Jellyfin Apple TV native chapter artwork | Audit the public native action image using exact authorized Jellyfin chapter assets | Verify visible stock artwork for the canonical edition while preserving named chapters, original clock and first Play/Pause. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Cast after Next Up, `d68d2a74f`. Signed stock automatic and deliberate Play Next verified exact successor credits after accepted original Stop, authorized Person, Back to the same paused successor, and one accepted Close. Denied credits, refused Stop, timed PGS and signed Apple TV passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV queued Episode Cast, `8343778f7`. Fourteen signed stock checks verified manual Episode picks, deliberate and timed Next Up, own successor credits after exact accepted original Stop, and one authorized Person after accepted successor Stop. Refusal and stale response, ordinary Cast, embedded PGS and signed iPhone passed. Dedicated resources were retired.
 
