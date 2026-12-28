@@ -30,40 +30,99 @@ DECOY = "02 Other Audio"
 CAPTION = "Authorized edition caption"
 DECOY_CAPTION = "Other edition caption"
 EDL = "0 4 0\n14 16 0\n"
+EPISODE_EDL = "0 7 0\n14 16 0\n"
+SERIES = "HLS Audio Stock Series"
+EPISODE = "HLS Audio Stock Episode"
+OTHER_EPISODE_EDITION = "HLS Audio Stock Alternate Episode Edition"
+SIBLING = "HLS Audio Stock Neighbor"
 SEED = DIAGNOSTICS["LIBRARY"]["TV_LIBRARY_CARD_PLAY_SEED"]
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVChoosesCurrentJellyfinHLSServerAudio"
 IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSwitchesHLSAudioOnTheSelectedEdition"
+
+
+def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000"):
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
+        "-f", "lavfi", "-i", "color=c=navy:s=640x360:r=24:d=96",
+        "-f", "lavfi", "-i", f"sine=frequency={tones[0]}:duration=96",
+        "-f", "lavfi", "-i", f"sine=frequency={tones[1]}:duration=96",
+        "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+        "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English Signal",
+        "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese Signal",
+        "-disposition:a:0", "default", "-disposition:a:1", "0",
+        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-c:a", "aac",
+        str(stem.with_suffix(".mkv")),
+    ], check=True)
+    stem.with_suffix(".nfo").write_text(nfo + "\n")
+    stem.with_suffix(".en.srt").write_text(f"1\n00:00:04,000 --> {end}\n{text}\n")
+    (stem.parent / "edl" / (stem.name + ".edl")).write_text(edl)
 
 
 def create_media(root, with_srt=False):
     folder = root / "media" / f"{TITLE} (2025)"
     (folder / "edl").mkdir(parents=True)
     for edition, tones in ((EDITION, (440, 880)), (DECOY, (620, 1040))):
-        stem = folder / f"{folder.name} - {edition}"
-        subprocess.run([
-            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
-            "-f", "lavfi", "-i", "color=c=navy:s=640x360:r=24:d=96",
-            "-f", "lavfi", "-i", f"sine=frequency={tones[0]}:duration=96",
-            "-f", "lavfi", "-i", f"sine=frequency={tones[1]}:duration=96",
-            "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
-            "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English Signal",
-            "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese Signal",
-            "-disposition:a:0", "default", "-disposition:a:1", "0",
-            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-c:a", "aac",
-            str(stem.with_suffix(".mkv")),
-        ], check=True)
-        stem.with_suffix(".nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
         text = (CAPTION if edition == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
         end = "00:00:13,000" if with_srt else "00:00:36,000"
-        stem.with_suffix(".en.srt").write_text(f"1\n00:00:04,000 --> {end}\n{text}\n")
-        (folder / "edl" / (stem.name + ".edl")).write_text(EDL)
+        write_cut(folder / f"{folder.name} - {edition}", tones,
+                  f"<movie><title>{TITLE}</title><year>2025</year></movie>", EDL, text, end)
 
 
-def prepare(address, with_srt=False):
+def create_episode_media(root):
+    show = root / "media" / SERIES
+    season = show / "Season 01"
+    (season / "edl").mkdir(parents=True)
+    (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
+    (season / "season.nfo").write_text("<season><seasonnumber>1</seasonnumber></season>\n")
+    for title, number, cut, tones, edl in (
+        (EPISODE, 1, EDITION, (440, 880), EPISODE_EDL),
+        (OTHER_EPISODE_EDITION, 1, DECOY, (620, 1040), "0 11 0\n"),
+        (SIBLING, 2, "Neighbor", (330, 660), "0 13 0\n"),
+    ):
+        stem = season / f"{SERIES} S01E{number:02d} - {cut}"
+        nfo = f"<episodedetails><title>{title}</title><season>1</season><episode>{number}</episode></episodedetails>"
+        write_cut(stem, tones, nfo, edl)
+
+
+def exact_episode(viewer, owner, admin):
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": SERIES})
+
+    def detail(item):
+        return viewer.request(f"/Users/{owner}/Items/{item['Id']}?Fields=MediaSources")
+
+    for _ in range(45):
+        shows = viewer.request(f"/Users/{owner}/Items?{query}")["Items"]
+        if len(shows) == 1:
+            show, = shows
+            episodes = viewer.request(f"/Shows/{show['Id']}/Episodes?UserId={owner}")["Items"]
+            first = [row for row in episodes if row.get("IndexNumber") == 1]
+            siblings = [row for row in episodes if row.get("IndexNumber") == 2]
+            if first and len(siblings) == 1:
+                if len(first) == 2:
+                    selected, = [row for row in first if row["Name"] == EPISODE]
+                    other, = [row for row in first if row["Name"] == OTHER_EPISODE_EDITION]
+                    admin.request("/Videos/MergeVersions?" + urlencode([("ids", selected["Id"]), ("ids", other["Id"])]), "POST")
+                    first = [selected]
+                if len(first) == 1:
+                    item = detail(first[0])
+                    sibling = detail(siblings[0])
+                    ids = {row["Id"] for row in item.get("MediaSources", [])}
+                    if len(ids) == 2 and sibling.get("MediaSources"):
+                        assert item["Type"] == sibling["Type"] == "Episode"
+                        assert item["SeriesId"] == sibling["SeriesId"] == show["Id"]
+                        assert item["SeasonId"] == sibling["SeasonId"]
+                        assert item["Id"] != sibling["Id"] and ids.isdisjoint(row["Id"] for row in sibling["MediaSources"])
+                        return item, {"title": item["Name"], "series": show["Id"], "season": item["SeasonId"],
+                                      "sibling": sibling["Id"], "startTicks": 70_000_000}
+        sleep(1)
+    raise RuntimeError("Stock did not index the two exact Episode 1 versions and its same-season sibling.")
+
+
+def prepare(address, with_srt=False, *, episode=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
-    admin.add_library(LIBRARY, "movies", "/media")
+    admin.add_library(LIBRARY, "tvshows" if episode else "movies", "/media")
     password = secrets.token_urlsafe(18)
     admin.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
     viewer = DVR["Jellyfin"](address)
@@ -76,27 +135,36 @@ def prepare(address, with_srt=False):
     viewer.request("/Users/Configuration", "POST", configuration)
     assert viewer.request("/Users/Me")["Configuration"]["SubtitleMode"] == "None"
     admin.request("/Library/Refresh", "POST")
+    scope = {}
+    if episode:
+        item, scope = exact_episode(viewer, owner, admin)
     query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "SearchTerm": TITLE, "Fields": "MediaSources"})
     observed = []
     for _ in range(45):
-        titles = viewer.request(f"/Users/{owner}/Items?{query}")["Items"]
-        if len(titles) == 1:
+        if not episode:
+            titles = viewer.request(f"/Users/{owner}/Items?{query}")["Items"]
+            if len(titles) != 1:
+                sleep(1)
+                continue
             item = viewer.request(f"/Users/{owner}/Items/{titles[0]['Id']}?Fields=MediaSources")
-            editions = item.get("MediaSources", [])
-            source = next((row for row in editions if EDITION in row["Name"]), None)
-            decoy = next((row for row in editions if DECOY in row["Name"]), None)
-            if len(editions) == 2 and source and decoy:
-                streams = source.get("MediaStreams", [])
-                audio = sorted((row for row in streams if row["Type"] == "Audio"), key=lambda track: track["Index"])
-                observed = [(track.get("Language"), track.get("Title"), track["IsDefault"]) for track in audio]
-                if (observed == [("eng", "English Signal", True), ("jpn", "Japanese Signal", False)]
-                        and any(row["Type"] == "Subtitle" for row in streams)):
-                    break
+        editions = item.get("MediaSources", [])
+        source = next((row for row in editions if EDITION in row["Name"]), None)
+        decoy = next((row for row in editions if DECOY in row["Name"]), None)
+        if len(editions) == 2 and source and decoy:
+            streams = source.get("MediaStreams", [])
+            audio = sorted((row for row in streams if row["Type"] == "Audio"), key=lambda track: track["Index"])
+            observed = [(track.get("Language"), track.get("Title"), track["IsDefault"]) for track in audio]
+            if (observed == [("eng", "English Signal", True), ("jpn", "Japanese Signal", False)]
+                    and any(row["Type"] == "Subtitle" for row in streams)):
+                break
+        if episode:
+            item = viewer.request(f"/Users/{owner}/Items/{item['Id']}?Fields=MediaSources")
         sleep(1)
     else:
         raise RuntimeError(f"Stock Jellyfin did not finish indexing both exact MKV editions and audio metadata: {observed!r}.")
     assert source["Container"] == decoy["Container"] == "mkv" and source["Id"] != decoy["Id"]
-    assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().splitlines() == EDL.splitlines()
+    expected_edl = EPISODE_EDL if episode else EDL
+    assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().splitlines() == expected_edl.splitlines()
     caption = None
     decoy_caption_path = None
     if with_srt:
@@ -114,7 +182,7 @@ def prepare(address, with_srt=False):
     library, = [row["Id"] for row in viewer.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
     return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"],
             "edition": source["Name"], "decoy": decoy["Id"], "audio": [track["Index"] for track in audio],
-            "caption": caption, "decoyCaptionPath": decoy_caption_path}, password
+            "caption": caption, "decoyCaptionPath": decoy_caption_path} | scope, password
 
 
 def frequency(segment):
@@ -276,6 +344,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--platform", choices=("tvos", "iphone"), default="tvos")
+    parser.add_argument("--iphone-episode", action="store_true", help="Use an exact Episode, alternate version and sibling.")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -286,11 +355,16 @@ def main():
         parser.error("--caption-srt requires tvos")
     if args.mode == "mismatched-caption" and not args.caption_srt:
         parser.error("mismatched-caption requires --caption-srt")
+    if args.iphone_episode and args.platform != "iphone":
+        parser.error("--iphone-episode requires --platform iphone")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
         root = Path(temp)
-        create_media(root, args.caption_srt)
+        if args.iphone_episode:
+            create_episode_media(root)
+        else:
+            create_media(root, args.caption_srt)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -301,7 +375,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, args.caption_srt)
+            stock, password = prepare(address, args.caption_srt, episode=args.iphone_episode)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
@@ -334,6 +408,10 @@ def main():
                 iphone = args.platform == "iphone"
                 if iphone:
                     env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"] = args.mode
+                if args.iphone_episode:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps({
+                        key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")
+                    } | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
                 tests = (IPHONE_TEST,) if iphone else (SEED, TEST)
                 try:

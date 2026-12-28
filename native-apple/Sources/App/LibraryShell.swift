@@ -1054,6 +1054,7 @@ struct MoonfinLibraryShell: View {
         if UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
            request.localURL == nil, !synchronized, item.type == "Movie" || request.isEpisode {
             request.isMovie = item.type == "Movie"
+            request.iPhoneEpisodeAllowsHLSAudio = request.isEpisode
             let people = item.people?.filter { !$0.id.isEmpty }
             request.iPhoneCastPeople = request.isEpisode ? people : (people ?? [])
             let favorite = catalog.resolved(item).userData?.isFavorite

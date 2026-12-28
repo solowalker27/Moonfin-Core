@@ -1939,6 +1939,18 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         continueAfterFailure = false
 
+        struct Episode: Decodable {
+            let title: String
+            let seriesTitle: String
+            let series: String
+            let season: String
+            let sibling: String
+            let decoy: String
+            let startTicks: Int64
+        }
+        let episode = try environment["MOONFIN_IPHONE_HLS_AUDIO_EPISODE"].map {
+            try JSONDecoder().decode(Episode.self, from: Data($0.utf8))
+        }
         struct Receipt: Decodable {
             struct Signal: Decodable {
                 let session: String
@@ -1995,8 +2007,17 @@ final class PlaybackInformationUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: username, password: password)
-        let title = "HLS Audio Stock Feature"
-        openStockResultFromSearch(title, item: item, in: app)
+        let title = episode?.title ?? "HLS Audio Stock Feature"
+        if let episode {
+            openStockResultFromSearch(episode.seriesTitle, item: episode.series, in: app)
+            for id in [episode.season, item] {
+                let tile = app.buttons["catalog.item.\(id)"].firstMatch
+                XCTAssertTrue(tile.waitForExistence(timeout: 10) && tile.isHittable, app.debugDescription)
+                tile.tap()
+            }
+        } else {
+            openStockResultFromSearch(title, item: item, in: app)
+        }
         let version = app.buttons["detail.version"].firstMatch
         for _ in 0..<5 where !version.isHittable { app.swipeUp() }
         XCTAssertTrue(version.isHittable)
@@ -2020,7 +2041,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(exact(first, in: original))
         XCTAssertEqual(first.status, 204)
         XCTAssertEqual(first.method, "Transcode")
-        XCTAssertEqual(first.ticks, 40_000_000)
+        XCTAssertEqual(first.ticks, episode?.startTicks ?? 40_000_000)
         let playing = try await wait("Decode the original English signal from the actual single-rendition HLS session.") {
             signal(440, in: $0, session: original)
         }
@@ -2147,6 +2168,13 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(closed.events.filter { ["start", "progress", "stop", "hls"].contains($0.event) }.allSatisfy {
             canonicalID($0.item) == canonicalID(item) && $0.source.map(canonicalID) == canonicalID(source) && $0.authorized
         })
+        if let episode {
+            let excludedItems = Set([episode.series, episode.season, episode.sibling].map(canonicalID))
+            XCTAssertFalse(closed.events.contains {
+                ["negotiate", "edl", "hls", "start", "stop"].contains($0.event) &&
+                    (excludedItems.contains(canonicalID($0.item)) || $0.source.map(canonicalID) == canonicalID(episode.decoy))
+            })
+        }
         XCTAssertEqual(closed.viewerConfigurationWrites, 0)
     }
 

@@ -2622,7 +2622,7 @@ final class NativePlayerSession {
         if let preparedOff = prepared.jellyfinHLSAudioSubtitleOff {
             hlsAudioSubtitleOff = preparedOff
         } else if request.trackSelection?.subtitles == .off,
-                  server?.jellyfinMovieHLSAudio(in: stream) != nil {
+                  server?.jellyfinHLSAudio(in: stream) != nil {
             hlsAudioSubtitleOff = await PreparedNativeSubtitleOff(asset: prepared.playerItem.asset)
         } else {
             hlsAudioSubtitleOff = nil
@@ -3294,12 +3294,12 @@ final class NativePlayerSession {
               selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil,
               selectedBurnedSubtitleID == nil, let server, let stream,
               selectedExternalSubtitle == nil || activeJellyfinHLSAudioSubtitle(in: stream) != nil else { return nil }
-        return server.jellyfinMovieHLSAudio(in: stream)
+        return server.jellyfinHLSAudio(in: stream)
     }
 
     private func activeJellyfinHLSAudioSubtitle(in stream: PlaybackServer.Stream) -> PlaybackSubtitleTrack? {
         #if os(tvOS)
-        guard let id = selectedExternalSubtitle, subtitleCues != nil, bitmapSubtitleCues == nil else { return nil }
+        guard request.isMovie, let id = selectedExternalSubtitle, subtitleCues != nil, bitmapSubtitleCues == nil else { return nil }
         return stream.externalSubtitles.first { $0.id == id && $0.isJellyfinExternalSubRip }
         #else
         return nil
@@ -3315,7 +3315,7 @@ final class NativePlayerSession {
         audioTrackError = nil
         defer { if generation == attempt { isLoading = false } }
         do {
-            let replacement = try await server.replacingJellyfinMovieHLSAudio(id, in: previous, position: currentMediaTime,
+            let replacement = try await server.replacingJellyfinHLSAudio(id, in: previous, position: currentMediaTime,
                                                                              quality: qualityOverride,
                                                                              forceTranscoding: forceTranscoding)
             do {

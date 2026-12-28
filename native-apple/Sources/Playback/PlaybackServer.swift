@@ -362,7 +362,8 @@ struct PlaybackServer {
             jellyfinBitmapSelection: selectedBitmap
         )
         #if os(tvOS)
-        if selectedTracks?.subtitles == .off, subtitleIndices == ["-1"], jellyfinMovieHLSAudio(in: resolved) != nil {
+        if request.isMovie, selectedTracks?.subtitles == .off, subtitleIndices == ["-1"],
+           jellyfinHLSAudio(in: resolved) != nil {
             // The server leaves captions out of this HLS rendition. Offer only authenticated external SubRip for primary rendering.
             var movie = resolved
             movie.externalSubtitles = (source.mediaStreams?.tracks ?? []).filter(\.isJellyfinExternalSubRip).map { sourceTrack in
@@ -496,8 +497,13 @@ struct PlaybackServer {
     }
 
     #if os(iOS) || os(tvOS)
-    func jellyfinMovieHLSAudio(in stream: Stream) -> JellyfinHLSAudioMenu? {
-        guard request.serverKind == .jellyfin, request.isMovie, !request.isLive, !request.isAudio,
+    func jellyfinHLSAudio(in stream: Stream) -> JellyfinHLSAudioMenu? {
+        #if os(iOS)
+        let supportsTitle = request.isMovie || (request.iPhoneEpisodeAllowsHLSAudio && request.isEpisode && request.episodeContext != nil)
+        #else
+        let supportsTitle = request.isMovie
+        #endif
+        guard request.serverKind == .jellyfin, supportsTitle, !request.isLive, !request.isAudio,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
               request.deviceID?.isEmpty == false, stream.method == "Transcode", stream.usesServerEncoder,
@@ -530,9 +536,9 @@ struct PlaybackServer {
         return JellyfinHLSAudioMenu(selected: selected, tracks: audio)
     }
 
-    func replacingJellyfinMovieHLSAudio(_ id: Int, in previous: Stream, position: Double,
+    func replacingJellyfinHLSAudio(_ id: Int, in previous: Stream, position: Double,
                                        quality: StreamingQuality?, forceTranscoding: Bool) async throws -> Stream {
-        guard let original = jellyfinMovieHLSAudio(in: previous), id != original.selected,
+        guard let original = jellyfinHLSAudio(in: previous), id != original.selected,
               original.tracks.contains(where: { $0.id == id }), let source = previous.sourceID else {
             throw Self.selectedTrackFailure
         }
@@ -549,7 +555,7 @@ struct PlaybackServer {
             throw PlaybackFailure("The server did not provide a new playback session.")
         }
         guard replacement.sourceID?.caseInsensitiveCompare(source) == .orderedSame,
-              replacement.runtime == previous.runtime, let selected = jellyfinMovieHLSAudio(in: replacement),
+              replacement.runtime == previous.runtime, let selected = jellyfinHLSAudio(in: replacement),
               selected.selected == id,
               Self.jellyfinSubtitleQuery(in: URLComponents(url: replacement.url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
                 .indices == ["-1"] else {
