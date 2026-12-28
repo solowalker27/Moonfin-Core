@@ -735,18 +735,22 @@ struct MoonfinSettingsView: View {
         tvPlayerButtonsSettings(for: viewer)
         #elseif os(iOS)
         let revision = accounts.activeProfileRevision
-        let speed = Binding(get: {
-            IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData).showsSpeed(for: viewer.accountID)
-        }, set: { shown in
-            guard accounts.active == viewer, accounts.activeProfileRevision == revision,
-                  searchScope.permits(.playerButtons) else { return }
-            var preferences = IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData)
-            preferences.setSpeedShown(shown, for: viewer.accountID)
-            iPhonePlayerButtonsData = preferences.data
-        })
+        let visibility: (IPhonePlayerButtonPreferences.Button) -> Binding<Bool> = { button in
+            Binding(get: {
+                IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData).isShown(button, for: viewer.accountID)
+            }, set: { shown in
+                guard accounts.active == viewer, accounts.activeProfileRevision == revision,
+                      searchScope.permits(.playerButtons) else { return }
+                var preferences = IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData)
+                preferences.setShown(shown, for: button, accountID: viewer.accountID)
+                iPhonePlayerButtonsData = preferences.data
+            })
+        }
         List {
-            Toggle("Playback Speed", isOn: speed)
+            Toggle("Playback Speed", isOn: visibility(.speed))
                 .accessibilityIdentifier("settings.playback.playerButtons.speed")
+            Toggle("Playback Information", isOn: visibility(.info))
+                .accessibilityIdentifier("settings.playback.playerButtons.info")
         }
         .navigationTitle("Player Buttons")
         #endif

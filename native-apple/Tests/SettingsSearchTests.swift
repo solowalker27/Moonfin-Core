@@ -66,7 +66,7 @@ final class SettingsSearchTests: XCTestCase {
         XCTAssertTrue(offers(phone))
         XCTAssertTrue(offers(television))
         XCTAssertTrue(results("Playback Speed", phone).contains { $0.route == .playerButtons })
-        XCTAssertFalse(results("Playback Information", phone).contains { $0.route == .playerButtons })
+        XCTAssertTrue(results("Playback Information", phone).contains { $0.route == .playerButtons })
         XCTAssertTrue(results("Playback Information", television).contains { $0.route == .playerButtons })
         XCTAssertFalse(offers(tablet))
         XCTAssertFalse(offers(emby))

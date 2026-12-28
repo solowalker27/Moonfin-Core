@@ -208,7 +208,7 @@ enum SettingsSearchIndex {
             let title = normalized(localized(entry.title, locale: locale), locale: locale)
             let breadcrumb = entry.breadcrumb(locale: locale)
             let keywords = entry.route == .playerButtons && scope.platform == .mobile
-                ? "show hide playback speed controls" : entry.keywords
+                ? "show hide playback speed information info controls" : entry.keywords
             let haystack = title + " " + normalized(breadcrumb + " " + keywords, locale: locale)
             guard tokens.allSatisfy({ haystack.contains($0) }) else { return nil }
             let score = title.hasPrefix(query) ? 3 : title.contains(query) ? 2 : 1

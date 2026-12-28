@@ -1525,7 +1525,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(panel.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(toggle.waitForExistence(timeout: 5), app.debugDescription)
             XCTAssertTrue(toggle.isHittable, app.debugDescription)
-            XCTAssertFalse(app.switches["settings.playback.playerButtons.info"].exists)
+            XCTAssertEqual(app.switches["settings.playback.playerButtons.info"].firstMatch.value as? String, "1")
         }
         func assertToggle(_ shown: Bool) {
             let state = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", shown ? "1" : "0"), object: toggle)
@@ -1708,6 +1708,223 @@ final class PlaybackInformationUITests: XCTestCase {
         assertToggle(true)
         closePlayerButtons()
         try await play(.restored, viewer: viewer)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhonePlayerButtonsControlOnlyOptionalInformation() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let layout = env["MOONFIN_IPHONE_PLAYER_INFO"], ["standard", "larger"].contains(layout),
+              let mode = env["MOONFIN_TV_PLAYBACK_INFO_MODE"], ["direct", "remux"].contains(mode),
+              let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let username = env["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"], let viewer = env["MOONFIN_TV_CAPTION_PRIMARY_ID"],
+              let peer = env["MOONFIN_TV_CAPTION_PEER_NAME"], let peerPassword = env["MOONFIN_TV_CAPTION_PEER_PASSWORD"],
+              let peerID = env["MOONFIN_TV_CAPTION_PEER_ID"], let item = env["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = env["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = env["MOONFIN_TV_PLAYBACK_INFO_CUT"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Playback Information visibility fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        let standardArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                                 "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO", "-applyEDL", "YES",
+                                 "-maximumBitrate", "0", "-playback.skipForwardSeconds", "10"]
+        app.launchArguments = standardArguments
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+
+        let larger = layout == "larger"
+        func tapVisible(_ control: XCUIElement) {
+            XCTAssertTrue(control.waitForExistence(timeout: 8) && control.isHittable, app.debugDescription)
+            control.tap()
+        }
+        func reopen(as name: String, usingLargerType: Bool) {
+            app.terminate()
+            app.launchArguments = standardArguments + (usingLargerType
+                ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : [])
+            app.launch()
+            tapVisible(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch)
+            XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
+        }
+        if larger { reopen(as: username, usingLargerType: true) }
+
+        let panel = app.navigationBars["Player Buttons"]
+        let toggle = app.switches["settings.playback.playerButtons.info"].firstMatch
+        func checkSetting(isShown: Bool, changeTo desired: Bool? = nil, search query: String = "Player Buttons") {
+            openStockTab("Settings", in: app)
+            let search = app.searchFields.firstMatch
+            tapVisible(search)
+            if search.value as? String != query { search.typeText(query) }
+            tapVisible(app.buttons["settings.search.result.player-buttons"].firstMatch)
+            XCTAssertTrue(panel.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5),
+                          "The native iPhone Player Buttons screen must offer Playback Information. \(app.debugDescription)")
+            XCTAssertEqual(toggle.value as? String, isShown ? "1" : "0")
+            XCTAssertEqual(app.switches["settings.playback.playerButtons.speed"].firstMatch.value as? String, "1")
+            if let desired {
+                XCTAssertTrue(toggle.isHittable, app.debugDescription)
+                toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5)).tap()
+                let value = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", desired ? "1" : "0"),
+                                                      object: toggle)
+                XCTAssertEqual(XCTWaiter.wait(for: [value], timeout: 5), .completed, app.debugDescription)
+            }
+            tapVisible(panel.buttons.firstMatch)
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        checkSetting(isShown: true, changeTo: false)
+
+        let title = "Playback Diagnostics Fixture"
+        let info = app.buttons["playback.information.open"].firstMatch
+        let speed = app.buttons["playback.speed"].firstMatch
+        let pause = nativeTransport(in: app, paused: false).firstMatch
+        let resume = nativeTransport(in: app, paused: true).firstMatch
+        func play(showingInfo: Bool, viewer expectedViewer: String) async throws {
+            openStockResultFromSearch(title, item: item, in: app)
+            if !edition.isEmpty {
+                let version = app.buttons["detail.version"].firstMatch
+                for _ in 0..<5 where !version.isHittable { app.swipeUp() }
+                tapVisible(version)
+                tapVisible(app.buttons[edition].firstMatch)
+                let selected = NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition)
+                XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: selected, object: version)], timeout: 6),
+                               .completed)
+            }
+            let playButton = app.buttons["detail.play"].firstMatch
+            for _ in 0..<5 where !playButton.isHittable { app.swipeDown() }
+            let initialCount = try await stockSubtitleReports(address: address, key: key).count
+            func reports() async throws -> [SubtitleReport] {
+                Array(try await stockSubtitleReports(address: address, key: key).dropFirst(initialCount))
+            }
+            func waitFor(_ description: String, after count: Int = 0,
+                         matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+                let deadline = ContinuousClock.now + .seconds(19)
+                repeat {
+                    if let found = try await reports().dropFirst(count).first(where: predicate) { return found }
+                    try await Task.sleep(for: .milliseconds(140))
+                } while ContinuousClock.now < deadline
+                return try XCTUnwrap(nil as SubtitleReport?, description)
+            }
+            func isExact(_ event: SubtitleReport) -> Bool {
+                func normalized(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
+                return normalized(event.item) == normalized(item) && event.source.map(normalized) == normalized(source)
+                    && event.authorized && event.captionViewer == expectedViewer
+            }
+
+            tapVisible(playButton)
+            let start = try await waitFor("Start the exact selected authorized edition.") { $0.event == "start" && isExact($0) }
+            let session = try XCTUnwrap(start.session)
+            if mode == "direct" {
+                XCTAssertEqual(start.method, "DirectPlay")
+                XCTAssertEqual(start.ticks, 80_000_000)
+            }
+            func pausedProgress(_ event: SubtitleReport) -> Bool {
+                event.event == "progress" && event.session == session && isExact(event) && event.paused == true
+            }
+            let beforePause = try await reports().count
+            PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            XCTAssertTrue(resume.isHittable, app.debugDescription)
+            var held = try await waitFor("Native pause retains the original source and play session.", after: beforePause,
+                                         matching: pausedProgress)
+            if !speed.isHittable { tapPicture(in: app) }
+            XCTAssertTrue(speed.isHittable, app.debugDescription)
+            XCTAssertTrue(app.playerCloseControl.isHittable, app.debugDescription)
+
+            if showingInfo {
+                tapVisible(info)
+                let infoBar = app.navigationBars["Playback Info"]
+                XCTAssertTrue(infoBar.waitForExistence(timeout: 8), app.debugDescription)
+                let rows = app.descendants(matching: .any)
+                let method = rows["playback.information.method"].firstMatch
+                XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(method.value as? String, mode == "direct" ? "Direct Play" : "Server Stream")
+                attach(XCUIScreen.main.screenshot(), named: "Visible iPhone Player Buttons Playback Information \(mode)")
+                func diagnosticValue(_ identifier: String) throws -> String {
+                    let row = rows["playback.information." + identifier].firstMatch
+                    let window = app.windows.firstMatch
+                    let lower = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+                    let upper = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.48))
+                    for _ in 0..<8 where !row.exists { lower.press(forDuration: 0.05, thenDragTo: upper) }
+                    XCTAssertTrue(row.exists, "The native Info list must expose \(identifier).")
+                    return try XCTUnwrap(row.value as? String)
+                }
+                let container = try diagnosticValue("container")
+                XCTAssertTrue((mode == "direct" ? ["MP4", "MOV"] : ["MKV", "MATROSKA"]).contains(container))
+                XCTAssertEqual(try diagnosticValue("videoCodec"), "H.264")
+                XCTAssertEqual(try diagnosticValue("videoResolution"), "640 × 360")
+                if mode == "remux" {
+                    XCTAssertTrue(try diagnosticValue("outputVideoCodec").contains("H.264"))
+                    XCTAssertEqual(rows["playback.information.outputVideoCodec"].firstMatch.label, "Offered Video Codecs")
+                }
+                XCTAssertFalse(rows["playback.information.observedVideoCodec"].exists)
+                tapVisible(infoBar.buttons["Done"].firstMatch)
+                XCTAssertTrue(infoBar.waitForNonExistence(timeout: 8), app.debugDescription)
+                if !resume.isHittable { tapPicture(in: app) }
+                XCTAssertTrue(resume.isHittable, app.debugDescription)
+            } else {
+                XCTAssertFalse(info.exists, "The optional Info accessory is absent while native controls remain accessible.")
+                attach(XCUIScreen.main.screenshot(), named: "Hidden iPhone optional Playback Information with native controls")
+                if mode == "direct" {
+                    let center = resume.frame
+                    let forward = app.buttons.allElementsBoundByIndex.filter { button in
+                        button.isHittable && abs(button.frame.midY - center.midY) < 4 && button.frame.midX > center.maxX
+                    }
+                    XCTAssertEqual(forward.count, 1, app.debugDescription)
+                    let beforeSeekTicks = try XCTUnwrap(held.ticks)
+                    let beforeSeek = try await reports().count
+                    tapVisible(try XCTUnwrap(forward.first))
+                    held = try await waitFor("Native skip retains the paused original source with Info hidden.", after: beforeSeek) {
+                        pausedProgress($0) && ($0.ticks ?? 0) > beforeSeekTicks + 80_000_000
+                    }
+                    let seekTicks = try XCTUnwrap(held.ticks)
+                    XCTAssertEqual(Double(seekTicks - beforeSeekTicks) / 10_000_000, 10, accuracy: 0.4)
+                    let beforeResume = try await reports().count
+                    PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+                    _ = try await waitFor("Native Play resumes the exact paused original session.", after: beforeResume) {
+                        $0.event == "progress" && $0.session == session && isExact($0) && $0.paused == false
+                    }
+                    let beforeRepause = try await reports().count
+                    PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+                    held = try await waitFor("Native Pause holds the resumed exact original session.", after: beforeRepause,
+                                             matching: pausedProgress)
+                }
+            }
+
+            let beforeClose = try await reports()
+            XCTAssertFalse(beforeClose.contains { $0.event == "stop" })
+            await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+            let stop = try await waitFor("Close accepts one Stop for the exact source and original play session.") {
+                $0.event == "stop" && $0.status == 204 && $0.session == session && isExact($0)
+            }
+            XCTAssertEqual(stop.ticks, held.ticks)
+            let all = try await reports()
+            XCTAssertEqual(all.filter { $0.event == "negotiate" }.count, 1)
+            XCTAssertEqual(all.filter { $0.event == "start" }.map(\.session), [session])
+            XCTAssertEqual(all.filter { $0.event == "stop" }.map(\.session), [session])
+            XCTAssertTrue(all.filter { ["start", "progress", "stop", "edl"].contains($0.event) }.allSatisfy(isExact))
+            if mode == "direct" {
+                XCTAssertEqual(all.filter { $0.event == "edl" && $0.status == 200 }.count, 1)
+                XCTAssertTrue(all.contains { $0.event == "stream" && $0.session == session && $0.status == 206 && isExact($0) })
+                XCTAssertFalse(all.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+            } else {
+                XCTAssertTrue(all.contains { $0.event == "hls" && $0.status == 200 && $0.session == session && isExact($0) })
+            }
+        }
+
+        try await play(showingInfo: false, viewer: viewer)
+        if larger { reopen(as: username, usingLargerType: false) }
+        openStockTab("Settings", in: app)
+        let changeAccount = app.buttons["Switch or Add Account"].firstMatch
+        for _ in 0..<5 where !changeAccount.isHittable { app.swipeDown() }
+        tapVisible(changeAccount)
+        signInToStockJellyfin(in: app, address: address, username: peer, password: peerPassword)
+        if larger { reopen(as: peer, usingLargerType: true) }
+        checkSetting(isShown: true, search: "Playback Information")
+        try await play(showingInfo: true, viewer: peerID)
+
+        reopen(as: username, usingLargerType: larger)
+        checkSetting(isShown: false, changeTo: true)
+        try await play(showingInfo: true, viewer: viewer)
     }
 
     private struct SubtitleReport: Decodable {

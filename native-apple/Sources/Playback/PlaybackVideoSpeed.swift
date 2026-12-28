@@ -40,8 +40,11 @@ enum PlaybackVideoSpeed: Float, CaseIterable, Identifiable {
 }
 
 struct IPhonePlayerButtonPreferences {
+    enum Button: String {
+        case speed, info
+    }
+
     static let storageKey = "nativeIPhoneHiddenOsdButtons"
-    private static let speedID = "speed"
     private var hiddenByViewer: [String: String]
 
     init(data: Data = Data()) {
@@ -50,17 +53,17 @@ struct IPhonePlayerButtonPreferences {
 
     var data: Data { (try? JSONEncoder().encode(hiddenByViewer)) ?? Data() }
 
-    func showsSpeed(for accountID: String) -> Bool {
-        !hiddenButtons(for: accountID).contains(Self.speedID)
+    func isShown(_ button: Button, for accountID: String) -> Bool {
+        !hiddenButtons(for: accountID).contains(button.rawValue)
     }
 
-    mutating func setSpeedShown(_ shown: Bool, for accountID: String) {
+    mutating func setShown(_ shown: Bool, for button: Button, accountID: String) {
         guard !accountID.isEmpty else { return }
         var hidden = hiddenButtons(for: accountID)
         if shown {
-            hidden.removeAll { $0 == Self.speedID }
-        } else if !hidden.contains(Self.speedID) {
-            hidden.append(Self.speedID)
+            hidden.removeAll { $0 == button.rawValue }
+        } else if !hidden.contains(button.rawValue) {
+            hidden.append(button.rawValue)
         }
         hiddenByViewer[accountID] = hidden.isEmpty ? nil : hidden.joined(separator: ",")
     }

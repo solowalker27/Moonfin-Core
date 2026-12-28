@@ -390,12 +390,12 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
-    private var showsIPhoneVideoSpeedAccessory: Bool {
+    private func showsIPhonePlayerButton(_ button: IPhonePlayerButtonPreferences.Button) -> Bool {
         let request = session.request
         guard UIDevice.current.userInterfaceIdiom == .phone, let viewer = accounts?.active, viewer.kind == .jellyfin,
               !viewer.token.isEmpty, request.matchesServerSession(viewer), request.localURL == nil,
-              request.cinemaPreroll == nil, request.activeRecording == nil else { return true }
-        return IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData).showsSpeed(for: viewer.accountID)
+              !request.isLive, !request.isAudio, request.cinemaPreroll == nil, request.activeRecording == nil else { return true }
+        return IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData).isShown(button, for: viewer.accountID)
     }
 
     private var jellyfinIPhoneCaptionAccountID: String? {
@@ -872,7 +872,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.queue")
                 }
                 #if os(iOS)
-                if !synchronized, !showsSubtitleDelay, session.offersVideoPlaybackSpeed, showsIPhoneVideoSpeedAccessory {
+                if !synchronized, !showsSubtitleDelay, session.offersVideoPlaybackSpeed, showsIPhonePlayerButton(.speed) {
                     PlaybackVideoSpeedMenu(options: session.videoPlaybackSpeedOptions, speed: session.videoPlaybackSpeed,
                                            onSelect: { speed in
                         revealPlayerActions()
@@ -1752,6 +1752,8 @@ struct NativePlayerView: View {
     private var showsPlaybackInformationButton: Bool {
         #if os(tvOS)
         !usesTVJellyfinVideoPreferences || TVPlayerButtons.info.isShown(in: hiddenTVPlayerButtons)
+        #elseif os(iOS)
+        showsIPhonePlayerButton(.info)
         #else
         true
         #endif

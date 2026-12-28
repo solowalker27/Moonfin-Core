@@ -230,22 +230,26 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertEqual(endTime.split(whereSeparator: \.isWhitespace).joined(separator: " "), "12:46 AM")
     }
 
-    func testIPhoneOptionalSpeedIsVisibleByDefaultAndPersistsOnlyForItsViewer() throws {
+    func testIPhoneOptionalButtonsPersistIndependentlyForEachViewer() throws {
         let supplied = Data(#"{"first":"zoom,speed,pending"}"#.utf8)
         var preferences = IPhonePlayerButtonPreferences(data: supplied)
-        XCTAssertFalse(preferences.showsSpeed(for: "first"))
-        XCTAssertTrue(preferences.showsSpeed(for: "peer"))
-        preferences.setSpeedShown(true, for: "first")
-        preferences.setSpeedShown(false, for: "second")
-        preferences.setSpeedShown(false, for: "second")
-        preferences.setSpeedShown(false, for: "")
+        XCTAssertFalse(preferences.isShown(.speed, for: "first"))
+        XCTAssertTrue(preferences.isShown(.info, for: "first"))
+        preferences.setShown(false, for: .info, accountID: "first")
+        preferences.setShown(false, for: .info, accountID: "first")
+        preferences.setShown(false, for: .speed, accountID: "second")
+        preferences.setShown(false, for: .info, accountID: "")
         let reopened = IPhonePlayerButtonPreferences(data: preferences.data)
-        XCTAssertTrue(reopened.showsSpeed(for: "first"))
-        XCTAssertFalse(reopened.showsSpeed(for: "second"))
-        XCTAssertTrue(reopened.showsSpeed(for: "peer"))
-        XCTAssertTrue(reopened.showsSpeed(for: ""))
+        XCTAssertFalse(reopened.isShown(.info, for: "first"))
+        XCTAssertFalse(reopened.isShown(.speed, for: "first"))
+        XCTAssertFalse(reopened.isShown(.speed, for: "second"))
+        XCTAssertTrue(reopened.isShown(.info, for: "second"))
+        XCTAssertTrue(reopened.isShown(.info, for: "peer"))
+        XCTAssertTrue(reopened.isShown(.info, for: ""))
+        preferences.setShown(true, for: .info, accountID: "first")
+        XCTAssertTrue(preferences.isShown(.info, for: "first"))
         let stored = try JSONDecoder().decode([String: String].self, from: preferences.data)
-        XCTAssertEqual(stored, ["first": "zoom,pending", "second": "speed"])
+        XCTAssertEqual(stored, ["first": "zoom,speed,pending", "second": "speed"])
     }
 
     func testVideoTimeSlotsHandleUnknownFinishedAndInvalidSpeed() {
