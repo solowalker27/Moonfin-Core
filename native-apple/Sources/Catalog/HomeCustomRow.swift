@@ -37,19 +37,20 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
 
     func items(on server: MediaServer, discoveredCollectionOptions: HomeLibraryListRowOptions = .init(),
                discoveredPlaylistOptions: HomeLibraryListRowOptions = .init(),
-               showsDiscoveredEpisodes: Bool = false) async throws -> [MediaItem] {
+               showsDiscoveredCollectionEpisodes: Bool = false,
+               showsDiscoveredPlaylistEpisodes: Bool = false) async throws -> [MediaItem] {
         switch source {
         case .playlist(let id):
             return try await listEntries(.playlist, id: id, server: server)
         case .discoveredPlaylist(let id):
             return try await LibraryListsClient(server: server).discoveredJellyfinPlaylistMembers(
-                id, options: discoveredPlaylistOptions
+                id, options: discoveredPlaylistOptions, showsEpisodes: showsDiscoveredPlaylistEpisodes
             )
         case .collection(let id):
             return try await listEntries(.collection, id: id, server: server)
         case .discoveredCollection(let id):
             return try await LibraryListsClient(server: server).discoveredJellyfinCollectionMembers(
-                id, options: discoveredCollectionOptions, showsEpisodes: showsDiscoveredEpisodes
+                id, options: discoveredCollectionOptions, showsEpisodes: showsDiscoveredCollectionEpisodes
             )
         case .genre(let libraryID, let genreID, let scope):
             let genre = GenreCategory(id: genreID, name: title, count: nil)

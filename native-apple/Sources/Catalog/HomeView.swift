@@ -22,7 +22,8 @@ struct HomeView: View {
         let discoveredCollectionOptions: HomeLibraryListRowOptions?
         let discoveredPlaylistOptions: HomeLibraryListRowOptions?
         let discoveredProfileRevision: UUID?
-        let showsDiscoveredEpisodes: Bool
+        let showsDiscoveredCollectionEpisodes: Bool
+        let showsDiscoveredPlaylistEpisodes: Bool
     }
 
     private struct LibraryListDiscoveryLoad: Equatable {
@@ -892,7 +893,8 @@ struct HomeView: View {
                           discoveredCollectionOptions: hasDiscoveredCollections ? layout.collectionRowOptions(accountID: accountID) : nil,
                           discoveredPlaylistOptions: hasDiscoveredPlaylists ? layout.playlistRowOptions(accountID: accountID) : nil,
                           discoveredProfileRevision: hasDiscoveredCollections || hasDiscoveredPlaylists ? accounts.activeProfileRevision : nil,
-                          showsDiscoveredEpisodes: hasDiscoveredCollections && layout.showsDiscoveredCollectionEpisodes(accountID: accountID))
+                          showsDiscoveredCollectionEpisodes: hasDiscoveredCollections && layout.showsDiscoveredCollectionEpisodes(accountID: accountID),
+                          showsDiscoveredPlaylistEpisodes: hasDiscoveredPlaylists && layout.showsDiscoveredPlaylistEpisodes(accountID: accountID))
     }
 
     private var recommendationLoad: RecommendationLoad {
@@ -1654,8 +1656,9 @@ struct HomeView: View {
         if let previous = completedCustomLoad, previous.session == load.session, previous.revision == load.revision,
            previous.rows == load.rows, previous.discoveredProfileRevision == load.discoveredProfileRevision {
             let collectionsChanged = previous.discoveredCollectionOptions != load.discoveredCollectionOptions
-                || previous.showsDiscoveredEpisodes != load.showsDiscoveredEpisodes
+                || previous.showsDiscoveredCollectionEpisodes != load.showsDiscoveredCollectionEpisodes
             let playlistsChanged = previous.discoveredPlaylistOptions != load.discoveredPlaylistOptions
+                || previous.showsDiscoveredPlaylistEpisodes != load.showsDiscoveredPlaylistEpisodes
             if collectionsChanged || playlistsChanged {
                 rows = load.rows.filter { row in
                     (collectionsChanged && row.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix))
@@ -1671,7 +1674,8 @@ struct HomeView: View {
                     let items = try? await row.items(on: server,
                                                      discoveredCollectionOptions: load.discoveredCollectionOptions ?? .init(),
                                                      discoveredPlaylistOptions: load.discoveredPlaylistOptions ?? .init(),
-                                                     showsDiscoveredEpisodes: load.showsDiscoveredEpisodes)
+                                                     showsDiscoveredCollectionEpisodes: load.showsDiscoveredCollectionEpisodes,
+                                                     showsDiscoveredPlaylistEpisodes: load.showsDiscoveredPlaylistEpisodes)
                     let preservesOccurrences = row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix)
                     return (row.id, items.map { HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences) })
                 }
@@ -2159,7 +2163,7 @@ struct HomeLayoutEditor: View {
     #if os(tvOS)
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
-        case collectionEpisodes, playlistDiscovery
+        case libraryListEpisodes(LibraryListKind), playlistDiscovery
         case libraryListSort(LibraryListSortRoute)
     }
 
@@ -2538,7 +2542,7 @@ struct HomeLayoutEditor: View {
                                 libraryListSortingControls(.collection)
                             }
                             if layout.discoversCollectionRows(accountID: accountID) {
-                                collectionEpisodeControl
+                                libraryListEpisodeControl(.collection)
                             }
                             Toggle("Display Playlists Rows", isOn: Binding(
                                 get: { layout.discoversPlaylistRows(accountID: accountID) },
@@ -2557,6 +2561,9 @@ struct HomeLayoutEditor: View {
                             if layout.discoversPlaylistRows(accountID: accountID) ||
                                 layout.isEnabled(row: HomeSupplement.playlists.id, accountID: accountID) {
                                 libraryListSortingControls(.playlist)
+                            }
+                            if layout.discoversPlaylistRows(accountID: accountID) {
+                                libraryListEpisodeControl(.playlist)
                             }
                         }
                     }
@@ -2777,18 +2784,29 @@ struct HomeLayoutEditor: View {
     }
 
     @ViewBuilder
-    private var collectionEpisodeControl: some View {
+    private func libraryListEpisodeControl(_ kind: LibraryListKind) -> some View {
         #if os(tvOS)
+        let focus = RowFocus.libraryListEpisodes(kind)
         Toggle("Show Individual Episodes", isOn: Binding(
-            get: { layout.showsDiscoveredCollectionEpisodes(accountID: accountID) },
+            get: {
+                switch kind {
+                case .collection: layout.showsDiscoveredCollectionEpisodes(accountID: accountID)
+                case .playlist: layout.showsDiscoveredPlaylistEpisodes(accountID: accountID)
+                }
+            },
             set: { enabled in
-                update { $0.setShowsDiscoveredCollectionEpisodes(enabled, accountID: accountID) }
-                visibilityFocusTarget = .collectionEpisodes
+                update { layout in
+                    switch kind {
+                    case .collection: layout.setShowsDiscoveredCollectionEpisodes(enabled, accountID: accountID)
+                    case .playlist: layout.setShowsDiscoveredPlaylistEpisodes(enabled, accountID: accountID)
+                    }
+                }
+                visibilityFocusTarget = focus
             }
         ))
-        .accessibilityIdentifier("home.collections.show-episodes")
-        .focused($rowFocus, equals: .collectionEpisodes)
-        .id(RowFocus.collectionEpisodes)
+        .accessibilityIdentifier(kind == .playlist ? "home.playlists.show-episodes" : "home.collections.show-episodes")
+        .focused($rowFocus, equals: focus)
+        .id(focus)
         #endif
     }
 

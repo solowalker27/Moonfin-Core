@@ -453,6 +453,61 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
         XCTAssertFalse(restored.isEnabled(row: playlist.id, accountID: "peer"))
     }
 
+    func testPlaylistEpisodesCollapseAtFirstSeriesOccurrenceWithoutBorrowingEpisodePlayback() throws {
+        var episode = MediaItem(id: "episode", name: "Episode", type: "Episode")
+        episode.seriesID = "series"
+        episode.seriesName = "Authorized Series"
+        episode.seriesPrimaryImageTag = "series-poster"
+        episode.parentBackdropImageTags = ["series-backdrop"]
+        episode.playlistEntryID = "ambiguous-entry"
+        episode.userData = .init(positionTicks: 260_120_000, played: false)
+        var laterEpisode = MediaItem(id: "later", name: "Later Episode", type: "Episode")
+        laterEpisode.seriesID = "series"
+        let existingSeries = MediaItem(id: "series", name: "Full Series", type: "Series")
+        let neighbor = MediaItem(id: "movie", name: "Neighbor", type: "Movie")
+        var unlinked = MediaItem(id: "unlinked", name: "Unlinked Episode", type: "Episode")
+        unlinked.seriesID = ""
+        unlinked.userData = .init(positionTicks: 100, played: false)
+
+        let projected = LibraryListsClient.collapsedDiscoveredPlaylistEpisodes(
+            [episode, neighbor, laterEpisode, existingSeries, episode, neighbor, unlinked]
+        )
+        XCTAssertEqual(projected.map(\.id), ["series", "movie", "movie", "unlinked"])
+        let summary = try XCTUnwrap(projected.first)
+        XCTAssertEqual(summary.type, "Series")
+        XCTAssertEqual(summary.name, "Authorized Series")
+        XCTAssertEqual(summary.imageTags, ["Primary": "series-poster"])
+        XCTAssertEqual(summary.backdropImageTags, ["series-backdrop"])
+        XCTAssertNil(summary.playlistEntryID)
+        XCTAssertNil(summary.mediaSources)
+        XCTAssertNil(summary.userData)
+        XCTAssertEqual(projected.last?.userData?.positionTicks, 100)
+        XCTAssertEqual(episode.userData?.positionTicks, 260_120_000)
+    }
+
+    func testPlaylistEpisodesKeepAnEarlierSeriesAndAnEpisodeWithMissingParentIdentity() {
+        let series = MediaItem(id: "series", name: "Earlier Series", type: "Series")
+        var linked = MediaItem(id: "linked", name: "Linked", type: "Episode")
+        linked.seriesID = "series"
+        let missing = MediaItem(id: "missing", name: "Missing Parent", type: "Episode")
+        let projected = LibraryListsClient.collapsedDiscoveredPlaylistEpisodes([series, linked, missing, series])
+        XCTAssertEqual(projected, [series, missing])
+    }
+
+    func testPlaylistEpisodePreferenceDefaultsOffAndPersistsIndependentlyOfCollectionsAndPeer() {
+        var layout = HomeLayout()
+        layout.setPlaylistRowOptions(.init(sort: .items(.dateAdded), descending: true), accountID: "active")
+        let older = HomeLayout(data: layout.data)
+        XCTAssertFalse(older.showsDiscoveredPlaylistEpisodes(accountID: "active"))
+        layout.setShowsDiscoveredPlaylistEpisodes(true, accountID: "active")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertTrue(restored.showsDiscoveredPlaylistEpisodes(accountID: "active"))
+        XCTAssertFalse(restored.showsDiscoveredCollectionEpisodes(accountID: "active"))
+        XCTAssertFalse(restored.showsDiscoveredPlaylistEpisodes(accountID: "peer"))
+        XCTAssertEqual(restored.playlistRowOptions(accountID: "active").sort.sortBy, "DateCreated,SortName")
+        XCTAssertEqual(restored.playlistRowOptions(accountID: "active").sortOrder, "Descending")
+    }
+
     func testDiscoveredCollectionEpisodePreferenceDefaultsOffAndPersistsForTheExactViewer() {
         var layout = HomeLayout()
         layout.setCollectionRowOptions(.init(sort: .items(.dateAdded), descending: true), accountID: "active")
@@ -583,6 +638,8 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                 struct AggregateSort: Decodable { let alpha: [String] }
                 let ordering: Ordering?
                 let aggregateSort: AggregateSort?
+                struct Episodes: Decodable { let series: String }
+                let episodes: Episodes?
             }
             let editPlaylists: Playlists?
             let collectionSort: SortFixture?
@@ -653,12 +710,12 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             XCTAssertNotEqual(viewer.accountID, second.accountID)
             layout.saveCustomRow(.init(source: .playlist(playlists.manual), title: playlists.manualTitle),
                                  accountID: viewer.accountID)
-            if playlists.ordering != nil || playlists.aggregateSort != nil {
+            if playlists.ordering != nil || playlists.aggregateSort != nil || playlists.episodes != nil {
                 layout.setDiscoversPlaylistRows(true, accountID: viewer.accountID)
                 let row = HomeCustomRow(source: .discoveredPlaylist(playlists.selected), title: "Evening Queue")
                 layout.setEnabled(true, row: row.id, accountID: viewer.accountID)
             }
-            if playlists.ordering != nil {
+            if playlists.ordering != nil || playlists.episodes != nil {
                 layout.setDiscoversPlaylistRows(true, accountID: second.accountID)
             }
             if playlists.aggregateSort != nil {

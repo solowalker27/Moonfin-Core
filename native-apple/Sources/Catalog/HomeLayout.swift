@@ -66,6 +66,7 @@ struct HomeLayout {
         var discoversCollectionRows: Bool?
         var discoversPlaylistRows: Bool?
         var showsDiscoveredCollectionEpisodes: Bool?
+        var showsDiscoveredPlaylistEpisodes: Bool?
         var collectionRowOptions: HomeLibraryListRowOptions?
         var playlistRowOptions: HomeLibraryListRowOptions?
         var externalRows: [ExternalHomeRow]?
@@ -295,6 +296,14 @@ struct HomeLayout {
 
     mutating func setCollectionRowOptions(_ options: HomeLibraryListRowOptions, accountID: String) {
         accounts[accountID, default: AccountLayout()].collectionRowOptions = options
+    }
+
+    func showsDiscoveredPlaylistEpisodes(accountID: String) -> Bool {
+        accounts[accountID]?.showsDiscoveredPlaylistEpisodes ?? false
+    }
+
+    mutating func setShowsDiscoveredPlaylistEpisodes(_ enabled: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].showsDiscoveredPlaylistEpisodes = enabled
     }
 
     func playlistRowOptions(accountID: String) -> HomeLibraryListRowOptions {

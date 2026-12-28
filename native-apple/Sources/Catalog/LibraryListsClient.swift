@@ -208,10 +208,27 @@ struct LibraryListsClient {
         return try server.request(path: ["Users", server.session.userID, "Items"], query: fields)
     }
 
-    func discoveredJellyfinPlaylistMembers(_ id: String, options: HomeLibraryListRowOptions) async throws -> [MediaItem] {
+    func discoveredJellyfinPlaylistMembers(_ id: String, options: HomeLibraryListRowOptions,
+                                            showsEpisodes: Bool) async throws -> [MediaItem] {
         let request = try jellyfinDiscoveredPlaylistMembersRequest(id, options: options)
         let data = try await server.send(request)
-        return try JSONDecoder().decode(MediaPage.self, from: data).items
+        let members = try JSONDecoder().decode(MediaPage.self, from: data).items
+        return showsEpisodes ? members : Self.collapsedDiscoveredPlaylistEpisodes(members)
+    }
+
+    static func collapsedDiscoveredPlaylistEpisodes(_ members: [MediaItem]) -> [MediaItem] {
+        var seenSeries = Set<String>()
+        return members.compactMap { item in
+            if item.type == "Series" {
+                return seenSeries.insert(item.id).inserted ? item : nil
+            }
+            guard item.type == "Episode", let seriesID = item.seriesID, !seriesID.isEmpty else { return item }
+            guard seenSeries.insert(seriesID).inserted else { return nil }
+            var series = MediaItem(id: seriesID, name: item.seriesName ?? "", type: "Series")
+            if let primary = item.seriesPrimaryImageTag { series.imageTags = ["Primary": primary] }
+            series.backdropImageTags = item.parentBackdropImageTags
+            return series
+        }
     }
 
     func jellyfinDiscoveredPlaylistMembersRequest(_ id: String, options: HomeLibraryListRowOptions) throws -> URLRequest {
