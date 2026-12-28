@@ -330,6 +330,89 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
         }
     }
 
+    func testDiscoveredCollectionEpisodePreferenceDefaultsOffAndPersistsForTheExactViewer() {
+        var layout = HomeLayout()
+        layout.setCollectionRowOptions(.init(sort: .items(.dateAdded), descending: true), accountID: "active")
+        XCTAssertFalse(HomeLayout(data: layout.data).showsDiscoveredCollectionEpisodes(accountID: "active"))
+        layout.setShowsDiscoveredCollectionEpisodes(true, accountID: "active")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertTrue(restored.showsDiscoveredCollectionEpisodes(accountID: "active"))
+        XCTAssertFalse(restored.showsDiscoveredCollectionEpisodes(accountID: "peer"))
+        XCTAssertEqual(restored.collectionRowOptions(accountID: "active").sort.sortBy, "DateCreated,SortName")
+    }
+
+    func testDiscoveredCollectionExpansionKeepsDirectItemsAndFallsBackForEmptyOrDeniedSeries() async throws {
+        func item(_ id: String, type: String, series: String? = nil, season: Int? = nil, number: Int? = nil) -> MediaItem {
+            var item = MediaItem(id: id, name: id, type: type)
+            item.seriesID = series
+            item.parentIndexNumber = season
+            item.indexNumber = number
+            return item
+        }
+        let members = [
+            item("movie", type: "Movie"), item("expanded", type: "Series"),
+            item("ordinary", type: "Episode", series: "expanded", season: 1, number: 3),
+            item("empty", type: "Series"), item("denied", type: "Series"),
+        ]
+        var reads: [String] = []
+        let expanded = try await LibraryListsClient.expandedDiscoveredCollectionMembers(members) { id in
+            reads.append(id)
+            switch id {
+            case "expanded":
+                return [
+                    item("special", type: "Episode", series: id, season: 0, number: 1),
+                    item("second-season", type: "Episode", series: id, season: 2, number: 1),
+                    item("outside", type: "Episode", series: "other", season: 1, number: 1),
+                    members[2],
+                    item("second-episode", type: "Episode", series: id, season: 1, number: 2),
+                    item("first-episode", type: "Episode", series: id, season: 1, number: 1),
+                ]
+            case "empty": return []
+            default: throw MediaServerError.http(403)
+            }
+        }
+        XCTAssertEqual(reads, ["expanded", "empty", "denied"])
+        XCTAssertEqual(expanded.map(\.id), [
+            "movie", "first-episode", "second-episode", "second-season", "special", "ordinary", "empty", "denied",
+        ])
+    }
+
+    func testDiscoveredCollectionExpansionUsesOneBoundedAuthorizedSeriesRequestAndStopsWhenShelfIsFull() async throws {
+        let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!,
+            serverName: "Fixture", kind: .jellyfin, userID: "selected-viewer", userName: "Viewer",
+            token: "fixture-collection-episode-token", deviceID: "fixture-device"))
+        let request = try LibraryListsClient(server: server).jellyfinDiscoveredCollectionEpisodesRequest("collection-series")
+        XCTAssertEqual(request.httpMethod, "GET")
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.path, "/prefix/Shows/collection-series/Episodes")
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(query.first { $0.name == "UserId" }?.value, "selected-viewer")
+        XCTAssertEqual(query.first { $0.name == "Limit" }?.value, "100")
+        let movies = (0..<18).map { MediaItem(id: "movie-\($0)", name: "\($0)", type: "Movie") }
+        let series = MediaItem(id: "series", name: "Series", type: "Series")
+        let expanded = try await LibraryListsClient.expandedDiscoveredCollectionMembers(movies + [series]) { _ in
+            XCTFail("A full native shelf must not request a later series.")
+            return []
+        }
+        XCTAssertEqual(expanded.map(\.id), movies.map(\.id))
+    }
+
+    func testCancelledDiscoveredCollectionExpansionCannotPublishFallbackAfterAnInFlightRead() async throws {
+        let series = MediaItem(id: "series", name: "Series", type: "Series")
+        let load = Task {
+            try await LibraryListsClient.expandedDiscoveredCollectionMembers([series]) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                throw MediaServerError.http(403)
+            }
+        }
+        do {
+            _ = try await load.value
+            XCTFail("A retired expanded collection load must not return a fallback card.")
+        } catch is CancellationError {
+            // Home discards a cancelled load after the viewer or episode option changes.
+        }
+    }
+
     func testCollectionRowSortDefaultsAndPersistsPerViewer() {
         var layout = HomeLayout()
         XCTAssertEqual(layout.collectionRowOptions(accountID: "other").sort, .playlistOrder)

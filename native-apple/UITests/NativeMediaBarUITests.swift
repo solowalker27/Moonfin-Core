@@ -2303,6 +2303,16 @@ final class NativeMediaBarUITests: XCTestCase {
     // Translate the pinned stock collection-member sort path without expanding a series into episodes.
     @MainActor
     func testStockJellyfinDiscoveredCollectionMemberOrderKeepsSeriesCollapsed() async throws {
+        try await verifyStockJellyfinDiscoveredCollectionMembers(showEpisodes: false)
+    }
+
+    @MainActor
+    func testStockJellyfinDiscoveredCollectionShowsIndividualEpisodes() async throws {
+        try await verifyStockJellyfinDiscoveredCollectionMembers(showEpisodes: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinDiscoveredCollectionMembers(showEpisodes: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
               address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
@@ -2319,6 +2329,15 @@ final class NativeMediaBarUITests: XCTestCase {
                 let bookmarkTicks: Int64
             }
             struct Members: Decodable {
+                struct Expansion: Decodable {
+                    let episodeOrder: [String]
+                    let ordinaryEpisode: String
+                    let episodeSource: String
+                    let episodeDetails: String
+                    let bookmarkTicks: Int64
+                    let expandedOrder: [String]
+                }
+                let expansion: Expansion?
                 let series: String
                 let episode: String
                 let defaultOrder: [String]
@@ -2351,7 +2370,13 @@ final class NativeMediaBarUITests: XCTestCase {
             struct OnlyCount: Decodable {}
             let collections: [Read]
             let details: [Detail]
-            let seriesEpisodes: [OnlyCount]
+            struct EpisodeRead: Decodable {
+                let authorized: Bool
+                let status: Int
+                let limit: Int
+                let viewer: String
+            }
+            let seriesEpisodes: [EpisodeRead]
             let transport: [Event]
             let unexpectedWrites: [OnlyCount]
         }
@@ -2386,6 +2411,7 @@ final class NativeMediaBarUITests: XCTestCase {
         let editor = app.navigationBars["Edit Home"].firstMatch
         let field = app.buttons["home.collections.sort"].firstMatch
         let direction = app.buttons["home.collections.sort-order"].firstMatch
+        let expansionToggle = app.switches["home.collections.show-episodes"].firstMatch
         let manualID = "home-custom:10:collection\(collection.retained.utf8.count):\(collection.retained)"
         let foundID = "home-discovered-collection:\(collection.added.lowercased())"
         let manual = app.staticTexts["catalog.shelf.heading.\(manualID)"].firstMatch
@@ -2458,11 +2484,122 @@ final class NativeMediaBarUITests: XCTestCase {
 
         XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
         assertOrder(members.manualOrder, in: manual)
-        assertOrder(members.defaultOrder, in: automatic)
+        if !showEpisodes {
+            assertOrder(members.defaultOrder, in: automatic)
+        }
         let initial = try await receipt()
         XCTAssertTrue(initial.seriesEpisodes.isEmpty)
         XCTAssertFalse(members.defaultOrder.contains(members.episode))
         XCTAssertFalse(initial.collections.contains { $0.collection == nil && $0.limit == 18 })
+        if showEpisodes {
+            let expansion = try XCTUnwrap(members.expansion)
+            assertOrder(members.defaultOrder, in: automatic)
+            XCTAssertFalse(card(members.episode).exists)
+            XCTAssertTrue(members.defaultOrder.contains(expansion.ordinaryEpisode))
+            openEditor()
+            XCTAssertTrue(expansionToggle.waitForExistence(timeout: 5), "Edit Home must offer Show Individual Episodes.")
+            reach(expansionToggle, using: .down)
+            XCTAssertEqual(expansionToggle.value as? String, "0")
+            remote.press(.select)
+            XCTAssertEqual(expansionToggle.value as? String, "1")
+            try await waitForFocus(expansionToggle)
+            let expanded = try await received {
+                $0.seriesEpisodes.contains { $0.viewer == "active" && $0.authorized && $0.status == 200 && $0.limit == 100 }
+            }
+            XCTAssertTrue(expanded.seriesEpisodes.allSatisfy { $0.authorized && $0.limit == 100 && $0.status == 200 })
+            XCTAssertTrue(expanded.collections.filter { $0.collection == collection.retained }.allSatisfy {
+                $0.sortBy == nil && $0.sortOrder == nil
+            })
+            XCTAssertFalse(expanded.collections.contains { $0.collection == nil && $0.limit == 18 })
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+            assertOrder(members.manualOrder, in: manual)
+
+            func traverse(_ order: [String]) throws {
+                focusFirstMember(try XCTUnwrap(order.first))
+                XCTAssertTrue(automatic.exists, app.debugDescription)
+                for (index, id) in order.enumerated() {
+                    if index > 0 { remote.press(.right) }
+                    XCTAssertTrue(focused(card(id)), app.debugDescription)
+                }
+            }
+            try traverse(expansion.expandedOrder)
+            XCTAssertFalse(card(members.series).exists)
+            let episodeOffset = try XCTUnwrap(expansion.expandedOrder.firstIndex(of: members.episode))
+            for _ in (episodeOffset + 1)..<expansion.expandedOrder.count { remote.press(.left) }
+            XCTAssertTrue(focused(card(members.episode)), app.debugDescription)
+            remote.press(.select)
+            let details = app.navigationBars["Details"].firstMatch
+            let synopsis = app.staticTexts[expansion.episodeDetails].firstMatch
+            let resume = app.buttons["detail.play"].firstMatch
+            XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(resume.label, "Resume")
+            reach(resume, using: .down, moves: 6)
+            remote.press(.select)
+            XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12), app.debugDescription)
+            let playing = try await received {
+                $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > expansion.bookmarkTicks + 5_000_000 }
+            }
+            let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+            let session = try XCTUnwrap(start.session)
+            XCTAssertEqual(start.source, expansion.episodeSource)
+            XCTAssertEqual(start.position, expansion.bookmarkTicks)
+            remote.press(.menu)
+            XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitForFocus(card(members.episode))
+            let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+            XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                           ["negotiate", "start", "stop"])
+            XCTAssertTrue(stopped.transport.allSatisfy {
+                $0.item == members.episode && $0.authorized && (200..<300).contains($0.status)
+            })
+            XCTAssertTrue(stopped.details.contains { $0.item == members.episode && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(stopped.unexpectedWrites.isEmpty)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+            openEditor()
+            reach(expansionToggle, using: .down)
+            XCTAssertEqual(expansionToggle.value as? String, "1")
+            remote.press(.select)
+            XCTAssertEqual(expansionToggle.value as? String, "0")
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+            try traverse(members.defaultOrder)
+            XCTAssertFalse(card(members.episode).exists)
+            let collapsed = try await receipt()
+            XCTAssertFalse(collapsed.seriesEpisodes.contains { $0.status != 200 || $0.viewer != "active" })
+            var denial = URLRequest(url: address.appending(path: "fixture/deny-collection-episodes"))
+            denial.httpMethod = "POST"
+            denial.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (_, denialResponse) = try await URLSession.shared.data(for: denial)
+            XCTAssertEqual((denialResponse as? HTTPURLResponse)?.statusCode, 204)
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+            openEditor()
+            reach(expansionToggle, using: .down)
+            XCTAssertEqual(expansionToggle.value as? String, "0")
+            remote.press(.select)
+            XCTAssertEqual(expansionToggle.value as? String, "1")
+            let denied = try await received {
+                $0.seriesEpisodes.contains { $0.authorized && $0.limit == 100 && $0.status == 403 }
+            }
+            XCTAssertTrue(denied.seriesEpisodes.allSatisfy { $0.viewer == "active" && $0.authorized })
+            XCTAssertEqual(denied.transport.filter { $0.event == "stop" }.count, 1)
+            XCTAssertTrue(denied.unexpectedWrites.isEmpty)
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+            try traverse(members.defaultOrder)
+            XCTAssertFalse(card(members.episode).exists)
+            return
+        }
         openEditor()
         try await select("Name", from: field, choices: "Collections Row Sorting")
         try await select("Descending", from: direction, choices: "Sort Order")

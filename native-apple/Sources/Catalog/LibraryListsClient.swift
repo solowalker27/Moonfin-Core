@@ -150,10 +150,55 @@ struct LibraryListsClient {
                                                ("SortOrder", options.sortOrder), ("Limit", String(HomeCollectionRowOptions.limit))))
     }
 
-    func discoveredJellyfinCollectionMembers(_ id: String, options: HomeCollectionRowOptions) async throws -> [MediaItem] {
+    func discoveredJellyfinCollectionMembers(_ id: String, options: HomeCollectionRowOptions,
+                                            showsEpisodes: Bool) async throws -> [MediaItem] {
         let request = try jellyfinDiscoveredCollectionMembersRequest(id, options: options)
         let data = try await server.send(request)
-        return try JSONDecoder().decode(MediaPage.self, from: data).items
+        let members = try JSONDecoder().decode(MediaPage.self, from: data).items
+        guard showsEpisodes else { return members }
+        return try await Self.expandedDiscoveredCollectionMembers(members) { seriesID in
+            let request = try jellyfinDiscoveredCollectionEpisodesRequest(seriesID)
+            let data = try await server.send(request)
+            return try JSONDecoder().decode(MediaPage.self, from: data).items
+        }
+    }
+
+    func jellyfinDiscoveredCollectionEpisodesRequest(_ seriesID: String) throws -> URLRequest {
+        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        return try server.request(path: ["Shows", seriesID, "Episodes"],
+                                  query: query(("UserId", server.session.userID), ("Limit", "100"),
+                                               ("Fields", "Overview,Genres,UserData")))
+    }
+
+    static func expandedDiscoveredCollectionMembers(_ members: [MediaItem],
+                                                      episodes: (String) async throws -> [MediaItem]) async throws -> [MediaItem] {
+        let directIDs = Set(members.lazy.filter { $0.type != "Series" }.map(\.id))
+        var seen = Set<String>()
+        var result: [MediaItem] = []
+        for member in members {
+            try Task.checkCancellation()
+            let candidates: [MediaItem]
+            if member.type == "Series", let fetched = try? await episodes(member.id) {
+                try Task.checkCancellation()
+                let nested = fetched.filter { $0.type == "Episode" && $0.seriesID == member.id }
+                candidates = nested.isEmpty ? [member] : nested
+                    .filter { !directIDs.contains($0.id) }
+                    .sorted { episodeOrder($0) < episodeOrder($1) }
+            } else {
+                candidates = [member]
+            }
+            try Task.checkCancellation()
+            for card in candidates where seen.insert(card.id).inserted {
+                result.append(card)
+                if result.count == HomeCollectionRowOptions.limit { return result }
+            }
+        }
+        return result
+    }
+
+    private static func episodeOrder(_ item: MediaItem) -> (Int, Int) {
+        let season = item.parentIndexNumber ?? 0
+        return (season == 0 ? Int.max : season, item.indexNumber ?? 0)
     }
 
     func jellyfinDiscoveredCollectionMembersRequest(_ id: String, options: HomeCollectionRowOptions) throws -> URLRequest {

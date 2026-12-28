@@ -40,7 +40,10 @@ HIDDEN_RESUME_SERIES = "Paging Hidden Resume Series"
 HIDDEN_RESUME_EPISODES = ("Paging Hidden Resume Episode 01", "Paging Hidden Resume Episode 02")
 
 
-def make_media(root, movie_count, next_up_count, resume_series):
+EXTRA_COLLECTION_EPISODES = ("Collection Season Two Episode", "Collection Special", "Unrelated Collection Episode")
+
+
+def make_media(root, movie_count, next_up_count, resume_series, expanded_collection=False):
     clip = root / "fixture.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=160x90:r=12:d=90",
@@ -71,6 +74,24 @@ def make_media(root, movie_count, next_up_count, resume_series):
             episode.with_suffix(".nfo").write_text(
                 f"<episodedetails><title>{title}</title><season>1</season><episode>{number}</episode>"
                 f"<aired>2025-01-0{number}</aired><plot>{title} stock paging synopsis.</plot></episodedetails>\n"
+            )
+
+    if expanded_collection:
+        series = "Paging Next Up Series 00"
+        for folder, season, title in (
+            (series, 2, EXTRA_COLLECTION_EPISODES[0]),
+            (series, 0, EXTRA_COLLECTION_EPISODES[1]),
+            ("Independent Collection Series", 1, EXTRA_COLLECTION_EPISODES[2]),
+        ):
+            show = root / "media" / "shows" / f"{folder} (2025)"
+            season_dir = show / f"Season {season:02}"
+            season_dir.mkdir(parents=True)
+            (show / "tvshow.nfo").write_text(f"<tvshow><title>{folder}</title><year>2025</year></tvshow>\n")
+            episode = season_dir / f"{folder} S{season:02}E01"
+            os.link(clip, episode.with_suffix(".mp4"))
+            episode.with_suffix(".nfo").write_text(
+                f"<episodedetails><title>{title}</title><season>{season}</season><episode>1</episode>"
+                f"<aired>2025-01-01</aired><plot>{title} stock paging synopsis.</plot></episodedetails>\n"
             )
 
 
@@ -109,7 +130,10 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     admin.add_library("Paging Shows", "tvshows", "/media/shows")
     admin.request("/Library/Refresh", "POST")
     movies = [f"Paging Resume Movie {index:02}" for index in range(movie_count)]
+    expanded_collection = layout == "edit-collection-episodes"
     titles = set(movies)
+    if expanded_collection:
+        titles.update(EXTRA_COLLECTION_EPISODES)
     if resume_series:
         titles.update(HIDDEN_RESUME_EPISODES)
     for prefix in ("Prior Episode", "Paging Next Up Episode"):
@@ -141,7 +165,7 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     next_up = actual_pages(viewer, viewer_id, "nextUp", *next_counts)
     assert all(item["series"] for item in next_up)
     collection_sort = layout == "edit-collection-sort"
-    collection_members = layout == "edit-collection-members"
+    collection_members = layout in {"edit-collection-members", "edit-collection-episodes"}
     collection_workflow = layout in {"edit-collection", "edit-discovered"} or collection_sort or collection_members
     edit_order = layout in {"edit-order", "edit-groups"} or collection_workflow
     resume_prefix = 0 if edit_order or layout == "standalone" else len(resume) if exhaust else 2 * PAGE_SIZE
@@ -234,6 +258,9 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
         assert series["Type"] == "Series" and series["Name"] == "Paging Next Up Series 00"
         members[kept].append(neighbor["id"])
         members[candidate].extend([extra["id"], series_id])
+        if expanded_collection:
+            ordinary_episode = items[EXTRA_COLLECTION_EPISODES[2]]
+            members[candidate].append(ordinary_episode)
 
     # The first BoxSet also creates Jellyfin's virtual Collections library.
     # Write the exact links once that new library has completed its first scan.
@@ -301,28 +328,76 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
         original = ordered(candidate)
         reverse_name = ordered(candidate, SortBy="SortName", SortOrder="Descending")
         assert set(original) == set(reverse_name) == set(members[candidate])
-        assert original != reverse_name and reverse_name[-1] == series_id, (original, reverse_name)
+        if not expanded_collection:
+            assert original != reverse_name and reverse_name[-1] == series_id, (original, reverse_name)
         assert episode_id not in original
         stock["collectionMembers"] = {
             "series": series_id, "episode": episode_id,
             "defaultOrder": original, "reverseNameOrder": reverse_name, "manualOrder": ordered(kept),
         }
 
+    if expanded_collection:
+        stock["hidden"].append("series:" + series_id)
+        result = viewer.request(f"/Shows/{series_id}/Episodes?" + urlencode({"UserId": viewer_id, "Limit": 100}))
+        episodes = result["Items"]
+        assert len(episodes) == 4 and all(entry["SeriesId"] == series_id for entry in episodes)
+        episode_order = [entry["Id"] for entry in sorted(
+            episodes, key=lambda entry: (entry["ParentIndexNumber"] == 0, entry["ParentIndexNumber"], entry["IndexNumber"])
+        )]
+        assert episode_order[1:] == [episode_id, items[EXTRA_COLLECTION_EPISODES[0]], items[EXTRA_COLLECTION_EPISODES[1]]]
+        assert ordinary_episode not in episode_order
+        episode = viewer.request(f"/Users/{viewer_id}/Items/{episode_id}")
+        source, = episode["MediaSources"]
+        ticks = 260_120_000
+        viewer.request(f"/UserItems/{episode_id}/UserData", "POST",
+                       {"PlaybackPositionTicks": ticks, "LastPlayedDate": now.isoformat()})
+        assert HIDE["user_data"](viewer, {"id": episode_id}) == {"position": ticks, "played": False}
+        stock["collectionMembers"]["expansion"] = {
+            "episodeOrder": episode_order, "ordinaryEpisode": ordinary_episode,
+            "episodeSource": source["Id"], "episodeDetails": episode["Overview"], "bookmarkTicks": ticks,
+            "expandedOrder": [member for entry in original for member in (episode_order if entry == series_id else [entry])],
+        }
+
     def verify_after():
         observed = (collections(viewer, viewer_id), collections(peer, peer_id))
         assert observed == (expected, expected), observed
-        untouched = [item for item in resume if item["id"] != target["id"]] if collection_members else (
-            (owned, neighbor, target) if collection_sort else (owned, neighbor))
+        untouched = [item for item in resume if item["id"] != target["id"]] if collection_members and not expanded_collection else (
+            tuple(resume) if expanded_collection else (owned, neighbor, target) if collection_sort else (owned, neighbor))
         for item in untouched:
             assert HIDE["user_data"](viewer, item) == {"position": bookmark_ticks[item["id"]], "played": False}
         for item in resume:
             assert HIDE["user_data"](peer, item) == {"position": 0, "played": False}
+        if expanded_collection:
+            for item in [*episode_order, ordinary_episode]:
+                assert HIDE["user_data"](peer, {"id": item}) == {"position": 0, "played": False}
+            for item in (ordinary_episode, *episode_order[2:]):
+                assert HIDE["user_data"](viewer, {"id": item}) == {"position": 0, "played": False}
         return {"stockCollectionsIntact": True, "unplayedBookmarksIntact": True, "secondViewerStockStateIntact": True}
 
     return stock, password, peer_password, verify_after
 
 
 class PagingRelay(ACTIVITY["ActivityRelay"]):
+    def do_POST(self):
+        if self.path != "/fixture/deny-collection-episodes":
+            return self.exchange()
+        if not self.server.series_id or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+            return self.reply(404)
+        self.server.deny_series_episodes.set()
+        return self.reply(204)
+
+    def catalog_rejection(self, path, query):
+        if (self.server.deny_series_episodes.is_set() and self.command == "GET"
+                and path == f"/Shows/{self.server.series_id}/Episodes" and query.get("limit") == "100"
+                and query.get("userid") == self.server.viewer_id):
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with self.server.lock:
+                authorized = token and token[1] in self.server.tokens
+            if authorized:
+                self.observe_response(path, query, None, 403)
+                return 403
+        return super().catalog_rejection(path, query)
+
     def request_rejection(self, path, query, body):
         if path != self.server.hold_path or query.get("startindex") != "18":
             return None
@@ -348,7 +423,12 @@ class PagingRelay(ACTIVITY["ActivityRelay"]):
             elif "startindex" in query and query["startindex"] != "0":
                 self.server.receipt["otherPaging"].append(dict(path=path, status=status))
             if self.server.series_id and path == f"/Shows/{self.server.series_id}/Episodes" and self.command == "GET":
-                self.server.receipt["seriesEpisodes"].append({"authorized": authorized, "status": status})
+                self.server.receipt["seriesEpisodes"].append({
+                    "authorized": authorized and query.get("userid") == self.server.viewer_id, "status": status,
+                    "limit": int(query.get("limit", "0")),
+                    "viewer": "active" if authorized else
+                    "peer" if token and token[1] in self.server.peer_tokens else "unknown",
+                })
             if self.server.collection_ids:
                 collection = query.get("parentid")
                 if self.command == "GET" and (collection in self.server.collection_ids or query.get("includeitemtypes") == "BoxSet"):
@@ -381,7 +461,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("later-visible", "exhausted"), required=True)
-    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection", "edit-discovered", "edit-collection-sort", "edit-collection-members"), default="combined")
+    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection", "edit-discovered", "edit-collection-sort", "edit-collection-members", "edit-collection-episodes"), default="combined")
     parser.add_argument("--hold-first", action="store_true", help="Hold the first continuation of the row under test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -390,7 +470,9 @@ def main():
     if args.hold_first and (args.layout not in {"standalone", "standalone-both"} or args.case != "later-visible"):
         parser.error("--hold-first requires later-visible with the standalone or standalone-both layout.")
     edit_home_tests = {"edit-order": ORDER_UI, "edit-groups": GROUPS_UI, "edit-collection": CUSTOM_UI, "edit-discovered": DISCOVERY_UI,
-                       "edit-collection-sort": SORT_UI, "edit-collection-members": MEMBER_UI}
+                       "edit-collection-sort": SORT_UI, "edit-collection-members": MEMBER_UI,
+                       "edit-collection-episodes":
+                           "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinDiscoveredCollectionShowsIndividualEpisodes"}
     if args.layout in edit_home_tests and args.case != "later-visible":
         parser.error("The Edit Home layouts use the later-visible case.")
     with TemporaryDirectory(prefix="moonfin-stock-tv-hidden-paging-") as temporary:
@@ -406,10 +488,10 @@ def main():
             movie_count, next_up_count = 1, 1
         if args.layout in {"edit-collection", "edit-discovered", "edit-collection-sort"}:
             movie_count = 3
-        if args.layout == "edit-collection-members":
+        if args.layout in {"edit-collection-members", "edit-collection-episodes"}:
             movie_count = 5
         test = edit_home_tests.get(args.layout, RESUME_UI if resume_series else UI)
-        make_media(root, movie_count, next_up_count, resume_series)
+        make_media(root, movie_count, next_up_count, resume_series, args.layout == "edit-collection-episodes")
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-hidden-paging",
@@ -431,6 +513,7 @@ def main():
                 relay.peer_id = collection["peer"] if collection else None
                 sorting = stock.get("collectionSort")
                 relay.series_id = stock.get("collectionMembers", {}).get("series")
+                relay.deny_series_episodes = Event()
                 relay.collection_ids = (set(sorting["titles"]) if sorting else
                                         {collection["added"], collection["retained"]} if collection else set())
                 relay.lock = Lock()

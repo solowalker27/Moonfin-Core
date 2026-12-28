@@ -20,6 +20,8 @@ struct HomeView: View {
         let rows: [HomeCustomRow]
         let revision: Int
         let discoveredOptions: HomeCollectionRowOptions?
+        let discoveredProfileRevision: UUID?
+        let showsDiscoveredEpisodes: Bool
     }
 
     private struct CollectionDiscoveryLoad: Equatable {
@@ -880,7 +882,9 @@ struct HomeView: View {
         let rows = customRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
         let hasDiscoveredRows = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
         return CustomLoad(session: catalog.server?.session, rows: rows, revision: catalog.homeRevision,
-                          discoveredOptions: hasDiscoveredRows ? layout.collectionRowOptions(accountID: accountID) : nil)
+                          discoveredOptions: hasDiscoveredRows ? layout.collectionRowOptions(accountID: accountID) : nil,
+                          discoveredProfileRevision: hasDiscoveredRows ? accounts.activeProfileRevision : nil,
+                          showsDiscoveredEpisodes: hasDiscoveredRows && layout.showsDiscoveredCollectionEpisodes(accountID: accountID))
     }
 
     private var recommendationLoad: RecommendationLoad {
@@ -1632,7 +1636,8 @@ struct HomeView: View {
         guard load.revision > 0 else { return }
         let rows: [HomeCustomRow]
         if let previous = completedCustomLoad, previous.session == load.session, previous.revision == load.revision,
-           previous.rows == load.rows, previous.discoveredOptions != load.discoveredOptions {
+           previous.rows == load.rows, previous.discoveredProfileRevision == load.discoveredProfileRevision,
+           previous.discoveredOptions != load.discoveredOptions || previous.showsDiscoveredEpisodes != load.showsDiscoveredEpisodes {
             rows = load.rows.filter { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
         } else {
             rows = load.rows
@@ -1642,7 +1647,8 @@ struct HomeView: View {
             func enqueue() {
                 guard let row = pending.next() else { return }
                 group.addTask {
-                    let items = try? await row.items(on: server, discoveredOptions: load.discoveredOptions ?? .init())
+                    let items = try? await row.items(on: server, discoveredOptions: load.discoveredOptions ?? .init(),
+                                                     showsDiscoveredEpisodes: load.showsDiscoveredEpisodes)
                     return (row.id, items.map { HomeCustomRow.preview($0) })
                 }
             }
@@ -2128,6 +2134,7 @@ struct HomeLayoutEditor: View {
     #if os(tvOS)
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
+        case collectionEpisodes
         case collectionSortField, collectionSortDirection
     }
 
@@ -2494,6 +2501,9 @@ struct HomeLayoutEditor: View {
                                 layout.isEnabled(row: HomeSupplement.collections.id, accountID: accountID) {
                                 collectionSortingControls
                             }
+                            if layout.discoversCollectionRows(accountID: accountID) {
+                                collectionEpisodeControl
+                            }
                         }
                     }
                 }
@@ -2709,6 +2719,22 @@ struct HomeLayoutEditor: View {
         let options = layout.collectionRowOptions(accountID: accountID)
         collectionSortLink(.field, value: options.sort.title)
         collectionSortLink(.direction, value: options.descending ? String(localized: "Descending") : String(localized: "Ascending"))
+        #endif
+    }
+
+    @ViewBuilder
+    private var collectionEpisodeControl: some View {
+        #if os(tvOS)
+        Toggle("Show Individual Episodes", isOn: Binding(
+            get: { layout.showsDiscoveredCollectionEpisodes(accountID: accountID) },
+            set: { enabled in
+                update { $0.setShowsDiscoveredCollectionEpisodes(enabled, accountID: accountID) }
+                visibilityFocusTarget = .collectionEpisodes
+            }
+        ))
+        .accessibilityIdentifier("home.collections.show-episodes")
+        .focused($rowFocus, equals: .collectionEpisodes)
+        .id(RowFocus.collectionEpisodes)
         #endif
     }
 
