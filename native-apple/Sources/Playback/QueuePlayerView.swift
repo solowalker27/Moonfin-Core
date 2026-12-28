@@ -45,6 +45,9 @@ struct QueuePlayerView: View {
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
                                                audio: JellyfinSeriesAudioChoices.Startup?)?
     @State private var stillWatching = StillWatchingState()
+    #if os(iOS)
+    @State private var stillWatchingSheetAnswer: Bool?
+    #endif
     @State private var showsQueue = false
     @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
     @State private var queueSelectionStopRejected = false
@@ -314,6 +317,17 @@ struct QueuePlayerView: View {
                     .padding()
             }
         }
+        #if os(iOS)
+        .allowsHitTesting(!showsIPhoneStillWatchingPrompt)
+        .accessibilityHidden(showsIPhoneStillWatchingPrompt)
+        .overlay {
+            if showsIPhoneStillWatchingPrompt {
+                Color.black.opacity(0.28)
+                    .ignoresSafeArea()
+                    .accessibilityHidden(true)
+            }
+        }
+        #endif
         .sheet(isPresented: $showsQueue, onDismiss: { playlistQueueStop = nil }) { queueSheet }
         .sheet(isPresented: $showsEpisodes, onDismiss: finishDismissingEpisodes) {
             if let episodeBrowser {
@@ -339,10 +353,26 @@ struct QueuePlayerView: View {
         } message: {
             Text("Jellyfin couldn’t confirm that the current title stopped.")
         }
-        .alert("Still Watching?", isPresented: Binding(get: { stillWatching.pending != nil }, set: { _ in })) {
+        .alert("Still Watching?", isPresented: Binding(get: {
+            stillWatching.pending != nil && !managesIPhoneJellyfinEpisodeNextUp
+        }, set: { _ in })) {
             Button("Continue") { resolveStillWatching(continueWatching: true) }
             Button("Stop", role: .cancel) { resolveStillWatching(continueWatching: false) }
         }
+        #if os(iOS)
+        .sheet(isPresented: Binding(get: {
+            showsIPhoneStillWatchingPrompt && stillWatchingSheetAnswer == nil
+        }, set: { presented in
+            if !presented, stillWatchingSheetAnswer == nil { stillWatchingSheetAnswer = false }
+        }), onDismiss: {
+            resolveStillWatching(continueWatching: stillWatchingSheetAnswer == true)
+            stillWatchingSheetAnswer = nil
+        }) {
+            IPhoneStillWatchingSheet { shouldContinue in
+                if stillWatchingSheetAnswer == nil { stillWatchingSheetAnswer = shouldContinue }
+            }
+        }
+        #endif
         #if os(tvOS)
         .onExitCommand {
             if !dismissPlaybackPrompt() { close() }
@@ -1144,8 +1174,8 @@ struct QueuePlayerView: View {
     }
 
     private func advanceEpisode(_ prompt: PlaybackQueue.NextUp) {
-        guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil,
-              !holdsNextUpForStillWatching(prompt) else { return }
+        guard authorizesAutomation(), queue.nextUp == prompt, nextUpTransition == nil else { return }
+        if !managesIPhoneJellyfinEpisodeNextUp, holdsNextUpForStillWatching(prompt) { return }
         commitNextUp(prompt)
     }
 
@@ -1185,7 +1215,7 @@ struct QueuePlayerView: View {
                 if requiresJellyfinStop { playbackStopUnconfirmed = true }
                 return
             }
-            if (afterPreviewCountdown || managesAppleTVJellyfinNextUp), holdsNextUpForStillWatching(prompt) { return }
+            if (afterPreviewCountdown || requiresJellyfinEpisodeStop), holdsNextUpForStillWatching(prompt) { return }
             if let embedded = stopReport.report.jellyfinEmbeddedTracks {
                 let selection = await restoredNextUpEmbeddedPGS(embedded)
                 guard !Task.isCancelled, !isClosing, authorizesAutomation(), queue.nextUp == prompt else { return }
@@ -1276,9 +1306,47 @@ struct QueuePlayerView: View {
         }
     }
 
+    #if os(iOS)
+    private var showsIPhoneStillWatchingPrompt: Bool {
+        stillWatching.pending != nil && managesIPhoneJellyfinEpisodeNextUp
+    }
+    #endif
+
     private func close() {
         guard !isClosing else { return }
         isClosing = true
         if let onClose { onClose() } else { dismiss() }
     }
 }
+
+#if os(iOS)
+private struct IPhoneStillWatchingSheet: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
+        VStack(spacing: 20) {
+            Text("Still Watching?").font(.headline)
+            actions {
+                Button(role: .cancel) { answer(false) } label: {
+                    Text("Stop").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                Button { answer(true) } label: {
+                    Text("Continue").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .controlSize(.large)
+        }
+        .padding(24)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("playback.still-watching")
+        .presentationDetents(typeSize.isAccessibilitySize ? [.medium, .large] : [.height(184), .medium])
+        // The player absorbs backdrop taps, while the system grabber can dismiss the sheet.
+        .presentationBackgroundInteraction(.enabled)
+        .presentationDragIndicator(.visible)
+    }
+}
+#endif

@@ -2,21 +2,14 @@ import XCTest
 
 #if os(iOS)
 final class StillWatchingPromptUITests: XCTestCase {
+    @MainActor
     func testStillWatchingHoldsTheThirdEpisodeUntilContinue() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-autoplayNextEpisode", "NO"]
         app.launch()
-        let settings = app.tabBars.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
-        settings.tap()
-        let picker = app.descendants(matching: .any)["settings.stillWatching"].firstMatch
-        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
-        picker.tap()
-        let afterTwo = app.buttons["After 2 Episodes"].firstMatch
-        XCTAssertTrue(afterTwo.waitForExistence(timeout: 6), app.debugDescription)
-        afterTwo.tap()
-        app.tabBars.buttons["Home"].tap()
+        enableAfterTwo(in: app)
+        selectTab("Home", in: app)
         let episode = app.buttons["catalog.item.harbor-lights-pilot"]
         XCTAssertTrue(episode.waitForExistence(timeout: 10))
         episode.tap()
@@ -38,6 +31,299 @@ final class StillWatchingPromptUITests: XCTestCase {
         prompt.buttons["Continue"].tap()
         let third = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "The Breakwater"), object: queue)
         XCTAssertEqual(XCTWaiter.wait(for: [third], timeout: 8), .completed)
+    }
+
+    private struct Stock: Decodable {
+        struct Episode: Decodable {
+            let item: String
+            let source: String
+            let title: String
+            let cut: Int64
+            let duration: Int64
+        }
+
+        let series: String
+        let title: String
+        let episodes: [Episode]
+    }
+
+    private struct StockReceipt: Decodable {
+        struct Report: Decodable {
+            let event: String
+            let item: String
+            let source: String?
+            let session: String?
+            let status: Int
+            let position: Int64?
+            let paused: Bool?
+            let method: String?
+            let authorized: Bool
+        }
+
+        let transport: [Report]
+    }
+
+    // still_watching_dialog_test.dart checks that Continue and Stop answer the
+    // prompt without popping its presenting route. Stock playback also gates the
+    // new episode on the exact previous Stop acknowledgement.
+    @MainActor
+    func testStockJellyfinHeldSecondStopGatesStillWatching() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_STILL_WATCHING_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_STILL_WATCHING_KEY"], let encoded = fixture["MOONFIN_STILL_WATCHING_STOCK"],
+              let username = fixture["MOONFIN_STILL_WATCHING_USER"], let password = fixture["MOONFIN_STILL_WATCHING_PASSWORD"],
+              let mode = fixture["MOONFIN_STILL_WATCHING_CASE"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Still Watching fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        XCTAssertEqual(stock.episodes.count, 3)
+        let first = stock.episodes[0], second = stock.episodes[1], third = stock.episodes[2]
+        let automatic = ["timed", "off"].contains(mode)
+
+        func receipt(_ action: String = "state", method: String = "GET") async throws -> [StockReceipt.Report] {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(StockReceipt.self, from: data).transport
+        }
+
+        func wait(_ message: String, matching predicate: ([StockReceipt.Report]) -> Bool) async throws -> [StockReceipt.Report] {
+            let deadline = ContinuousClock.now + .seconds(32)
+            repeat {
+                let events = try await receipt()
+                if predicate(events) { return events }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as [StockReceipt.Report]?, message)
+        }
+
+        func assertStart(_ episode: Stock.Episode, from events: [StockReceipt.Report]) throws -> String {
+            let start = try XCTUnwrap(events.first { $0.event == "start" && $0.item == episode.item })
+            XCTAssertEqual(start.source, episode.source)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.status, 204)
+            XCTAssertTrue(start.authorized)
+            XCTAssertEqual(Double(try XCTUnwrap(start.position)), Double(episode.cut), accuracy: 2_500_000)
+            XCTAssertTrue(events.contains {
+                $0.event == "edl" && $0.item == episode.item && $0.source == episode.source && $0.status == 200 && $0.authorized
+            })
+            XCTAssertTrue(events.contains {
+                $0.event == "stream" && $0.item == episode.item && [200, 206].contains($0.status) && $0.authorized
+            })
+            return try XCTUnwrap(start.session)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-autoplayNextEpisode", automatic ? "YES" : "NO", "-playback.nextUpDisplay", "extended",
+                               "-playback.nextUpTimeout", automatic ? "7" : "0"]
+        if mode != "continue" { app.launchArguments += ["-stillWatchingBehavior", mode == "off" ? "0" : "2"] }
+        app.launch()
+        defer { app.terminate() }
+        signInToStock(in: app, address: address, username: username, password: password)
+        if mode == "continue" { enableAfterTwo(in: app) }
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText(stock.title)
+        tap(app.buttons["catalog.item." + stock.series].firstMatch)
+        let detailPlay = app.buttons["detail.play-container"].firstMatch
+        tap(detailPlay)
+        let question = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ OR (elementType == %@ AND label == %@)",
+            "playback.still-watching", NSNumber(value: XCUIElement.ElementType.alert.rawValue), "Still Watching?"
+        )).firstMatch
+        let next = app.buttons["playback.next-up.play"].firstMatch
+
+        let opening = try await wait("The authorized opening episode must start.") { $0.contains { $0.event == "start" } }
+        let firstSession = try assertStart(first, from: opening)
+        if !automatic { tapNext(next, title: second.title) }
+        let middle = try await wait("The second authorized episode must start after the first accepted Stop.") {
+            $0.contains { $0.event == "start" && $0.item == second.item }
+        }
+        let firstStop = try XCTUnwrap(middle.first { $0.event == "stop" && $0.session == firstSession })
+        XCTAssertEqual(firstStop.status, 204)
+        XCTAssertEqual(firstStop.source, first.source)
+        let secondSession = try assertStart(second, from: middle)
+        XCTAssertNotEqual(secondSession, firstSession)
+        XCTAssertFalse(question.exists)
+        if !automatic { tapNext(next, title: third.title) }
+
+        let held = try await wait("The relay must hold the exact second episode Stop.") {
+            $0.contains { $0.event == "stopPending" && $0.session == secondSession }
+        }
+        let pending = try XCTUnwrap(held.first { $0.event == "stopPending" })
+        XCTAssertEqual(pending.source, second.source)
+        XCTAssertEqual(pending.item, second.item)
+        XCTAssertTrue(pending.authorized)
+        XCTAssertEqual(pending.paused, true)
+        XCTAssertEqual(Double(try XCTUnwrap(pending.position)), Double(second.duration), accuracy: 2_500_000)
+        try await Task.sleep(for: automatic ? .milliseconds(8_250) : .milliseconds(850))
+        if question.exists { attachScreen(in: app, name: "Premature Still Watching while the exact stock Stop is held") }
+        XCTAssertFalse(question.exists, "The second Jellyfin Stop is still held. Still Watching must wait for acceptance.")
+        let whileHeld = try await receipt()
+        XCTAssertFalse(whileHeld.contains { $0.event == "stop" && $0.session == secondSession })
+        XCTAssertFalse(whileHeld.contains { $0.item == third.item }, "The offer must not negotiate or read the next file.")
+        _ = try await receipt("release", method: "POST")
+
+        if mode == "refused" {
+            let failure = app.alerts["Playback Unavailable"].firstMatch
+            XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(question.exists)
+            tap(failure.buttons["Close Player"])
+        } else if mode != "off" {
+            XCTAssertTrue(question.waitForExistence(timeout: 12), app.debugDescription)
+            let accepted = try await receipt()
+            XCTAssertEqual(accepted.filter { $0.event == "stop" && $0.status == 204 }.map(\.session), [firstSession, secondSession])
+            XCTAssertFalse(accepted.contains { $0.item == third.item })
+            XCTAssertTrue(question.buttons["Continue"].isHittable)
+            XCTAssertTrue(question.buttons["Stop"].isHittable)
+            attachScreen(in: app, name: "Still Watching after the exact second stock Stop was accepted")
+            if mode == "continue" {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.36)).tap()
+                XCTAssertTrue(question.exists, "Tapping the backdrop must leave the decision pending.")
+            }
+            switch mode {
+            case "stop": question.buttons["Stop"].tap()
+            case "back": dismissStillWatchingSheet(in: app)
+            default: question.buttons["Continue"].tap()
+            }
+        }
+
+        var sessions = [firstSession, secondSession]
+        if ["continue", "timed", "off"].contains(mode) {
+            let advanced = try await wait("Only Continue, or an Off setting, may start the authorized third episode.") {
+                $0.contains { $0.event == "start" && $0.item == third.item }
+            }
+            sessions.append(try assertStart(third, from: advanced))
+            XCTAssertEqual(Set(sessions).count, 3)
+            XCTAssertFalse(question.exists)
+            closeStockPlayer(in: app)
+        }
+        XCTAssertTrue(question.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(detailPlay.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[stock.title].firstMatch.exists, app.debugDescription)
+        let ended = try await wait("The fixture must record exactly the original sessions and their single Stops.") {
+            $0.filter { $0.event == "stop" }.count >= sessions.count
+        }
+        let sought = sessions.count == 3 ? [first.item, second.item, third.item] : [first.item, second.item]
+        for type in ["negotiate", "start", "stop"] {
+            XCTAssertEqual(ended.filter { $0.event == type }.map(\.item), sought)
+        }
+        for (previous, next) in zip(sought, sought.dropFirst()) {
+            let accepted = try XCTUnwrap(ended.firstIndex { $0.event == "stop" && $0.item == previous && $0.status == 204 })
+            let newPlan = try XCTUnwrap(ended.firstIndex { $0.event == "negotiate" && $0.item == next })
+            XCTAssertLessThan(accepted, newPlan)
+        }
+        XCTAssertEqual(ended.filter { $0.event == "stop" }.map(\.session), sessions)
+        XCTAssertEqual(ended.filter { $0.event == "stop" }.map(\.status), mode == "refused" ? [204, 409] : sessions.map { _ in 204 })
+        XCTAssertTrue(ended.allSatisfy(\.authorized))
+        if sessions.count == 2 { XCTAssertFalse(ended.contains { $0.item == third.item }) }
+    }
+
+    @MainActor
+    private func signInToStock(in app: XCUIApplication, address: URL, username: String, password: String) {
+        for (field, value) in [(app.textFields["login.address"], address.absoluteString),
+                               (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<4 where !field.isHittable { app.swipeUp() }
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<4 where !signIn.isHittable { app.swipeUp() }
+        tap(signIn)
+        let postpone = app.buttons["Not Now"].firstMatch
+        if postpone.waitForExistence(timeout: 4) { postpone.tap() }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+    }
+
+    @MainActor
+    private func selectTab(_ name: String, in app: XCUIApplication) {
+        let tab = app.tabBars.buttons[name].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8), app.debugDescription)
+        let destination = app.navigationBars[name]
+        let window = app.windows.firstMatch
+        for _ in 0..<4 where !destination.exists {
+            let frame = tab.frame
+            window.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)).tap()
+            if destination.waitForExistence(timeout: 2) { return }
+        }
+        XCTAssertTrue(destination.exists, app.debugDescription)
+    }
+
+    @MainActor
+    private func enableAfterTwo(in app: XCUIApplication) {
+        selectTab("Settings", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("Still Watching")
+        tap(app.buttons["settings.search.result.still-watching"].firstMatch)
+        let picker = app.descendants(matching: .any)["settings.stillWatching"].firstMatch
+        XCTAssertEqual(picker.value as? String, "Off")
+        tap(picker)
+        tap(app.buttons["After 2 Episodes"].firstMatch)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS[c] %@", "After 2 Episodes"), object: picker)
+        let result = XCTWaiter.wait(for: [saved], timeout: 8)
+        if result != .completed { attachScreen(in: app, name: "Still Watching Settings after choosing After 2 Episodes") }
+        XCTAssertEqual(result, .completed, picker.debugDescription)
+    }
+
+    @MainActor
+    private func tapNext(_ button: XCUIElement, title: String) {
+        let offer = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            button.exists && button.isHittable && button.label.contains(title)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [offer], timeout: 24), .completed, "Expected the native Next Up offer for \(title).")
+        button.tap()
+    }
+
+    @MainActor
+    private func tap(_ element: XCUIElement) {
+        XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 8), element.debugDescription)
+        element.tap()
+    }
+
+    @MainActor
+    private func closeStockPlayer(in app: XCUIApplication) {
+        // The SwiftUI fallback Close can still be present in accessibility while
+        // the replacement AVKit picture is becoming ready for display.
+        let close = app.buttons["Close Button"].firstMatch
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.42))
+        for _ in 0..<4 {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                close.exists && app.showsPlaybackControl(in: close.frame)
+            }, object: nil)
+            if XCTWaiter.wait(for: [visible], timeout: 2) == .completed {
+                close.tap()
+                return
+            }
+            picture.tap()
+        }
+        XCTFail("The new episode never displayed its native Close control. " + app.debugDescription)
+    }
+
+    @MainActor
+    private func dismissStillWatchingSheet(in app: XCUIApplication) {
+        let grabber = app.buttons["Sheet Grabber"].firstMatch
+        XCTAssertTrue(grabber.waitForExistence(timeout: 6), app.debugDescription)
+        let start = grabber.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97))
+        start.press(forDuration: 0.15, thenDragTo: end, withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
+    @MainActor
+    private func attachScreen(in app: XCUIApplication, name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }
 #elseif os(tvOS)
