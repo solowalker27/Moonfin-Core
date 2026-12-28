@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Episodes Go to Series | Extend the verified exact parent route to eligible local Episode favorites | Verify authorized parent Seasons, one Back to the same later-page favorite, and separate playback and viewer state. |
-| Jellyfin iPhone in-player Favorite | Audit the pinned optional action on the exact active content | Verify explicit Add or Remove, native play and seek on the same session, readback and viewer and edition isolation. |
+| Jellyfin iPhone in-player Episode Favorite | Extend the signed ordinary Movie action to the exact playing Episode | Verify Episode and successor identity, unchanged other content and viewers, and native playback and exact Stop. |
 | Jellyfin Apple TV audio changes during HLS playback | Audit stock single-rendition HLS and the pinned provider audio selection | Verify switching the exact original edition at the same source clock, authorized track and captions, and accepted old Stop and encoder cleanup. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone in-player Movie Favorite, `5cc83639e`. Four signed stock phone flows verified exact Add and Remove on a selected alternate edition, refusal, no mutation following Close during a held read, and retention of a write Jellyfin accepted before Close. Native seek and one original Stop and the Apple TV ordinary and stale cases passed. Both dedicated environments were retired.
 
 - Jellyfin Apple TV first Play after HLS chapter selection, `9108fa199`. Eighteen signed checks verified first Play at original second 58 across two stock fixtures and two clickpad modes, a deliberate native scrub to second 48, exact Stops, Cast and External Subtitles. The public AVKit callback correction applies to the matching old cursor for one item. Signed iPhone passed. Dedicated resources were retired.
 
