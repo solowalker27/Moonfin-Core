@@ -297,7 +297,9 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                     "stopAccepted": any(event["event"] == "stop" and event["status"] == 204
                                         for event in self.server.receipt["events"]),
                 })
-        if (getattr(self.server, "has_player_cast", False) and self.command == "GET" and len(fields) == 4
+        observes_cast = (getattr(self.server, "has_player_cast", False)
+                         or getattr(self.server, "player_cast", None) or getattr(self.server, "iphone_player_cast", None))
+        if (observes_cast and self.command == "GET" and len(fields) == 4
                 and fields[0] == "Users" and fields[2] == "Items"):
             token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
             authorized = bool(token and token[1] in self.server.tokens and fields[1] == self.server.viewer_id)

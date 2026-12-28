@@ -19,7 +19,7 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
     }
 }
 
-#if os(tvOS)
+#if os(tvOS) || os(iOS)
 enum JellyfinEpisodeCast {
     @MainActor
     static func load(

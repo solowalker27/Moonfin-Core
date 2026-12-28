@@ -18,8 +18,13 @@ struct PlaybackCast {
     let openPerson: (MediaItem.Person) -> Bool
 }
 
-struct IPhoneMovieCast {
-    let movie: MediaItem
+struct IPhonePlaybackCast {
+    enum Title {
+        case movie(MediaItem)
+        case episode(PlaybackEpisodeContext?)
+    }
+
+    let title: Title
     let credits: [MediaItem.Person]
     let catalog: CatalogModel
     let owner: ServerSession
@@ -51,9 +56,9 @@ struct NativePlayerView: View {
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
     #if os(iOS)
-    @State private var movieCastPresentation: MovieCastPresentation?
-    @State private var pausedForMovieCastPerson = false
-    @State private var resolvedMovieCredits: [MediaItem.Person] = []
+    @State private var phoneCastPresentation: PhoneCastPresentation?
+    @State private var pausedForPhoneCastPerson = false
+    @State private var resolvedPhoneCastCredits: [MediaItem.Person] = []
     #endif
     #if os(tvOS)
     @AppStorage(TVPlayerButtons.hiddenStorageKey) private var hiddenTVPlayerButtons = ""
@@ -259,7 +264,7 @@ struct NativePlayerView: View {
             && request.localURL == nil && !request.isLive && request.cinemaPreroll == nil
             && nativeVideoReady && !session.isLoading && !session.isFinished && session.prompt == nil
             && !showsPlaybackInformation && !showsNavigation && !showsSubtitleDelay && !isPresentingNextUp
-            && movieCastPresentation == nil
+            && phoneCastPresentation == nil
             && castReceiver == nil && !session.player.isExternalPlaybackActive
     }
     #endif
@@ -309,7 +314,7 @@ struct NativePlayerView: View {
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let tvPlaylistSteps: TVVideoSteps?
     let tvTitleFavorite: PlaybackTitleFavorite?
-    let iPhoneMovieCast: IPhoneMovieCast?
+    let iPhonePlaybackCast: IPhonePlaybackCast?
     let tvPlaybackCast: PlaybackCast?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
@@ -349,7 +354,7 @@ struct NativePlayerView: View {
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         tvPlaylistSteps: TVVideoSteps? = nil,
         tvTitleFavorite: PlaybackTitleFavorite? = nil,
-        iPhoneMovieCast: IPhoneMovieCast? = nil,
+        iPhonePlaybackCast: IPhonePlaybackCast? = nil,
         tvPlaybackCast: PlaybackCast? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
@@ -397,7 +402,7 @@ struct NativePlayerView: View {
         self.onShowQueue = onShowQueue
         self.tvPlaylistSteps = tvPlaylistSteps
         self.tvTitleFavorite = tvTitleFavorite
-        self.iPhoneMovieCast = iPhoneMovieCast
+        self.iPhonePlaybackCast = iPhonePlaybackCast
         self.tvPlaybackCast = tvPlaybackCast
         self.onShowEpisodes = onShowEpisodes
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
@@ -598,19 +603,19 @@ struct NativePlayerView: View {
         }
         #elseif os(iOS)
         observedPlayer
-            .sheet(item: $movieCastPresentation, onDismiss: movieCastDismissed) { presentation in
-                if let scope = iPhoneMovieCast {
-                    IPhoneMovieCastSheet(credits: presentation.credits, catalog: scope.catalog,
-                                         isCurrent: { isCurrentMovieCast(presentation, scope: scope) },
-                                         pauseForPerson: pauseForMovieCastPerson)
+            .sheet(item: $phoneCastPresentation, onDismiss: phoneCastDismissed) { presentation in
+                if let scope = iPhonePlaybackCast {
+                    IPhonePlaybackCastSheet(credits: presentation.credits, catalog: scope.catalog,
+                                         isCurrent: { isCurrentPhoneCast(presentation, scope: scope) },
+                                         pauseForPerson: pauseForPhoneCastPerson)
                 }
             }
-            .task(id: iPhoneMovieCast?.movie.id) { await resolveMovieCredits() }
+            .task(id: iPhonePlaybackCast == nil ? nil : session.request.itemID) { await resolvePhoneCastCredits() }
             .onChange(of: accounts?.activeProfileRevision) {
-                movieCastPresentation = nil
-                resolvedMovieCredits = []
+                phoneCastPresentation = nil
+                resolvedPhoneCastCredits = []
             }
-            .onChange(of: session.player.currentItem.map(ObjectIdentifier.init)) { movieCastPresentation = nil }
+            .onChange(of: session.player.currentItem.map(ObjectIdentifier.init)) { phoneCastPresentation = nil }
         #else
         observedPlayer
         #endif
@@ -883,7 +888,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.information.open")
                 }
                 #if os(iOS)
-                movieCastButton
+                phoneCastButton
                 if !usesLiveActionLayout { airPlayAction }
                 if offersGoogleCast {
                     Button("Chromecast", systemImage: "tv", action: chooseGoogleCastReceiver)
@@ -2311,46 +2316,64 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
-    private struct MovieCastPresentation: Identifiable {
+    private struct PhoneCastPresentation: Identifiable {
         let id = UUID()
         let item: AVPlayerItem
         let profileRevision: UUID
         let credits: [MediaItem.Person]
     }
 
-    private var currentMovieCredits: [MediaItem.Person] {
-        guard let attached = iPhoneMovieCast?.credits, !attached.isEmpty else { return resolvedMovieCredits }
-        return attached
+    private var currentPhoneCastCredits: [MediaItem.Person] {
+        guard let scope = iPhonePlaybackCast else { return [] }
+        if case .movie = scope.title, !scope.credits.isEmpty { return scope.credits }
+        return resolvedPhoneCastCredits
     }
 
-    private func resolveMovieCredits() async {
-        resolvedMovieCredits = []
-        guard let scope = iPhoneMovieCast, scope.credits.isEmpty, !synchronized, scope.isCurrent(),
-              iPhonePlayerButtonsViewer == scope.owner, let revision = accounts?.activeProfileRevision else { return }
-        let movie = try? await scope.catalog.details(for: scope.movie)
-        guard !Task.isCancelled, movie?.type == "Movie", scope.isCurrent(),
-              accounts?.activeProfileRevision == revision, iPhonePlayerButtonsViewer == scope.owner else { return }
-        resolvedMovieCredits = (movie?.people ?? []).filter { !$0.id.isEmpty }
+    private func resolvePhoneCastCredits() async {
+        resolvedPhoneCastCredits = []
+        guard let scope = iPhonePlaybackCast, !synchronized, let revision = accounts?.activeProfileRevision else { return }
+
+        func isCurrent() -> Bool {
+            !Task.isCancelled && scope.isCurrent() && accounts?.activeProfileRevision == revision
+                && iPhonePlayerButtonsViewer == scope.owner
+        }
+
+        guard isCurrent() else { return }
+        let credits: [MediaItem.Person]?
+        switch scope.title {
+        case .movie(let movie):
+            guard scope.credits.isEmpty, let loaded = try? await scope.catalog.details(for: movie),
+                  loaded.type == "Movie" else { return }
+            credits = (loaded.people ?? []).filter { !$0.id.isEmpty }
+        case .episode(let context):
+            if let context, let server = scope.catalog.server {
+                credits = await JellyfinEpisodeCast.load(for: context, episodePeople: scope.credits,
+                                                         using: server, isCurrent: isCurrent)
+            } else {
+                credits = JellyfinEpisodeCast.merge(episodePeople: scope.credits, parentActors: [])
+            }
+        }
+        if isCurrent(), let credits { resolvedPhoneCastCredits = credits }
     }
 
-    private var canOpenMovieCast: Bool {
-        guard let scope = iPhoneMovieCast, iPhonePlayerButtonsViewer == scope.owner,
-              !currentMovieCredits.isEmpty else { return false }
+    private var canOpenPhoneCast: Bool {
+        guard let scope = iPhonePlaybackCast, iPhonePlayerButtonsViewer == scope.owner,
+              !currentPhoneCastCredits.isEmpty else { return false }
         return scope.isCurrent() && !synchronized && !kidsModePolicy.enabled && !hasCompatibilityPlayback
             && usesPictureInPictureSurface && nativeVideoReady && !session.isLoading && !session.isFinished
             && !isPresentingNextUp && session.prompt == nil && !showsSubtitleDelay && castReceiver == nil
             && !session.player.isExternalPlaybackActive
     }
 
-    private func isCurrentMovieCast(_ presentation: MovieCastPresentation, scope: IPhoneMovieCast) -> Bool {
-        movieCastPresentation?.id == presentation.id && accounts?.active == scope.owner
+    private func isCurrentPhoneCast(_ presentation: PhoneCastPresentation, scope: IPhonePlaybackCast) -> Bool {
+        phoneCastPresentation?.id == presentation.id && accounts?.active == scope.owner
             && accounts?.activeProfileRevision == presentation.profileRevision
             && session.player.currentItem === presentation.item && !session.isFinished && scope.isCurrent()
     }
 
-    @ViewBuilder private var movieCastButton: some View {
-        if canOpenMovieCast {
-            Button(action: openMovieCast) {
+    @ViewBuilder private var phoneCastButton: some View {
+        if canOpenPhoneCast {
+            Button(action: openPhoneCast) {
                 Label("Cast & Crew", systemImage: "person.2")
                     .labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
@@ -2362,21 +2385,21 @@ struct NativePlayerView: View {
         }
     }
 
-    private func openMovieCast() {
-        guard canOpenMovieCast, let item = session.player.currentItem, let revision = accounts?.activeProfileRevision else { return }
+    private func openPhoneCast() {
+        guard canOpenPhoneCast, let item = session.player.currentItem, let revision = accounts?.activeProfileRevision else { return }
         revealPlayerActions()
-        movieCastPresentation = MovieCastPresentation(item: item, profileRevision: revision, credits: currentMovieCredits)
+        phoneCastPresentation = PhoneCastPresentation(item: item, profileRevision: revision, credits: currentPhoneCastCredits)
     }
 
-    private func pauseForMovieCastPerson() {
-        pausedForMovieCastPerson = session.player.timeControlStatus != .paused
+    private func pauseForPhoneCastPerson() {
+        pausedForPhoneCastPerson = session.player.timeControlStatus != .paused
         session.applyRemotePlayback(.pause)
     }
 
-    private func movieCastDismissed() {
+    private func phoneCastDismissed() {
         // AVKit hides its transport when Cast pauses the moving picture under the sheet.
-        if pausedForMovieCastPerson, usesAVKitVideoActions { actionChrome.expire(actionChrome.activityID) }
-        pausedForMovieCastPerson = false
+        if pausedForPhoneCastPerson, usesAVKitVideoActions { actionChrome.expire(actionChrome.activityID) }
+        pausedForPhoneCastPerson = false
         playbackInformationDismissed()
     }
 
@@ -2385,7 +2408,7 @@ struct NativePlayerView: View {
             || session.prompt != nil || session.subtitleError != nil || session.audioTrackError != nil
             || session.liveRecoveryAttempt != nil
             || showsNavigation || showsPlaybackInformation || showsSubtitleDelay || showsLiveChannels
-            || movieCastPresentation != nil
+            || phoneCastPresentation != nil
             || showsLiveGuide || subtitleDownload != nil || channelSwitch != nil || channelError != nil
             || isPresentingNextUp || session.request.cinemaPreroll != nil
     }
@@ -3296,7 +3319,7 @@ private struct NativePlayerActionVisibility: ViewModifier {
 #endif
 
 #if os(iOS)
-private struct IPhoneMovieCastSheet: View {
+private struct IPhonePlaybackCastSheet: View {
     @Environment(\.dismiss) private var dismiss
     let credits: [MediaItem.Person]
     let catalog: CatalogModel

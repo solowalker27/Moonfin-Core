@@ -25,7 +25,7 @@ struct PlaybackRequest: Identifiable {
     var accountID: String?
     var audiobookArtworkURL: URL?
     #if os(iOS)
-    var iPhoneMovieCredits: [MediaItem.Person]?
+    var iPhoneCastPeople: [MediaItem.Person]?
     #endif
     #if os(tvOS)
     var isMovie = false

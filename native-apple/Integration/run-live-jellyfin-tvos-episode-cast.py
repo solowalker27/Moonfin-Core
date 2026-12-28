@@ -32,6 +32,9 @@ SEED = DIAGNOSTICS["LIBRARY"]["TV_LIBRARY_CARD_PLAY_SEED"]
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVEpisodeCastKeepsTheOwnedEpisodeAndOpensTheExactInheritedPerson"
 
 
+IPHONE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+               "testStockIPhoneEpisodeCastPausesForTheExactInheritedPerson")
+
 def actor(name, role):
     return f"<actor><name>{name}</name><role>{role}</role></actor>"
 
@@ -195,12 +198,16 @@ class EpisodeCastRelay(DIAGNOSTICS["DiagnosticRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("tv", "iphone"), default="tv")
     parser.add_argument("--mode", choices=("season", "fallback", "wrong-parent", "refused", "stale"), default="season")
     parser.add_argument("--plugin-build", required=True, type=Path)
     parser.add_argument("--derived-data", required=True, type=Path)
     parser.add_argument("--result-bundle", required=True, type=Path)
     args = parser.parse_args()
     assert not args.result_bundle.exists()
+    iphone = args.platform == "iphone"
+    if iphone and args.mode == "refused":
+        parser.error("The iPhone Person route keeps playback and does not request an early Stop.")
     with TemporaryDirectory(prefix="moonfin-stock-episode-cast-") as temp:
         root = Path(temp)
         create_media(root)
@@ -222,10 +229,15 @@ def main():
                 relay.viewer_id, relay.fixture_item = stock["viewer"], stock["episode"]
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.cast_ids = {stock["seasonActor"], stock["seriesActor"]}
-                relay.player_cast = {"stale": "cancel", "refused": "refused"}.get(args.mode, "select")
+                relay.player_cast = None if iphone else {"stale": "cancel", "refused": "refused"}.get(args.mode, "select")
+                relay.iphone_player_cast = "episode" if iphone else None
+                if iphone:
+                    relay.cast_ids.update((stock["guest"], stock["director"]))
                 relay.cast_intercepted, relay.cast_armed = False, False
                 relay.lock, relay.released, relay.parent_released = Lock(), Event(), Event()
                 relay.receipt = {"events": [], "castEvents": [], "parentEvents": []}
+                if iphone:
+                    relay.receipt.update(castTitleReads=[], castAppearanceReads=[])
                 relay.tokens = set()
                 relay.quality_stop = None
                 relay.inline_scrub = None
@@ -239,21 +251,25 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-                    "TEST_RUNNER_MOONFIN_TV_EPISODE_CAST_STOCK": json.dumps(stock),
-                    "TEST_RUNNER_MOONFIN_TV_EPISODE_CAST_MODE": args.mode,
+                    "TEST_RUNNER_MOONFIN_TV_EPISODE_CAST_STOCK": json.dumps(stock) if not iphone else "",
+                    "TEST_RUNNER_MOONFIN_TV_EPISODE_CAST_MODE": args.mode if not iphone else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_EPISODE_CAST_STOCK": json.dumps(stock) if iphone else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_EPISODE_CAST_MODE": args.mode if iphone else "",
                 })
+                tests = [IPHONE_TEST] if iphone else [SEED, TEST]
+                scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                        "-scheme", "MoonfinNativeTV", "-destination", f"id={args.device}",
+                        "-scheme", scheme, "-destination", f"id={args.device}",
                         "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
-                        "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{SEED}", f"-only-testing:{TEST}",
+                        "COMPILER_INDEX_STORE_ENABLE=NO", *("-only-testing:" + test for test in tests),
                     ], env=env, check=True)
                     result = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
                     ]))
-                    assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (2, 0, 0)
+                    assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     relay.released.set()
                     relay.parent_released.set()
