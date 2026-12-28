@@ -979,32 +979,32 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         let chapters = PlaybackNavigationMetadata(chapters: [
             PlaybackChapter(title: "Opening", start: 0), PlaybackChapter(title: "Last Chapter", start: 64),
         ])
-        XCTAssertEqual(chapters.playlistNextStep(at: 10, hasNext: true, terminalDuration: nil), .seek(64))
-        XCTAssertEqual(chapters.playlistNextStep(at: 10, hasNext: false, terminalDuration: 100), .seek(64))
-        XCTAssertEqual(chapters.playlistNextStep(at: 10, hasNext: false, terminalDuration: nil), .seek(64))
-        XCTAssertEqual(chapters.playlistNextStep(at: 64, hasNext: true, terminalDuration: nil), .nextOccurrence)
-        XCTAssertEqual(chapters.playlistNextStep(at: 64, hasNext: false, terminalDuration: 100), .seek(100))
-        XCTAssertNil(chapters.playlistNextStep(at: 64, hasNext: false, terminalDuration: nil))
+        XCTAssertEqual(chapters.videoNextStep(at: 10, hasNext: true, terminalDuration: nil), .seek(64))
+        XCTAssertEqual(chapters.videoNextStep(at: 10, hasNext: false, terminalDuration: 100), .seek(64))
+        XCTAssertEqual(chapters.videoNextStep(at: 10, hasNext: false, terminalDuration: nil), .seek(64))
+        XCTAssertEqual(chapters.videoNextStep(at: 64, hasNext: true, terminalDuration: nil), .nextOccurrence)
+        XCTAssertEqual(chapters.videoNextStep(at: 64, hasNext: false, terminalDuration: 100), .seek(100))
+        XCTAssertNil(chapters.videoNextStep(at: 64, hasNext: false, terminalDuration: nil))
 
         let unchaptered = PlaybackNavigationMetadata()
-        XCTAssertEqual(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: 60), .seek(60))
-        XCTAssertNil(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: nil))
-        XCTAssertNil(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: .infinity))
-        XCTAssertNil(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: 0))
+        XCTAssertEqual(unchaptered.videoNextStep(at: 0, hasNext: false, terminalDuration: 60), .seek(60))
+        XCTAssertNil(unchaptered.videoNextStep(at: 0, hasNext: false, terminalDuration: nil))
+        XCTAssertNil(unchaptered.videoNextStep(at: 0, hasNext: false, terminalDuration: .infinity))
+        XCTAssertNil(unchaptered.videoNextStep(at: 0, hasNext: false, terminalDuration: 0))
     }
 
     func testAppleTVJellyfinPlaylistPreviousUsesTheChapterGraceAndElapsedWholeSeconds() {
         let chapters = PlaybackNavigationMetadata(chapters: [
             PlaybackChapter(title: "Opening", start: 0), PlaybackChapter(title: "Last Chapter", start: 64),
         ])
-        XCTAssertEqual(chapters.playlistPreviousStep(at: 66.999, hasPrevious: true), .seek(0))
-        XCTAssertEqual(chapters.playlistPreviousStep(at: 67, hasPrevious: true), .seek(64))
-        XCTAssertEqual(chapters.playlistPreviousStep(at: 3, hasPrevious: true), .seek(0))
-        XCTAssertEqual(chapters.playlistPreviousStep(at: 2.999, hasPrevious: true), .previousOccurrence)
+        XCTAssertEqual(chapters.videoPreviousStep(at: 66.999, hasPrevious: true), .seek(0))
+        XCTAssertEqual(chapters.videoPreviousStep(at: 67, hasPrevious: true), .seek(64))
+        XCTAssertEqual(chapters.videoPreviousStep(at: 3, hasPrevious: true), .seek(0))
+        XCTAssertEqual(chapters.videoPreviousStep(at: 2.999, hasPrevious: true), .previousOccurrence)
         let unchaptered = PlaybackNavigationMetadata()
-        XCTAssertEqual(unchaptered.playlistPreviousStep(at: 3.999, hasPrevious: true), .previousOccurrence)
-        XCTAssertEqual(unchaptered.playlistPreviousStep(at: 4, hasPrevious: true), .seek(0))
-        XCTAssertEqual(unchaptered.playlistPreviousStep(at: 0, hasPrevious: false), .seek(0))
+        XCTAssertEqual(unchaptered.videoPreviousStep(at: 3.999, hasPrevious: true), .previousOccurrence)
+        XCTAssertEqual(unchaptered.videoPreviousStep(at: 4, hasPrevious: true), .seek(0))
+        XCTAssertEqual(unchaptered.videoPreviousStep(at: 0, hasPrevious: false), .seek(0))
     }
 
     func testAppleTVJellyfinManualPlaylistPreviousKeepsRepeatedOccurrencesSeparate() throws {

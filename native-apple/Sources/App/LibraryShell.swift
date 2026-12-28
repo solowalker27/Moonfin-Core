@@ -1027,6 +1027,9 @@ struct MoonfinLibraryShell: View {
                 ? session.flatMap { MediaServer(session: $0).audiobookArtwork(for: item) } : nil,
             chapterStart: chapterStart
         )
+        #if os(tvOS)
+        request.isMovie = item.type == "Movie"
+        #endif
         if !synchronized {
             #if os(tvOS)
             if request.serverKind == .jellyfin, item.type == "Audio", !request.isAudiobook {

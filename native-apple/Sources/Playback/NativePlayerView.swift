@@ -255,14 +255,14 @@ struct NativePlayerView: View {
     typealias QueueSelectionStop = @MainActor () async -> Bool
     typealias PlaylistStep = (@escaping QueueSelectionStop) -> Void
 
-    struct TVPlaylistSteps {
+    struct TVVideoSteps {
         let next: PlaylistStep?
         let previous: PlaylistStep?
         let isAtEnd: () -> Bool
     }
 
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
-    let tvPlaylistSteps: TVPlaylistSteps?
+    let tvPlaylistSteps: TVVideoSteps?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
@@ -299,7 +299,7 @@ struct NativePlayerView: View {
         requiresCollectionAudioQueueStop: Bool = false,
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
-        tvPlaylistSteps: TVPlaylistSteps? = nil,
+        tvPlaylistSteps: TVVideoSteps? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
@@ -1539,8 +1539,8 @@ struct NativePlayerView: View {
                                               isTVExternalSubtitlesFocused = $0 && canOpenTVExternalSubtitles
                                           }) : nil,
                                       onOpenQueue: tvPlaylistQueueAction,
-                                      onNextPlaylistItem: tvPlaylistNextAction,
-                                      onPreviousPlaylistItem: tvPlaylistPreviousAction,
+                                      onVideoNext: tvVideoNextAction,
+                                      onVideoPrevious: tvVideoPreviousAction,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation
                                         ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
@@ -1701,21 +1701,28 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
-    private var activeTVPlaylistSteps: TVPlaylistSteps? {
-        guard isPlaylistQueue, isStandaloneJellyfinVideo, session.request.cinemaPreroll == nil,
-              !isPresentingNextUp, session.offersPlaylistVideoSteps else { return nil }
-        return tvPlaylistSteps
+    private var authorizesTVStandaloneMovieSteps: Bool {
+        guard !isCollectionQueue, session.request.isMovie, !hasCompatibilityPlayback,
+              kidsModePolicy.allows(.play), let viewer = accounts?.active else { return false }
+        return session.request.matchesServerSession(viewer)
     }
 
-    private var tvPlaylistNextAction: (() -> Void)? {
-        guard let steps = activeTVPlaylistSteps else { return nil }
-        func target() -> PlaybackNavigationMetadata.PlaylistNextStep? {
-            session.navigation.playlistNextStep(at: session.navigationPosition, hasNext: steps.next != nil,
-                                                terminalDuration: steps.isAtEnd() ? session.navigationDuration : nil)
+    private var activeTVVideoSteps: TVVideoSteps? {
+        guard isStandaloneJellyfinVideo, session.request.cinemaPreroll == nil,
+              !isPresentingNextUp, session.offersVideoSteps else { return nil }
+        if isPlaylistQueue { return tvPlaylistSteps }
+        guard authorizesTVStandaloneMovieSteps else { return nil }
+        return TVVideoSteps(next: nil, previous: nil, isAtEnd: { authorizesTVStandaloneMovieSteps })
+    }
+
+    private var tvVideoNextAction: (() -> Void)? {
+        func target(for steps: TVVideoSteps) -> PlaybackNavigationMetadata.VideoNextStep? {
+            session.navigation.videoNextStep(at: session.navigationPosition, hasNext: steps.next != nil,
+                                              terminalDuration: steps.isAtEnd() ? session.navigationDuration : nil)
         }
-        guard target() != nil else { return nil }
+        guard let steps = activeTVVideoSteps, target(for: steps) != nil else { return nil }
         return {
-            guard session.canStepPlaylistVideo, let step = target() else { return }
+            guard session.canStepVideo, let steps = activeTVVideoSteps, let step = target(for: steps) else { return }
             switch step {
             case .seek(let position):
                 Task { await session.seekFromNavigation(to: position) }
@@ -1725,11 +1732,11 @@ struct NativePlayerView: View {
         }
     }
 
-    private var tvPlaylistPreviousAction: (() -> Void)? {
-        guard let steps = activeTVPlaylistSteps else { return nil }
+    private var tvVideoPreviousAction: (() -> Void)? {
+        guard activeTVVideoSteps != nil else { return nil }
         return {
-            guard session.canStepPlaylistVideo else { return }
-            switch session.navigation.playlistPreviousStep(at: session.navigationPosition, hasPrevious: steps.previous != nil) {
+            guard session.canStepVideo, let steps = activeTVVideoSteps else { return }
+            switch session.navigation.videoPreviousStep(at: session.navigationPosition, hasPrevious: steps.previous != nil) {
             case .seek(let position):
                 Task { await session.seekFromNavigation(to: position) }
             case .previousOccurrence:

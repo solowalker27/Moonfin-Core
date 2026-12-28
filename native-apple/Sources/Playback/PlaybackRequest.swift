@@ -25,6 +25,7 @@ struct PlaybackRequest: Identifiable {
     var accountID: String?
     var audiobookArtworkURL: URL?
     #if os(tvOS)
+    var isMovie = false
     var musicArtist: String?
     var musicAlbum: String?
     #endif

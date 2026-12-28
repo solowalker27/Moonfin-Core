@@ -27,6 +27,10 @@ SECOND_VIEWER = "Playback Diagnostics Second Viewer"
 SELECTED_CUT = "Verified Cut"
 OTHER_CUT = "Unplayed Cut"
 EDL = "0 4 0\n"
+STANDALONE_EDL = EDL + "34 38 0\n"
+STANDALONE_CHAPTERS = (0, 24, 58)
+STANDALONE_STEPS_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
+                         "testStockJellyfinStandaloneMovieChapterControlsPreserveTheSelectedEDLSource")
 PRIMARY_DELAY_EDL = "0 8 0\n"
 IPHONE_PGS_EDL = "0 16 0\n27 37 0\n"
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinPlaybackInformationKeepsThePausedSource"
@@ -302,10 +306,30 @@ def write_external_pgs_fixture(folder, selected_stem, other_file, iphone_pgs):
     other_file.with_suffix(".nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
 
 
+def add_embedded_chapters(movie, chapter_starts, duration):
+    metadata = movie.with_suffix(".ffmetadata")
+    remuxed = movie.with_name(f"{movie.stem}-chapter-remux.mp4")
+    ends = (*chapter_starts[1:], duration)
+    metadata.write_text(";FFMETADATA1\n" + "".join(
+        f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={start * 1000}\nEND={end * 1000}\ntitle=Fixture chapter {index}\n"
+        for index, (start, end) in enumerate(zip(chapter_starts, ends), 1)
+    ))
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(movie), "-i", str(metadata),
+        "-map", "0:v:0", "-map", "0:a:0", "-map_chapters", "1", "-c", "copy", "-movflags", "+faststart", str(remuxed),
+    ], check=True)
+    remuxed.replace(movie)
+    metadata.unlink()
+    embedded = json.loads(subprocess.check_output([
+        "ffprobe", "-v", "error", "-show_chapters", "-of", "json", str(movie),
+    ]))["chapters"]
+    assert tuple(float(chapter["start_time"]) for chapter in embedded) == chapter_starts
+
+
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
                   primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
-                  iphone_pgs=False, framing=False, secondary_timing=False):
+                  iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -314,16 +338,19 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         extension = "mp4" if kind == "direct" else "mkv"
         stem = folder.name
         if name == TITLE and mode == "direct":
-            stem += f" - {SELECTED_CUT}"
+            stem += f" - {'01 ' if standalone_steps else ''}{SELECTED_CUT}"
             other_file = folder / f"{folder.name} - {OTHER_CUT}.mp4"
-            write_movie(other_file, "libx264", "320x180",
-                        duration=64 if seek_preview else 48, color="magenta" if seek_preview else None)
+            if not standalone_steps:
+                write_movie(other_file, "libx264", "320x180",
+                            duration=64 if seek_preview else 48, color="magenta" if seek_preview else None)
         testing_quality = name == TITLE and quality_stop is not None
         testing_preview = name == TITLE and seek_preview
         motion_marker = testing_preview and scrub_pause
         duration = 120 if motion_marker and not phone_motion else 64 if testing_preview else 70 if testing_quality and quality_stop == "refused" else 48
         if name == TITLE and player_sheet:
             duration = 100
+        if name == TITLE and standalone_steps:
+            duration = 100 if standalone_steps == "chapters" else 64
         tests_framing = framing and name == TITLE
         size = "640x480" if tests_framing else "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
@@ -331,6 +358,10 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
                     preview_bands=testing_preview, motion_marker=motion_marker,
                     phone_filmstrip=phone_filmstrip, dual_audio=preplay_pgs and name == TITLE,
                     framing_pattern=tests_framing)
+        if name == TITLE and standalone_steps:
+            if standalone_steps == "chapters":
+                add_embedded_chapters(folder / f"{stem}.mp4", STANDALONE_CHAPTERS, duration)
+            write_movie(other_file, "libx264", "320x180", color="magenta")
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
         for movie in folder.glob(f"*.{extension}"):
             movie.with_suffix(".nfo").write_text(metadata)
@@ -338,7 +369,9 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             sidecar = folder / "edl"
             sidecar.mkdir()
             edl = preview_edl if seek_preview else EDL
-            if iphone_pgs:
+            if standalone_steps:
+                edl = STANDALONE_EDL
+            elif iphone_pgs:
                 edl = IPHONE_PGS_EDL
             elif primary_text or external_pgs:
                 edl = PRIMARY_DELAY_EDL
@@ -421,7 +454,8 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
                    preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False,
-                   primary_text=False, expected_external_pgs=None, preplay_pgs=False, iphone_pgs=False, framing=False):
+                   primary_text=False, expected_external_pgs=None, preplay_pgs=False, iphone_pgs=False, framing=False,
+                   standalone_steps=None):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -461,7 +495,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
         raise RuntimeError(f"Stock Jellyfin did not expose the exact diagnostics fixture: {labels!r}.")
     item_id = next(candidate["Id"] for candidate in candidates
                    if mode != "direct" or len(candidate["MediaSources"]) == 2)
-    film = viewer.request(f"/Users/{user['Id']}/Items/{item_id}?Fields=MediaSources")
+    fields = "MediaSources,Chapters" if standalone_steps else "MediaSources"
+    film = viewer.request(f"/Users/{user['Id']}/Items/{item_id}?" + urlencode({"Fields": fields}))
     sources = film["MediaSources"]
     cut = ""
     if mode == "direct":
@@ -478,6 +513,25 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     if framing:
         assert (video["Width"], video["Height"]) == (640, 480), video
     assert source["Container"] == ("mp4" if mode == "direct" else "mkv")
+    standalone_metadata = None
+    if standalone_steps:
+        wanted = [value * 10_000_000 for value in STANDALONE_CHAPTERS] if standalone_steps == "chapters" else []
+        for _ in range(30):
+            chapters = [chapter["StartPositionTicks"] for chapter in (source.get("Chapters") or film.get("Chapters") or [])]
+            if chapters == wanted:
+                break
+            sleep(1)
+            film = viewer.request(f"/Users/{user['Id']}/Items/{item_id}?" + urlencode({"Fields": fields}))
+            source, = [entry for entry in film["MediaSources"] if entry["Id"] == source_id]
+        else:
+            direct = viewer.request(f"/Users/{user['Id']}/Items/{source_id}?" + urlencode({"Fields": fields}))
+            direct_chapters = [chapter["StartPositionTicks"] for chapter in direct.get("Chapters", [])]
+            raise RuntimeError(f"Stock movie chapters {chapters}, direct selected source chapters {direct_chapters}, "
+                               f"root selects exact source: {item_id == source_id}.")
+        other, = [entry for entry in sources if OTHER_CUT in entry["Name"]]
+        assert film["Type"] == "Movie" and source["RunTimeTicks"] > other["RunTimeTicks"]
+        standalone_metadata = {"chapters": chapters, "runtime": source["RunTimeTicks"], "alternate": other["Id"]}
+        print(json.dumps({"stockStandaloneChapters": standalone_metadata}, sort_keys=True), flush=True)
     delay_tracks = {}
     if player_sheet:
         playback_query = urlencode({"UserId": user["Id"], "MediaSourceId": source_id})
@@ -520,7 +574,9 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
                 raise RuntimeError("The ordinary viewer did not get the exact selected stock SUP bytes.")
     export = viewer.request(f"/Plugins/Edl/ByItem/{item_id}?" + urlencode({"mediaSourceId": source_id}))
     expected_edl = preview_edl if seek_preview else EDL
-    if iphone_pgs:
+    if standalone_steps:
+        expected_edl = STANDALONE_EDL
+    elif iphone_pgs:
         expected_edl = IPHONE_PGS_EDL
     elif primary_text or expected_external_pgs is not None:
         expected_edl = PRIMARY_DELAY_EDL
@@ -547,7 +603,7 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
         })["User"]
         second_viewer_id = second["Id"]
         assert second_viewer_id != user["Id"] and not second["Policy"]["IsAdministrator"]
-    return password, user["Id"], library, item_id, source_id, cut, second_password, second_viewer_id, delay_tracks
+    return password, user["Id"], library, item_id, source_id, cut, second_password, second_viewer_id, delay_tracks, standalone_metadata
 
 
 def video_processing(config):
@@ -570,6 +626,8 @@ def main():
                                                           "subtitles-secondary-spacing-paused", "subtitles-secondary-timing-paused",
                                    "framing-paused", "framing-relaunch-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
+    scenario.add_argument("--tv-standalone-steps", choices=("chapters", "chapterless-close", "chapterless-finish"),
+                          help="Verify native movie Next and Previous on the exact authorized stock EDL edition.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
                           help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
     scenario.add_argument("--iphone-preplay-pgs", action="store_true",
@@ -649,7 +707,7 @@ def main():
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
-    if (arguments.quality_stop or player_sheet or seek_preview or arguments.iphone_pip) and arguments.mode != "direct":
+    if (arguments.quality_stop or player_sheet or seek_preview or arguments.iphone_pip or arguments.tv_standalone_steps) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
         parser.error("--result-bundle must point to a new test result.")
@@ -666,7 +724,8 @@ def main():
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip,
                       player_sheet=player_sheet or bool(arguments.iphone_pip),
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
-                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing)
+                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing,
+                      standalone_steps=arguments.tv_standalone_steps)
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -683,11 +742,13 @@ def main():
         try:
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
-            password, viewer, library, item, source, cut, second_password, second_viewer_id, delay_tracks = arrange_viewer(
+            (password, viewer, library, item, source, cut, second_password, second_viewer_id,
+             delay_tracks, standalone_metadata) = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch,
                 player_sheet=player_sheet, primary_text=primary_text,
-                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing)
+                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
+                standalone_steps=arguments.tv_standalone_steps)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -715,6 +776,8 @@ def main():
                 relay.lock = Lock()
                 relay.tokens = set()
                 relay.receipt = {"events": []}
+                if standalone_metadata:
+                    relay.receipt["standalone"] = standalone_metadata
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 env = dict(os.environ, **{
@@ -728,6 +791,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
+                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": arguments.tv_standalone_steps or "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_appearance else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer else "",
@@ -783,6 +847,8 @@ def main():
                     tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
+                elif arguments.tv_standalone_steps:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], STANDALONE_STEPS_TEST]
                 elif preplay_pgs:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PREPLAY_PGS_TEST]
                 else:

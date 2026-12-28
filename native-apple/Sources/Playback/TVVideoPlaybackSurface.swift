@@ -14,8 +14,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onCycleVideoFit: (() -> Void)? = nil
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
     var onOpenQueue: (() -> Void)?
-    var onNextPlaylistItem: (() -> Void)?
-    var onPreviousPlaylistItem: (() -> Void)?
+    var onVideoNext: (() -> Void)?
+    var onVideoPrevious: (() -> Void)?
     var onOpenPlaybackInformation: (() -> Void)?
     var onOpenStreamingQuality: (() -> Void)?
     var onOpenChapters: (() -> Void)?
@@ -73,8 +73,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenTimeline = onOpenTimeline
         coordinator.onCycleVideoFit = onCycleVideoFit
         coordinator.onOpenQueue = onOpenQueue
-        coordinator.onNextPlaylistItem = onNextPlaylistItem
-        coordinator.onPreviousPlaylistItem = onPreviousPlaylistItem
+        coordinator.onVideoNext = onVideoNext
+        coordinator.onVideoPrevious = onVideoPrevious
         coordinator.onOpenPlaybackInformation = onOpenPlaybackInformation
         coordinator.onOpenStreamingQuality = onOpenStreamingQuality
         coordinator.onOpenChapters = onOpenChapters
@@ -94,8 +94,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               videoFit: onCycleVideoFit == nil ? nil : videoFit,
                                               hasExternalSubtitlesTab: externalSubtitleTab != nil,
                                               showsQueue: onOpenQueue != nil,
-                                              showsPlaylistNext: onNextPlaylistItem != nil,
-                                              showsPlaylistPrevious: onPreviousPlaylistItem != nil,
+                                              showsVideoNext: onVideoNext != nil,
+                                              showsVideoPrevious: onVideoPrevious != nil,
                                               showsPlaybackInformation: onOpenPlaybackInformation != nil,
                                               showsStreamingQuality: onOpenStreamingQuality != nil,
                                               showsChapters: onOpenChapters != nil,
@@ -126,16 +126,16 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 coordinator?.onOpenQueue?()
             })
         }
-        if configuration.showsPlaylistPrevious {
+        if configuration.showsVideoPrevious {
             playbackOptions.append(UIAction(title: String(localized: "Previous"), image: UIImage(systemName: "backward.end"),
                                             identifier: UIAction.Identifier("playback.queue.previous")) { [weak coordinator] _ in
-                coordinator?.onPreviousPlaylistItem?()
+                coordinator?.onVideoPrevious?()
             })
         }
-        if configuration.showsPlaylistNext {
+        if configuration.showsVideoNext {
             playbackOptions.append(UIAction(title: String(localized: "Next"), image: UIImage(systemName: "forward.end"),
                                             identifier: UIAction.Identifier("playback.queue.next")) { [weak coordinator] _ in
-                coordinator?.onNextPlaylistItem?()
+                coordinator?.onVideoNext?()
             })
         }
         if let videoFit = configuration.videoFit {
@@ -277,8 +277,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let videoFit: PlaybackVideoFit?
         let hasExternalSubtitlesTab: Bool
         let showsQueue: Bool
-        let showsPlaylistNext: Bool
-        let showsPlaylistPrevious: Bool
+        let showsVideoNext: Bool
+        let showsVideoPrevious: Bool
         let showsPlaybackInformation: Bool
         let showsStreamingQuality: Bool
         let showsChapters: Bool
@@ -299,8 +299,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenTimeline: (() -> Void)?
         var onCycleVideoFit: (() -> Void)?
         var onOpenQueue: (() -> Void)?
-        var onNextPlaylistItem: (() -> Void)?
-        var onPreviousPlaylistItem: (() -> Void)?
+        var onVideoNext: (() -> Void)?
+        var onVideoPrevious: (() -> Void)?
         var onOpenPlaybackInformation: (() -> Void)?
         var onOpenStreamingQuality: (() -> Void)?
         var onOpenChapters: (() -> Void)?

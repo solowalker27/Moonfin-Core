@@ -419,6 +419,12 @@ The fixture starts a selected H.264 MP4 edition at the four-second EDL boundary 
 
 The Playback Timeline sheet currently drops the first Play/Pause after Back on tvOS 27.0. Run `timeline-paused` or `timeline-moving` with `--expect-tv-player-sheet-first-press-loss` to reproduce the known behavior and verify native Speed and the exact Stop afterward. Omit the flag to verify a fix. The strict Timeline cases currently fail at the first press.
 
+## Apple TV standalone movie chapter controls
+
+Run `run-live-jellyfin-tvos-playback-info.py` with `--tv-standalone-steps chapters`, a compiled local `--plugin-build`, and a fresh result bundle. The signed test opens the exact stock H.264 MP4 edition from Movie Details. Siri Remote Next and Previous seek its real 24- and 58-second chapters on the original EDL clock. Previous respects the three-second chapter grace and returns through the opening EDL to second four. Next on the last chapter completes normally at 100 seconds. Back restores Play focus to the same selected edition after one accepted Stop.
+
+Use `--tv-standalone-steps chapterless-close` and `--tv-standalone-steps chapterless-finish` with their own result bundles. Both exercise Previous restarting the chapterless movie through its opening EDL. The first closes the paused session at second four. The second verifies that the next deliberate Next completes at the source runtime. The relay checks that all cases use a single authorized Direct Play source and session.
+
 ## Apple TV external subtitles
 
 Run `python3 native-apple/Integration/run-live-jellyfin-tvos-embedded-pgs.py SIMULATOR_ID --plugin-build /path/to/compiled/edl --derived-data /private/tmp/MoonfinEmbeddedPGSBuild --result-bundle /private/tmp/MoonfinEmbeddedPGS.xcresult` for embedded PGS on the active Jellyfin stream. The stock fixture publishes two Matroska editions and gives an ordinary viewer distinct authenticated SUP extracts for the embedded tracks. The signed test picks the exact edition and Japanese audio, selects its embedded bitmap, and measures two authored cues on the original EDL clock. Explicit Off clears the bitmap while playback retains its source, audio and session. The runner also accepts `--probe-only` with the compiled plugin to check stock extraction and timestamps without starting a simulator test.

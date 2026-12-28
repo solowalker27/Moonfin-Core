@@ -857,7 +857,7 @@ struct QueuePlayerView: View {
         }
     }
 
-    private func tvPlaylistSteps(for request: PlaybackRequest, playbackID: UUID) -> NativePlayerView.TVPlaylistSteps? {
+    private func tvPlaylistSteps(for request: PlaybackRequest, playbackID: UUID) -> NativePlayerView.TVVideoSteps? {
         #if os(tvOS)
         guard allowRepeats, finishedLoadingQueue, stillWatching.pending == nil,
               request.serverKind == .jellyfin, request.serverURL != nil, request.localURL == nil,

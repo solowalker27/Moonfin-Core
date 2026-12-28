@@ -2169,6 +2169,221 @@ final class PlaybackInformationUITests: XCTestCase {
         let captionViewer: String?
     }
 
+    // Translates the pinned native VOD Previous and Next and the playback core's chapter grace test.
+    @MainActor
+    func testStockJellyfinStandaloneMovieChapterControlsPreserveTheSelectedEDLSource() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let scenario = environment["MOONFIN_TV_STANDALONE_STEPS"],
+              ["chapters", "chapterless-close", "chapterless-finish"].contains(scenario),
+              let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty else {
+            throw XCTSkip("Run with the disposable stock Jellyfin standalone Apple TV movie fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Standalone: Decodable {
+                let chapters: [Int64]
+                let runtime: Int64
+                let alternate: String
+            }
+            let events: [Event]
+            let standalone: Standalone
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitFor(_ description: String, after count: Int = 0,
+                     matching predicate: (Event) -> Bool) async throws -> (Event, [Event]) {
+            let deadline = ContinuousClock.now + .seconds(19)
+            var events = try await receipt().events
+            while !events.dropFirst(count).contains(where: predicate) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(180))
+                events = try await receipt().events
+            }
+            return (try XCTUnwrap(events.dropFirst(count).first(where: predicate), description), events)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func focused(_ control: XCUIElement) -> Bool {
+            control.exists && (control.hasFocus || control.otherElements.firstMatch.exists && control.otherElements.firstMatch.hasFocus)
+        }
+        func focus(_ control: XCUIElement, moving directions: [XCUIRemote.Button]) {
+            for direction in directions where !focused(control) { remote.press(direction) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+        }
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button]) {
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            focus(control, moving: directions)
+            remote.press(.select)
+        }
+        let opening: Int64 = 40_000_000
+        let chapterOne: Int64 = 240_000_000
+        let chapterTwo: Int64 = 580_000_000
+        let initial = try await receipt()
+        XCTAssertEqual(initial.standalone.chapters, scenario == "chapters" ? [0, chapterOne, chapterTwo] : [])
+        XCTAssertNotEqual(initial.standalone.alternate, source)
+        XCTAssertTrue(initial.events.isEmpty)
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        let featured = element("catalog.featured")
+        XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+        let title = "Playback Diagnostics Fixture"
+        let card = featured.label.contains(title) && !featured.label.contains("Unplayed")
+            ? featured : element("catalog.item.\(item)")
+        select(card, moving: Array(repeating: .down, count: 7))
+        let version = app.buttons["detail.version"].firstMatch
+        select(version, moving: Array(repeating: .down, count: 7))
+        let edition = app.buttons[cut].firstMatch
+        select(edition, moving: Array(repeating: .down, count: 6))
+        XCTAssertTrue(edition.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, cut)
+        let play = app.buttons["detail.play"].firstMatch
+        select(play, moving: [.up, .left, .left, .up, .left, .down])
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+        let (start, opened) = try await waitFor("Start the exact selected movie edition.") { $0.event == "start" }
+        let active = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.source, source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertEqual(start.ticks, opening)
+        XCTAssertTrue(opened.contains { $0.event == "edl" && $0.source == source && $0.status == 200 && $0.authorized })
+        func progress(_ report: Event) -> Bool {
+            report.event == "progress" && report.item == item && report.source == source && report.session == active
+                && report.authorized && report.status == 204
+        }
+        let (_, moving) = try await waitFor("The selected EDL source must actually advance before pausing.") {
+            progress($0) && $0.paused == false && ($0.ticks ?? 0) > opening + 8_000_000
+        }
+        remote.press(.playPause)
+        let (originalPause, paused) = try await waitFor("Pause the exact original movie.", after: moving.count) {
+            progress($0) && $0.paused == true
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(originalPause.ticks), opening)
+        XCTAssertLessThan(try XCTUnwrap(originalPause.ticks), chapterOne)
+
+        let options = app.cells["Playback Options"].firstMatch
+        let speed = app.cells["Playback Speed"].firstMatch
+        let transport = [options, speed, app.cells["Playback Timeline"].firstMatch,
+                         app.cells["Playback Info"].firstMatch, app.cells["Quality"].firstMatch,
+                         app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
+        func openOptions() {
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(options.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in [XCUIRemote.Button.up, .up, .down, .up, .up] where !transport.contains(where: focused) {
+                remote.press(direction)
+            }
+            for _ in 0..<7 where !focused(options) {
+                guard let current = transport.first(where: focused) else { break }
+                remote.press(current.frame.midX < options.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(options), app.debugDescription)
+            remote.press(.select)
+        }
+        func invoke(_ title: String) {
+            let actions = app.cells.containing(.staticText, identifier: title)
+            let timelineAction = app.cells.containing(.staticText, identifier: "Playback Timeline").firstMatch
+            openOptions()
+            if !actions.firstMatch.waitForExistence(timeout: 3) && !timelineAction.exists {
+                // Leave an AVKit transport level that opened without the actual menu rows.
+                remote.press(.menu)
+                XCTAssertTrue(speed.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                openOptions()
+            }
+            XCTAssertTrue(actions.firstMatch.waitForExistence(timeout: 8),
+                          "Native Playback Options must offer the reference's \(title) on a standalone Jellyfin movie.")
+            XCTAssertFalse(app.cells.containing(.staticText, identifier: "Playback Queue").firstMatch.exists)
+            for direction in [XCUIRemote.Button.up, .up, .down, .down, .down, .down, .down, .down]
+                where !actions.allElementsBoundByIndex.contains(where: \.hasFocus) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(actions.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(actions.firstMatch.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        func seek(_ action: String, to ticks: Int64, after preceding: [Event]) async throws -> [Event] {
+            invoke(action)
+            let (_, reports) = try await waitFor("One \(action) must seek to exact source ticks \(ticks).", after: preceding.count) {
+                progress($0) && $0.paused == true && $0.ticks == ticks
+            }
+            XCTAssertTrue(close.exists, app.debugDescription)
+            XCTAssertFalse(reports.contains { $0.event == "stop" })
+            XCTAssertEqual(reports.filter { $0.event == "negotiate" }.count, 1)
+            return reports
+        }
+        if scenario == "chapters" {
+            let first = try await seek("Next", to: chapterOne, after: paused)
+            remote.press(.playPause)
+            let (_, clearingChapter) = try await waitFor("Play must advance more than three seconds into this chapter.", after: first.count) {
+                progress($0) && $0.paused == false && ($0.ticks ?? 0) > chapterOne + 30_000_000
+            }
+            remote.press(.playPause)
+            let (pastGrace, inChapter) = try await waitFor("Pause inside the current chapter after its grace.", after: clearingChapter.count) {
+                progress($0) && $0.paused == true
+            }
+            XCTAssertLessThan(try XCTUnwrap(pastGrace.ticks), chapterTwo)
+            let atStart = try await seek("Previous", to: chapterOne, after: inChapter)
+            let atOpening = try await seek("Previous", to: opening, after: atStart)
+            let chapterAgain = try await seek("Next", to: chapterOne, after: atOpening)
+            let last = try await seek("Next", to: chapterTwo, after: chapterAgain)
+            let earlier = try await seek("Previous", to: chapterOne, after: last)
+            _ = try await seek("Next", to: chapterTwo, after: earlier)
+        } else {
+            _ = try await seek("Previous", to: opening, after: paused)
+        }
+
+        if scenario != "chapterless-close" {
+            invoke("Next")
+            XCTAssertTrue(app.buttons["Play Again"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            let (end, _) = try await waitFor("No later movie or chapter means ordinary completion at the exact source runtime.") {
+                $0.event == "stop" && $0.session == active
+            }
+            XCTAssertEqual(end.ticks, initial.standalone.runtime)
+            XCTAssertEqual(end.status, 204)
+        }
+        let transportWasVisible = speed.exists
+        remote.press(.menu)
+        if transportWasVisible && close.exists {
+            XCTAssertTrue(speed.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label == %@", title)).firstMatch.waitForExistence(timeout: 8),
+                      app.debugDescription)
+        XCTAssertEqual(version.value as? String, cut)
+        let playFocused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(play) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [playFocused], timeout: 8), .completed, app.debugDescription)
+
+        let (stop, finished) = try await waitFor("One exact authorized Stop must close the original movie.") { $0.event == "stop" }
+        XCTAssertEqual(stop.session, active)
+        XCTAssertEqual(stop.source, source)
+        XCTAssertEqual(stop.status, 204)
+        XCTAssertEqual(stop.ticks, scenario == "chapterless-close" ? opening : initial.standalone.runtime)
+        XCTAssertEqual(finished.filter { $0.event == "stop" }.count, 1)
+        XCTAssertEqual(finished.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(finished.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertTrue(finished.contains { $0.event == "stream" && $0.authorized && [200, 206].contains($0.status) })
+        XCTAssertFalse(finished.contains { $0.event == "hls" })
+        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+        XCTAssertTrue(finished.allSatisfy {
+            normalized($0.item) == normalized(item) && ($0.source == nil || $0.source.map(normalized) == normalized(source))
+                && $0.authorized
+        }, "No decoy title, alternate edition, or unauthorized playback request may be sent.")
+    }
+
     @MainActor
     func testStockJellyfinRemotePlayPauseReturnsFromPlayerSheet() async throws {
         let environment = ProcessInfo.processInfo.environment

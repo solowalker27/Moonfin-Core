@@ -17,12 +17,12 @@ struct PlaybackPreview {
 }
 
 struct PlaybackNavigationMetadata {
-    enum PlaylistNextStep: Equatable {
+    enum VideoNextStep: Equatable {
         case seek(Double)
         case nextOccurrence
     }
 
-    enum PlaylistPreviousStep: Equatable {
+    enum VideoPreviousStep: Equatable {
         case seek(Double)
         case previousOccurrence
     }
@@ -46,7 +46,7 @@ struct PlaybackNavigationMetadata {
         chapters.first { $0.start > position }
     }
 
-    func playlistNextStep(at position: Double, hasNext: Bool, terminalDuration: Double?) -> PlaylistNextStep? {
+    func videoNextStep(at position: Double, hasNext: Bool, terminalDuration: Double?) -> VideoNextStep? {
         if let chapter = nextChapter(after: position) { return .seek(chapter.start) }
         if hasNext { return .nextOccurrence }
         guard let terminalDuration, terminalDuration.isFinite, terminalDuration > 0 else { return nil }
@@ -57,7 +57,7 @@ struct PlaybackNavigationMetadata {
         chapters.last { $0.start <= position - 3 }
     }
 
-    func playlistPreviousStep(at position: Double, hasPrevious: Bool) -> PlaylistPreviousStep {
+    func videoPreviousStep(at position: Double, hasPrevious: Bool) -> VideoPreviousStep {
         if let chapter = previousChapter(at: position) { return .seek(chapter.start) }
         // The reference's restart rule compares elapsed whole seconds with three.
         if position >= 4 || !hasPrevious { return .seek(0) }
