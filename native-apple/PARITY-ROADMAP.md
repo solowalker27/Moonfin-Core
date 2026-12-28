@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Movies Library Group by Decade | Audit pinned grouping, flat library scope and saved viewer choices | Verify exact stock decades and Unknown, native focus, saved bookmark playback and unchanged filter and folder behavior. |
-| Jellyfin iPhone HLS Audio with external text captions | Audit the exact external Movie SRT path and reuse the TV verified handoff | Verify the original authorized cue, alternate audio, refusal and native transport at the same original clock. |
+| Jellyfin iPhone HLS Audio choice after Next Up | Audit exact phone terminal Episodes and reuse the verified TV carry engine | Verify actual alternate audio on the authorized successor at its original EDL clock after accepted Stop and encoder release. |
 | Jellyfin Apple TV HLS Audio choice after Next Up | Audit the pinned series audio preference and verified exact successor path | Verify deliberate HLS audio matches only the authorized successor track across accepted Stop, encoder release and EDL startup. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone HLS Audio with active external SRT, `be1e09847`. Three signed stock cases verified the exact rendered cue before, during and after audio adoption, a single authorized SRT read, and refusal and mismatched descriptor retaining the original. Episode Off, Direct Play audio and PGS, and signed Apple TV passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Favorite Episodes contextual Play and Resume, `29b8d1f53`. Twelve signed stock checks verified exact later-page Play from zero or Resume from 32 seconds, one accepted Stop, preserved typed pages and both Back levels. Go to Series, Remove, Movie and linked Episode and signed iPhone passed. Dedicated resources were retired.
 
