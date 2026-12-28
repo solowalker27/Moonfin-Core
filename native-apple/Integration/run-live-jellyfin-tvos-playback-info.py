@@ -13,7 +13,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
-from time import sleep
+from time import monotonic, sleep
 from urllib.parse import urlencode, urlsplit
 
 
@@ -46,6 +46,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_PLAYER_SPEED_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                           "testStockJellyfinIPhonePlayerButtonsControlOnlyOptionalSpeed")
 IPHONE_SECONDARY_TIMING_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                                 "testStockJellyfinIPhoneSecondaryDelayUsesThePausedCueRuler")
 IPHONE_SECONDARY_FILL_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -222,6 +224,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                 "event": event, "item": item, "source": source,
                 "session": report.get("PlaySessionId", query.get("playsessionid")),
                 "ticks": report.get("PositionTicks"), "paused": report.get("IsPaused"),
+                **({"observedAt": monotonic()} if getattr(self.server, "speed_samples", False) else {}),
                 "bitrate": report.get("MaxStreamingBitrate") if event == "negotiate" else None,
                 "videoBitrate": int(query["videobitrate"]) if event == "hls" and query.get("videobitrate", "").isdigit() else None,
                 "sheet": fields[-1] if event == "preview" else None,
@@ -709,6 +712,8 @@ def main():
                           help="Verify named backgrounds on real stock iPhone SRT captions for two viewers.")
     scenario.add_argument("--iphone-caption-fill", action="store_true",
                           help="Verify native caption fill profiles on exact stock iPhone SRT playback.")
+    scenario.add_argument("--iphone-player-speed", choices=("standard", "larger"),
+                          help="Verify viewer-scoped native iPhone Speed visibility and real source-clock rates.")
     scenario.add_argument("--iphone-controls-lock", choices=("standard", "larger"),
                           help="Verify the stock iPhone unlock target at the current or larger system text size.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
@@ -770,9 +775,11 @@ def main():
     iphone_caption = (arguments.iphone_caption_fill or arguments.iphone_caption_background
                       or arguments.iphone_caption_position or arguments.iphone_caption_size or iphone_secondary_appearance)
     caption_peer = primary_colors or secondary_appearance or iphone_caption
+    iphone_player_speed = bool(arguments.iphone_player_speed)
+    two_viewer_receipts = secondary_appearance or iphone_caption or iphone_player_speed
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch or bool(arguments.tv_player_zoom)
-    stable_primary_text = ((framing and not arguments.tv_player_zoom) or caption_peer
+    stable_primary_text = ((framing and not arguments.tv_player_zoom) or caption_peer or iphone_player_speed
                            or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"})
     secondary_timing = (arguments.tv_player_sheet == "subtitles-secondary-timing-paused"
                         or arguments.iphone_secondary_timing)
@@ -782,7 +789,7 @@ def main():
     iphone_pgs = arguments.iphone_external_pgs or iphone_preplay_pgs
     external_pgs = arguments.tv_player_sheet == "subtitles-pgs-paused" or preplay_pgs or iphone_pgs
     player_sheet = (bool(arguments.tv_player_sheet) or preplay_pgs or iphone_pgs or iphone_caption
-                    or arguments.iphone_secondary_timing)
+                    or arguments.iphone_secondary_timing or iphone_player_speed)
     iphone_size = arguments.iphone_preview_size
     iphone_placement = arguments.iphone_preview_placement
     iphone_compact = iphone_size or iphone_placement
@@ -842,7 +849,8 @@ def main():
             (password, viewer, library, item, source, cut, second_password, second_viewer_id,
              delay_tracks, standalone_metadata) = arrange_viewer(
                 address, arguments.mode, quality_fixture, seek_preview, filmstrip,
-                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch,
+                fullscreen, preview_edl, phone_filmstrip,
+                second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch or iphone_player_speed,
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
                 standalone_steps=standalone_steps)
@@ -856,7 +864,8 @@ def main():
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = viewer
-                relay.caption_viewers = {viewer, second_viewer_id} if secondary_appearance or iphone_caption else set()
+                relay.caption_viewers = {viewer, second_viewer_id} if two_viewer_receipts else set()
+                relay.speed_samples = iphone_player_speed
                 relay.caption_tokens = {}
                 relay.fixture_item = item
                 relay.recognizes_subtitle_reads = primary_text or external_pgs
@@ -896,10 +905,10 @@ def main():
                                                             else f"speed-{arguments.tv_player_speed}" if arguments.tv_player_speed
                                                             else arguments.tv_clickpad_policy or arguments.tv_standalone_steps or ""),
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_appearance or iphone_caption else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if caption_peer else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if caption_peer else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if two_viewer_receipts else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer or iphone_player_speed else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if caption_peer or iphone_player_speed else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if caption_peer or iphone_player_speed else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_NAME": SECOND_VIEWER if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_ID": second_viewer_id if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_PASSWORD": second_password if framing_relaunch else "",
@@ -915,6 +924,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_BACKGROUND": "1" if arguments.iphone_caption_background else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_FILL": "1" if arguments.iphone_caption_fill else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PIP": arguments.iphone_pip or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_SPEED": arguments.iphone_player_speed or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CONTROLS_LOCK": arguments.iphone_controls_lock or "",
                     "TEST_RUNNER_MOONFIN_TV_EXTERNAL_PGS_TRACKS": json.dumps(delay_tracks) if external_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PREPLAY_PGS": "1" if preplay_pgs else "",
@@ -938,8 +948,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing else "MoonfinNativeTV"
-                if arguments.iphone_secondary_timing:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_speed else "MoonfinNativeTV"
+                if iphone_player_speed:
+                    tests = [IPHONE_PLAYER_SPEED_TEST]
+                elif arguments.iphone_secondary_timing:
                     tests = [IPHONE_SECONDARY_TIMING_TEST]
                 elif arguments.iphone_secondary_fill:
                     tests = [IPHONE_SECONDARY_FILL_TEST]

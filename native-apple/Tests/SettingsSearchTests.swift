@@ -48,6 +48,32 @@ final class SettingsSearchTests: XCTestCase {
         }
     }
 
+    func testPlayerButtonsSearchOffersOnlyEligibleJellyfinPhonesAndAppleTV() {
+        let revision = UUID()
+        func offers(_ scope: SettingsSearchIndex.Scope) -> Bool {
+            results("Player Buttons", scope).contains { $0.route == .playerButtons }
+        }
+        let phone = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile,
+                                               phonePlayerButtons: true)
+        let tablet = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .mobile)
+        let television = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, platform: .tv)
+        let emby = SettingsSearchIndex.Scope(profileRevision: revision, kind: .emby, platform: .mobile,
+                                               phonePlayerButtons: true)
+        let demo = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, demo: true, platform: .mobile,
+                                               phonePlayerButtons: true)
+        let restricted = SettingsSearchIndex.Scope(profileRevision: revision, kind: .jellyfin, kidsMode: true,
+                                                     platform: .mobile, phonePlayerButtons: true)
+        XCTAssertTrue(offers(phone))
+        XCTAssertTrue(offers(television))
+        XCTAssertTrue(results("Playback Speed", phone).contains { $0.route == .playerButtons })
+        XCTAssertFalse(results("Playback Information", phone).contains { $0.route == .playerButtons })
+        XCTAssertTrue(results("Playback Information", television).contains { $0.route == .playerButtons })
+        XCTAssertFalse(offers(tablet))
+        XCTAssertFalse(offers(emby))
+        XCTAssertFalse(offers(demo))
+        XCTAssertFalse(offers(restricted))
+    }
+
     func testSubtitleDownloadLanguagesReflectTheExactPlatformAndProvider() {
         let revision = UUID()
         func offers(_ scope: SettingsSearchIndex.Scope) -> Bool {

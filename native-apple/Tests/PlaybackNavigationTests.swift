@@ -230,6 +230,24 @@ final class PlaybackNavigationTests: XCTestCase {
         XCTAssertEqual(endTime.split(whereSeparator: \.isWhitespace).joined(separator: " "), "12:46 AM")
     }
 
+    func testIPhoneOptionalSpeedIsVisibleByDefaultAndPersistsOnlyForItsViewer() throws {
+        let supplied = Data(#"{"first":"zoom,speed,pending"}"#.utf8)
+        var preferences = IPhonePlayerButtonPreferences(data: supplied)
+        XCTAssertFalse(preferences.showsSpeed(for: "first"))
+        XCTAssertTrue(preferences.showsSpeed(for: "peer"))
+        preferences.setSpeedShown(true, for: "first")
+        preferences.setSpeedShown(false, for: "second")
+        preferences.setSpeedShown(false, for: "second")
+        preferences.setSpeedShown(false, for: "")
+        let reopened = IPhonePlayerButtonPreferences(data: preferences.data)
+        XCTAssertTrue(reopened.showsSpeed(for: "first"))
+        XCTAssertFalse(reopened.showsSpeed(for: "second"))
+        XCTAssertTrue(reopened.showsSpeed(for: "peer"))
+        XCTAssertTrue(reopened.showsSpeed(for: ""))
+        let stored = try JSONDecoder().decode([String: String].self, from: preferences.data)
+        XCTAssertEqual(stored, ["first": "zoom,pending", "second": "speed"])
+    }
+
     func testVideoTimeSlotsHandleUnknownFinishedAndInvalidSpeed() {
         let now = Date(timeIntervalSince1970: 84_600)
         let locale = Locale(identifier: "en_GB")

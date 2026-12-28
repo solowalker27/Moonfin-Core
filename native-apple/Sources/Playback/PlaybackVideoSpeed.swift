@@ -1,4 +1,5 @@
 import AVFoundation
+import Foundation
 import SwiftUI
 
 enum PlaybackVideoSpeed: Float, CaseIterable, Identifiable {
@@ -35,6 +36,37 @@ enum PlaybackVideoSpeed: Float, CaseIterable, Identifiable {
         let wantsPlayback = player.timeControlStatus != .paused
         player.defaultRate = rawValue
         if wantsPlayback { player.play() }
+    }
+}
+
+struct IPhonePlayerButtonPreferences {
+    static let storageKey = "nativeIPhoneHiddenOsdButtons"
+    private static let speedID = "speed"
+    private var hiddenByViewer: [String: String]
+
+    init(data: Data = Data()) {
+        hiddenByViewer = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(hiddenByViewer)) ?? Data() }
+
+    func showsSpeed(for accountID: String) -> Bool {
+        !hiddenButtons(for: accountID).contains(Self.speedID)
+    }
+
+    mutating func setSpeedShown(_ shown: Bool, for accountID: String) {
+        guard !accountID.isEmpty else { return }
+        var hidden = hiddenButtons(for: accountID)
+        if shown {
+            hidden.removeAll { $0 == Self.speedID }
+        } else if !hidden.contains(Self.speedID) {
+            hidden.append(Self.speedID)
+        }
+        hiddenByViewer[accountID] = hidden.isEmpty ? nil : hidden.joined(separator: ",")
+    }
+
+    private func hiddenButtons(for accountID: String) -> [String] {
+        hiddenByViewer[accountID]?.split(separator: ",").map(String.init) ?? []
     }
 }
 

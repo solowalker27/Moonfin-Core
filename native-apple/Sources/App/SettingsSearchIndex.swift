@@ -52,6 +52,7 @@ enum SettingsSearchIndex {
         var kidsMode = false
         let platform: Platform
         var phoneSubtitleDownloadLanguages = false
+        var phonePlayerButtons = false
         var phoneCreditsNextUp = false
         var phoneSkipAutoHide = false
         var verified: Set<Feature> = []
@@ -69,7 +70,8 @@ enum SettingsSearchIndex {
             case .family: return demo || kind != nil
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
-            case .topShelf, .playerZoomMode, .clickpadSeeking, .playerButtons: return platform == .tv && kind == .jellyfin && !demo
+            case .topShelf, .playerZoomMode, .clickpadSeeking: return platform == .tv && kind == .jellyfin && !demo
+            case .playerButtons: return (platform == .tv || phonePlayerButtons) && kind == .jellyfin && !demo
             case .secondarySubtitles: return platform == .tv && kind == .jellyfin && !demo
             case .subtitleDownloadLanguages: return (platform == .tv || phoneSubtitleDownloadLanguages) && kind == .jellyfin && !demo
             case .skipAutoHide:
@@ -205,7 +207,9 @@ enum SettingsSearchIndex {
             guard scope.permits(entry.route) else { return nil }
             let title = normalized(localized(entry.title, locale: locale), locale: locale)
             let breadcrumb = entry.breadcrumb(locale: locale)
-            let haystack = title + " " + normalized(breadcrumb + " " + entry.keywords, locale: locale)
+            let keywords = entry.route == .playerButtons && scope.platform == .mobile
+                ? "show hide playback speed controls" : entry.keywords
+            let haystack = title + " " + normalized(breadcrumb + " " + keywords, locale: locale)
             guard tokens.allSatisfy({ haystack.contains($0) }) else { return nil }
             let score = title.hasPrefix(query) ? 3 : title.contains(query) ? 2 : 1
             return (entry, score, order)

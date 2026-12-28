@@ -32,6 +32,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
     #if os(iOS)
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
+    @AppStorage(IPhonePlayerButtonPreferences.storageKey) private var iPhonePlayerButtonsData = Data()
     #endif
     @AppStorage(CinemaModePreferences.storageKey) private var cinemaModeData = Data()
     private var playbackSkips = PlaybackSkipPreferences()
@@ -132,7 +133,8 @@ struct MoonfinSettingsView: View {
         if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
         return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
                      kidsMode: kidsModePolicy.enabled || accounts.kidsMode.isEnabled, platform: platform,
-                     phoneSubtitleDownloadLanguages: isPhone, phoneCreditsNextUp: isPhone,
+                     phoneSubtitleDownloadLanguages: isPhone, phonePlayerButtons: isPhone && active?.token.isEmpty == false,
+                     phoneCreditsNextUp: isPhone,
                      phoneSkipAutoHide: isPhone, verified: verified)
     }
 
@@ -418,9 +420,7 @@ struct MoonfinSettingsView: View {
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
         case .playerButtons:
-            #if os(tvOS)
-            if let viewer = accounts.active { return AnyView(tvPlayerButtonsSettings(for: viewer)) }
-            #endif
+            if let viewer = accounts.active { return AnyView(playerButtonsSettings(for: viewer)) }
             return AnyView(EmptyView())
         case .clickpadSeeking:
             #if os(tvOS)
@@ -730,6 +730,28 @@ struct MoonfinSettingsView: View {
         }
     }
 
+    @ViewBuilder private func playerButtonsSettings(for viewer: ServerSession) -> some View {
+        #if os(tvOS)
+        tvPlayerButtonsSettings(for: viewer)
+        #elseif os(iOS)
+        let revision = accounts.activeProfileRevision
+        let speed = Binding(get: {
+            IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData).showsSpeed(for: viewer.accountID)
+        }, set: { shown in
+            guard accounts.active == viewer, accounts.activeProfileRevision == revision,
+                  searchScope.permits(.playerButtons) else { return }
+            var preferences = IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData)
+            preferences.setSpeedShown(shown, for: viewer.accountID)
+            iPhonePlayerButtonsData = preferences.data
+        })
+        List {
+            Toggle("Playback Speed", isOn: speed)
+                .accessibilityIdentifier("settings.playback.playerButtons.speed")
+        }
+        .navigationTitle("Player Buttons")
+        #endif
+    }
+
     #if os(tvOS)
     private func tvPlayerButtonsSettings(for viewer: ServerSession) -> some View {
         let revision = accounts.activeProfileRevision
@@ -959,15 +981,16 @@ struct MoonfinSettingsView: View {
             }
             .accessibilityIdentifier("settings.playback.skipForward")
             .id("skip-forward")
+            if let account = accounts.active, searchScope.permits(.playerButtons) {
+                NavigationLink {
+                    playerButtonsSettings(for: account)
+                } label: {
+                    Label("Player Buttons", systemImage: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("settings.playback.playerButtons.open")
+            }
             #if os(tvOS)
             if let account = accounts.active, account.kind == .jellyfin {
-                if searchScope.permits(.playerButtons) {
-                    NavigationLink {
-                        tvPlayerButtonsSettings(for: account)
-                    } label: {
-                        Label("Player Buttons", systemImage: "slider.horizontal.3")
-                    }
-                }
                 if searchScope.permits(.clickpadSeeking) {
                     NavigationLink {
                         tvClickpadSeekingSettings(for: account)

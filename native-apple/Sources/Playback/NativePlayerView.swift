@@ -13,6 +13,7 @@ struct NativePlayerView: View {
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
     #if os(iOS)
     @AppStorage(JellyfinIPhoneCaptionProfiles.storageKey) private var jellyfinIPhoneCaptionProfiles = Data()
+    @AppStorage(IPhonePlayerButtonPreferences.storageKey) private var iPhonePlayerButtonsData = Data()
     @AppStorage(JellyfinSecondaryCaptionColors.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionColors = Data()
     @AppStorage(JellyfinSecondaryCaptionSizes.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionSizes = Data()
     @AppStorage(JellyfinSecondaryCaptionSpacing.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionSpacing = Data()
@@ -376,6 +377,14 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
+    private var showsIPhoneVideoSpeedAccessory: Bool {
+        let request = session.request
+        guard UIDevice.current.userInterfaceIdiom == .phone, let viewer = accounts?.active, viewer.kind == .jellyfin,
+              !viewer.token.isEmpty, request.matchesServerSession(viewer), request.localURL == nil,
+              request.cinemaPreroll == nil, request.activeRecording == nil else { return true }
+        return IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData).showsSpeed(for: viewer.accountID)
+    }
+
     private var jellyfinIPhoneCaptionAccountID: String? {
         let request = session.request
         guard UIDevice.current.userInterfaceIdiom == .phone, let active = accounts?.active, active.kind == .jellyfin,
@@ -850,7 +859,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.queue")
                 }
                 #if os(iOS)
-                if !synchronized, !showsSubtitleDelay, session.offersVideoPlaybackSpeed {
+                if !synchronized, !showsSubtitleDelay, session.offersVideoPlaybackSpeed, showsIPhoneVideoSpeedAccessory {
                     PlaybackVideoSpeedMenu(options: session.videoPlaybackSpeedOptions, speed: session.videoPlaybackSpeed,
                                            onSelect: { speed in
                         revealPlayerActions()
