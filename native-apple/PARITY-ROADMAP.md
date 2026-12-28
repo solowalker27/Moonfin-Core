@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Latest Movie contextual Play and Resume | Audit the pinned explicit playback action on local Latest Movie cards | Verify exact owner and bookmark, native Details and playback Back, pure Cancel and original See All. |
-| Jellyfin iPhone in-player Episode Favorite | Extend the signed ordinary Movie action to the exact playing Episode | Verify Episode and successor identity, unchanged other content and viewers, and native playback and exact Stop. |
+| Jellyfin iPhone audio changes during HLS playback | Audit the native single-rendition path and share the verified exact Apple TV audio handoff | Verify the provider’s alternate audio on the exact edition with native controls, original clock and authorized session cleanup. |
 | Jellyfin Apple TV audio changes during HLS playback | Audit stock single-rendition HLS and the pinned provider audio selection | Verify switching the exact original edition at the same source clock, authorized track and captions, and accepted old Stop and encoder cleanup. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone in-player Episode Favorite, `ac472a8c9`. Signed stock verified ordinary playback, manual Episodes and timed Next Up, exact Add and Remove, authorized successor lookup only for a missing value, and original playback with one Close. The Movie stale-read regression and signed Apple TV passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Favorite Episodes Go to Series, `567d3c027`. Ten signed stock checks verified the exact authorized parent and Seasons, Back to the seventeenth Episode without a redundant page request, refusal retaining focus and original 32-second Resume. Existing Favorite removal, linked Episode, local Resume and signed iPhone passed. Dedicated resources were retired.
 
