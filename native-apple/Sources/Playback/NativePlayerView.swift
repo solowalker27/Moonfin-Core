@@ -1674,7 +1674,7 @@ struct NativePlayerView: View {
                                       onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
                                       onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
                                       videoFit: tvVideoFit,
-                                      onCycleVideoFit: offersTVJellyfinPlaybackActions && tvVideoFit != nil ? cycleTVVideoFit : nil,
+                                      onCycleVideoFit: canCycleTVVideoFit ? cycleTVVideoFit : nil,
                                       externalSubtitleTab: canOpenTVExternalSubtitles ? TVExternalSubtitleControls(
                                           session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
                                           initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
@@ -1793,8 +1793,13 @@ struct NativePlayerView: View {
         return tvVideoFitOverride ?? PlaybackVideoFitPreferences(data: videoFitData).mode(for: accountID)
     }
 
+    private var canCycleTVVideoFit: Bool {
+        offersTVJellyfinPlaybackActions && tvVideoFit != nil
+            && (!usesTVJellyfinVideoPreferences || TVPlayerButtons.zoom.isShown(in: hiddenTVPlayerButtons))
+    }
+
     private func cycleTVVideoFit() {
-        guard offersTVJellyfinPlaybackActions, let mode = tvVideoFit else { return }
+        guard canCycleTVVideoFit, let mode = tvVideoFit else { return }
         tvVideoFitOverride = mode.next
     }
 

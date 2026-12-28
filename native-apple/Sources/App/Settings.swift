@@ -747,6 +747,8 @@ struct MoonfinSettingsView: View {
                 .accessibilityIdentifier("settings.playback.playerButtons.speed")
             Toggle("Playback Information", isOn: visibility(for: .info))
                 .accessibilityIdentifier("settings.playback.playerButtons.info")
+            Toggle("Zoom Mode", isOn: visibility(for: .zoom))
+                .accessibilityIdentifier("settings.playback.playerButtons.zoom")
         }
         .navigationTitle("Player Buttons")
     }

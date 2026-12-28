@@ -3349,6 +3349,12 @@ final class PlaybackInformationUITests: XCTestCase {
         let captionViewer: String?
     }
 
+    // The pinned TV OSD can hide its optional Zoom action while the saved framing still applies.
+    @MainActor
+    func testStockJellyfinPlayerButtonsKeepsNativeVideoFraming() async throws {
+        try await verifyStockJellyfinStandaloneMovie(.playerZoom)
+    }
+
     // Translates the pinned TV OSD test that removing Speed preserves the other transport controls.
     @MainActor
     func testStockJellyfinPlayerButtonsControlOnlyNativeSpeed() async throws {
@@ -3368,13 +3374,14 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     private enum StockTVMovieWorkflow {
-        case chapters, clickpad, playerButtons
+        case chapters, clickpad, playerButtons, playerZoom
 
         var scenarios: Set<String> {
             switch self {
             case .chapters: ["chapters", "chapterless-close", "chapterless-finish"]
             case .clickpad: ["always", "controlsVisible", "controlsVisibleHold", "pausedOnly", "persisted"]
             case .playerButtons: ["speed-hidden", "speed-restored", "speed-configured-hidden"]
+            case .playerZoom: ["zoom-hidden", "zoom-restored", "zoom-configured-hidden", "zoom-default"]
             }
         }
     }
@@ -3451,6 +3458,9 @@ final class PlaybackInformationUITests: XCTestCase {
         if scenario == "speed-configured-hidden" {
             app.launchArguments += ["-hiddenOsdButtonsTv", "favorite,speed,info"]
         }
+        if scenario == "zoom-configured-hidden" {
+            app.launchArguments += ["-hiddenOsdButtonsTv", "favorite,zoom,quality"]
+        }
         app.launch()
         defer { app.terminate() }
         if scenario == "persisted" {
@@ -3502,6 +3512,38 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             app.terminate()
             app.launch()
+        }
+        if workflow == .playerZoom && scenario != "zoom-default" {
+            openStockPlaybackSetting(in: app, remote: remote, query: "Player Zoom Mode", resultID: "player-zoom-mode")
+            XCTAssertTrue(app.buttons["Fit"].firstMatch.isSelected, "An ordinary new viewer starts with Fit.")
+            selectCaptionPaneControl(app.cells["Stretch"].firstMatch, in: app, remote: remote, moving: [.down, .down, .down, .up])
+            XCTAssertTrue(app.buttons["Stretch"].firstMatch.isSelected)
+            app.terminate()
+            app.launch()
+            if scenario != "zoom-configured-hidden" {
+                func openPlayerButtons() {
+                    openStockPlaybackSetting(in: app, remote: remote, query: "Player Buttons", resultID: "player-buttons")
+                }
+                let setting = element("settings.playback.playerButtons.zoom")
+                func assertZoomToggle(_ value: String) {
+                    XCTAssertTrue(setting.waitForExistence(timeout: 8), app.debugDescription)
+                    XCTAssertEqual(setting.value as? String, value, "The saved Zoom switch should persist through relaunch.")
+                }
+                openPlayerButtons()
+                assertZoomToggle("1")
+                selectCaptionPaneControl(setting, in: app, remote: remote, moving: [.down, .down, .down, .up, .down])
+                assertZoomToggle("0")
+                app.terminate()
+                app.launch()
+                openPlayerButtons()
+                assertZoomToggle("0")
+                if scenario == "zoom-restored" {
+                    selectCaptionPaneControl(setting, in: app, remote: remote, moving: [.down, .down, .down, .up, .down])
+                    assertZoomToggle("1")
+                }
+                app.terminate()
+                app.launch()
+            }
         }
         let featured = element("catalog.featured")
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
@@ -3689,16 +3731,19 @@ final class PlaybackInformationUITests: XCTestCase {
             focusTransport(options)
             remote.press(.select)
         }
-        func invoke(_ title: String) {
-            let actions = app.cells.containing(.staticText, identifier: title)
+        func openOptions(containing action: XCUIElement) {
             let timelineAction = app.cells.containing(.staticText, identifier: "Playback Timeline").firstMatch
             openOptions()
-            if !actions.firstMatch.waitForExistence(timeout: 3) && !timelineAction.exists {
+            if !action.waitForExistence(timeout: 3) && !timelineAction.exists {
                 // Leave an AVKit transport level that opened without the actual menu rows.
                 remote.press(.menu)
                 XCTAssertTrue(transportIndicator.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
                 openOptions()
             }
+        }
+        func invoke(_ title: String) {
+            let actions = app.cells.containing(.staticText, identifier: title)
+            openOptions(containing: actions.firstMatch)
             XCTAssertTrue(actions.firstMatch.waitForExistence(timeout: 8),
                           "Native Playback Options must offer the reference's \(title) on a standalone Jellyfin movie.")
             XCTAssertFalse(app.cells.containing(.staticText, identifier: "Playback Queue").firstMatch.exists)
@@ -3719,6 +3764,74 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(reports.contains { $0.event == "stop" })
             XCTAssertEqual(reports.filter { $0.event == "negotiate" }.count, 1)
             return reports
+        }
+        if workflow == .playerZoom {
+            let startsWithFit = scenario == "zoom-default"
+            let showsZoom = startsWithFit || scenario == "zoom-restored"
+            let startingMode: StockVideoFraming = startsWithFit ? .fit : .stretch
+            try measureStockVideoFraming("saved \(scenario)", mode: startingMode, in: app, preservesCaptions: false)
+            let next = app.cells.containing(.staticText, identifier: "Next").firstMatch
+            let zoom = app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", "Zoom Mode")).firstMatch
+            openOptions(containing: next)
+            XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
+            let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            proof.name = "Native Playback Options with saved \(scenario)"
+            proof.lifetime = .keepAlways
+            add(proof)
+            XCTAssertEqual(zoom.exists, showsZoom, "The saved visibility must control only the native Zoom action.")
+            XCTAssertTrue(speed.exists)
+            if showsZoom {
+                selectCaptionPaneControl(zoom, in: app, remote: remote, moving: Array(repeating: .down, count: 6))
+                XCTAssertTrue(zoom.waitForNonExistence(timeout: 8))
+                try measureStockVideoFraming("native Zoom selection", mode: startsWithFit ? .zoomToFill : .fit,
+                                             in: app, preservesCaptions: false)
+                if !startsWithFit {
+                    selectStockVideoZoom(in: app, remote: remote) { focusTransport(options) }
+                    try measureStockVideoFraming("next native Zoom selection", mode: .zoomToFill,
+                                                 in: app, preservesCaptions: false)
+                }
+            } else {
+                remote.press(.menu)
+                XCTAssertTrue(next.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                try measureStockVideoFraming("saved Stretch with Zoom hidden", mode: .stretch,
+                                             in: app, preservesCaptions: false)
+            }
+            let framed = try await receipt().events
+            let framedTicks = try XCTUnwrap(framed.last(where: progress)?.ticks)
+            let pauseTicks = try XCTUnwrap(originalPause.ticks)
+            XCTAssertLessThanOrEqual(abs(framedTicks - pauseTicks), 2_500_000)
+            XCTAssertEqual(framed.last(where: progress)?.paused, true)
+            XCTAssertFalse(framed.contains { $0.event == "stop" || $0.event == "hls" })
+            let chapter = try await seek("Next", to: chapterOne, after: framed)
+            remote.press(.playPause)
+            let (_, playing) = try await waitFor("The native Play/Pause resumes the exact chapter after Zoom.", after: chapter.count) {
+                progress($0) && $0.paused == false && ($0.ticks ?? 0) > chapterOne + 5_000_000
+            }
+            remote.press(.playPause)
+            let (held, _) = try await waitFor("Native Play/Pause remains responsive.", after: playing.count) {
+                progress($0) && $0.paused == true
+            }
+            let screen = element("playback-screen")
+            for _ in 0..<3 where screen.exists { remote.press(.menu) }
+            XCTAssertTrue(screen.waitForNonExistence(timeout: 8), app.debugDescription)
+            let (stop, closed) = try await waitFor("The exact original session accepts one Stop.") {
+                $0.event == "stop" && $0.item == item && $0.source == source && $0.session == active && $0.authorized && $0.status == 204
+            }
+            let stopTicks = try XCTUnwrap(stop.ticks)
+            let heldTicks = try XCTUnwrap(held.ticks)
+            XCTAssertLessThanOrEqual(abs(stopTicks - heldTicks), 2_500_000)
+            XCTAssertEqual(closed.filter { $0.event == "start" }.count, 1)
+            XCTAssertEqual(closed.filter { $0.event == "stop" }.count, 1)
+            XCTAssertEqual(closed.filter { $0.event == "negotiate" }.count, 1)
+            if showsZoom {
+                XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+                remote.press(.menu)
+                openStockPlaybackSetting(in: app, remote: remote, query: "Player Zoom Mode", resultID: "player-zoom-mode")
+                let saved = app.buttons[startsWithFit ? "Fit" : "Stretch"].firstMatch
+                XCTAssertTrue(saved.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(saved.isSelected, "The native session’s Zoom cycle must preserve the saved setting.")
+            }
+            return
         }
         if workflow == .playerButtons {
             focusTransport(options)
@@ -5738,9 +5851,12 @@ final class PlaybackInformationUITests: XCTestCase {
     private enum StockVideoFraming { case fit, zoomToFill, stretch }
 
     @MainActor
-    private func measureStockVideoFraming(_ name: String, mode: StockVideoFraming, in app: XCUIApplication) throws {
-        XCTAssertEqual(app.staticTexts["playback.subtitleText"].label, "Original primary glyphs")
-        XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
+    private func measureStockVideoFraming(_ name: String, mode: StockVideoFraming, in app: XCUIApplication,
+                                          preservesCaptions: Bool = true) throws {
+        if preservesCaptions {
+            XCTAssertEqual(app.staticTexts["playback.subtitleText"].label, "Original primary glyphs")
+            XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
+        }
         let screenshot = XCUIScreen.main.screenshot()
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let width = 192
