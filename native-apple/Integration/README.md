@@ -1723,6 +1723,17 @@ Use the same command with `--albums` and fresh result and receipt paths for Favo
 
 Use the same command with `--songs` and fresh result and receipt paths for Favorite Songs continuation. The existing shelf loads 21 stock Audio favorites across two pages in saved descending Name order. Selecting the final card opens exact Song Details. The signed remote test plays the generated silent track explicitly, checks its advancing clock and one accepted Stop, and returns focus to the same card. Relaunch restores the shelf and sort. The second viewer has a distinct same-named Song, and stock readback verifies separate play counts and ordinary Favorites.
 
+## Linked Jellyfin Favorite Movies on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-linked-favorite-movies.py SIMULATOR_ID \
+  --case linked --derived-data /private/tmp/MoonfinLinkedFavoritesDerived \
+  --result-bundle /private/tmp/MoonfinLinkedFavorites.xcresult \
+  --receipt /private/tmp/MoonfinLinkedFavorites.json
+```
+
+Repeat with `--case merge-off` and fresh result and receipt paths. Two ordinary viewers sign in to stock Jellyfin servers with matching item IDs, different movie names and separate bookmarks. The signed remote test opens both profiles, checks both states of Merge Movie and TV Libraries, and verifies ordered 15-card continuation from the authorized sources. Canceling the owner prompt keeps the original card focused. Confirming opens the linked movie's exact Details, resumes its own bookmark and sends one accepted Stop. Back returns to that owner's Details and Home. Returning to the original profile allows selecting the same linked card again. Each ordinary Favorites library keeps its own results.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

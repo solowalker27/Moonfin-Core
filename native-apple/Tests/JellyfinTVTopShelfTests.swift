@@ -386,6 +386,89 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         XCTAssertNil(shelf.start())
     }
 
+    func testLinkedFavoriteMoviePagesKeepEachOwnerAndRawCursor() async throws {
+        struct Call: Equatable {
+            let owner: String
+            let offset: Int
+        }
+        actor Requests {
+            var calls: [Call] = []
+
+            func page(owner: String, descending: Bool, offset: Int) -> MediaPage {
+                calls.append(.init(owner: owner, offset: offset))
+                let part = owner == "primary" ? 0 : 1
+                let indices = descending ? Array((0..<21).reversed()) : Array(0..<21)
+                let items = indices.dropFirst(offset).prefix(15).map { index in
+                    MediaItem(id: "colliding-\(index)", name: String(format: "Movie %02d", index * 2 + part), type: "Movie")
+                }
+                return .init(items: items, total: 21)
+            }
+        }
+
+        let sources = linkedFavoriteMovieSessions()
+        let scope = LinkedFavoriteMovies.Scope(sources: sources, profileRevision: UUID(), options: .init(descending: true))
+        let requests = Requests()
+        let loader = LinkedFavoriteMovies(load: { source, options, offset in
+            await requests.page(owner: source.userID, descending: options.descending, offset: offset)
+        })
+        let initial = try await loader.firstPage(scope)
+        XCTAssertEqual(initial.hits.count, 15)
+        XCTAssertEqual(initial.hits.prefix(2).map(\.item.id), ["colliding-20", "colliding-20"])
+        XCTAssertNotEqual(initial.hits[0].id, initial.hits[1].id)
+        XCTAssertFalse(initial.shouldLoad(near: initial.hits[6].id))
+        XCTAssertTrue(initial.shouldLoad(near: initial.hits[7].id))
+
+        let next = try await loader.nextPage(initial)
+        XCTAssertEqual(next.hits.count, 30)
+        XCTAssertTrue(next.canLoadMore)
+        let last = try await loader.nextPage(next)
+        XCTAssertEqual(last.hits.map(\.item.name), (0..<42).reversed().map { String(format: "Movie %02d", $0) })
+        XCTAssertEqual(Set(last.hits.map(\.id)).count, 42)
+        XCTAssertFalse(last.canLoadMore)
+        let loaded = await requests.calls
+        XCTAssertEqual(loaded.filter { $0.owner == "primary" }.map(\.offset), [0, 15])
+        XCTAssertEqual(loaded.filter { $0.owner == "linked" }.map(\.offset), [0, 15])
+    }
+
+    func testLinkedFavoriteMovieFailureRetriesOnlyTheFailedOrigin() async throws {
+        actor Requests {
+            var counts: [String: Int] = [:]
+
+            func page(owner: String, offset: Int) throws -> MediaPage {
+                counts[owner, default: 0] += 1
+                if owner == "linked", counts[owner] == 1 { throw MediaServerError.http(503) }
+                XCTAssertEqual(offset, 0)
+                let name = owner == "primary" ? "Local Film" : "Linked Film"
+                return .init(items: [.init(id: "same-id", name: name, type: "Movie")], total: 1)
+            }
+        }
+
+        let sources = linkedFavoriteMovieSessions()
+        let scope = LinkedFavoriteMovies.Scope(sources: sources, profileRevision: UUID(), options: .init())
+        let requests = Requests()
+        let loader = LinkedFavoriteMovies(load: { source, _, offset in
+            try await requests.page(owner: source.userID, offset: offset)
+        })
+        let partial = try await loader.firstPage(scope)
+        XCTAssertEqual(partial.hits.map(\.item.name), ["Local Film"])
+        XCTAssertTrue(partial.hasFailure)
+        XCTAssertTrue(partial.canLoadMore)
+        XCTAssertFalse(partial.shouldLoad(near: partial.hits[0].id))
+        let retried = try await loader.nextPage(partial)
+        XCTAssertEqual(retried.hits.map(\.item.name), ["Linked Film", "Local Film"])
+        XCTAssertFalse(retried.hasFailure)
+        XCTAssertFalse(retried.canLoadMore)
+        let counts = await requests.counts
+        XCTAssertEqual(counts, ["primary": 1, "linked": 2])
+    }
+
+    private func linkedFavoriteMovieSessions() -> [ServerSession] {
+        [("primary", 8096), ("linked", 8097)].map { owner, port in
+            .init(baseURL: URL(string: "http://localhost:\(port)")!, serverName: owner,
+                  kind: .jellyfin, userID: owner, userName: owner, token: "owned-test", deviceID: "linked-favorites-test")
+        }
+    }
+
     func testFavoritePageRequestsKeepTheAuthorizedTypeAndSort() throws {
         let session = ServerSession(baseURL: URL(string: "http://localhost:8096")!, serverName: "Fixture",
                                     kind: .jellyfin, userID: "viewer", userName: "Viewer",
@@ -1690,6 +1773,67 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)
+    }
+
+    func testSeedStockJellyfinLinkedFavoriteMovieViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_LINKED_FAVORITES_"
+        guard let scenario = environment[prefix + "CASE"],
+              let data = environment[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Seed only the two disposable stock Jellyfin Favorite Movie viewers.")
+        }
+        struct Profile: Decodable {
+            let server: String
+            let viewer: String
+            let username: String
+            let library: String
+        }
+        let profiles = try JSONDecoder().decode([String: Profile].self, from: data)
+        func signIn(_ role: String) async throws -> ServerSession {
+            let profile = try XCTUnwrap(profiles[role])
+            let rolePrefix = prefix + role.uppercased() + "_"
+            let address = try XCTUnwrap(environment[rolePrefix + "URL"].flatMap(URL.init(string:)))
+            XCTAssertEqual(address.host, "127.0.0.1")
+            let session = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: profile.username,
+                                                       password: try XCTUnwrap(environment[rolePrefix + "PASSWORD"]),
+                                                       deviceID: "moonfin-stock-linked-favorite-movies-tv")
+            XCTAssertEqual(session.userID, profile.viewer)
+            XCTAssertEqual(session.serverName, profile.server)
+            return session
+        }
+        let linked = try await signIn("linked")
+        let primary = try await signIn("primary")
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(scenario == "linked", forKey: "mergeOpenServerLibraries")
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+        var bar = NativeMediaBarPreferences(data: Data())
+        var layout = HomeLayout()
+        for (role, viewer) in [("linked", linked), ("primary", primary)] {
+            let profile = try XCTUnwrap(profiles[role])
+            bar.set(.off, for: viewer.accountID)
+            for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest,
+                        HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.resume, HomeLayout.nextUp,
+                        HomeLayout.latestInLibrary(profile.library)] {
+                layout.setEnabled(false, row: row, accountID: viewer.accountID)
+            }
+            layout.setDisplaysFavoriteRows(true, accountID: viewer.accountID)
+            layout.setEnabled(true, row: HomeSupplement.favoriteMovies.id, accountID: viewer.accountID)
+            layout.setFavoriteRowOptions(.init(descending: true), accountID: viewer.accountID)
+        }
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let names = Set([linked, primary].map(\.serverName))
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && names.contains(saved.serverName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(linked)
+        try accounts.add(primary)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, primary)
     }
 
     func testSeedStockJellyfinLinkedCollectionViewers() async throws {

@@ -131,7 +131,7 @@ struct CombinedHomeActivityPaging {
     }
 }
 
-struct HomeShelfPageCursor {
+struct HomeShelfPageCursor: Sendable {
     private let pageSize: Int
     private(set) var nextOffset: Int? = 0
     private var previousIDs: Set<String> = []

@@ -7362,6 +7362,315 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinLinkedFavoriteMoviesPageAndOpenThroughTheirOwner() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_LINKED_FAVORITES_"
+        guard let scenario = environment[prefix + "CASE"],
+              let fixture = environment[prefix + "STOCK"],
+              let key = environment[prefix + "KEY"],
+              let primaryURL = environment[prefix + "PRIMARY_URL"].flatMap(URL.init(string:)),
+              let linkedURL = environment[prefix + "LINKED_URL"].flatMap(URL.init(string:)),
+              primaryURL.host == "127.0.0.1", linkedURL.host == "127.0.0.1", primaryURL.port != linkedURL.port else {
+            throw XCTSkip("Run against two disposable stock Jellyfin Favorite Movie viewers.")
+        }
+
+        struct Movie: Decodable {
+            let id: String
+            let name: String
+        }
+        struct Profile: Decodable {
+            let server: String
+            let username: String
+            let favorites: [Movie]
+            let ordinaryFavorites: [String]
+            let target: String
+            let synopsis: String
+            let ticks: Int64
+            let source: String
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let types: String?
+                let offset: Int
+                let limit: Int
+                let direction: String?
+                let sort: String?
+                let recursive: String?
+                let status: Int
+                let authorized: Bool
+                let ids: [String]
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let session: String?
+                let source: String?
+                let position: Int64?
+                let method: String?
+            }
+            let favorites: [Read]
+            let details: [Event]
+            let transport: [Event]
+            let writes: [Event]
+        }
+        func receipt(_ endpoint: URL) async throws -> Receipt {
+            var request = URLRequest(url: endpoint.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ endpoint: URL, _ message: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let end = ContinuousClock.now + .seconds(12)
+            var value = try await receipt(endpoint)
+            while !predicate(value), ContinuousClock.now < end {
+                try await Task.sleep(for: .milliseconds(150))
+                value = try await receipt(endpoint)
+            }
+            XCTAssertTrue(predicate(value), message)
+            return value
+        }
+        func movieReads(_ value: Receipt) -> [Receipt.Read] {
+            value.favorites.filter { $0.types == "Movie" }
+        }
+        func expectPages(_ reads: [Receipt.Read], expected: Profile, offsets: [Int]) {
+            XCTAssertEqual(reads.map(\.offset), offsets)
+            for read in reads {
+                XCTAssertTrue(read.authorized && read.status == 200 && read.limit == 15)
+                XCTAssertEqual(read.sort, "SortName")
+                XCTAssertEqual(read.direction, "Descending")
+                XCTAssertEqual(read.recursive, "true")
+                XCTAssertEqual(read.ids, Array(expected.favorites.dropFirst(read.offset).prefix(15).map(\.id)))
+            }
+        }
+
+        continueAfterFailure = false
+        let profiles = try JSONDecoder().decode([String: Profile].self, from: Data(fixture.utf8))
+        let primary = try XCTUnwrap(profiles["primary"])
+        let linked = try XCTUnwrap(profiles["linked"])
+        XCTAssertEqual(primary.target, linked.target)
+        XCTAssertNotEqual(primary.synopsis, linked.synopsis)
+        XCTAssertNotEqual(primary.ticks, linked.ticks)
+        let ordered = (primary.favorites + linked.favorites).sorted { $0.name > $1.name }
+        let selected = try XCTUnwrap(linked.favorites.first { $0.id == linked.target })
+        XCTAssertEqual(ordered.firstIndex { $0.name == selected.name }, 28)
+        XCTAssertEqual(ordered[0].id, ordered[1].id)
+        XCTAssertNotEqual(ordered[0].name, ordered[1].name)
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let header = app.staticTexts["catalog.shelf.heading.supplement:favoriteMovies"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let confirm = app.buttons["Open on \(linked.server)"].firstMatch
+        let player = app.playerCloseControl
+        let play = app.buttons["detail.play"].firstMatch
+        func card(_ movie: Movie) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", movie.name)).firstMatch
+        }
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = item.identifier.isEmpty ? app.cells[item.label].firstMatch :
+                app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ item: XCUIElement, _ direction: XCUIRemote.Button, moves: Int = 12) {
+            for _ in 0..<moves where !focused(item) { remote.press(direction) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusTabs() {
+            for _ in 0..<16 where ![home, libraries, settings].contains(where: focused) { remote.press(.up) }
+        }
+        func firstCard(_ movie: Movie) {
+            for _ in 0..<12 where !focused(options) {
+                remote.press(.left)
+                remote.press(.down)
+            }
+            XCTAssertTrue(focused(options), app.debugDescription)
+            reach(card(movie), .up, moves: 5)
+        }
+        func switchTo(_ profile: Profile) {
+            focusTabs()
+            reach(settings, .right, moves: 6)
+            let button = app.buttons["Switch or Add Account"].firstMatch
+            if !button.waitForExistence(timeout: 2) { remote.press(.select) }
+            reach(button, .down)
+            remote.press(.select)
+            let account = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", profile.username)).firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
+            reach(account, .down, moves: 8)
+            remote.press(.select)
+            XCTAssertTrue(header.waitForExistence(timeout: 12), app.debugDescription)
+        }
+        func checkOrdinaryLibrary(_ profile: Profile, address: URL, otherAddress: URL) async throws {
+            let before = try await receipt(address)
+            let otherBefore = try await receipt(otherAddress)
+            focusTabs()
+            reach(libraries, .right, moves: 6)
+            let libraryTab = app.navigationBars["Libraries"].firstMatch
+            if !libraryTab.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(libraryTab.waitForExistence(timeout: 8), app.debugDescription)
+            reach(app.buttons["Favorites"].firstMatch, .down, moves: 14)
+            remote.press(.select)
+            let favoriteLibrary = app.navigationBars["Favorites"].firstMatch
+            XCTAssertTrue(favoriteLibrary.waitForExistence(timeout: 8), app.debugDescription)
+            let actual = try await received(address, "The ordinary Favorite library must use only the active account.") {
+                $0.favorites.dropFirst(before.favorites.count).contains {
+                    $0.limit == 60 && $0.authorized && $0.status == 200 && Set($0.ids) == Set(profile.ordinaryFavorites)
+                }
+            }
+            XCTAssertTrue(actual.writes.isEmpty)
+            let inactive = try await receipt(otherAddress)
+            XCTAssertEqual(inactive.favorites.filter { $0.limit == 60 }.count,
+                           otherBefore.favorites.filter { $0.limit == 60 }.count)
+            remote.press(.menu)
+            XCTAssertTrue(favoriteLibrary.waitForNonExistence(timeout: 8), app.debugDescription)
+            focusTabs()
+            reach(home, .left, moves: 6)
+            if !header.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        let initiallyPrimary = try await received(primaryURL, "The ordinary primary viewer must read their local Favorite Movies.") {
+            !movieReads($0).isEmpty
+        }
+        expectPages(movieReads(initiallyPrimary), expected: primary, offsets: [0])
+        let unopened = try await receipt(linkedURL)
+        XCTAssertTrue(unopened.favorites.isEmpty && unopened.details.isEmpty && unopened.transport.isEmpty)
+        XCTAssertTrue(card(primary.favorites[0]).waitForExistence(timeout: 8), app.debugDescription)
+
+        switchTo(linked)
+        let opened = try await received(linkedURL, "Opening the saved linked profile authorizes its own local Video Favorites.") {
+            !movieReads($0).isEmpty
+        }
+        let primaryBeforeSwitch = try await receipt(primaryURL)
+        switchTo(primary)
+        let back = try await received(primaryURL, "The origin viewer must read its exact Favorites on return.") {
+            movieReads($0).count > movieReads(primaryBeforeSwitch).count
+        }
+        if scenario == "merge-off" {
+            firstCard(primary.favorites[0])
+            reach(card(primary.favorites[7]), .right)
+            let paged = try await received(primaryURL, "Merge Off must still permit the primary viewer's local continuation.") {
+                movieReads($0).dropFirst(movieReads(primaryBeforeSwitch).count).contains { $0.offset == 15 }
+            }
+            expectPages(Array(movieReads(paged).dropFirst(movieReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0, 15])
+            XCTAssertFalse(card(linked.favorites[0]).exists)
+            let off = try await receipt(linkedURL)
+            XCTAssertEqual(movieReads(off).count, movieReads(opened).count)
+            XCTAssertFalse(off.details.contains { $0.item != "Latest" })
+            XCTAssertTrue(off.transport.isEmpty && off.writes.isEmpty)
+            try await checkOrdinaryLibrary(primary, address: primaryURL, otherAddress: linkedURL)
+            return
+        }
+
+        let mergedLinked = try await received(linkedURL, "The linked Favorite Movies row must read the authorized linked source when Merge is on.") {
+            movieReads($0).count > movieReads(opened).count
+        }
+        expectPages(Array(movieReads(back).dropFirst(movieReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0])
+        expectPages(Array(movieReads(mergedLinked).dropFirst(movieReads(opened).count)), expected: linked, offsets: [0])
+        firstCard(ordered[0])
+        for movie in ordered[1...6] {
+            remote.press(.right)
+            XCTAssertTrue(card(movie).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        }
+        let beforeTailPrimary = try await receipt(primaryURL)
+        let beforeTailLinked = try await receipt(linkedURL)
+        XCTAssertEqual(movieReads(beforeTailPrimary).count, movieReads(back).count)
+        XCTAssertEqual(movieReads(beforeTailLinked).count, movieReads(mergedLinked).count)
+        remote.press(.right)
+        XCTAssertTrue(card(ordered[7]).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        let secondPrimary = try await received(primaryURL, "The primary cursor must advance once at the visible row tail.") {
+            movieReads($0).dropFirst(movieReads(primaryBeforeSwitch).count).contains { $0.offset == 15 }
+        }
+        let secondLinked = try await received(linkedURL, "The linked cursor must advance once at its own raw offset.") {
+            movieReads($0).dropFirst(movieReads(opened).count).contains { $0.offset == 15 }
+        }
+        expectPages(Array(movieReads(secondPrimary).dropFirst(movieReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0, 15])
+        expectPages(Array(movieReads(secondLinked).dropFirst(movieReads(opened).count)), expected: linked, offsets: [0, 15])
+        for movie in ordered[8...28] {
+            remote.press(.right)
+            XCTAssertTrue(card(movie).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        }
+        let selectedCard = card(selected)
+        XCTAssertTrue(focused(selectedCard), app.debugDescription)
+        let beforeCancel = try await receipt(linkedURL)
+        remote.press(.select)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(confirm.hasFocus, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(selectedCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let cancelled = try await receipt(linkedURL)
+        XCTAssertEqual(cancelled.details.count, beforeCancel.details.count)
+        XCTAssertEqual(movieReads(cancelled).count, movieReads(beforeCancel).count)
+        XCTAssertTrue(cancelled.transport.isEmpty && cancelled.writes.isEmpty)
+
+        remote.press(.select)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.select)
+        let ownerDetails = app.staticTexts.matching(NSPredicate(format: "label == %@", linked.synopsis)).firstMatch
+        XCTAssertTrue(ownerDetails.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts[primary.synopsis].exists)
+        XCTAssertEqual(play.label, "Resume")
+        let actions = [play, app.buttons["detail.favorite"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<6 where !actions.contains(where: focused) { remote.press(.down) }
+        reach(play, .left, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received(linkedURL, "The exact linked source must resume and advance.") {
+            $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > linked.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.item, linked.target)
+        XCTAssertEqual(start.source, linked.source)
+        XCTAssertEqual(start.position, linked.ticks)
+        XCTAssertEqual(start.method, "DirectPlay")
+        let session = try XCTUnwrap(start.session)
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(ownerDetails.exists)
+        let stopped = try await received(linkedURL, "The linked owner must accept exactly one Stop.") {
+            $0.transport.contains { $0.event == "stop" && $0.session == session }
+        }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.authorized && $0.item == linked.target && (200..<300).contains($0.status) })
+        XCTAssertTrue(stopped.details.contains { $0.item == linked.target && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(stopped.writes.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(ownerDetails.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
+        try await checkOrdinaryLibrary(linked, address: linkedURL, otherAddress: primaryURL)
+        let inactive = try await receipt(primaryURL)
+        XCTAssertFalse(inactive.details.contains { $0.item == primary.target })
+        XCTAssertTrue(inactive.transport.isEmpty && inactive.writes.isEmpty)
+
+        switchTo(primary)
+        firstCard(ordered[0])
+        reach(selectedCard, .right, moves: 30)
+        remote.press(.select)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(selectedCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        try await checkOrdinaryLibrary(primary, address: primaryURL, otherAddress: linkedURL)
+        let finalPrimary = try await receipt(primaryURL)
+        let finalLinked = try await receipt(linkedURL)
+        XCTAssertTrue(finalPrimary.transport.isEmpty && finalPrimary.writes.isEmpty && finalLinked.writes.isEmpty)
+        XCTAssertEqual(finalLinked.transport.filter { $0.event == "stop" }.count, 1)
+    }
+
+    @MainActor
     func testStockJellyfinLinkedCollectionsKeepTheirAuthorizedOwner() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_LINKED_COLLECTIONS_"

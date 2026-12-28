@@ -252,6 +252,9 @@ struct HomeView: View {
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
     @State private var favoriteShelfPaging: [HomeSupplement: HomeFavoriteShelfPaging] = [:]
     @State private var favoriteShelfPageTasks: [HomeSupplement: Task<Void, Never>] = [:]
+    @State private var linkedFavoriteMovieResult: LinkedFavoriteMovies.Snapshot?
+    @State private var linkedFavoriteMoviePage: Task<Void, Never>?
+    @State private var linkedFavoriteMovieFocus: FederatedSearch.Hit.ID?
     @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
@@ -1093,11 +1096,25 @@ struct HomeView: View {
         })
     }
 
+    private var linkedFavoriteMovieScope: LinkedFavoriteMovies.Scope? {
+        guard allowsLibraryListDiscovery, enabledSupplements.contains(.favoriteMovies) else { return nil }
+        let sources = federatedActivitySources.filter { $0.kind == .jellyfin && !$0.token.isEmpty }
+        guard sources.count > 1, sources.first == catalog.server?.session else { return nil }
+        return .init(sources: sources, profileRevision: accounts.activeProfileRevision,
+                     options: layout.favoriteRowOptions(accountID: accountID))
+    }
+
+    private var linkedFavoriteMovies: LinkedFavoriteMovies.Snapshot? {
+        guard let linkedFavoriteMovieResult, linkedFavoriteMovieResult.scope == linkedFavoriteMovieScope else { return nil }
+        return linkedFavoriteMovieResult
+    }
+
     private var supplementLoad: SupplementLoad? {
         guard let session = catalog.server?.session else { return nil }
         guard !allowsLibraryListDiscovery || accounts.active == session else { return nil }
-        let enabled = enabledSupplements
-        let sections = allowsLibraryListDiscovery ? enabled.subtracting([.collections, .playlists]) : enabled
+        var sections = enabledSupplements
+        if allowsLibraryListDiscovery { sections.subtract([.collections, .playlists]) }
+        if linkedFavoriteMovieScope != nil { sections.remove(.favoriteMovies) }
         let options = allowsLibraryListDiscovery && sections.contains(where: \.isFavorite)
             ? layout.favoriteRowOptions(accountID: accountID) : nil
         let favoriteScopes: [HomeSupplement: HomeFavoriteShelfScope] = if let options {
@@ -1185,6 +1202,7 @@ struct HomeView: View {
             }
         }
         for section in enabledSupplements {
+            if section == .favoriteMovies, linkedFavoriteMovieScope != nil { continue }
             let loaded = switch section {
             case .collections where allowsLibraryListDiscovery: libraryListShelfItems(.collection)
             case .playlists where allowsLibraryListDiscovery: libraryListShelfItems(.playlist)
@@ -1297,8 +1315,12 @@ struct HomeView: View {
         let onNow = liveTV?.cards.filter { $0.program.isAiring(at: now) } ?? []
         let liveTVRows = liveTVOptions.showsHub && liveTV?.channels.isEmpty == false ? [HomeLayout.liveTV] : []
         let onNowRows = liveTVOptions.showsStandalone && !onNow.isEmpty ? [HomeLayout.onNow] : []
+        let linkedFavorites = linkedFavoriteMovies
+        let linkedFavoriteRows = linkedFavorites.map { !$0.hits.isEmpty || $0.canLoadMore } == true
+            ? [HomeSupplement.favoriteMovies.id] : []
         let additionalRows = Set(activity.keys).union(listeningRows).union(latest.keys)
             .union(genreRows).union(releaseRows).union(seasonalRows).union(studioRows).union(liveTVRows).union(onNowRows)
+            .union(linkedFavoriteRows)
         let rows = visibleRows(shelves: shelves, additionalRows: additionalRows)
         let content = Group {
             if catalog.loadingHome && catalog.shelves.isEmpty {
@@ -1361,6 +1383,8 @@ struct HomeView: View {
                                     hideFromNextUp: allowsJellyfinNextUpDismissal ? hideNextUpActivity : nil,
                                     rowStyle: rowStyle, imageType: rowImageType(row), returnFocus: federatedActivityReturnFocus
                                 )
+                            } else if row == HomeSupplement.favoriteMovies.id, let linkedFavorites {
+                                linkedFavoriteMovieShelf(linkedFavorites)
                             } else if let shelf = latest[row] {
                                 recentShelf(shelf, section: .added)
                             } else if row == HomeLayout.recentlyReleased {
@@ -1493,6 +1517,7 @@ struct HomeView: View {
                 cancelActivityPaging()
                 for rowID in Array(genreShelfPageTasks.keys) { cancelGenreShelfPage(rowID) }
                 for section in Array(favoriteShelfPageTasks.keys) { cancelFavoriteShelfPage(section) }
+                cancelLinkedFavoriteMoviePage()
             }
         }
         .onChange(of: localNextUpWindow) { _, window in
@@ -1531,6 +1556,7 @@ struct HomeView: View {
         .onDisappear {
             for rowID in Array(genreShelfPageTasks.keys) { cancelGenreShelfPage(rowID) }
             for section in Array(favoriteShelfPageTasks.keys) { cancelFavoriteShelfPage(section) }
+            cancelLinkedFavoriteMoviePage()
             cancelActivityPaging()
             cancelLatestPages()
             genrePage?.cancel()
@@ -1553,6 +1579,7 @@ struct HomeView: View {
             if let load = gameLoad, let client = gamesClient(for: load.context) { await gamesHome.load(load.shelves, client: client) }
         }
         .task(id: supplementLoad) { await loadSupplements(supplementLoad) }
+        .task(id: linkedFavoriteMovieScope) { await loadLinkedFavoriteMovies(linkedFavoriteMovieScope) }
         .task(id: libraryListShelfLoad(.collection)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.collection)) }
         .task(id: libraryListShelfLoad(.playlist)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.playlist)) }
         .task(id: libraryListDiscoveryLoad(.collection)) { await discoverLibraryLists(libraryListDiscoveryLoad(.collection)) }
@@ -1810,6 +1837,85 @@ struct HomeView: View {
     private enum SupplementContent: Sendable {
         case preview([MediaItem])
         case firstPage(HomeFavoriteShelfScope, MediaPage)
+    }
+
+    private func loadLinkedFavoriteMovies(_ scope: LinkedFavoriteMovies.Scope?) async {
+        guard !Task.isCancelled, scope == linkedFavoriteMovieScope else { return }
+        cancelLinkedFavoriteMoviePage()
+        guard let scope else {
+            linkedFavoriteMovieResult = nil
+            linkedFavoriteMovieFocus = nil
+            return
+        }
+        if linkedFavoriteMovieResult?.scope == scope { return }
+        linkedFavoriteMovieResult = nil
+        let snapshot = try? await LinkedFavoriteMovies().firstPage(scope)
+        guard !Task.isCancelled, scope == linkedFavoriteMovieScope else { return }
+        linkedFavoriteMovieResult = snapshot
+    }
+
+    private func loadMoreLinkedFavoriteMovies(focusedID: FederatedSearch.Hit.ID? = nil) {
+        guard scenePhase == .active, atCatalogRoot, !editingLayout, !catalog.loadingHome,
+              linkedFavoriteMoviePage == nil, let snapshot = linkedFavoriteMovies, snapshot.canLoadMore,
+              focusedID.map(snapshot.shouldLoad(near:)) ?? true else { return }
+        linkedFavoriteMoviePage = Task {
+            let next = try? await LinkedFavoriteMovies().nextPage(snapshot)
+            guard !Task.isCancelled, snapshot.scope == linkedFavoriteMovieScope else { return }
+            if let next { linkedFavoriteMovieResult = next }
+            linkedFavoriteMoviePage = nil
+        }
+    }
+
+    private func cancelLinkedFavoriteMoviePage() {
+        linkedFavoriteMoviePage?.cancel()
+        linkedFavoriteMoviePage = nil
+    }
+
+    private func linkedFavoriteMovieShelf(_ snapshot: LinkedFavoriteMovies.Snapshot) -> some View {
+        let row = HomeSupplement.favoriteMovies.id
+        let hits: [FederatedSearch.Hit] = snapshot.hits.compactMap { hit in
+            let item = hit.session == catalog.server?.session ? catalog.resolved(hit.item) : hit.item
+            return item.userData?.isFavorite == false ? nil : FederatedSearch.Hit(session: hit.session, item: item)
+        }
+        let returnFocus = Binding {
+            atCatalogRoot && foreignActivitySelection == nil ? linkedFavoriteMovieFocus : nil
+        } set: { linkedFavoriteMovieFocus = $0 }
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(HomeSupplement.favoriteMovies.title)
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("catalog.shelf.heading.\(row)")
+                .padding(.horizontal, CatalogLayout.inset)
+            NativeHomeMediaRow(items: hits, style: rowStyle, prefersWide: false, identifier: row,
+                               media: \.item, imageType: rowImageType(row), returnFocus: returnFocus,
+                               onItemFocused: { loadMoreLinkedFavoriteMovies(focusedID: $0) }) { hit, wide, artwork in
+                let owner = hit.session == catalog.server?.session ? catalog : CatalogModel(session: hit.session)
+                VStack(alignment: .leading, spacing: 5) {
+                    MediaTile(catalog: owner, item: hit.item, wide: wide, homeImageType: artwork) { _ in
+                        guard linkedFavoriteMovieScope == snapshot.scope else { return }
+                        linkedFavoriteMovieFocus = hit.id
+                        openFederatedHomeHit(hit)
+                    }
+                    .accessibilityHint(hit.session.serverName)
+                    Text(hit.session.serverName)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .accessibilityHidden(true)
+                }
+            }
+            if linkedFavoriteMoviePage != nil {
+                ProgressView().padding(.horizontal, CatalogLayout.inset)
+            } else if snapshot.hasFailure || (hits.isEmpty && snapshot.canLoadMore) {
+                let title: LocalizedStringKey = snapshot.hasFailure ? "Try Again" : "Load More"
+                Button(title) { loadMoreLinkedFavoriteMovies() }
+                    .accessibilityIdentifier("home.favorites.retryPage")
+                    .padding(.horizontal, CatalogLayout.inset)
+            }
+        }
+        #if os(tvOS)
+        .focusSection()
+        #endif
     }
 
     private func loadSupplements(_ load: SupplementLoad?) async {
