@@ -145,13 +145,13 @@ final class DownloadTerminalNotices {
         return id
     }
 
-    func finish(_ id: UUID, itemID: String, result: Result) async {
+    func finish(_ id: UUID, itemID: String, result: Result, submitsCompletion: Bool = true) async {
         guard var batch = batches[id], let item = batch.remaining.removeValue(forKey: itemID) else { return }
         let notice: UNNotificationRequest?
         switch result {
         case .stored:
             batch.saved.append(item)
-            notice = batch.remaining.isEmpty && !batch.unsuccessful
+            notice = submitsCompletion && batch.remaining.isEmpty && !batch.unsuccessful
                 ? DownloadTerminalNoticeRequest.completed(batch.saved, owner: batch.owner) : nil
         case .failed(let reason):
             batch.unsuccessful = true
@@ -167,10 +167,10 @@ final class DownloadTerminalNotices {
         _ = await submit(notice, owner: batch.owner, generation: batch.generation)
     }
 
-    func deliverRecovered(_ item: DownloadTerminalNoticeItem, owner: String, attempt: UUID,
+    func deliverRecovered(_ items: [DownloadTerminalNoticeItem], owner: String, attempt: UUID,
                           isAvailable: () -> Bool) async -> Bool {
         guard let generation = activeGeneration(for: owner) else { return false }
-        let notice = DownloadTerminalNoticeRequest.completed([item], owner: owner, attempt: attempt)
+        let notice = DownloadTerminalNoticeRequest.completed(items, owner: owner, attempt: attempt)
         let identifier = notice.identifier
         switch recoveryDeliveries[identifier] {
         case .settled: return true

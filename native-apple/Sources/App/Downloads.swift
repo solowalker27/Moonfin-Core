@@ -23,6 +23,16 @@ struct FailedDownload: Codable, Identifiable {
     var downloadFileItemID: String? = nil
 }
 
+struct DownloadOriginalNoticeBatch: Codable, Hashable {
+    struct Member: Codable, Hashable {
+        let itemID: String
+        let mediaSourceID: String?
+    }
+
+    let id: UUID
+    let members: [Member]
+}
+
 struct DownloadedMedia: Codable, Identifiable {
     let id: String
     let title: String
@@ -48,6 +58,7 @@ struct DownloadedMedia: Codable, Identifiable {
     var presentationMetadata: DownloadPresentationMetadata? = nil
     var automaticKind: AutomaticDownloadKind? = nil
     var recoveredTerminalNotice: Bool? = nil
+    var originalNoticeBatch: DownloadOriginalNoticeBatch? = nil
 
     var isSmartDownload: Bool { automaticallyDownloaded == true && (automaticKind ?? .smart) == .smart }
     var isBook: Bool { mediaType == "Book" }
@@ -114,6 +125,7 @@ final class DownloadLibrary {
         let estimatedBytes: Int64?
         let downloadFileItemID: String?
         var automaticKind: AutomaticDownloadKind? = nil
+        var originalNoticeBatch: DownloadOriginalNoticeBatch? = nil
 
         var automation: AutomaticDownloadKind? { automatic ? automaticKind ?? .smart : nil }
         var id: String { "\(accountID)|\(itemID)" }
@@ -422,7 +434,8 @@ final class DownloadLibrary {
         chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
         presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil,
         downloadFileItemID: String? = nil,
-        requiresBackgroundTransfer: Bool = false, terminalBatch: UUID? = nil
+        requiresBackgroundTransfer: Bool = false, terminalBatch: UUID? = nil,
+        originalNoticeBatch: DownloadOriginalNoticeBatch? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -458,7 +471,8 @@ final class DownloadLibrary {
                                 chapters: savedChapters.isEmpty ? nil : savedChapters,
                                 coverArtwork: AudiobookArtwork.validated(coverArtwork),
                                 presentationMetadata: presentationMetadata, estimatedBytes: estimate,
-                                downloadFileItemID: downloadFileItemID, automaticKind: automatic ? automaticKind : nil)
+                                downloadFileItemID: downloadFileItemID, automaticKind: automatic ? automaticKind : nil,
+                                originalNoticeBatch: originalNoticeBatch)
         let noticeItem = DownloadTerminalNoticeItem(id: itemID, title: title, episode: episodeMetadata)
         if let batch = terminalBatch ?? terminalNotices?.begin(accountID: accountID, items: [noticeItem]) {
             terminalBatches[id] = TerminalBatch(id: batch, recoverable: terminalBatch == nil && !automatic)
@@ -620,6 +634,9 @@ final class DownloadLibrary {
         foregroundAttempts[transfer.id] = nil
         tasks[transfer.id] = nil
         startWaitingDownloads()
+        if transfer.originalNoticeBatch != nil {
+            Task { await deliverRecoveredDownloadNotices(for: transfer.accountID) }
+        }
     }
 
     private func receive(_ event: BackgroundDownloadEvent) {
@@ -744,7 +761,7 @@ final class DownloadLibrary {
             seriesID: transfer.seriesID, automaticallyDownloaded: transfer.automatic, downloadedAt: .now,
             mediaSourceID: transfer.mediaSourceID, episodeMetadata: transfer.episodeMetadata, quality: transfer.quality,
             chapters: transfer.chapters, presentationMetadata: transfer.presentationMetadata, automaticKind: transfer.automaticKind,
-            recoveredTerminalNotice: recoveredNotice ? true : nil
+            recoveredTerminalNotice: recoveredNotice ? true : nil, originalNoticeBatch: transfer.originalNoticeBatch
         )
         let destination = file(for: item)
         let cover = artworkFile(for: item)
@@ -775,12 +792,14 @@ final class DownloadLibrary {
 
     private func finishTerminalNotice(for transfer: Transfer, result: DownloadTerminalNotices.Result) {
         guard let batch = terminalBatches.removeValue(forKey: transfer.id) else { return }
-        finishTerminalNotice(batch.id, itemID: transfer.itemID, result: result)
+        finishTerminalNotice(batch.id, itemID: transfer.itemID, result: result,
+                             submitsCompletion: transfer.originalNoticeBatch == nil)
     }
 
-    private func finishTerminalNotice(_ batch: UUID, itemID: String, result: DownloadTerminalNotices.Result) {
+    private func finishTerminalNotice(_ batch: UUID, itemID: String, result: DownloadTerminalNotices.Result,
+                                      submitsCompletion: Bool = true) {
         guard let terminalNotices else { return }
-        Task { await terminalNotices.finish(batch, itemID: itemID, result: result) }
+        Task { await terminalNotices.finish(batch, itemID: itemID, result: result, submitsCompletion: submitsCompletion) }
     }
 
     func deliverRecoveredDownloadNotices(for accountID: String) async {
@@ -791,7 +810,7 @@ final class DownloadLibrary {
             let file = URL(fileURLWithPath: media.fileName).deletingPathExtension().lastPathComponent
             guard let itemID = media.itemID, let attempt = UUID(uuidString: file) else { continue }
             let item = DownloadTerminalNoticeItem(id: itemID, title: media.title, episode: media.episodeMetadata)
-            let settled = await terminalNotices.deliverRecovered(item, owner: accountID, attempt: attempt) {
+            let settled = await terminalNotices.deliverRecovered([item], owner: accountID, attempt: attempt) {
                 guard let index = currentDownload(matching: media) else { return false }
                 return items[index].recoveredTerminalNotice == true && items[index].localFileSize(in: folder) != nil
             }
@@ -802,6 +821,48 @@ final class DownloadLibrary {
             next[index].recoveredTerminalNotice = nil
             do { try setItems(next) }
             catch { return }
+        }
+        await deliverOriginalBatchNotices(for: accountID, using: terminalNotices)
+    }
+
+    private func deliverOriginalBatchNotices(for accountID: String, using notices: DownloadTerminalNotices) async {
+        let batches = Set(items(for: accountID).compactMap(\.originalNoticeBatch))
+        for batch in batches {
+            guard !Task.isCancelled else { return }
+            let saved = savedMembers(of: batch, owner: accountID)
+            let valid = batch.members.count > 1 && Set(batch.members.map(\.itemID)).count == batch.members.count
+            if valid, saved.count == batch.members.count {
+                let noticeItems = saved.compactMap { item in
+                    item.itemID.map { DownloadTerminalNoticeItem(id: $0, title: item.title, episode: item.episodeMetadata) }
+                }
+                let paths = saved.map(\.fileName)
+                let settled = await notices.deliverRecovered(noticeItems, owner: accountID, attempt: batch.id) {
+                    savedMembers(of: batch, owner: accountID).map(\.fileName) == paths
+                }
+                guard settled else { continue }
+            } else if valid, batch.members.allSatisfy({ member in
+                if saved.contains(where: { $0.itemID == member.itemID }) { return true }
+                let active = transferDetails["\(accountID)|\(member.itemID)"]
+                return active?.originalNoticeBatch == batch && active?.mediaSourceID == member.mediaSourceID
+            }) {
+                continue
+            }
+
+            var next = items
+            for index in next.indices where next[index].accountID == accountID && next[index].originalNoticeBatch == batch {
+                next[index].originalNoticeBatch = nil
+            }
+            do { try setItems(next) }
+            catch { return }
+        }
+    }
+
+    private func savedMembers(of batch: DownloadOriginalNoticeBatch, owner: String) -> [DownloadedMedia] {
+        batch.members.compactMap { member in
+            items.first { item in
+                item.accountID == owner && item.itemID == member.itemID && item.mediaSourceID == member.mediaSourceID
+                    && item.originalNoticeBatch == batch && item.localFileSize(in: folder) != nil
+            }
         }
     }
 
@@ -1740,6 +1801,15 @@ final class DownloadLibrary {
                                                                         episode: episode.number))
         }
         let terminalBatch = terminalNotices?.begin(accountID: accountID, items: noticeItems)
+        let originalBatch: DownloadOriginalNoticeBatch? = if let terminalBatch, scheduled.count > 1,
+            client.server.session.kind == .jellyfin, background != nil,
+            scheduled.allSatisfy({ $0.prepared.useBackgroundTransfer && canUseBackgroundTransfer(for: $0.prepared.request) }) {
+            DownloadOriginalNoticeBatch(id: terminalBatch, members: scheduled.map {
+                .init(itemID: $0.episode.id, mediaSourceID: $0.prepared.mediaSourceID)
+            })
+        } else {
+            nil
+        }
         whileHoldingDownloads {
             for (episode, prepared) in scheduled {
                 download(
@@ -1749,7 +1819,8 @@ final class DownloadLibrary {
                                                                                   season: episode.season, episode: episode.number),
                     mediaSourceID: prepared.mediaSourceID, quality: prepared.quality, useBackgroundTransfer: prepared.useBackgroundTransfer,
                     presentationMetadata: episode.presentationMetadata, estimatedBytes: prepared.estimatedBytes,
-                    requiresBackgroundTransfer: requiresBackgroundTransfer, terminalBatch: terminalBatch
+                    requiresBackgroundTransfer: requiresBackgroundTransfer, terminalBatch: terminalBatch,
+                    originalNoticeBatch: originalBatch
                 )
                 if let terminalBatch, terminalBatches["\(accountID)|\(episode.id)"]?.id != terminalBatch {
                     finishTerminalNotice(terminalBatch, itemID: episode.id, result: .canceled)

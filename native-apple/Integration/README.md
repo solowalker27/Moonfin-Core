@@ -735,6 +735,8 @@ The hosted recovery test queues a manual original, reopens the library with a re
 
 Use `run-download-edition-fixture.py --recover-notice` with the signed test product to verify a recovered stock Jellyfin Original against two ordinary viewers. The hosted check drives a real background `URLSession` completion with a reconstructed library, switches profiles during the controlled authorization read, and verifies one stable notification when the owner returns.
 
+Run `python3 native-apple/Integration/run-live-jellyfin-download-batch-recovery.py --device SIMULATOR_ID --xctestrun SIGNED_XCTESTRUN --result RESULT` for recovered Jellyfin automatic Original episode batches. The signed iPhone test restores a real background transfer after its first batch member was saved. It verifies one grouped notification request for the original viewer after both exact files are durable, a lost member or changed source staying silent, and deduplication when the notification center already accepted the same identifier. Both authored files advance in local playback while the stock server is gated. The test reconstructs the download library and controls notification submission in the simulator.
+
 ## Download activity fixtures
 
 Run `python3 native-apple/Integration/run-download-activity-fixture.py` and set `TEST_RUNNER_MOONFIN_DOWNLOAD_ACTIVITY_FIXTURE_URL` for `MoonfinNativeUITests/DownloadActivityUITests`. To verify real dashboard and concurrent bookmark behavior, run `run-download-activity-stock-contract.py --server jellyfin` or `--server emby` with Docker and FFmpeg. The runner also supports signed simulator execution with `--signed-device`, `--products` and `--result-bundle`.
