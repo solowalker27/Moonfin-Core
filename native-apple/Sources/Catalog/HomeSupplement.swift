@@ -58,9 +58,7 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
 
     static let favoritePageSize = 15
 
-    var supportsFavoritePaging: Bool {
-        self == .favoriteMovies || self == .favoriteShows || self == .favoriteAlbums || isJellyfinTVOnly
-    }
+    var supportsFavoritePaging: Bool { isFavorite }
 
     var isJellyfinTVOnly: Bool {
         self == .favoriteEpisodes || self == .favoritePeople || self == .favoriteArtists || self == .favoriteMusicVideos

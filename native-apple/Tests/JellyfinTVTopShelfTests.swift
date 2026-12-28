@@ -395,7 +395,7 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         for (section, type) in [(HomeSupplement.favoriteMovies, "Movie"), (.favoriteShows, "Series"),
                                 (.favoriteEpisodes, "Episode"), (.favoritePeople, "Person"),
                                 (.favoriteArtists, "MusicArtist"), (.favoriteMusicVideos, "MusicVideo"),
-                                (.favoriteAlbums, "MusicAlbum")] {
+                                (.favoriteAlbums, "MusicAlbum"), (.favoriteSongs, "Audio")] {
             let request = try section.favoriteRequest(server: server, favoriteOptions: options, pageOffset: 15)
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(url.path, "/Users/viewer/Items")
@@ -409,7 +409,8 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
             ])
         }
         XCTAssertFalse(HomeSupplement.favoriteAlbums.isJellyfinTVOnly)
-        XCTAssertThrowsError(try HomeSupplement.favoriteSongs.favoriteRequest(server: server, pageOffset: 15))
+        XCTAssertFalse(HomeSupplement.favoriteSongs.isJellyfinTVOnly)
+        XCTAssertThrowsError(try HomeSupplement.playlists.favoriteRequest(server: server, pageOffset: 15))
         XCTAssertThrowsError(try HomeSupplement.favoriteMovies.favoriteRequest(server: server, pageOffset: -1))
     }
 
@@ -1469,6 +1470,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let musicVideos: FavoriteSeedItem?
             let artists: FavoriteSeedItem?
             let albums: FavoriteSeedItem?
+            let songs: FavoriteSeedItem?
 
             struct FavoriteSeedItem: Decodable { let target: String }
         }
@@ -1500,7 +1502,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             layout.setDiscoversGenreRows(true, accountID: session.accountID)
             layout.setEnabled(true, row: "home-discovered-genre:\(genre.lowercased())", accountID: session.accountID)
             layout.setGenreOptions(.init(scope: .movies), accountID: session.accountID)
-            if stock.episodes != nil || stock.people != nil || stock.musicVideos != nil || stock.artists != nil || stock.albums != nil || stock.orders != nil || stock.pages != nil {
+            if stock.episodes != nil || stock.people != nil || stock.musicVideos != nil || stock.artists != nil || stock.albums != nil || stock.songs != nil || stock.orders != nil || stock.pages != nil {
                 layout.setDisplaysFavoriteRows(true, accountID: session.accountID)
                 layout.setEnabled(true, row: HomeSupplement.favoriteMovies.id, accountID: session.accountID)
                 layout.setEnabled(true, row: HomeSupplement.favoriteShows.id, accountID: session.accountID)
@@ -1508,8 +1510,8 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                 let rowOrder = [anchor, HomeSupplement.favoriteMovies.id, HomeSupplement.favoriteShows.id]
                 layout.move(row: anchor, aheadOf: HomeSupplement.favoriteMovies.id, defaults: rowOrder, accountID: session.accountID)
                 let isActor = session.accountID == viewer.accountID
-                if stock.albums != nil {
-                    let row = HomeSupplement.favoriteAlbums.id
+                if stock.albums != nil || stock.songs != nil {
+                    let row = stock.songs == nil ? HomeSupplement.favoriteAlbums.id : HomeSupplement.favoriteSongs.id
                     layout.setEnabled(true, row: row, accountID: session.accountID)
                     layout.move(row: row, after: HomeSupplement.favoriteShows.id, defaults: rowOrder + [row],
                                 accountID: session.accountID)
