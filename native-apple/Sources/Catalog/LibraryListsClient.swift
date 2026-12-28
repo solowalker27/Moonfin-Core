@@ -137,6 +137,19 @@ struct LibraryListsClient {
         return try JSONDecoder().decode(MediaPage.self, from: response).items
     }
 
+    func sortedJellyfinHomeCollections(_ options: HomeCollectionRowOptions) async throws -> [MediaItem] {
+        let data = try await server.send(jellyfinHomeCollectionsRequest(options))
+        return Array(try JSONDecoder().decode(MediaPage.self, from: data).items.prefix(HomeCollectionRowOptions.limit))
+    }
+
+    func jellyfinHomeCollectionsRequest(_ options: HomeCollectionRowOptions) throws -> URLRequest {
+        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        return try server.request(path: ["Users", server.session.userID, "Items"],
+                                  query: query(("IncludeItemTypes", LibraryListKind.collection.itemType),
+                                               ("Recursive", "true"), ("SortBy", options.sort.sortBy),
+                                               ("SortOrder", options.sortOrder), ("Limit", String(HomeCollectionRowOptions.limit))))
+    }
+
     func discoveredJellyfinCollections() async throws -> [HomeCustomRow] {
         guard server.session.kind == .jellyfin else { return [] }
         return try await Self.collectJellyfinCollectionRows { offset, limit in

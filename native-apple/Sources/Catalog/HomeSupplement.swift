@@ -1,5 +1,41 @@
 import Foundation
 
+struct HomeCollectionRowOptions: Codable, Equatable, Sendable {
+    static let limit = 18
+
+    enum Sort: Codable, Hashable, CaseIterable, Identifiable, Sendable {
+        case playlistOrder
+        case items(HomeStudioShelf.Sort)
+        case myRating
+
+        static let allCases: [Sort] = [.playlistOrder] + HomeStudioShelf.Sort.allCases.flatMap { field in
+            field == .communityRating ? [.items(field), .myRating] : [.items(field)]
+        }
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .playlistOrder: String(localized: "Playlist Order")
+            case .items(let field): field.title
+            case .myRating: String(localized: "My Rating")
+            }
+        }
+
+        var sortBy: String {
+            switch self {
+            case .playlistOrder, .myRating: "SortName"
+            case .items(let field): field.rawValue
+            }
+        }
+    }
+
+    var sort: Sort = .playlistOrder
+    var descending = false
+
+    var sortOrder: String { descending ? "Descending" : "Ascending" }
+}
+
 enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
     case favoriteMovies, favoriteShows, favoriteAlbums, favoriteSongs, playlists, collections
 

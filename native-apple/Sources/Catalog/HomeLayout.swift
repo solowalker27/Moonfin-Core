@@ -64,6 +64,7 @@ struct HomeLayout {
         var rewatchOptions: RewatchOptions?
         var customRows: [HomeCustomRow]?
         var discoversCollectionRows: Bool?
+        var collectionRowOptions: HomeCollectionRowOptions?
         var externalRows: [ExternalHomeRow]?
         var hiddenMoonbaseExternalRows: Set<String>?
         var moonbaseExternalRowReceipts: [String: Data]?
@@ -275,6 +276,14 @@ struct HomeLayout {
 
     func hasEnabledGameShelves(accountID: String) -> Bool {
         accounts[accountID]?.explicitlyEnabled?.contains(where: HomeGameShelf.containsRow) == true
+    }
+
+    func collectionRowOptions(accountID: String) -> HomeCollectionRowOptions {
+        accounts[accountID]?.collectionRowOptions ?? HomeCollectionRowOptions()
+    }
+
+    mutating func setCollectionRowOptions(_ options: HomeCollectionRowOptions, accountID: String) {
+        accounts[accountID, default: AccountLayout()].collectionRowOptions = options
     }
 
     func discoversCollectionRows(accountID: String) -> Bool {

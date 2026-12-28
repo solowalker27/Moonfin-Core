@@ -27,6 +27,13 @@ struct HomeView: View {
         let revision: Int
     }
 
+    private struct CollectionShelfLoad: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let revision: Int
+        let options: HomeCollectionRowOptions
+    }
+
     private struct FederatedActivityLoad: Equatable {
         let sources: [ServerSession]
         let revision: Int
@@ -191,6 +198,7 @@ struct HomeView: View {
     @State private var liveTVWatchUnavailable = false
     @State private var liveTVRefresh = 0
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
+    @State private var sortedCollections: (load: CollectionShelfLoad, items: [MediaItem])?
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
     @State private var customItems: [String: [MediaItem]] = [:]
@@ -930,6 +938,24 @@ struct HomeView: View {
         return Set(HomeSupplement.allCases.filter { layout.isEnabled(row: $0.id, accountID: accountID) })
     }
 
+    private var supplementLoadSections: Set<HomeSupplement> {
+        allowsCollectionDiscovery ? enabledSupplements.subtracting([.collections]) : enabledSupplements
+    }
+
+    private var collectionShelfLoad: CollectionShelfLoad? {
+        guard allowsCollectionDiscovery, enabledSupplements.contains(.collections),
+              let session = catalog.server?.session, accounts.active == session, catalog.homeRevision > 0 else { return nil }
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision,
+                     options: layout.collectionRowOptions(accountID: accountID))
+    }
+
+    private var collectionShelfItems: [MediaItem] {
+        guard let load = collectionShelfLoad, let sortedCollections,
+              load.session == sortedCollections.load.session,
+              load.profileRevision == sortedCollections.load.profileRevision else { return [] }
+        return sortedCollections.items
+    }
+
     private var imageTypeRows: [HomeLayoutEditor.Row] {
         guard rowStyle == .classic else { return [] }
         let catalogRowIDs: Set<String> = [HomeLayout.resume, HomeLayout.nextUp, HomeLayout.latest,
@@ -990,7 +1016,8 @@ struct HomeView: View {
             }
         }
         for section in enabledSupplements {
-            let items = (supplements[section] ?? []).map(catalog.resolved).filter { item in
+            let loaded = section == .collections && allowsCollectionDiscovery ? collectionShelfItems : supplements[section] ?? []
+            let items = loaded.map(catalog.resolved).filter { item in
                 section == .playlists || section == .collections || item.userData?.isFavorite != false
             }
             if !items.isEmpty {
@@ -1316,7 +1343,8 @@ struct HomeView: View {
         .task(id: gameLoad) {
             if let load = gameLoad, let client = gamesClient(for: load.context) { await gamesHome.load(load.shelves, client: client) }
         }
-        .task(id: enabledSupplements) { await loadSupplements(enabledSupplements) }
+        .task(id: supplementLoadSections) { await loadSupplements(supplementLoadSections) }
+        .task(id: collectionShelfLoad) { await loadSortedCollections(collectionShelfLoad) }
         .task(id: collectionDiscoveryLoad) { await discoverCollections(collectionDiscoveryLoad) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {
@@ -1572,7 +1600,14 @@ struct HomeView: View {
             for await (section, items) in group { result[section] = items }
             return result
         }
-        if !Task.isCancelled, sections == enabledSupplements { supplements = results }
+        if !Task.isCancelled, sections == supplementLoadSections { supplements = results }
+    }
+
+    private func loadSortedCollections(_ load: CollectionShelfLoad?) async {
+        guard let load, let server = catalog.server, server.session == load.session else { return }
+        guard let items = try? await LibraryListsClient(server: server).sortedJellyfinHomeCollections(load.options),
+              !Task.isCancelled, load == collectionShelfLoad else { return }
+        sortedCollections = (load, items)
     }
 
     private func discoverCollections(_ load: CollectionDiscoveryLoad?) async {
@@ -1641,7 +1676,7 @@ struct HomeView: View {
 
         await catalog.loadHome(force: true)
         guard !Task.isCancelled, owner == nil || owner == accounts.active else { return }
-        await loadSupplements(enabledSupplements)
+        await loadSupplements(supplementLoadSections)
         await loadSeerrHome(seerrHomeContext)
         await externalCharts.discover(context: discoverContext)
         await externalCharts.load(chartQuery, refresh: true)
@@ -2081,10 +2116,27 @@ struct HomeLayoutEditor: View {
     #if os(tvOS)
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
+        case collectionSortField, collectionSortDirection
     }
+
+    private enum CollectionSortRoute: Hashable {
+        case field, direction
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .field: LocalizedStringResource("Collections Row Sorting")
+            case .direction: LocalizedStringResource("Sort Order")
+            }
+        }
+
+        var focus: RowFocus { self == .field ? .collectionSortField : .collectionSortDirection }
+        var identifier: String { self == .field ? "home.collections.sort" : "home.collections.sort-order" }
+    }
+
     @FocusState private var rowFocus: RowFocus?
     @State private var visibilityFocusTarget: RowFocus?
     @State private var showsCustomRowPicker = false
+    @State private var collectionSortRoute: CollectionSortRoute?
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var editorFocusScope
     #endif
@@ -2426,6 +2478,10 @@ struct HomeLayoutEditor: View {
                             .focused($rowFocus, equals: .collectionDiscovery)
                             .id(RowFocus.collectionDiscovery)
                             #endif
+                            if layout.discoversCollectionRows(accountID: accountID) ||
+                                layout.isEnabled(row: HomeSupplement.collections.id, accountID: accountID) {
+                                collectionSortingControls
+                            }
                         }
                     }
                 }
@@ -2596,6 +2652,12 @@ struct HomeLayoutEditor: View {
             .onChange(of: showsCustomRowPicker) { wasPresented, presented in
                 if wasPresented && !presented { visibilityFocusTarget = .addCustomRow }
             }
+            .navigationDestination(item: $collectionSortRoute) { route in
+                collectionSortOptions(route)
+            }
+            .onChange(of: collectionSortRoute) { previous, current in
+                if current == nil { visibilityFocusTarget = previous?.focus }
+            }
             #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -2628,6 +2690,80 @@ struct HomeLayoutEditor: View {
             }
         }
     }
+
+    @ViewBuilder
+    private var collectionSortingControls: some View {
+        #if os(tvOS)
+        let options = layout.collectionRowOptions(accountID: accountID)
+        collectionSortLink(.field, value: options.sort.title)
+        collectionSortLink(.direction, value: options.descending ? String(localized: "Descending") : String(localized: "Ascending"))
+        #endif
+    }
+
+    #if os(tvOS)
+    private func collectionSortLink(_ route: CollectionSortRoute, value: String) -> some View {
+        Button {
+            collectionSortRoute = route
+        } label: {
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(route.title)
+                    Text(value).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityIdentifier(route.identifier)
+        .focused($rowFocus, equals: route.focus)
+        .id(route.focus)
+    }
+
+    private func collectionSortOptions(_ route: CollectionSortRoute) -> some View {
+        let options = layout.collectionRowOptions(accountID: accountID)
+        return List {
+            switch route {
+            case .field:
+                ForEach(HomeCollectionRowOptions.Sort.allCases) { sort in
+                    collectionSortChoice(sort.title, selected: options.sort == sort) {
+                        updateCollectionRowOption(\.sort, value: sort)
+                    }
+                }
+            case .direction:
+                collectionSortChoice(String(localized: "Ascending"), selected: !options.descending) {
+                    updateCollectionRowOption(\.descending, value: false)
+                }
+                collectionSortChoice(String(localized: "Descending"), selected: options.descending) {
+                    updateCollectionRowOption(\.descending, value: true)
+                }
+            }
+        }
+        .navigationTitle(route.title)
+    }
+
+    private func collectionSortChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                Spacer()
+                if selected { Image(systemName: "checkmark").accessibilityHidden(true) }
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func updateCollectionRowOption<Value>(_ keyPath: WritableKeyPath<HomeCollectionRowOptions, Value>, value: Value) {
+        update { layout in
+            var options = layout.collectionRowOptions(accountID: accountID)
+            options[keyPath: keyPath] = value
+            layout.setCollectionRowOptions(options, accountID: accountID)
+        }
+        collectionSortRoute = nil
+    }
+    #endif
 
     private func genreBinding<Value>(_ keyPath: WritableKeyPath<FederatedHomeGenres.Options, Value>) -> Binding<Value> {
         Binding(get: { layout.genreOptions(accountID: accountID)[keyPath: keyPath] }, set: { value in

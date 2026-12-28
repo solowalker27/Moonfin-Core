@@ -285,6 +285,44 @@ final class AppleTVCollectionDiscoveryTests: XCTestCase {
     }
 }
 
+final class AppleTVCollectionShelfSortingTests: XCTestCase {
+    func testAggregateCollectionSortUsesTheExactScopedJellyfinItemsRequest() throws {
+        let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!,
+            serverName: "Fixture", kind: .jellyfin, userID: "selected-viewer", userName: "Viewer",
+            token: "fixture-collection-sort-token", deviceID: "fixture-device"))
+        let client = LibraryListsClient(server: server)
+        let expectedSorts = ["SortName", "SortName", "DateCreated,SortName", "DateLastContentAdded,SortName",
+                             "PremiereDate,SortName", "OfficialRating,SortName", "Runtime,SortName", "Random",
+                             "CriticRating,SortName", "CommunityRating,SortName", "SortName", "DatePlayed,SortName",
+                             "PlayCount,SortName", "AlbumArtist,Album,SortName", "Album,SortName", "Artist,Album,SortName",
+                             "IndexNumber,SortName", "Genre,SortName", "IsFolder,SortName"]
+        XCTAssertEqual(HomeCollectionRowOptions.Sort.allCases.map(\.sortBy), expectedSorts)
+
+        for (option, expected) in zip(HomeCollectionRowOptions.Sort.allCases, expectedSorts) {
+            let request = try client.jellyfinHomeCollectionsRequest(.init(sort: option, descending: true))
+            XCTAssertEqual(request.httpMethod, "GET")
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/prefix/Users/selected-viewer/Items")
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") }), [
+                "IncludeItemTypes": "BoxSet", "Recursive": "true", "SortBy": expected,
+                "SortOrder": "Descending", "Limit": "18",
+            ])
+        }
+    }
+
+    func testCollectionRowSortDefaultsAndPersistsPerViewer() {
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.collectionRowOptions(accountID: "other").sort, .playlistOrder)
+        XCTAssertEqual(layout.collectionRowOptions(accountID: "other").sortOrder, "Ascending")
+        layout.setCollectionRowOptions(.init(sort: .items(.dateAdded), descending: true), accountID: "active")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertEqual(restored.collectionRowOptions(accountID: "active").sort.sortBy, "DateCreated,SortName")
+        XCTAssertEqual(restored.collectionRowOptions(accountID: "active").sortOrder, "Descending")
+        XCTAssertEqual(restored.collectionRowOptions(accountID: "other"), HomeCollectionRowOptions())
+    }
+}
+
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
     func testSeedStockJellyfinHiddenHomePagingViewer() async throws {
@@ -302,12 +340,15 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             }
             struct Collection: Decodable {
                 let title: String
+                let targetTitle: String?
                 let retained: String
                 let added: String
                 let peer: String
                 let peerName: String
             }
+            struct SortFixture: Decodable { let titleOrder: [String] }
             let editCollection: Collection?
+            let collectionSort: SortFixture?
             let viewer: String
             let hidden: Set<String>
             let standalone: Bool
@@ -344,7 +385,15 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             XCTAssertEqual(second.userID, collection.peer)
             XCTAssertNotEqual(viewer.accountID, second.accountID)
             layout.saveCustomRow(.init(source: .collection(collection.retained), title: collection.title), accountID: viewer.accountID)
-            layout.saveCustomRow(.init(source: .collection(collection.added), title: collection.title), accountID: second.accountID)
+            let targetTitle = collection.targetTitle ?? collection.title
+            layout.saveCustomRow(.init(source: .collection(collection.added), title: targetTitle), accountID: second.accountID)
+            if stock.collectionSort != nil {
+                let discovered = HomeCustomRow(source: .discoveredCollection(collection.added), title: targetTitle)
+                layout.setDiscoversCollectionRows(true, accountID: viewer.accountID)
+                layout.setEnabled(true, row: discovered.id, accountID: viewer.accountID)
+                layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: viewer.accountID)
+                layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: second.accountID)
+            }
             layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: second.accountID)
             if let order = stock.editOrder {
                 for row in [HomeLayout.featured, HomeLayout.latest, HomeLayout.rewatch] + order.libraryIDs.map(HomeLayout.latestInLibrary) {
