@@ -301,6 +301,10 @@ Use `--appletv --live-recovery retry` with the stock runner to interrupt the exa
 
 Use `--appletv --live-recovery retry-after-retune` to tune a different channel first. Only that channel fails. The alert names the replacement channel, Retry opens the same tuned channel in a new session, and Guide shows its moving stream before the final Back closes the tuner.
 
+Pass `--iphone --live-recovery transient` to grow the real stock rewind buffer, pause and rewind using the native Timeline, then resume through one authorized 503 on the original HLS playlist. The test verifies that playback advances behind live on the same session and tuner, Go Live moves back to the edge, and Guide and Close keep the playback lifecycle intact.
+
+The iPhone `--live-recovery retry` and `retry-after-retune` cases interrupt the exact selected tuner and refuse automatic retries before stock Jellyfin can allocate another tuner. The native alert names the failed channel and offers Retry and Close. One deliberate Retry of that channel creates a fresh session only after the previous Stop and tuner close. Guide shows moving video on the replacement. The receipt verifies one accepted Stop and one tuner close for each session and zero recording writes.
+
 ## Episodes during playback
 
 Run `python3 native-apple/Integration/run-episode-browser-fixture.py` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_FIXTURE_URL` to its printed loopback address. Start a second instance with `--deny-seasons` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_DENIED_INDEX_FIXTURE_URL` to the second address. Run `PlaybackEpisodeBrowserUITests` on an iPhone simulator to exercise authorization, season switching, real playback, exact resume, provider denial and Stop ordering.

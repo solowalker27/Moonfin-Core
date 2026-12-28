@@ -1173,7 +1173,10 @@ struct NativePlayerView: View {
     #endif
 
     private var failedLiveChannelName: String? {
-        #if os(tvOS)
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        #if os(iOS) || os(tvOS)
         let request = session.request
         if request.isLive, request.serverKind == .jellyfin, !request.title.isEmpty { return request.title }
         #endif

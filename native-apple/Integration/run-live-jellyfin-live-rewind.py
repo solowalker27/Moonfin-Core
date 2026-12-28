@@ -37,6 +37,14 @@ TV_RECOVERY_TESTS = {
     "retry-after-retune": ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                           "testSiriRemoteNamesTheRetunedStockJellyfinChannelWhenItFails"),
 }
+IPHONE_RECOVERY_TESTS = {
+    "transient": ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                  "testStockJellyfinIPhoneLiveKeepsRewindAfterOnePlaylistFailure"),
+    "retry": ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+              "testStockJellyfinIPhoneLiveRetriesOnlyTheNamedChannel"),
+    "retry-after-retune": ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                          "testStockJellyfinIPhoneLiveRetriesOnlyTheRetunedNamedChannel"),
+}
 TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
 TV_INFO_RETUNE_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
@@ -442,7 +450,7 @@ def main():
     parser.add_argument("--receipt", type=Path, help="Save the disposable relay receipt.")
     platform = parser.add_mutually_exclusive_group()
     platform.add_argument("--appletv", action="store_true", help="Verify the Apple TV Siri Remote transport.")
-    platform.add_argument("--iphone", action="store_true", help="Verify iPhone live Playback Info through retunes.")
+    platform.add_argument("--iphone", action="store_true", help="Verify native iPhone Live TV controls.")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--playback-info", action="store_true", help="Verify the Apple TV live playback information action.")
     scenario.add_argument("--live-info-retune", action="store_true", help="Verify live Info through retune, a refused lineup read, and missing schedule data.")
@@ -450,14 +458,18 @@ def main():
                                                      "stop-held-refused-close"),
                           help="Verify Apple TV live quality with a stock manifest and controlled request outcomes.")
     scenario.add_argument("--live-recovery", choices=("transient", "retry", "retry-after-retune"),
-                          help="Verify Apple TV playback through a scoped stock Jellyfin live interruption.")
+                          help="Verify playback through a scoped stock Jellyfin live interruption.")
     options = parser.parse_args()
     info_context = options.playback_info or options.live_info_retune
+    iphone_recovery = options.iphone and options.live_recovery is not None
+    guided_fixture = info_context or iphone_recovery
     recovery_retune = options.live_recovery == "retry-after-retune"
-    if options.iphone and not options.live_info_retune:
-        parser.error("--iphone requires --live-info-retune.")
-    if (options.playback_info or options.live_quality or options.live_recovery) and not options.appletv:
-        parser.error("This playback information, quality or recovery scenario requires --appletv.")
+    if options.iphone and not (options.live_info_retune or iphone_recovery):
+        parser.error("--iphone requires --live-info-retune or --live-recovery.")
+    if (options.playback_info or options.live_quality) and not options.appletv:
+        parser.error("This playback information or quality scenario requires --appletv.")
+    if options.live_recovery and not (options.appletv or options.iphone):
+        parser.error("--live-recovery requires --appletv or --iphone.")
     if options.live_info_retune and not (options.appletv or options.iphone):
         parser.error("--live-info-retune requires --appletv or --iphone.")
     result = options.result_bundle.resolve()
@@ -470,7 +482,7 @@ def main():
         for folder in ("media", "config", "cache"):
             (root / folder).mkdir()
         FIXTURE["prepare_media"](root / "media")
-        if info_context:
+        if guided_fixture:
             playlist = root / "media/tuner.m3u"
             playlist.write_text(playlist.read_text().replace('tvg-id="fixture"', f'tvg-id="fixture" tvg-chno="{LIVE_INFO_CHANNEL_NUMBER}"'))
         tuner_source = FIXTURE["TUNER"]
@@ -499,7 +511,7 @@ def main():
         administrator = DVR["Jellyfin"](address)
         DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
-        if info_context:
+        if guided_fixture:
             FIXTURE["configure_guide"](administrator)
         else:
             administrator.request("/LiveTv/TunerHosts", "POST", {
@@ -524,7 +536,7 @@ def main():
                               if row["Name"] == SECOND_INFO_NAME and row["Id"] != channel["Id"]), None),
                 "Stock Jellyfin did not expose the authorized second live channel.",
             )
-        if info_context:
+        if guided_fixture:
             lineup_query = urlencode({"UserId": user, "AddCurrentProgram": "true"})
             def live_context():
                 for row in viewer.request("/LiveTv/Channels?" + lineup_query)["Items"]:
@@ -564,7 +576,9 @@ def main():
         login = native.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
         if login["User"]["Id"] != user:
             raise RuntimeError("The native playback credentials did not belong to the exact viewer.")
-        if options.iphone:
+        if iphone_recovery:
+            tests = [IPHONE_RECOVERY_TESTS[options.live_recovery]]
+        elif options.iphone:
             tests = [IPHONE_INFO_TEST]
         elif info_context:
             tests = [TV_SEED, TV_INFO_SOURCE_TEST, TV_INFO_RETUNE_TEST if options.live_info_retune else TV_INFO_TEST]
@@ -619,7 +633,7 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_TOKEN": login["AccessToken"],
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_KEY": relay.fixture_key if relay else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PROGRAM": FIXTURE["TITLE"] if info_context else "",
-            "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_CHANNEL": f"{channel['ChannelNumber']} {channel['Name']}" if info_context else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_CHANNEL": f"{channel['ChannelNumber']} {channel['Name']}" if guided_fixture else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_RETUNE": json.dumps(retune_context) if retune_context else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_RECOVERY": options.live_recovery or "",
