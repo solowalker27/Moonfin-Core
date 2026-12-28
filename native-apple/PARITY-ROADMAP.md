@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Latest Movie Add to Favorites | Audit the pinned ordinary title context action on the authorized local Movie shelf | Verify explicit exact-title Add with readback, stable Home and See All focus, independent viewer and original bookmark playback. |
 | Jellyfin iPhone in-player Episode Cast & Crew | Audit the Episode and exact parent credit path using the verified Apple TV resolver | Verify same-player pause and Back, authorized inherited Person identity, and one original Close/Stop. |
-| Jellyfin Apple TV native chapter browsing | Audit the pinned named chapter picker and public AVKit chapter metadata | Verify exact authorized Jellyfin chapter labels and source-time chapter seeks on an original EDL session. |
+| Jellyfin Apple TV Episode Cast after queue transitions | Audit the lightweight successor metadata and reuse the verified exact credit resolver | Verify successor Cast & Crew after manual or automatic transition with exact Episode and Person ownership and the original source clocks. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV native named HLS chapters, `eb515c977`. Seven signed stock checks verified names on a rendition whose manifest lacked chapters, one Back, one Select to original source second 58, immediate native Play/Pause at the new clock, and one accepted Stop. The built-in marker path lost the first Play, and an earlier menu reverted to the old scrubber time. The shipped native menu passed both gates. Artwork remains open. Dedicated resources were retired.
 
 - Jellyfin iPhone in-player Movie Cast & Crew, `a81f2d275`. Signed stock verified dismissing Cast while moving or paused, exact authorized Person and read-only appearances, return to the same paused EDL source, one-tap control reveal, explicit resume and one accepted Stop. Denied Person and authored PGS passed alongside signed Apple TV. Dedicated resources were retired.
 
