@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import sleep
 from urllib.parse import urlencode, urlsplit
+from zipfile import ZipFile
 
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -31,6 +32,10 @@ IPHONE_TESTS = {
     "episodes": "testStockJellyfinIPhoneEpisodesCarriesExactExternalPGSAfterAcceptedStop",
     "next-up": "testStockJellyfinIPhoneNextUpCarriesExactExternalPGSAfterAcceptedStop",
     "autoplay": "testStockJellyfinIPhoneTimedNextUpCarriesExactExternalPGSAfterAcceptedStop",
+    "early-next-up": "testStockJellyfinIPhoneCreditsNextUpCarriesExactExternalPGSAfterAcceptedStop",
+    "early-autoplay": "testStockJellyfinIPhoneTimedCreditsNextUpCarriesExactExternalPGSAfterAcceptedStop",
+    "early-back": "testStockJellyfinIPhoneCreditsNextUpBackPreservesExternalPGS",
+    "early-default": "testStockJellyfinIPhoneCreditsStillOffersSkipWithExternalPGSByDefault",
 }
 TESTS = {
     "episodes": "testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop",
@@ -38,6 +43,10 @@ TESTS = {
     "next-up": "testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
     "autoplay": "testStockJellyfinTimedNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
 }
+
+
+EARLY_CREDITS = (12, 36)
+CHAPTER_SEGMENTS_SHA256 = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d70e4aae5337"
 
 
 def episode_edl(ordinal, route):
@@ -67,6 +76,33 @@ def authored_media(root, mode, route):
                 "-movflags", "+faststart", str(reordered),
             ], check=True)
             reordered.replace(file)
+        elif route.startswith("early-"):
+            chapters = root / "chapters.ffmetadata"
+            start, end = (seconds * 1000 for seconds in EARLY_CREDITS)
+            chapters.write_text(f""";FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END={start}
+title=Cold Open
+[CHAPTER]
+TIMEBASE=1/1000
+START={start}
+END={end}
+title=Credits
+[CHAPTER]
+TIMEBASE=1/1000
+START={end}
+END=100000
+title=Main Episode
+""")
+            chaptered = root / "chaptered.mp4"
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(file),
+                "-f", "ffmetadata", "-i", str(chapters), "-map", "0:v:0", "-map", "0:a", "-map_chapters", "1",
+                "-c", "copy", "-movflags", "+faststart", str(chaptered),
+            ], check=True)
+            chaptered.replace(file)
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{name}</title><season>1</season><episode>{ordinal}</episode></episodedetails>\n")
         (season / "edl" / f"{stem.name}.edl").write_text(episode_edl(ordinal, route))
@@ -224,7 +260,20 @@ def prepare(address, root, mode, route):
     assert stock["first"]["bitmap"] != stock["second"]["bitmap"] and stock["first"]["audio"] != stock["second"]["audio"]
     if mode == "accepted" and not embedded:
         assert stock["first"]["bitmapTitle"] not in expected_labels[1], expected_labels
-    return stock, password
+    if route.startswith("early-"):
+        task = next(entry for entry in admin.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan")
+        admin.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
+        for _ in range(45):
+            segments = viewer.request(f"/MediaSegments/{stock['first']['id']}")["Items"]
+            credits = next((segment for segment in segments if segment["Type"] == "Outro"), None)
+            if credits:
+                break
+            sleep(1)
+        else:
+            raise RuntimeError("Stock Chapter Segments did not publish the selected original Credits.")
+        assert (credits["StartTicks"], credits["EndTicks"]) == tuple(seconds * 10_000_000 for seconds in EARLY_CREDITS)
+        stock["creditsStart"], stock["creditsEnd"] = credits["StartTicks"], credits["EndTicks"]
+    return stock, password, admin
 
 
 class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
@@ -235,7 +284,7 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
             if path == f"/Videos/{target['id']}/{target['source']}/Subtitles/{target['bitmap']}/0/Stream.pgssub":
                 self.observe_response(path, query, body, 404)
                 return 404
-        if path != "/Sessions/Playing/Stopped" or not body:
+        if path != "/Sessions/Playing/Stopped" or not body or server.route in {"early-back", "early-default"}:
             return None
         report = json.loads(body)
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
@@ -250,13 +299,28 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
             server.receipt["events"].append(dict(active, event="stopPending", ticks=report.get("PositionTicks")))
         if server.mode == "refused":
             if server.route not in {"episodes", "embedded-episodes"}:
-                server.released.wait(timeout=30)
+                released = server.released.wait(timeout=30)
+                if released and server.route.startswith("early-"):
+                    viewer_id = server.viewer_id
+                    policy = server.administrator.request(f"/Users/{viewer_id}")["Policy"]
+                    policy["IsDisabled"] = True
+                    server.administrator.request(f"/Users/{viewer_id}/Policy", "POST", policy)
+                    return None
         elif server.released.wait(timeout=30):
             return None
         self.observe_response(path, query, body, 409)
         return 409
 
     def observe_response(self, path, query, body, status):
+        parts = path.strip("/").split("/")
+        if self.server.route.startswith("early-") and len(parts) == 2 and parts[0] in {"MediaSegments", "UserPlayedItems"}:
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with self.server.lock:
+                self.server.receipt["events"].append({
+                    "event": "segments" if parts[0] == "MediaSegments" else "watched", "item": parts[1],
+                    "status": status, "authorized": bool(token and token[1] in self.server.tokens),
+                })
+            return
         super().observe_response(path, query, body, status)
         if self.server.route == "embedded-episodes" and status == 200 and path.lower().endswith(".m3u8"):
             rendition = {"source": query.get("mediasourceid"), "session": query.get("playsessionid"),
@@ -271,9 +335,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--mode", choices=("accepted", "refused", "off", "ambiguous", "unavailable"), required=True)
-    parser.add_argument("--route", choices=TESTS, default="episodes")
+    parser.add_argument("--route", choices=TESTS | IPHONE_TESTS, default="episodes")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
     parser.add_argument("--plugin-build", type=Path, required=True)
+    parser.add_argument("--chapter-segments", type=Path)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--probe-only", action="store_true", help="Verify stock media and EDL discovery without starting Xcode")
@@ -282,10 +347,23 @@ def main():
         parser.error("Embedded Episodes exercises the Apple TV picker.")
     if args.mode == "unavailable" and args.route != "embedded-episodes":
         parser.error("The unavailable extraction check is for embedded Episodes.")
+    early = args.route.startswith("early-")
+    if early and (args.platform != "iphone" or args.chapter_segments is None):
+        parser.error("Early routes require --platform iphone and --chapter-segments.")
+    if args.route in {"early-back", "early-default"} and args.mode != "accepted":
+        parser.error("Use --mode accepted for the Back and default routes.")
+    if early and sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA256:
+        parser.error("Use the official ABI 12 Chapter Segments Provider 5.0.0.0 archive.")
     with TemporaryDirectory(prefix="moonfin-stock-pgs-episodes-") as temporary:
         root = Path(temporary)
         authored_media(root, args.mode, args.route)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
+        if early:
+            plugin = root / "config/plugins/Chapter Segments"
+            plugin.mkdir()
+            with ZipFile(args.chapter_segments) as archive:
+                for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
+                    (plugin / name).write_bytes(archive.read(name))
         (root / "cache").mkdir()
         container = subprocess.check_output([
             "docker", "run", "--rm", "--detach", "--publish", "127.0.0.1::8096",
@@ -296,7 +374,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, root, args.mode, args.route)
+            stock, password, administrator = prepare(address, root, args.mode, args.route)
             print(json.dumps({"stock": stock, "mode": args.mode, "route": args.route}), flush=True)
             if args.probe_only:
                 return
@@ -306,6 +384,7 @@ def main():
                 relay.stock = stock
                 relay.viewer_id = stock["viewer"]
                 relay.fixture_item = stock["first"]["id"]
+                relay.administrator = administrator
                 relay.mode = args.mode
                 relay.route = args.route
                 relay.quality_stop = None

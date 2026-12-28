@@ -4036,19 +4036,19 @@ final class NativePlayerSession {
         #if MOONFIN_AETHER_COMPATIBILITY
         compatibilityPlayback?.engine.pause()
         #endif
-        finish(at: duration, fromNextUpPreview: true)
+        finish(at: duration, includesIPhoneExternalPGS: duringCredits)
         return true
     }
 
-    private func finish(at time: Double, fromNextUpPreview: Bool = false) {
+    private func finish(at time: Double, includesIPhoneExternalPGS: Bool = true) {
         if updateAudiobookSleep(position: time, playing: false, reachedEnd: true) || expiredAudiobookSleep != nil {
             audiobookSleepFinishedAt = time
             return
         }
         cancelAudiobookSleep()
-        let includesTerminalIPhonePGS = !fromNextUpPreview && request.supportsTimedNextUpPreview
+        let includesEligibleIPhonePGS = includesIPhoneExternalPGS && request.supportsTimedNextUpPreview
         finishedJellyfinPrimarySubtitle = observesNextUp
-            ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesTerminalIPhonePGS) : nil
+            ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesEligibleIPhonePGS) : nil
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {

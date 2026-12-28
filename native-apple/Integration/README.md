@@ -73,6 +73,8 @@ Run `python3 native-apple/Integration/run-live-jellyfin-tvos-pgs-episodes.py SIM
 
 Use the same stock iPhone PGS fixture with `--route next-up --mode accepted` to verify deliberate terminal Next Up and `--route autoplay --mode accepted` to verify its countdown. The original reaches its EDL ending before the test acts on Next Up. The exact successor waits through the held Stop and starts Direct Play at original second nine with the reordered PGS and native Japanese audio. Run `--route next-up` with `--mode refused`, `--mode off`, or `--mode ambiguous` to verify refusal, explicit Off, and the ambiguous bitmap without a text fallback.
 
+Pass the verified Chapter Segments Provider 5.0.0.0 archive with `--chapter-segments ARCHIVE` to run `--platform iphone --route early-next-up --mode accepted` or `--route early-autoplay --mode accepted`. These cases verify the opt-in Credits offer while the original episode is still inside its playable Outro. The successor waits through the exact old session Stop at the original end, begins Direct Play from original EDL second nine, and carries the reordered external PGS and native Japanese audio. The `early-next-up` route also supports `--mode refused`, `--mode off`, and `--mode ambiguous`. Run `--route early-back --mode accepted` to dismiss only the offer and `--route early-default --mode accepted` to verify the original Skip Credits action with the default setting.
+
 The standard test scheme skips the live suites unless the environment is configured. The runner passes the generated credentials to a separate test launch and prints the XCTest result bundle path.
 
 ## Simulator background services
