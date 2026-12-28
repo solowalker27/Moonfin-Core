@@ -60,9 +60,11 @@ def create_media(root):
     (season / f"{first.name}.en.srt").write_text("1\n00:00:08,000 --> 00:00:30,000\nOriginal episode caption\n")
 
 
-def prepare(address):
+def prepare(address, retain_admin=None):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
+    if retain_admin is not None:
+        retain_admin["admin"] = admin
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
     admin.add_library(LIBRARY, "tvshows", "/media")
     password = secrets.token_urlsafe(18)

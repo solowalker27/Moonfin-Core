@@ -48,6 +48,9 @@ struct QueuePlayerView: View {
     #endif
     @State private var creditsWatchedPlaybackID: UUID?
     @State private var titleFavoriteUpdates: [UUID: TitleFavoriteUpdate] = [:]
+    #if os(iOS)
+    @State private var resolvedEpisodeFavorite: (playbackID: UUID, isFavorite: Bool)?
+    #endif
     #if os(tvOS)
     @State private var resolvedEpisodeCast: (playbackID: UUID, people: [MediaItem.Person])?
     #endif
@@ -207,16 +210,15 @@ struct QueuePlayerView: View {
     private func titleFavorite(for request: PlaybackRequest, playbackID: UUID) -> PlaybackTitleFavorite? {
         #if os(iOS) || os(tvOS)
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, !request.isEpisode, !request.isAudio,
-              !request.isLive, request.localURL == nil, request.cinemaPreroll == nil,
-              request.activeRecording == nil else { return nil }
+        guard supportsIPhoneTitleFavorite(request) else { return nil }
+        let favorite = request.catalogFavorite
+            ?? (resolvedEpisodeFavorite?.playbackID == playbackID ? resolvedEpisodeFavorite?.isFavorite : nil)
+        #else
+        let favorite = request.catalogFavorite
         #endif
         guard let catalog, let owner = catalog.server?.session, owner.kind == .jellyfin,
-              let initial = request.catalogFavorite, request.matchesServerSession(owner) else { return nil }
-        func isCurrent() -> Bool {
-            queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing
-                && authorizesAutomation() && kidsModePolicy.allows(.favorite)
-        }
+              let initial = favorite, request.matchesServerSession(owner) else { return nil }
+        func isCurrent() -> Bool { isCurrentTitleFavorite(playbackID) }
         guard isCurrent() else { return nil }
         let state = PlaybackTitleFavorite.State(
             isFavorite: catalog.playbackFavorite(for: request.itemID, initial: initial),
@@ -239,6 +241,40 @@ struct QueuePlayerView: View {
         nil
         #endif
     }
+
+    private func isCurrentTitleFavorite(_ playbackID: UUID) -> Bool {
+        queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing
+            && authorizesAutomation() && kidsModePolicy.allows(.favorite)
+    }
+
+    #if os(iOS)
+    private func supportsIPhoneTitleFavorite(_ request: PlaybackRequest) -> Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && !request.isAudio && !request.isLive
+            && request.localURL == nil && request.cinemaPreroll == nil && request.activeRecording == nil
+    }
+
+    private var iPhoneEpisodeFavoriteLookup: UUID? {
+        let request = currentPlaybackRequest
+        let playbackID = queue.playbackID
+        guard request.isEpisode, request.catalogFavorite == nil, resolvedEpisodeFavorite?.playbackID != playbackID,
+              !request.itemID.isEmpty, supportsIPhoneTitleFavorite(request), isCurrentTitleFavorite(playbackID),
+              let owner = catalog?.server?.session, owner.kind == .jellyfin,
+              request.matchesServerSession(owner) else { return nil }
+        return playbackID
+    }
+
+    private func loadIPhoneEpisodeFavorite() async {
+        // Compact queue entries can omit Favorite. Resolve only the adopted occurrence.
+        guard let playbackID = iPhoneEpisodeFavoriteLookup, let server = catalog?.server,
+              var request = try? server.request(path: ["UserItems", currentPlaybackRequest.itemID, "UserData"]) else { return }
+        request.httpShouldHandleCookies = false
+        guard let (data, response) = try? await MediaServer.response(for: request),
+              response.url == request.url, (200..<300).contains(response.statusCode),
+              !Task.isCancelled, iPhoneEpisodeFavoriteLookup == playbackID,
+              let isFavorite = try? JSONDecoder().decode(MediaItem.UserData.self, from: data).isFavorite else { return }
+        resolvedEpisodeFavorite = (playbackID, isFavorite)
+    }
+    #endif
 
     private func playbackCast(for request: PlaybackRequest, playbackID: UUID) -> PlaybackCast? {
         #if os(tvOS)
@@ -499,6 +535,9 @@ struct QueuePlayerView: View {
             audiobookListingIsComplete = loaded.audiobookListingIsComplete
             finishedLoadingQueue = true
         }
+        #if os(iOS)
+        .task(id: iPhoneEpisodeFavoriteLookup) { await loadIPhoneEpisodeFavorite() }
+        #endif
         #if os(tvOS)
         .task(id: episodeCastLookup) {
             guard let playbackID = episodeCastLookup, resolvedEpisodeCast?.playbackID != playbackID,

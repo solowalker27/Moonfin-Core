@@ -3194,6 +3194,267 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertFalse(closed.events.contains { ["hls", "encoderRelease"].contains($0.event) })
     }
 
+    @MainActor
+    func testStockIPhoneFavoritesOnlyTheActiveEpisode() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let supplied = fixture["MOONFIN_IPHONE_NEXT_UP_CAST_STOCK"],
+              let mode = fixture["MOONFIN_IPHONE_EPISODE_FAVORITE"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Episode Favorite fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Stock: Decodable {
+            let series: String
+            let season: String
+            let episode: String
+            let source: String
+            let neighbor: String
+            let neighborSource: String
+        }
+        struct Receipt: Decodable {
+            struct Compact: Decodable {
+                let authorized: Bool
+                let stockFavorite: Bool?
+                let deliveredFavorite: Bool?
+            }
+            struct Write: Decodable {
+                let kind: String
+                let item: String
+                let authorized: Bool
+                let active: Bool
+                let status: Int
+            }
+            struct Read: Decodable {
+                let item: String
+                let authorized: Bool
+                let oldStopAccepted: Bool
+            }
+            let events: [SubtitleReport]
+            let compactFavorites: [Compact]
+            let favoriteWrites: [Write]
+            let favoriteReads: [Read]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(supplied.utf8))
+        func request(_ route: String, method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: address.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            try await JSONDecoder().decode(Receipt.self, from: request("state"))
+        }
+        func wait(_ message: String, timeout: Duration = .seconds(18),
+                  file: StaticString = #filePath, line: UInt = #line,
+                  until test: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var current = try await receipt()
+            while !test(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(160))
+                current = try await receipt()
+            }
+            XCTAssertTrue(test(current), message, file: file, line: line)
+            return current
+        }
+        func stockState(episode: Bool = false, neighbor: Bool = true) async throws {
+            let states = try await JSONDecoder().decode([String: [String: Bool]].self, from: request("episode-favorites"))
+            XCTAssertEqual(states["owner"], ["episode": episode, "neighbor": neighbor, "season": false, "series": true])
+            XCTAssertEqual(states["peer"], ["episode": true, "neighbor": false, "season": true, "series": false])
+        }
+
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-autoplayNextEpisode", mode == "automatic" ? "YES" : "NO",
+                               "-playback.nextUpTimeout", "9000", "-playback.nextUpDisplay", "extended",
+                               "-playback.mediaSegmentCountdown", "both", "-replace_skip_outro_with_next_up", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockResultFromSearch("Episode Cast Stock Series", item: stock.series, in: app)
+        for id in [stock.season, stock.episode] {
+            let tile = app.buttons["catalog.item.\(id)"].firstMatch
+            XCTAssertTrue(tile.waitForExistence(timeout: 10))
+            tile.tap()
+        }
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        try await stockState()
+        openPlayback(in: app)
+
+        let started = try await wait("The original Episode starts at its authored EDL source time.") {
+            $0.events.contains { $0.event == "start" && $0.item == stock.episode }
+        }
+        let first = try XCTUnwrap(started.events.first { $0.event == "start" })
+        let oldSession = try XCTUnwrap(first.session)
+        func original(_ event: SubtitleReport) -> Bool {
+            event.authorized && event.item == stock.episode && event.source == stock.source && event.session == oldSession
+        }
+        XCTAssertTrue(original(first))
+        XCTAssertEqual(first.ticks, 40_000_000)
+        XCTAssertEqual(first.method, "DirectPlay")
+
+        let nativePause = nativeTransport(in: app, paused: false).firstMatch
+        let nativePlay = nativeTransport(in: app, paused: true).firstMatch
+        if mode == "automatic" {
+            _ = try await wait("The thin queued successor arrives with its Favorite field omitted.") {
+                $0.compactFavorites.contains { $0.authorized && $0.stockFavorite == true && $0.deliveredFavorite == nil }
+            }
+            let timeline = app.buttons["playback.timeline.open"].firstMatch
+            if !timeline.exists || !app.showsPlaybackControl(in: timeline.frame) { tapPicture(in: app) }
+            XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+            tap(timeline.frame, in: app)
+            let position = app.sliders["Playback Position"].firstMatch
+            XCTAssertTrue(position.waitForExistence(timeout: 8))
+            position.adjust(toNormalizedSliderPosition: 0.90)
+            let jump = app.buttons["Jump to Position"].firstMatch
+            XCTAssertTrue(jump.isHittable)
+            jump.tap()
+            let nearEnd = try await wait("The first Episode advances to the end of its original source.") {
+                $0.events.contains { original($0) && $0.event == "progress" && ($0.ticks ?? 0) >= 850_000_000 }
+            }
+            if nearEnd.events.last(where: original)?.paused == true {
+                PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+            }
+        } else if mode == "manual" {
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            let picker = app.buttons["playback.episodes.open"].firstMatch
+            if !picker.exists || !app.showsPlaybackControl(in: picker.frame) { tapPicture(in: app) }
+            XCTAssertTrue(picker.waitForExistence(timeout: 6))
+            tap(picker.frame, in: app)
+            let row = app.buttons["playback.episodes.item." + stock.neighbor].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8) && row.isHittable)
+            row.tap()
+        }
+
+        var active = first
+        if mode != "current" {
+            _ = try await wait("The active original Episode requests its exact Stop.", timeout: .seconds(32)) {
+                $0.events.contains { original($0) && $0.event == "stopPending" }
+            }
+            if mode == "automatic" {
+                let timer = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+                XCTAssertTrue(timer.waitForExistence(timeout: 5))
+                let remaining = try XCTUnwrap(timer.label.split(separator: ":").last.flatMap { Int($0) })
+                XCTAssertTrue((1...9).contains(remaining))
+                try await Task.sleep(for: .seconds(remaining) + .milliseconds(900))
+            }
+            let held = try await receipt()
+            XCTAssertTrue(held.favoriteWrites.isEmpty && held.favoriteReads.isEmpty)
+            XCTAssertFalse(held.events.contains { $0.item == stock.neighbor || $0.event == "stop" })
+            try await stockState()
+            _ = try await request("release", method: "POST")
+            let advanced = try await wait("The exact authorized successor starts after the original Stop.") {
+                $0.events.contains { $0.event == "start" && $0.item == stock.neighbor }
+            }
+            let oldStop = try XCTUnwrap(advanced.events.firstIndex { original($0) && $0.event == "stop" && $0.status == 204 })
+            let newStart = try XCTUnwrap(advanced.events.firstIndex { $0.event == "start" && $0.item == stock.neighbor })
+            XCTAssertLessThan(oldStop, newStart)
+            active = advanced.events[newStart]
+            XCTAssertTrue(active.authorized)
+            XCTAssertEqual(active.source, stock.neighborSource)
+            XCTAssertNotEqual(active.session, oldSession)
+            XCTAssertEqual(active.ticks, 90_000_000)
+            XCTAssertEqual(active.method, "DirectPlay")
+        }
+        let session = try XCTUnwrap(active.session)
+        func exact(_ event: SubtitleReport) -> Bool {
+            event.authorized && event.item == active.item && event.source == active.source && event.session == session
+        }
+        let initiallyFavorite = mode != "current"
+        let favorite = app.buttons["playback.favorite.toggle"].firstMatch
+        func revealFavorite(_ enabled: Bool) {
+            let label = enabled ? "Remove from Favorites" : "Add to Favorites"
+            if !favorite.exists || !app.showsPlaybackControl(in: favorite.frame) { tapPicture(in: app) }
+            XCTAssertTrue(favorite.waitForExistence(timeout: 7),
+                          "The regular iPhone Jellyfin player must offer Favorite for its active Episode.")
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                favorite.exists && favorite.isEnabled && favorite.label == label
+                    && app.showsPlaybackControl(in: favorite.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 6), .completed,
+                           "The active Episode must show its original viewer's exact Favorite state.")
+            XCTAssertGreaterThanOrEqual(favorite.frame.width, 43.9)
+            XCTAssertGreaterThanOrEqual(favorite.frame.height, 43.9)
+        }
+        revealFavorite(initiallyFavorite)
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        _ = try await wait("Native Pause holds the same active Episode.") {
+            $0.events.contains { exact($0) && $0.event == "progress" && $0.paused == true }
+        }
+        revealFavorite(initiallyFavorite)
+        attach(app.screenshot(), named: "Native exact Episode Favorite before action \(mode)")
+        let beforeWrite = try await receipt()
+        XCTAssertTrue(beforeWrite.favoriteWrites.isEmpty)
+        if mode == "automatic" {
+            XCTAssertEqual(beforeWrite.favoriteReads.map(\.item), [stock.neighbor])
+            XCTAssertTrue(beforeWrite.favoriteReads.allSatisfy { $0.authorized && $0.oldStopAccepted })
+        }
+        for (index, expected) in [!initiallyFavorite, initiallyFavorite].enumerated() {
+            tap(favorite.frame, in: app)
+            let changed = try await wait("The active Episode confirms exactly one deliberate Favorite change.") {
+                $0.favoriteWrites.count == index + 1
+            }
+            let write = try XCTUnwrap(changed.favoriteWrites.last)
+            XCTAssertEqual(write.item, active.item)
+            XCTAssertEqual(write.kind, expected ? "add" : "remove")
+            XCTAssertTrue(write.active && write.authorized && (200..<300).contains(write.status))
+            if mode == "current" { try await stockState(episode: expected) }
+            else { try await stockState(neighbor: expected) }
+            revealFavorite(expected)
+        }
+
+        let beforeSeek = try await receipt()
+        let paused = try XCTUnwrap(beforeSeek.events.last { exact($0) && $0.event == "progress" && $0.paused == true }?.ticks)
+        let timeline = app.buttons["playback.timeline.open"].firstMatch
+        if !timeline.exists || !app.showsPlaybackControl(in: timeline.frame) { tapPicture(in: app) }
+        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+        tap(timeline.frame, in: app)
+        let position = app.sliders["Playback Position"].firstMatch
+        XCTAssertTrue(position.waitForExistence(timeout: 8))
+        position.adjust(toNormalizedSliderPosition: 0.58)
+        let jump = app.buttons["Jump to Position"].firstMatch
+        XCTAssertTrue(jump.isHittable)
+        jump.tap()
+        XCTAssertTrue(jump.waitForNonExistence(timeout: 8))
+        let sought = try await wait("The native Timeline seeks on the same original Episode.") {
+            $0.events.dropFirst(beforeSeek.events.count).contains {
+                exact($0) && $0.event == "progress" && $0.paused == true && ($0.ticks ?? 0) > paused + 100_000_000
+            }
+        }
+        PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+        _ = try await wait("Explicit Play resumes the active Episode after its native seek.") {
+            $0.events.dropFirst(sought.events.count).contains {
+                exact($0) && $0.event == "progress" && $0.paused == false && ($0.ticks ?? 0) > paused + 100_000_000
+            }
+        }
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        await closeNativePlayer(in: app, returningTo: "Episode Cast Original", checksClosePixels: true, scrollsToReturnedTitle: true)
+        let closed = try await wait("One Native Close stops the exact active Episode.") {
+            $0.events.contains { exact($0) && $0.event == "stop" && $0.status == 204 }
+        }
+        let sessions = mode == "current" ? [session] : [oldSession, session]
+        XCTAssertEqual(closed.events.filter { $0.event == "start" }.compactMap(\.session), sessions)
+        XCTAssertEqual(closed.events.filter { $0.event == "stop" }.compactMap(\.session), sessions)
+        XCTAssertEqual(closed.events.filter { $0.event == "negotiate" }.map(\.item),
+                       mode == "current" ? [stock.episode] : [stock.episode, stock.neighbor])
+        XCTAssertEqual(closed.favoriteWrites.count, 2)
+        XCTAssertTrue(closed.events.contains {
+            $0.event == "edl" && $0.item == active.item && $0.source == active.source && $0.authorized && $0.status == 200
+        })
+        XCTAssertTrue(closed.events.contains {
+            $0.event == "stream" && $0.item == active.item && $0.source == active.source && $0.authorized && $0.status == 206
+        })
+        XCTAssertFalse(closed.events.contains { ["hls", "encoderRelease"].contains($0.event) })
+        try await stockState()
+    }
+
     // The mobile favorite action targets the playing Jellyfin item, even when its source is a different ID.
     @MainActor
     func testStockJellyfinIPhoneFavoritesOnlyTheActiveMovie() async throws {

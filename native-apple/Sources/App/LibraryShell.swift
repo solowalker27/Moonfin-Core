@@ -1055,9 +1055,8 @@ struct MoonfinLibraryShell: View {
            request.localURL == nil, !synchronized, item.type == "Movie" || request.isEpisode {
             let people = item.people?.filter { !$0.id.isEmpty }
             request.iPhoneCastPeople = request.isEpisode ? people : (people ?? [])
-            if item.type == "Movie" {
-                request.catalogFavorite = catalog.resolved(item).userData?.isFavorite == true
-            }
+            let favorite = catalog.resolved(item).userData?.isFavorite
+            request.catalogFavorite = request.isEpisode ? favorite : favorite == true
         }
         #endif
         #if os(tvOS)

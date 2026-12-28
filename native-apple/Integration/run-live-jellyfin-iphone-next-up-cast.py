@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify current iPhone Cast credits after stock Jellyfin Next Up or a manual Episodes pick."""
+"""Verify iPhone Cast and Episode Favorites with stock Jellyfin playback and queue transitions."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -27,6 +27,10 @@ NEXT_UP_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                 "testStockIPhoneAutomaticNextUpHydratesOnlyTheActiveEpisodeCast")
 MANUAL_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                "testStockIPhoneManualEpisodesPreservesTheConfirmedSuccessorCast")
+FAVORITE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                 "testStockIPhoneFavoritesOnlyTheActiveEpisode")
+FAVORITE_ITEMS = ("episode", "neighbor", "season", "series")
+FAVORITE_PEER = "Episode Favorite Second Viewer"
 
 
 def create_media(root):
@@ -41,8 +45,9 @@ def create_media(root):
     (season / "edl" / f"{second.name}.edl").write_text(SUCCESSOR_EDL)
 
 
-def prepare(address):
-    stock, password = EPISODE["prepare"](address)
+def prepare(address, favorite=False):
+    setup = {}
+    stock, password = EPISODE["prepare"](address, retain_admin=setup if favorite else None)
     viewer = DVR["Jellyfin"](address)
     login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": VIEWER, "Pw": password})
     assert login["User"]["Id"] == stock["viewer"] and not login["User"]["Policy"]["IsAdministrator"]
@@ -69,7 +74,8 @@ def prepare(address):
         SUCCESSOR_EDL.splitlines())
     stock.update(neighborSource=source["Id"], neighborGuest=guest["Id"], neighborDirector=director["Id"],
                  originalRuntime=first["RunTimeTicks"])
-    return stock, password
+    clients = favorite_clients(setup["admin"], address, stock, password) if favorite else None
+    return stock, password, clients
 
 
 class NextUpCastRelay(EPISODE["EpisodeCastRelay"]):
@@ -132,10 +138,101 @@ class NextUpCastRelay(EPISODE["EpisodeCastRelay"]):
         return super().reply(status, body, content_type, headers)
 
 
+def favorite_clients(admin, address, stock, password):
+    def sign_in(name, secret):
+        client = DVR["Jellyfin"](address)
+        login = client.request("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": secret})
+        assert not login["User"]["Policy"]["IsAdministrator"]
+        client.authorization += ', Token="' + login["AccessToken"] + '"'
+        return client, login["User"]["Id"]
+
+    owner, owner_id = sign_in(VIEWER, password)
+    assert owner_id == stock["viewer"]
+    peer_password = secrets.token_urlsafe(18)
+    admin.request("/Users/New", "POST", {"Name": FAVORITE_PEER, "Password": peer_password})
+    peer, peer_id = sign_in(FAVORITE_PEER, peer_password)
+    assert peer_id != owner_id
+    for client, selected in ((owner, ("neighbor", "series")), (peer, ("episode", "season"))):
+        for name in selected:
+            client.request(f"/UserFavoriteItems/{stock[name]}", "POST")
+        for name in FAVORITE_ITEMS:
+            assert client.request(f"/UserItems/{stock[name]}/UserData")["IsFavorite"] is (name in selected)
+    return owner, peer
+
+
+class EpisodeFavoriteRelay(NextUpCastRelay):
+    def exchange(self):
+        path = urlsplit(self.path).path
+        if path == "/fixture/episode-favorites":
+            if self.command != "GET" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            viewers = zip(("owner", "peer"), self.server.favorite_clients)
+            states = {viewer: {name: client.request(f"/UserItems/{self.server.stock[name]}/UserData")["IsFavorite"]
+                               for name in FAVORITE_ITEMS} for viewer, client in viewers}
+            return self.reply(200, json.dumps(states).encode())
+        return super().exchange()
+
+    do_GET = exchange
+    do_POST = exchange
+    do_DELETE = exchange
+
+    def episode_favorite_write(self, path):
+        parts = path.strip("/").split("/")
+        if len(parts) == 2 and parts[0] == "UserFavoriteItems" and self.command in {"POST", "DELETE"}:
+            with self.server.lock:
+                events = self.server.receipt["events"]
+                active = next((row for row in reversed(events) if row["event"] in ("start", "stop")), None)
+                valid = active is not None and active["event"] == "start" and active["item"] == parts[1]
+            return {"kind": "add" if self.command == "POST" else "remove",
+                    "item": parts[1], "authorized": self.authorized(), "active": valid}
+        return None
+
+    def request_rejection(self, path, query, body):
+        mutation = self.episode_favorite_write(path)
+        if mutation and not (mutation["authorized"] and mutation["active"]):
+            with self.server.lock:
+                self.server.receipt["favoriteWrites"].append(dict(mutation, status=403))
+            return 403
+        return super().request_rejection(path, query, body)
+
+    def observe_response(self, path, query, body, status):
+        fields = path.strip("/").split("/")
+        if self.command == "GET" and len(fields) == 3 and fields[0] == "UserItems" and fields[2] == "UserData":
+            with self.server.lock:
+                old_stop = any(row["event"] == "stop" and row["item"] == self.server.stock["episode"]
+                               and row["status"] == 204 for row in self.server.receipt["events"])
+                self.server.receipt["favoriteReads"].append({"item": fields[1], "authorized": self.authorized(),
+                                                            "oldStopAccepted": old_stop, "status": status})
+        mutation = self.episode_favorite_write(path)
+        if mutation:
+            with self.server.lock:
+                self.server.receipt["favoriteWrites"].append(dict(mutation, status=status))
+        super().observe_response(path, query, body, status)
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        path = urlsplit(self.path)
+        stock = self.server.stock
+        if (status == 200 and self.command == "GET" and path.path == f"/Shows/{stock['series']}/Episodes"):
+            response = json.loads(body)
+            successor = next((row for row in response["Items"] if row["Id"] == stock["neighbor"]), None)
+            if successor is not None:
+                state = successor.get("UserData") or {}
+                original = state.get("IsFavorite")
+                if self.server.favorite_mode == "automatic":
+                    state.pop("IsFavorite", None)
+                    body = json.dumps(response).encode()
+                with self.server.lock:
+                    self.server.receipt["compactFavorites"].append(
+                        {"authorized": self.authorized(), "stockFavorite": original,
+                         "deliveredFavorite": state.get("IsFavorite")})
+        return super().reply(status, body, content_type, headers)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--mode", choices=("automatic", "play-next", "refused", "denied-credits", "manual"), default="automatic")
+    parser.add_argument("--favorite", choices=("current", "automatic", "manual"))
     parser.add_argument("--plugin-build", required=True, type=Path)
     parser.add_argument("--derived-data", required=True, type=Path)
     parser.add_argument("--result-bundle", required=True, type=Path)
@@ -154,9 +251,10 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address)
+            stock, password, clients = prepare(address, favorite=bool(args.favorite))
             print("Stock verified two exact playable Episodes and a lightweight successor without People.", flush=True)
-            with ThreadingHTTPServer(("127.0.0.1", 0), NextUpCastRelay) as relay:
+            handler = EpisodeFavoriteRelay if args.favorite else NextUpCastRelay
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.stock, relay.mode = stock, args.mode
                 relay.viewer_id, relay.fixture_item = stock["viewer"], stock["episode"]
@@ -169,6 +267,12 @@ def main():
                 relay.lock, relay.released, relay.parent_released = Lock(), Event(), Event()
                 relay.receipt = {"events": [], "castEvents": [], "parentEvents": [], "castTitleReads": [],
                                  "castAppearanceReads": [], "compactLists": [], "episodeReads": []}
+                if args.favorite:
+                    relay.favorite_mode = args.favorite
+                    relay.favorite_clients = clients
+                    relay.receipt.update(compactFavorites=[], favoriteWrites=[], favoriteReads=[])
+                    if args.favorite == "current":
+                        relay.cast_intercepted = True
                 relay.tokens = set()
                 relay.quality_stop = None
                 relay.inline_scrub = None
@@ -184,7 +288,9 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_NEXT_UP_CAST_STOCK": json.dumps(stock),
                     "TEST_RUNNER_MOONFIN_IPHONE_NEXT_UP_CAST_MODE": args.mode,
                 })
-                test = MANUAL_TEST if args.mode == "manual" else NEXT_UP_TEST
+                if args.favorite:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_EPISODE_FAVORITE"] = args.favorite
+                test = FAVORITE_TEST if args.favorite else MANUAL_TEST if args.mode == "manual" else NEXT_UP_TEST
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
