@@ -207,6 +207,18 @@ struct NativePlayerView: View {
         return false
         #endif
     }
+
+    #if os(iOS)
+    private var allowsAutomaticPictureInPicture: Bool {
+        let request = session.request
+        return UIDevice.current.userInterfaceIdiom == .phone && request.serverKind == .jellyfin
+            && request.localURL == nil && !request.isLive && request.cinemaPreroll == nil
+            && nativeVideoReady && !session.isLoading && !session.isFinished && session.prompt == nil
+            && !showsPlaybackInformation && !showsNavigation && !showsPrimarySubtitleDelay && !isPresentingNextUp
+            && castReceiver == nil && !session.player.isExternalPlaybackActive
+    }
+    #endif
+
     private var usesAVKitVideoActions: Bool {
         #if os(iOS)
         // The ready standalone iPhone player can dismiss its enclosing full-screen presentation.
@@ -1465,6 +1477,7 @@ struct NativePlayerView: View {
                                           },
                                           hidesPlaybackControls: controlsLock.ownsTransport
                                             || usesPausedDescriptionTransport || pausedDescription != nil,
+                                          allowsAutomaticPictureInPicture: allowsAutomaticPictureInPicture,
                                           allowsVideoDoubleTap: allowsVideoDoubleTap,
                                           onInteraction: playerSurfaceInteracted, onDisplayReadiness: { nativeVideoReady = $0 })
                 .overlay { videoDoubleTapFeedback }

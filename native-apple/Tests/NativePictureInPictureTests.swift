@@ -5,6 +5,17 @@ import XCTest
 #if os(iOS)
 final class NativePictureInPictureTests: XCTestCase {
     @MainActor
+    func testRecordsThePublicSystemPictureInPictureCapability() {
+        let supported = AVPictureInPictureController.isPictureInPictureSupported()
+        let layer = AVPlayerLayer(player: AVPlayer())
+        XCTAssertEqual(AVPictureInPictureController(playerLayer: layer) != nil, supported)
+        let capability = XCTAttachment(string: "AVKit isPictureInPictureSupported returned \(supported).")
+        capability.name = "Public AVKit Picture in Picture capability"
+        capability.lifetime = .keepAlways
+        add(capability)
+    }
+
+    @MainActor
     func testPictureDoubleTapRecognizerIsOptInAndLeavesUIKitControlTouchesIntact() throws {
         let coordinator = NativePictureInPictureSurface.Coordinator()
         let view = UIView()
@@ -31,6 +42,25 @@ final class NativePictureInPictureTests: XCTestCase {
         XCTAssertTrue(controller.allowsPictureInPicturePlayback)
         XCTAssertFalse(controller.canStartPictureInPictureAutomaticallyFromInline)
         XCTAssertTrue(controller.showsPlaybackControls)
+    }
+
+    @MainActor
+    func testPrimaryInlineVideoUpdatesAutomaticPictureInPictureWithoutReplacingThePlayer() {
+        let player = AVPlayer()
+        var surface = NativePictureInPictureSurface(player: player, allowsAutomaticPictureInPicture: true)
+        let controller = surface.makeController()
+
+        XCTAssertTrue(controller.canStartPictureInPictureAutomaticallyFromInline)
+        surface.allowsAutomaticPictureInPicture = false
+        surface.updateController(controller)
+        XCTAssertFalse(controller.canStartPictureInPictureAutomaticallyFromInline)
+        XCTAssertTrue(controller.allowsPictureInPicturePlayback)
+        XCTAssertTrue(controller.player === player)
+
+        surface.allowsAutomaticPictureInPicture = true
+        surface.updateController(controller)
+        XCTAssertTrue(controller.canStartPictureInPictureAutomaticallyFromInline)
+        XCTAssertTrue(controller.player === player)
     }
 
     @MainActor

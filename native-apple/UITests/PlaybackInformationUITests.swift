@@ -2,6 +2,8 @@ import CoreGraphics
 import XCTest
 
 #if os(iOS)
+import AVKit
+
 final class PlaybackInformationUITests: XCTestCase {
     private struct TouchChrome {
         let close: CGRect
@@ -164,6 +166,123 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(isCurrent))
         XCTAssertTrue(events.contains { $0.event == "stream" && $0.item == item && $0.authorized && [200, 206].contains($0.status) })
         XCTAssertGreaterThan(try XCTUnwrap(stopped.position), try XCTUnwrap(start.position))
+    }
+
+    @MainActor
+    func testStockJellyfinIPhonePictureInPictureKeepsTheOriginalEDLSession() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let mode = fixture["MOONFIN_IPHONE_PIP"], ["foreground", "manual", "automatic"].contains(mode),
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Picture in Picture fixture.")
+        }
+        let supportsPiP = AVPictureInPictureController.isPictureInPictureSupported()
+        if mode != "foreground", !supportsPiP {
+            throw XCTSkip("AVKit reports no Picture in Picture support on this device.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+
+        func reports() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func waitForReport(after count: Int = 0, matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(18)
+            repeat {
+                if let result = try await reports().dropFirst(count).first(where: predicate) { return result }
+                try await Task.sleep(for: .milliseconds(200))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, "Expected the authorized stock Jellyfin playback report.")
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        let title = "Playback Diagnostics Fixture"
+        openStockResultFromSearch(title, item: item, in: app)
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable, app.debugDescription)
+        version.tap()
+        let selected = app.buttons[edition].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 8), app.debugDescription)
+        selected.tap()
+        for _ in 0..<6 where !app.buttons["detail.play"].isHittable { app.swipeDown() }
+        openPlayback(in: app)
+
+        let start = try await waitForReport { $0.event == "start" && $0.status == 204 }
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, 4, accuracy: 0.4)
+        func isCurrent(_ report: SubtitleReport) -> Bool {
+            report.authorized && report.item == item && report.source == source && report.session == session
+        }
+        XCTAssertTrue(isCurrent(start))
+        _ = try waitForInitialChrome(in: app)
+        let anchor = try await waitForReport { $0.event == "progress" && isCurrent($0) && ($0.ticks ?? 0) > 45_000_000 && $0.paused == false }
+        let position = try XCTUnwrap(anchor.ticks)
+        let prior = try await reports()
+
+        let inline = app.buttons.matching(NSPredicate(format: "identifier == %@ OR label ==[cd] %@",
+                                                     "PIP Button", "minimize video")).firstMatch
+        if mode == "foreground" {
+            if !supportsPiP { XCTAssertFalse(inline.exists) }
+            XCUIDevice.shared.press(.home)
+            let backgrounds = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                app.state == .runningBackground || app.state == .runningBackgroundSuspended
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [backgrounds], timeout: 8), .completed)
+            app.activate()
+        } else {
+            if mode != "automatic" {
+                if !inline.isHittable { tapPicture(in: app) }
+                XCTAssertTrue(inline.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+                inline.tap()
+            }
+            XCUIDevice.shared.press(.home)
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let floating = springboard.windows["PIP-SBInteractionPassThroughView"]
+            XCTAssertTrue(floating.waitForExistence(timeout: 8), springboard.debugDescription)
+            _ = try await waitForReport(after: prior.count) {
+                $0.event == "progress" && isCurrent($0) && ($0.ticks ?? 0) > position + 10_000_000 && $0.paused == false
+            }
+            let action = floating.buttons["Restore fullscreen"].firstMatch
+            if !action.exists { floating.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.65)).tap() }
+            XCTAssertTrue(action.waitForExistence(timeout: 4), springboard.debugDescription)
+            let frame = action.frame
+            XCTAssertFalse(frame.isEmpty)
+            springboard.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
+            XCTAssertTrue(floating.waitForNonExistence(timeout: 8))
+        }
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 8))
+
+        let moving = nativeTransport(in: app, paused: false).firstMatch
+        let paused = nativeTransport(in: app, paused: true).firstMatch
+        if !moving.exists && !paused.exists { tapPicture(in: app) }
+        if paused.exists { PlaybackChromeUITests.tapNativeTransport(paused, until: moving, in: app) }
+        let current = try await waitForReport(after: prior.count) {
+            $0.event == "progress" && isCurrent($0) && ($0.ticks ?? 0) > position + 10_000_000 && $0.paused == false
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(current.ticks), position)
+        let beforeClose = try await reports()
+        XCTAssertFalse(beforeClose.contains { $0.event == "stop" })
+        await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
+        let stopped = try await waitForReport { $0.event == "stop" && isCurrent($0) && $0.status == 204 }
+        XCTAssertGreaterThan(try XCTUnwrap(stopped.ticks), position)
+        let events = try await reports()
+        XCTAssertEqual(events.filter { $0.event == "start" }.map(\.session), [session])
+        XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.session), [session])
+        XCTAssertEqual(events.filter { $0.event == "negotiate" }.count, prior.filter { $0.event == "negotiate" }.count)
+        XCTAssertTrue(events.contains { $0.event == "edl" && $0.item == item && $0.source == source && $0.status == 200 && $0.authorized })
+        XCTAssertTrue(events.contains { $0.event == "stream" && $0.item == item && [200, 206].contains($0.status) && $0.authorized })
+        XCTAssertTrue(events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(isCurrent))
     }
 
     private struct SubtitleReport: Decodable {

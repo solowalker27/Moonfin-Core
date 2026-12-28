@@ -34,6 +34,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_PIP_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                   "testStockJellyfinIPhonePictureInPictureKeepsTheOriginalEDLSession")
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
 IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
@@ -572,6 +574,8 @@ def main():
                           help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
     scenario.add_argument("--iphone-preplay-pgs", action="store_true",
                           help="Verify iPhone Details PGS, native audio, Cancel, and Off on the selected edition.")
+    scenario.add_argument("--iphone-pip", choices=("foreground", "manual", "automatic"),
+                          help="Check the exact iPhone Direct Play session through foregrounding or Picture in Picture.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
                           help="Verify a selected edition's native pre-play PGS, independent audio and Off.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
@@ -645,7 +649,7 @@ def main():
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
-    if (arguments.quality_stop or player_sheet or seek_preview) and arguments.mode != "direct":
+    if (arguments.quality_stop or player_sheet or seek_preview or arguments.iphone_pip) and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
         parser.error("--result-bundle must point to a new test result.")
@@ -659,7 +663,8 @@ def main():
             preview_edl = IPHONE_PREVIEW_EDL
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
-                      phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip, player_sheet=player_sheet,
+                      phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip,
+                      player_sheet=player_sheet or bool(arguments.iphone_pip),
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
                       preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing)
         expected_external_pgs = None
@@ -734,6 +739,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_TEXT_TRACKS": json.dumps(delay_tracks),
                     "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PIP": arguments.iphone_pip or "",
                     "TEST_RUNNER_MOONFIN_TV_EXTERNAL_PGS_TRACKS": json.dumps(delay_tracks) if external_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PREPLAY_PGS": "1" if preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS": "1" if arguments.expect_tv_player_sheet_first_press_loss else "",
@@ -755,8 +761,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs else "MoonfinNativeTV"
-                if arguments.iphone_scrub_pause == "lifecycle":
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip else "MoonfinNativeTV"
+                if arguments.iphone_pip:
+                    tests = [IPHONE_PIP_TEST]
+                elif arguments.iphone_scrub_pause == "lifecycle":
                     env.update({
                         "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_URL": env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL"],
                         "TEST_RUNNER_MOONFIN_LIVE_JELLYFIN_USER": VIEWER,

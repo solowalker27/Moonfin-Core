@@ -265,6 +265,10 @@ The test changes the rendered track during HLS playback and turns it off. It che
 
 Run `MoonfinNativeUITests/PictureInPictureUITests` with `TEST_RUNNER_MOONFIN_RUN_PICTURE_IN_PICTURE_UI=1` on an iPhone or iPad where AVKit reports Picture in Picture support. The test opens the system floating player from a local video and restores the inline view. Simulator runtimes that do not advertise the capability skip this scenario.
 
+The primary native iPhone Jellyfin VOD player allows AVKit to start Picture in Picture on backgrounding. iOS controls automatic invocation through Settings > General > Picture in Picture. The signed `NativePictureInPictureTests` exercise the public controller configuration and capability independently of the floating UI.
+
+Run `python3 native-apple/Integration/run-live-jellyfin-tvos-playback-info.py SIMULATOR_ID --iphone-pip foreground --plugin-build EDL_BUILD_DIRECTORY --derived-data BUILD_DIRECTORY --result-bundle RESULT.xcresult` for the signed foreground return against disposable stock Jellyfin. It uses the exact authorized MP4 edition, its four-second EDL opening cut, and one Direct Play session through background, foreground, and native Close. Use `--iphone-pip manual` or `automatic` on a device where public AVKit reports Picture in Picture support. The automatic case expects the iOS Picture in Picture preference enabled and uses the Home action. Both cases verify the same playing source while floating, restore through the system control, and check one accepted Stop after inline Close.
+
 ## Aether compatibility playback
 
 Prepare the optional iPhone and iPad project with `python3 native-apple/Integration/prepare-aether-build.py`. Run `python3 native-apple/Integration/run-aether-compatibility-fixture.py` and set `TEST_RUNNER_MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL` to the printed loopback address for `AetherCompatibilityTests` and `AetherCompatibilityUITests` in the generated project. The fixture uses FFmpeg to create a Matroska clip from the demo video and verifies selection of the original provider playback session, pause and seek, and native playback for a version with cuts and mutes.

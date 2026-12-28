@@ -46,6 +46,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     var scrubPreview: NativeVideoScrubPreview?
     var onScrubPreviewVisible: (() -> Void)?
     var hidesPlaybackControls = false
+    var allowsAutomaticPictureInPicture = false
     var allowsVideoDoubleTap = false
     var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
     var onDisplayReadiness: ((Bool) -> Void)?
@@ -56,10 +57,9 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
 
     func makeController(coordinator: Coordinator? = nil) -> AVPlayerViewController {
         let controller = AVPlayerViewController()
-        updateController(controller)
         controller.allowsPictureInPicturePlayback = true
+        updateController(controller)
         controller.speeds = []
-        controller.canStartPictureInPictureAutomaticallyFromInline = false
         coordinator?.onDisplayReadiness = onDisplayReadiness
         coordinator?.observeDisplayReadiness(of: controller, fit: videoFit)
         coordinator?.onInteraction = onInteraction
@@ -90,6 +90,9 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         if controller.player !== player { controller.player = player }
         if controller.showsPlaybackControls == hidesPlaybackControls {
             controller.showsPlaybackControls = !hidesPlaybackControls
+        }
+        if controller.canStartPictureInPictureAutomaticallyFromInline != allowsAutomaticPictureInPicture {
+            controller.canStartPictureInPictureAutomaticallyFromInline = allowsAutomaticPictureInPicture
         }
         Self.apply(videoFit, to: controller)
     }
