@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Movies context removal | Audit the pinned held Select action on the local favorite shelf | Verify explicit exact-title removal, Cancel, neighboring focus and separate viewer and ordinary Favorites state. |
 | Jellyfin iPhone playback orientation lock | Audit the pinned explicit Landscape Lock and unlock while preserving native player startup | Verify native in-session orientation, rotation unlock, exact source and controls, and Close returning to the originating orientation. |
-| Jellyfin Apple TV in-player Cast & Crew | Audit the pinned cast panel and deliberate Person Details navigation from a playing movie | Verify native browse and Back keep the source, and selecting the exact authorized person waits for the original Stop. |
+| Jellyfin Apple TV in-player Episode Cast & Crew | Audit the pinned Episode, Season and Series credit fallback under the exact owner | Verify authorized merged credits, same-session Back, and exact Person Details after the original Stop. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV in-player Movie Cast & Crew, `bda7a84e3`. Four signed stock workflows verified first and repeated Play/Pause after native Back, sibling External Subtitles, selecting the exact stock Person after accepted original Stop, and safe refusal and held Close. The duplicate display-name case used synthetic labels for distinct stock Person IDs. Signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Quality visibility, `6a7d16f95`. Signed stock verified per-viewer hidden Quality with the saved 8 Mbps cap, native seek, a real restored 2 Mbps HLS encoder and ordered return to Automatic at the original clock. Forty-one models, Playback Info and signed Apple TV passed. Dedicated resources were retired.
 
