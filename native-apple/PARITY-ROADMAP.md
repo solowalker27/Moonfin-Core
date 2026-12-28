@@ -12,14 +12,18 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Latest Movie Remove from Favorites | Audit the pinned reverse action on the same eligible Latest card | Verify explicit exact-title removal, unchanged bookmark and focus, and continued Play or Resume and See All. |
+| Jellyfin Apple TV Favorite Movies contextual Play and Resume | Audit the pinned playback action on the local typed Favorite shelf | Verify exact later-page bookmark, native Back through Details to the same card, standard Select and existing Remove. |
 | Jellyfin iPhone audio changes during HLS playback | Audit the native single-rendition path and share the verified exact Apple TV audio handoff | Verify the provider’s alternate audio on the exact edition with native controls, original clock and authorized session cleanup. |
-| Jellyfin Apple TV audio changes during HLS playback | Audit stock single-rendition HLS and the pinned provider audio selection | Verify switching the exact original edition at the same source clock, authorized track and captions, and accepted old Stop and encoder cleanup. |
+| Jellyfin Apple TV HLS Audio with external text captions | Audit the exact external text choice and the verified audio handoff | Verify same-session caption intent and rendered cue across an authorized alternate audio adoption, with original source time and native controls. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV HLS Audio with subtitles Off, `4ddb7610c`. Seven signed checks verified the genuine 439 Hz to 880 Hz rendition switch on one original edition and source clock, accepted old Stop and encoder release, immediate native Play/Pause and final Stop. Refusal kept the original and Chapters and signed iPhone passed. Active captions remain open. Dedicated resources were retired.
+
+- Jellyfin Apple TV Latest Movie Remove from Favorites, `3a29d2a86`. Ten signed stock checks verified exact removal and readback, same-card focus and Add availability, unchanged bookmark and watched state, refusal and retry, separate viewer, Resume and See All. Existing typed removal and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Latest Movie contextual Play and Resume, `4c7fd103d`. Eight signed stock checks verified pure Cancel, explicit exact Movie Play from zero or Resume from 18 seconds, original Direct Play and one Stop, and native Back through Details to the same card. Short Select, See All, Favorite, linked scope and signed iPhone passed. Dedicated resources were retired.
 
