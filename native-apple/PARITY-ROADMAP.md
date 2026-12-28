@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Songs continuation | Audit the existing typed Audio shelf against the reference 15-item pager | Verify later-page exact track playback and Back focus, independent viewer and the existing toggle and sort. |
 | Jellyfin iPhone secondary subtitle size | Audit the reference relative-size control, saved values and inheritance from primary | Verify exact native glyph size changes, independent primary rendering and viewer storage on the original stock playback. |
-| Jellyfin Apple TV clickpad seek policy | Audit the three reference choices with public native AVKit controls | Verify that a blocked first direction reveals controls without seeking and that deliberate movement, pause and native playback remain usable on the same stock session. |
+| Jellyfin Apple TV Player Buttons visibility | Audit the pinned optional transport button settings and start with Playback Speed | Verify that hiding and restoring Speed changes the actual AVKit controls, survives relaunch and preserves native playback and chapters. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV clickpad seeking, `672038d6e`. Fourteen signed stock checks verified all three saved modes, visible reveal on a blocked or held press, the next deliberate seek, paused preview and Select, and exact native transport, chapters and Stop. Signed iPhone and Top Shelf passed. Physical touchpad swipes remain open. Dedicated resources were retired.
 
 - Jellyfin Apple TV Favorite Albums paging, `7d0d95701`. Fifty-two signed checks verified exact 15-item pages, stock Direct Play from the 21st Album, one accepted Stop and identical card focus after Back. The peer, ordinary Favorites, related shelves and signed iPhone passed. Dedicated resources were retired.
 
