@@ -44,6 +44,7 @@ struct QueuePlayerView: View {
     @State private var creditsWatchedPlaybackID: UUID?
     #if os(tvOS)
     @State private var updatingTitleFavorites: Set<UUID> = []
+    @State private var resolvedEpisodeCast: (playbackID: UUID, people: [MediaItem.Person])?
     #endif
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
                                                audio: JellyfinSeriesAudioChoices.Startup?)?
@@ -226,21 +227,43 @@ struct QueuePlayerView: View {
         #endif
     }
 
-    private func movieCast(for request: PlaybackRequest, playbackID: UUID) -> PlaybackMovieCast? {
+    private func playbackCast(for request: PlaybackRequest, playbackID: UUID) -> PlaybackCast? {
         #if os(tvOS)
-        guard request.isMovie, !request.movieCast.isEmpty, let catalog, let owner = catalog.server?.session,
-              owner.kind == .jellyfin, request.matchesServerSession(owner), let onOpenCastPerson else { return nil }
-        func isCurrent() -> Bool {
-            queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing && !kidsModePolicy.enabled
-                && episodeTransition == nil && nextUpTransition == nil && authorizesAutomation()
+        guard let catalog, let onOpenCastPerson, isCurrentCast(request, playbackID: playbackID) else { return nil }
+        let people: [MediaItem.Person]
+        if let resolvedEpisodeCast, resolvedEpisodeCast.playbackID == playbackID {
+            people = resolvedEpisodeCast.people
+        } else if request.isEpisode {
+            people = JellyfinEpisodeCast.merge(episodePeople: request.castPeople, parentActors: [])
+        } else {
+            people = request.castPeople
         }
-        guard isCurrent() else { return nil }
-        return PlaybackMovieCast(people: request.movieCast, catalog: catalog, isCurrent: isCurrent,
-                                 openPerson: onOpenCastPerson)
+        guard !people.isEmpty else { return nil }
+        return PlaybackCast(people: people, catalog: catalog,
+                            isCurrent: { isCurrentCast(request, playbackID: playbackID) },
+                            openPerson: onOpenCastPerson)
         #else
         nil
         #endif
     }
+
+    #if os(tvOS)
+    private func isCurrentCast(_ request: PlaybackRequest, playbackID: UUID) -> Bool {
+        guard request.isMovie || request.isEpisode, !request.isAudio, !request.isLive, request.localURL == nil,
+              request.cinemaPreroll == nil, let owner = catalog?.server?.session, owner.kind == .jellyfin,
+              request.matchesServerSession(owner), !owner.token.isEmpty else { return false }
+        return queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing && !kidsModePolicy.enabled
+            && episodeTransition == nil && nextUpTransition == nil && authorizesAutomation()
+    }
+
+    private var episodeCastLookup: UUID? {
+        let request = queue.current
+        let playbackID = queue.playbackID
+        guard request.isEpisode, request.episodeContext != nil, onOpenCastPerson != nil,
+              isCurrentCast(request, playbackID: playbackID) else { return nil }
+        return playbackID
+    }
+    #endif
 
     @ViewBuilder private var playerSurface: some View {
         let request = currentPlaybackRequest
@@ -329,7 +352,7 @@ struct QueuePlayerView: View {
                } : nil,
            tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
            tvTitleFavorite: titleFavorite(for: request, playbackID: playbackID),
-           tvMovieCast: movieCast(for: request, playbackID: playbackID),
+           tvPlaybackCast: playbackCast(for: request, playbackID: playbackID),
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
@@ -439,6 +462,17 @@ struct QueuePlayerView: View {
             audiobookListingIsComplete = loaded.audiobookListingIsComplete
             finishedLoadingQueue = true
         }
+        #if os(tvOS)
+        .task(id: episodeCastLookup) {
+            guard let playbackID = episodeCastLookup, resolvedEpisodeCast?.playbackID != playbackID,
+                  let context = request.episodeContext, let server = catalog?.server else { return }
+            let people = await JellyfinEpisodeCast.load(for: context, episodePeople: request.castPeople, using: server) {
+                isCurrentCast(request, playbackID: playbackID)
+            }
+            guard !Task.isCancelled, isCurrentCast(request, playbackID: playbackID), let people else { return }
+            resolvedEpisodeCast = (playbackID, people)
+        }
+        #endif
         .task(id: upcomingLookup) {
             upcomingEpisode = nil
             guard let upcomingLookup, let browseRequest, let lookup = PlaybackUpcomingEpisodeLookup(episode: browseRequest),

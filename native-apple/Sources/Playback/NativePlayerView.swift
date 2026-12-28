@@ -11,7 +11,7 @@ struct PlaybackTitleFavorite {
     let select: (Bool) -> Void
 }
 
-struct PlaybackMovieCast {
+struct PlaybackCast {
     let people: [MediaItem.Person]
     let catalog: CatalogModel
     let isCurrent: () -> Bool
@@ -295,7 +295,7 @@ struct NativePlayerView: View {
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let tvPlaylistSteps: TVVideoSteps?
     let tvTitleFavorite: PlaybackTitleFavorite?
-    let tvMovieCast: PlaybackMovieCast?
+    let tvPlaybackCast: PlaybackCast?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
@@ -334,7 +334,7 @@ struct NativePlayerView: View {
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         tvPlaylistSteps: TVVideoSteps? = nil,
         tvTitleFavorite: PlaybackTitleFavorite? = nil,
-        tvMovieCast: PlaybackMovieCast? = nil,
+        tvPlaybackCast: PlaybackCast? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
@@ -381,7 +381,7 @@ struct NativePlayerView: View {
         self.onShowQueue = onShowQueue
         self.tvPlaylistSteps = tvPlaylistSteps
         self.tvTitleFavorite = tvTitleFavorite
-        self.tvMovieCast = tvMovieCast
+        self.tvPlaybackCast = tvPlaybackCast
         self.onShowEpisodes = onShowEpisodes
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
@@ -1772,7 +1772,7 @@ struct NativePlayerView: View {
                                           onContentFocus: {
                                               isTVExternalSubtitlesFocused = $0 && canOpenTVExternalSubtitles
                                           }) : nil,
-                                      castTab: movieCastTab,
+                                      castTab: playbackCastTab,
                                       onOpenQueue: tvPlaylistQueueAction,
                                       onVideoNext: tvVideoNextAction,
                                       onVideoPrevious: tvVideoPreviousAction,
@@ -1883,32 +1883,32 @@ struct NativePlayerView: View {
         showsTVStreamingQuality = true
     }
 
-    private var movieCastTab: TVMovieCastCredits? {
-        guard offersTVJellyfinPlaybackActions, let tvMovieCast, tvMovieCast.isCurrent() else { return nil }
-        return TVMovieCastCredits(people: tvMovieCast.people, catalog: tvMovieCast.catalog,
+    private var playbackCastTab: TVPlaybackCastCredits? {
+        guard offersTVJellyfinPlaybackActions, let tvPlaybackCast, tvPlaybackCast.isCurrent() else { return nil }
+        return TVPlaybackCastCredits(people: tvPlaybackCast.people, catalog: tvPlaybackCast.catalog,
                                   isPreparing: isOpeningTVCastPerson, stopRefused: tvCastStopRefused,
-                                  onFocusChanged: { isTVCastFocused = $0 }, onSelect: openTVMovieCastPerson, onClose: close)
+                                  onFocusChanged: { isTVCastFocused = $0 }, onSelect: openTVCastPerson, onClose: close)
     }
 
-    private func openTVMovieCastPerson(_ person: MediaItem.Person) {
-        guard let tvMovieCast, tvMovieCast.isCurrent(), tvMovieCast.people.contains(person),
+    private func openTVCastPerson(_ person: MediaItem.Person) {
+        guard let tvPlaybackCast, tvPlaybackCast.isCurrent(), tvPlaybackCast.people.contains(person),
               offersTVJellyfinPlaybackActions, !isOpeningTVCastPerson, !session.isChangingStreamingQuality else { return }
         tvCastStopRefused = false
         isOpeningTVCastPerson = true
         Task {
-            let accepted = tvMovieCast.isCurrent() ? await session.confirmJellyfinStopForQueueSelection() : false
+            let accepted = tvPlaybackCast.isCurrent() ? await session.confirmJellyfinStopForQueueSelection() : false
             isOpeningTVCastPerson = false
             if defersTVCastClose {
                 defersTVCastClose = false
                 if !accepted { session.stop() }
                 return
             }
-            guard tvMovieCast.isCurrent() else { return }
+            guard tvPlaybackCast.isCurrent() else { return }
             guard accepted else {
                 tvCastStopRefused = true
                 return
             }
-            if !tvMovieCast.openPerson(person) { close() }
+            if !tvPlaybackCast.openPerson(person) { close() }
         }
     }
 
@@ -3049,7 +3049,7 @@ struct NativePlayerView: View {
 }
 
 #if os(tvOS)
-struct TVMovieCastCredits: View {
+struct TVPlaybackCastCredits: View {
     private enum FocusTarget: Hashable {
         case credit(Int), close
     }

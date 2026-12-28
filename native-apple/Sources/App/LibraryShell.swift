@@ -1054,9 +1054,7 @@ struct MoonfinLibraryShell: View {
         request.isMovie = item.type == "Movie"
         if request.serverKind == .jellyfin, request.localURL == nil, !synchronized, request.isMovie || request.isEpisode {
             request.catalogFavorite = catalog.resolved(item).userData?.isFavorite == true
-            if request.isMovie {
-                request.movieCast = (item.people ?? []).filter { !$0.id.isEmpty }
-            }
+            request.castPeople = (item.people ?? []).filter { !$0.id.isEmpty }
         }
         #endif
         if !synchronized {

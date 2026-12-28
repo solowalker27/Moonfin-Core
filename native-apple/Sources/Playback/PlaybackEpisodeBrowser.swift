@@ -19,6 +19,88 @@ struct PlaybackEpisodeContext: Equatable, Sendable {
     }
 }
 
+#if os(tvOS)
+enum JellyfinEpisodeCast {
+    @MainActor
+    static func load(
+        for context: PlaybackEpisodeContext, episodePeople: [MediaItem.Person], using server: MediaServer,
+        isCurrent: () -> Bool
+    ) async -> [MediaItem.Person]? {
+        guard !Task.isCancelled, isCurrent() else { return nil }
+
+        var parentActors: [MediaItem.Person] = []
+        if let seasonID = context.seasonID, seasonID != context.seriesID {
+            let season = try? await server.item(seasonID)
+            guard !Task.isCancelled, isCurrent() else { return nil }
+            if let season, season.id == seasonID, season.type == "Season",
+               (season.seriesID ?? season.parentID) == context.seriesID {
+                parentActors = actors(in: season.people ?? [])
+            }
+        }
+        if parentActors.isEmpty {
+            let series = try? await server.item(context.seriesID)
+            guard !Task.isCancelled, isCurrent() else { return nil }
+            if let series, series.id == context.seriesID, series.type == "Series" {
+                parentActors = actors(in: series.people ?? [])
+            }
+        }
+        return merge(episodePeople: episodePeople, parentActors: parentActors)
+    }
+
+    static func merge(episodePeople: [MediaItem.Person], parentActors: [MediaItem.Person]) -> [MediaItem.Person] {
+        let episodeActors = actors(in: episodePeople)
+        let episodeActorIDs = Set(episodeActors.map(\.id))
+        let inherited = parentActors.filter { !episodeActorIDs.contains($0.id) }
+        let episodeCrew = episodePeople.filter { !$0.id.isEmpty && !isActor($0) }
+        return episodeActors.map(formatRole) + inherited + episodeCrew.map(formatRole)
+    }
+
+    private static func actors(in people: [MediaItem.Person]) -> [MediaItem.Person] {
+        people.filter { !$0.id.isEmpty && isActor($0) }
+    }
+
+    private static func isActor(_ person: MediaItem.Person) -> Bool {
+        person.type == "Actor" || person.type == "GuestStar"
+    }
+
+    private static func formatRole(_ person: MediaItem.Person) -> MediaItem.Person {
+        let role = person.role?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let label: String
+        let format: String
+        switch person.type {
+        case "GuestStar":
+            label = String(localized: LocalizedStringResource("Guest Star"))
+            format = String(localized: LocalizedStringResource("%@ (Guest Star)"))
+            if role.localizedCaseInsensitiveContains(label) { return withRole(role, for: person) }
+        case "Director":
+            label = String(localized: LocalizedStringResource("Episode Director"))
+            format = String(localized: LocalizedStringResource("%@ (Episode Director)"))
+            if role.caseInsensitiveCompare("Director") == .orderedSame
+                || role.caseInsensitiveCompare(String(localized: LocalizedStringResource("Director"))) == .orderedSame {
+                return withRole(label, for: person)
+            }
+        case "Writer":
+            label = String(localized: LocalizedStringResource("Episode Writer"))
+            format = String(localized: LocalizedStringResource("%@ (Episode Writer)"))
+            if role.caseInsensitiveCompare("Writer") == .orderedSame
+                || role.caseInsensitiveCompare(String(localized: LocalizedStringResource("Writer"))) == .orderedSame {
+                return withRole(label, for: person)
+            }
+        default:
+            return person
+        }
+        let formatted = role.isEmpty || role.caseInsensitiveCompare(label) == .orderedSame
+            ? label : String(format: format, role)
+        return withRole(formatted, for: person)
+    }
+
+    private static func withRole(_ role: String, for person: MediaItem.Person) -> MediaItem.Person {
+        MediaItem.Person(id: person.id, name: person.name, role: role, type: person.type,
+                         primaryImageTag: person.primaryImageTag)
+    }
+}
+#endif
+
 struct PlaybackEpisodeStop {
     enum Requirement {
         case ordinary

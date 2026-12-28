@@ -53,7 +53,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var videoFit: PlaybackVideoFit? = nil
     var onCycleVideoFit: (() -> Void)? = nil
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
-    var castTab: TVMovieCastCredits? = nil
+    var castTab: TVPlaybackCastCredits? = nil
     var onOpenQueue: (() -> Void)?
     var onVideoNext: (() -> Void)?
     var onVideoPrevious: (() -> Void)?
@@ -366,7 +366,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var managesVideoFit = false
         var liveChannels: LiveChannels?
         var externalSubtitleTab: ExternalSubtitlesTabController?
-        var castTab: UIHostingController<TVMovieCastCredits>?
+        var castTab: UIHostingController<TVPlaybackCastCredits>?
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
         var onCycleVideoFit: (() -> Void)?
