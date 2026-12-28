@@ -193,6 +193,35 @@ private actor ShelfArtworkGate {
     }
 }
 
+final class AppleTVHomeRowOrderTests: XCTestCase {
+    func testMovingDownPreservesDisabledRowsAndCanInsertAfterTheLastRow() {
+        let account = "jellyfin-editor-order"
+        let selected = HomeLayout.nextUp
+        let disabled = HomeLayout.pinnedLibraries
+        let next = HomeLayout.resume
+        let custom = HomeCustomRow(source: .playlist("saved-list"), title: "Saved List")
+        let trailingLayouts: [[String]] = [[], [custom.id, HomeLayout.latest]]
+
+        for trailing in trailingLayouts {
+            let defaults = [selected, disabled, next] + trailing
+            var layout = HomeLayout()
+            layout.setEnabled(false, row: disabled, accountID: account)
+            layout.setEnabled(false, row: custom.id, accountID: account)
+            layout.saveCustomRow(custom, accountID: account)
+            layout.move(row: selected, aheadOf: disabled, defaults: defaults, accountID: account)
+            layout = HomeLayout(data: layout.data)
+
+            layout.move(row: selected, after: next, defaults: defaults, accountID: account)
+            let saved = HomeLayout(data: layout.data)
+            XCTAssertEqual(saved.rows(defaults: defaults, accountID: account), [disabled, next, selected] + trailing)
+            XCTAssertEqual(Array(saved.enabledRows(defaults: defaults, accountID: account).prefix(2)), [next, selected])
+            XCTAssertFalse(saved.isEnabled(row: disabled, accountID: account))
+            XCTAssertFalse(saved.isEnabled(row: custom.id, accountID: account))
+            XCTAssertEqual(saved.customRows(accountID: account), [custom])
+        }
+    }
+}
+
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
     func testSeedStockJellyfinHiddenHomePagingViewer() async throws {
@@ -204,9 +233,14 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             throw XCTSkip("Seed only the ordinary stock hidden Home paging viewer.")
         }
         struct Stock: Decodable {
+            struct EditOrder: Decodable {
+                let libraryIDs: [String]
+                let pinnedLibraryID: String
+            }
             let viewer: String
             let hidden: Set<String>
             let standalone: Bool
+            let editOrder: EditOrder?
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: username,
@@ -222,6 +256,15 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         var layout = HomeLayout()
         layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
         layout.setMergesContinueWatchingAndNextUp(!stock.standalone, accountID: viewer.accountID)
+        if let order = stock.editOrder {
+            layout.setPinned(true, libraryID: order.pinnedLibraryID, accountID: viewer.accountID)
+            let defaults = [HomeLayout.resume, HomeLayout.pinnedLibraries, HomeLayout.nextUp, HomeLayout.latest]
+            layout.move(row: HomeLayout.resume, aheadOf: HomeLayout.pinnedLibraries, defaults: defaults, accountID: viewer.accountID)
+            for row in [HomeLayout.featured, HomeLayout.latest, HomeLayout.rewatch]
+                + order.libraryIDs.map(HomeLayout.latestInLibrary) {
+                layout.setEnabled(false, row: row, accountID: viewer.accountID)
+            }
+        }
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
         defaults.set(try JSONEncoder().encode([viewer.accountID: stock.hidden]), forKey: "hiddenHomeTitles")
         let accounts = Accounts(demo: false, defaults: defaults)

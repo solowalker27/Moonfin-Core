@@ -1359,6 +1359,191 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin Edit Home fixture.")
+        }
+        struct Stock: Decodable {
+            struct Order: Decodable {
+                let movieID: String
+                let episodeID: String
+                let movieDetails: String
+                let source: String
+                let ticks: Int64
+            }
+            let editOrder: Order
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let position: Int64?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Page: Decodable {
+                let offset: Int
+                let authorized: Bool
+                let status: Int
+            }
+            let details: [Event]
+            let transport: [Event]
+            let pages: [Page]
+            struct OtherPage: Decodable { let path: String; let status: Int }
+            let otherPaging: [OtherPage]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8)).editOrder
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var current = try await receipt()
+            while !condition(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(condition(current), "The selected stock movie should play and report its authorized session.")
+            return current
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let nextHeading = app.staticTexts["catalog.shelf.heading.builtin:next"].firstMatch
+        let pinnedHeading = app.staticTexts["Pinned Libraries"].firstMatch
+        let movie = app.buttons["catalog.item.\(stock.movieID)"].firstMatch
+        let episode = app.buttons["catalog.item.\(stock.episodeID)"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        func toggle(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: "home.row.builtin:\(id)").firstMatch
+        }
+        let resumeToggle = toggle("resume")
+        let pinnedToggle = toggle("pinned")
+        let nextToggle = toggle("next")
+        let nextCell = app.cells.containing(.switch, identifier: "home.row.builtin:next").firstMatch
+        func moveControl(_ direction: String, label: String) -> XCUIElement {
+            let control = app.buttons["home.row.move-\(direction).builtin:next"].firstMatch
+            return control.exists ? control : nextCell.buttons[label].firstMatch
+        }
+        var moveUp: XCUIElement { moveControl("up", label: "Move Up") }
+        var moveDown: XCUIElement { moveControl("down", label: "Move Down") }
+        func editorOrder() -> [String] {
+            let identifiers = ["resume", "pinned", "next"].map { "home.row.builtin:" + $0 }
+            return app.switches.matching(NSPredicate(format: "identifier IN %@", identifiers))
+                .allElementsBoundByIndex.map(\.identifier)
+        }
+        func focused(_ element: XCUIElement?) -> Bool {
+            guard let element, element.exists else { return false }
+            return element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains { $0.hasFocus }
+        }
+        func reaches(_ destination: XCUIElement, direction: XCUIRemote.Button, moves: Int) {
+            for _ in 0..<moves where !focused(destination) { remote.press(direction) }
+            XCTAssertTrue(focused(destination), app.debugDescription)
+        }
+        func assertHomeOrder(nextFirst: Bool) {
+            XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(resumeHeading.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(nextHeading.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(nextHeading.frame.minY < resumeHeading.frame.minY, nextFirst)
+            XCTAssertTrue(movie.exists && episode.exists, app.debugDescription)
+            XCTAssertFalse(pinnedHeading.exists)
+        }
+        func openEditor() {
+            reaches(options, direction: .down, moves: 12)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Edit Home")).firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func assertPinnedOff() {
+            XCTAssertTrue(pinnedToggle.exists, app.debugDescription)
+            XCTAssertEqual(pinnedToggle.value as? String, "0", pinnedToggle.debugDescription)
+        }
+        assertHomeOrder(nextFirst: false)
+        openEditor()
+        for _ in 0..<24 {
+            if focused(nextCell) || focused(nextToggle) || focused(moveUp) || focused(moveDown) { break }
+            remote.press(.down)
+        }
+        XCTAssertTrue(focused(nextCell) || focused(nextToggle) || focused(moveUp) || focused(moveDown), app.debugDescription)
+        XCTAssertEqual(editorOrder(), ["home.row.builtin:resume", "home.row.builtin:pinned", "home.row.builtin:next"], app.debugDescription)
+        assertPinnedOff()
+        XCTAssertEqual(nextToggle.value as? String, "1")
+        XCTAssertEqual(resumeToggle.value as? String, "1")
+        if !focused(moveUp), focused(nextToggle) || focused(nextCell) { remote.press(.down) }
+        if !focused(moveUp), focused(moveDown) { remote.press(.left) }
+        XCTAssertTrue(focused(moveUp), "The Siri Remote must focus Next Up’s own Move Up without selecting its Toggle.\n\(app.debugDescription)")
+        XCTAssertTrue(moveUp.isEnabled, app.debugDescription)
+        remote.press(.select)
+        let expectedOrder = ["home.row.builtin:next", "home.row.builtin:resume", "home.row.builtin:pinned"]
+        let deadline = ContinuousClock.now + .seconds(6)
+        while editorOrder() != expectedOrder, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(150))
+        }
+        XCTAssertEqual(editorOrder(), expectedOrder,
+                       "One Move Up must place Next Up ahead of the previous enabled Home row.")
+        assertPinnedOff()
+        XCTAssertEqual(nextToggle.value as? String, "1")
+        XCTAssertEqual(resumeToggle.value as? String, "1")
+        XCTAssertTrue(moveDown.isEnabled)
+        XCTAssertTrue(focused(nextToggle) || focused(moveDown), app.debugDescription)
+
+        remote.press(.menu)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        assertHomeOrder(nextFirst: true)
+        let edited = try await receipt()
+        XCTAssertTrue(edited.transport.isEmpty && edited.otherPaging.isEmpty)
+        app.terminate()
+        app.launch()
+        assertHomeOrder(nextFirst: true)
+        reaches(movie, direction: .down, moves: 12)
+        remote.press(.select)
+        let details = app.staticTexts[stock.movieDetails].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(play.label, "Resume")
+        reaches(play, direction: .down, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received { read in
+            read.transport.contains { $0.event == "start" }
+                && read.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.position, stock.ticks)
+        remote.press(.menu)
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        assertHomeOrder(nextFirst: true)
+        let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        let lifecycle = stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }
+        XCTAssertEqual(lifecycle.map(\.event), ["negotiate", "start", "stop"])
+        XCTAssertEqual(lifecycle.last?.source, stock.source)
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.movieID && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(stopped.details.contains { $0.item == stock.movieID && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(stopped.otherPaging.isEmpty && stopped.pages.allSatisfy { $0.offset == 0 && $0.authorized && $0.status == 200 })
+    }
+
+    @MainActor
     func testStockJellyfinHiddenHomePagesKeepTheirRawOffsets() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),

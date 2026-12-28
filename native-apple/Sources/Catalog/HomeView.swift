@@ -2002,6 +2002,10 @@ struct HomeLayoutEditor: View {
     @State private var liveTVProbe: (HomeLiveTV.Scope, HomeLiveTV.Availability)?
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @Environment(\.dismiss) private var dismiss
+    #if os(tvOS)
+    private enum RowMoveFocus: Hashable { case up(String), down(String) }
+    @FocusState private var rowMoveFocus: RowMoveFocus?
+    #endif
 
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
 
@@ -2030,6 +2034,14 @@ struct HomeLayoutEditor: View {
         return HomeNextUpWindow.supports(provider)
     }
 
+    private var usesTVJellyfinMoveControls: Bool {
+        #if os(tvOS)
+        customCatalog?.server?.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
     var body: some View {
         let options = includesRecommendations ? layout.recommendations(accountID: accountID) : HomeRecommendationOptions()
         let externalRows = layout.externalRows(accountID: accountID)
@@ -2048,6 +2060,7 @@ struct HomeLayoutEditor: View {
         }
         let order = layout.rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint)
             .filter { availability.hasLineup || ($0 != HomeLayout.liveTV && $0 != HomeLayout.onNow) }
+        let moveOrder = usesTVJellyfinMoveControls ? order.filter { layout.isEnabled(row: $0, accountID: accountID) } : order
         let customIDs = Set(layout.customRows(accountID: accountID).map(\.id))
         NavigationStack {
             List {
@@ -2175,42 +2188,81 @@ struct HomeLayoutEditor: View {
                     }
                 }
                 Section("Rows") {
-                    ForEach(Array(order.enumerated()), id: \.element) { index, id in
+                    ForEach(order, id: \.self) { id in
                         if let row = allRows.first(where: { $0.id == id }) {
-                            VStack(alignment: .leading) {
-                                Toggle(row.title, isOn: Binding(
-                                    get: { layout.isEnabled(row: id, accountID: accountID) },
-                                    set: { enabled in update { $0.setEnabled(enabled, row: id, accountID: accountID) } }
-                                ))
-                                .disabled(id == HomeLayout.onNow && availability != .airing)
-                                .accessibilityIdentifier("home.row.\(id)")
-                                HStack {
-                                    Button("Move Up", systemImage: "arrow.up") {
-                                        guard index > 0 else { return }
-                                        update {
-                                            $0.move(row: id, aheadOf: order[index - 1], defaults: defaults, accountID: accountID,
+                            let moveIndex = moveOrder.firstIndex(of: id)
+                            let previous = moveIndex.flatMap { $0 > 0 ? moveOrder[$0 - 1] : nil }
+                            let next = moveIndex.flatMap { moveOrder.dropFirst($0 + 1).first }
+                            let visibility = Toggle(row.title, isOn: Binding(
+                                get: { layout.isEnabled(row: id, accountID: accountID) },
+                                set: { enabled in update { $0.setEnabled(enabled, row: id, accountID: accountID) } }
+                            ))
+                            .disabled(id == HomeLayout.onNow && availability != .airing)
+                            .accessibilityIdentifier("home.row.\(id)")
+                            let moveUp = Button("Move Up", systemImage: "arrow.up") {
+                                guard let previous else { return }
+                                update {
+                                    $0.move(row: id, aheadOf: previous, defaults: defaults, accountID: accountID,
+                                            moonbaseOrderEndpoint: moonbaseOrderEndpoint)
+                                }
+                                #if os(tvOS)
+                                if usesTVJellyfinMoveControls { rowMoveFocus = moveIndex == 1 ? .down(id) : .up(id) }
+                                #endif
+                            }
+                            .disabled(previous == nil)
+                            let moveDown = Button("Move Down", systemImage: "arrow.down") {
+                                guard let next else { return }
+                                update { layout in
+                                    if usesTVJellyfinMoveControls {
+                                        layout.move(row: id, after: next, defaults: defaults, accountID: accountID,
                                                     moonbaseOrderEndpoint: moonbaseOrderEndpoint)
-                                        }
-                                    }
-                                    .disabled(index == 0)
-                                    Button("Move Down", systemImage: "arrow.down") {
-                                        guard index + 1 < order.count else { return }
-                                        update {
-                                            $0.move(row: order[index + 1], aheadOf: id, defaults: defaults, accountID: accountID,
+                                    } else {
+                                        layout.move(row: next, aheadOf: id, defaults: defaults, accountID: accountID,
                                                     moonbaseOrderEndpoint: moonbaseOrderEndpoint)
-                                        }
-                                    }
-                                    .disabled(index + 1 == order.count)
-                                    if customIDs.contains(id) {
-                                        Button("Remove Row", systemImage: "trash", role: .destructive) {
-                                            update { $0.removeCustomRow(id, accountID: accountID) }
-                                        }
                                     }
                                 }
-                                #if os(iOS)
-                                .buttonStyle(.borderless)
-                                .labelStyle(.iconOnly)
+                                #if os(tvOS)
+                                if usesTVJellyfinMoveControls { rowMoveFocus = moveIndex == moveOrder.count - 2 ? .up(id) : .down(id) }
                                 #endif
+                            }
+                            .disabled(next == nil)
+                            let remove = Button("Remove Row", systemImage: "trash", role: .destructive) {
+                                update { $0.removeCustomRow(id, accountID: accountID) }
+                            }
+                            if usesTVJellyfinMoveControls {
+                                VStack(alignment: .leading) {
+                                    visibility
+                                    if customIDs.contains(id) { remove }
+                                }
+                                if previous != nil || next != nil {
+                                    HStack {
+                                        moveUp.accessibilityIdentifier("home.row.move-up.\(id)")
+                                        #if os(tvOS)
+                                            .focused($rowMoveFocus, equals: .up(id))
+                                        #endif
+                                        moveDown.accessibilityIdentifier("home.row.move-down.\(id)")
+                                        #if os(tvOS)
+                                            .focused($rowMoveFocus, equals: .down(id))
+                                        #endif
+                                    }
+                                    .buttonStyle(.bordered)
+                                    #if os(tvOS)
+                                    .focusSection()
+                                    #endif
+                                }
+                            } else {
+                                VStack(alignment: .leading) {
+                                    visibility
+                                    HStack {
+                                        moveUp
+                                        moveDown
+                                        if customIDs.contains(id) { remove }
+                                    }
+                                    #if os(iOS)
+                                    .buttonStyle(.borderless)
+                                    .labelStyle(.iconOnly)
+                                    #endif
+                                }
                             }
                         }
                     }

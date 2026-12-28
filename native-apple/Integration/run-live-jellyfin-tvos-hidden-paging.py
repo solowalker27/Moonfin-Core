@@ -24,6 +24,7 @@ ACTIVITY = HIDE["ACTIVITY"]
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinHiddenHomePagingViewer"
 UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHiddenHomePagesKeepTheirRawOffsets"
 RESUME_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinStandaloneResumePagesKeepTheirBookmarkAndScope"
+ORDER_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries"
 USERNAME = "Hidden Home Paging Viewer"
 PAGE_SIZE = 18
 COUNT = 40
@@ -132,8 +133,9 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     next_counts = (next_up_count, next_up_count + 1) if resume_series else (next_up_count,)
     next_up = actual_pages(viewer, viewer_id, "nextUp", *next_counts)
     assert all(item["series"] for item in next_up)
-    resume_prefix = 0 if layout == "standalone" else len(resume) if exhaust else 2 * PAGE_SIZE
-    next_prefix = 0 if layout == "standalone-resume" else len(next_up) if exhaust else 2 * PAGE_SIZE
+    edit_order = layout == "edit-order"
+    resume_prefix = 0 if edit_order or layout == "standalone" else len(resume) if exhaust else 2 * PAGE_SIZE
+    next_prefix = 0 if edit_order or layout == "standalone-resume" else len(next_up) if exhaust else 2 * PAGE_SIZE
     hidden = {f"series:{item['series']}" if item["series"] else f"item:{item['id']}" for item in resume[:resume_prefix]}
     for item in next_up[:next_prefix]:
         hidden.update((f"series:{item['series']}", f"nextUp:series:{item['series']}"))
@@ -162,6 +164,16 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
             source, = data["MediaSources"]
             assert data["UserData"]["PlaybackPositionTicks"] == bookmark_ticks[item["id"]]
             stock["bookmark"] = {"source": source["Id"], "ticks": bookmark_ticks[item["id"]]}
+    if edit_order:
+        libraries = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+        movie_library, = (library for library in libraries if library["Name"] == "Paging Movies")
+        movie, = resume
+        episode, = next_up
+        data = viewer.request(f"/Users/{viewer_id}/Items/{movie['id']}")
+        source, = data["MediaSources"]
+        stock["editOrder"] = {"libraryIDs": [library["Id"] for library in libraries], "pinnedLibraryID": movie_library["Id"],
+                              "movieID": movie["id"], "episodeID": episode["id"], "movieDetails": data["Overview"],
+                              "source": source["Id"], "ticks": bookmark_ticks[movie["id"]]}
     return stock, password
 
 
@@ -198,7 +210,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("later-visible", "exhausted"), required=True)
-    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both"), default="combined")
+    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order"), default="combined")
     parser.add_argument("--hold-first", action="store_true", help="Hold the first continuation of the row under test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -206,6 +218,8 @@ def main():
     args = parser.parse_args()
     if args.hold_first and (args.layout not in {"standalone", "standalone-both"} or args.case != "later-visible"):
         parser.error("--hold-first requires later-visible with the standalone or standalone-both layout.")
+    if args.layout == "edit-order" and args.case != "later-visible":
+        parser.error("--layout edit-order uses the later-visible case.")
     with TemporaryDirectory(prefix="moonfin-stock-tv-hidden-paging-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
@@ -215,6 +229,9 @@ def main():
         resume_count = LATER_COUNT if resume_series and not exhaust else COUNT
         movie_count = resume_count - (len(HIDDEN_RESUME_EPISODES) if resume_series else 0)
         next_up_count = COUNT if exhaust or args.layout == "standalone-resume" else LATER_COUNT
+        if args.layout == "edit-order":
+            movie_count, next_up_count = 1, 1
+        test = ORDER_UI if args.layout == "edit-order" else RESUME_UI if resume_series else UI
         make_media(root, movie_count, next_up_count, resume_series)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
@@ -253,7 +270,7 @@ def main():
                         "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath",
                         str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
                         "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + HOST, "-only-testing:" + (RESUME_UI if resume_series else UI),
+                        "-only-testing:" + HOST, "-only-testing:" + test,
                     ], env=environment).returncode
                     if status == 0:
                         summary = json.loads(subprocess.check_output([

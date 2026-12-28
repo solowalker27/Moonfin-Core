@@ -543,6 +543,15 @@ struct HomeLayout {
         accounts[accountID, default: AccountLayout()].order = order
     }
 
+    mutating func move(row: String, after other: String, defaults: [String], accountID: String,
+                       moonbaseOrderEndpoint: URL? = nil) {
+        let remaining = rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint)
+            .filter { $0 != row }
+        guard let anchor = remaining.firstIndex(of: other) else { return }
+        move(row: row, aheadOf: remaining.dropFirst(anchor + 1).first, defaults: defaults, accountID: accountID,
+             moonbaseOrderEndpoint: moonbaseOrderEndpoint)
+    }
+
     func isPinned(libraryID: String, accountID: String) -> Bool {
         accounts[accountID]?.pinned.contains(libraryID) == true
     }
