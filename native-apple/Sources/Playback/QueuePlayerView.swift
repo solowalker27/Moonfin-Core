@@ -228,6 +228,9 @@ struct QueuePlayerView: View {
         }, onNextUpPreview: { preview in
             guard queue.playbackID == playbackID, authorizesAutomation() else { return }
             nextUpPreview = preview.window == .outside ? nil : (playbackID, preview)
+        }, canCarryJellyfinEmbeddedPGS: {
+            guard queue.playbackID == playbackID, let successor = queue.upcoming.first else { return false }
+            return jellyfinEmbeddedPGSNextUpScope(for: successor) != nil
         }, isPresentingNextUp: displayedNextUp != nil || displayedUpcomingEpisode != nil,
            allowsCreditsNextUp: allowsCreditsNextUp, dismissedNextUpPreview: dismissedPreview, onPosition: { ticks in
             guard request.cinemaPreroll == nil, authorizesAutomation() else { return }
@@ -1149,6 +1152,17 @@ struct QueuePlayerView: View {
                 return
             }
             if (afterPreviewCountdown || managesAppleTVJellyfinNextUp), holdsNextUpForStillWatching(prompt) { return }
+            #if os(tvOS)
+            if let embedded = stopReport.report.jellyfinEmbeddedTracks {
+                let selection = await restoredNextUpEmbeddedPGS(embedded)
+                guard !Task.isCancelled, !isClosing, authorizesAutomation(), queue.nextUp == prompt else { return }
+                if let selection {
+                    guard queue.advance(prompt, applyingJellyfinTracks: selection) else { return }
+                    episodeSeriesStartup = nil
+                    return
+                }
+            }
+            #endif
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {
@@ -1160,6 +1174,26 @@ struct QueuePlayerView: View {
             }
         })
     }
+
+    private func jellyfinEmbeddedPGSNextUpScope(for successor: PlaybackRequest) -> JellyfinSeriesPrimarySubtitleChoices.Scope? {
+        guard managesAppleTVJellyfinNextUp, !isClosing, !kidsModePolicy.enabled,
+              authorizesAutomation(), episodeBrowserAccess(), let profile = episodeBrowserProfile,
+              successor.trackSelection?.isExplicit != true else { return nil }
+        return JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: queue.current, to: successor, viewer: profile)
+    }
+
+    #if os(tvOS)
+    private func restoredNextUpEmbeddedPGS(_ tracks: PlaybackEpisodeTrackSelection) async -> PlaybackTrackSelection? {
+        guard case .jellyfinEmbeddedPGS(let subtitle) = tracks.subtitle,
+              let profile = episodeBrowserProfile, let successor = queue.upcoming.first,
+              let scope = jellyfinEmbeddedPGSNextUpScope(for: successor),
+              let episode = try? await MediaServer(session: profile).item(successor.itemID),
+              jellyfinEmbeddedPGSNextUpScope(for: successor) == scope, episode.id == successor.itemID, episode.type == "Episode",
+              episode.seriesID == scope.seriesID else { return nil }
+        return JellyfinSeriesPrimarySubtitleChoices.embeddedPGSEpisodeSelection(subtitle: subtitle, audio: tracks.audio,
+                                                                                 episode: episode, sourceID: successor.mediaSourceID)
+    }
+    #endif
 
     private var requiresJellyfinEpisodeStop: Bool {
         managesAppleTVJellyfinNextUp || managesIPhoneJellyfinEpisodeNextUp

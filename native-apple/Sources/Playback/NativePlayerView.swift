@@ -243,6 +243,7 @@ struct NativePlayerView: View {
         request: PlaybackRequest,
         onFinish: @escaping (PlaybackFinishReport?) -> Void = { _ in },
         onNextUpPreview: ((PlaybackNextUpPreview) -> Void)? = nil,
+        canCarryJellyfinEmbeddedPGS: @escaping () -> Bool = { false },
         isPresentingNextUp: Bool = false,
         allowsCreditsNextUp: Bool = false,
         dismissedNextUpPreview: Bool = false,
@@ -284,6 +285,7 @@ struct NativePlayerView: View {
             request: request, onPosition: onPosition, onActivity: onActivity, onCreditsSkipped: onCreditsSkipped,
             startsPaused: syncPlay != nil || watchParty != nil,
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
+            canCarryJellyfinEmbeddedPGS: canCarryJellyfinEmbeddedPGS,
             episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults
         ))
         self.onFinish = onFinish

@@ -1998,6 +1998,16 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinTerminalNextUpCarriesTheExactEmbeddedPGS() async throws {
+        try await verifyStockJellyfinEpisodePGSHandoff(.embeddedNextUp)
+    }
+
+    @MainActor
+    func testStockJellyfinTerminalAutoplayCarriesTheExactEmbeddedPGS() async throws {
+        try await verifyStockJellyfinEpisodePGSHandoff(.embeddedAutoplay)
+    }
+
+    @MainActor
     func testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop() async throws {
         try await verifyStockJellyfinEpisodePGSHandoff(.nextUp)
     }
@@ -2008,9 +2018,11 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     private enum StockPGSEpisodeRoute {
-        case episodes, embeddedEpisodes, nextUp, autoplay
+        case episodes, embeddedEpisodes, nextUp, autoplay, embeddedNextUp, embeddedAutoplay
 
         var usesEpisodePicker: Bool { self == .episodes || self == .embeddedEpisodes }
+        var carriesEmbedded: Bool { self == .embeddedEpisodes || self == .embeddedNextUp || self == .embeddedAutoplay }
+        var usesAutoplay: Bool { self == .autoplay || self == .embeddedAutoplay }
     }
 
     @MainActor
@@ -2020,7 +2032,7 @@ final class PlaybackInformationUITests: XCTestCase {
               address.host == "127.0.0.1", let key = environment["MOONFIN_TV_PGS_EPISODES_KEY"],
               let encoded = environment["MOONFIN_TV_PGS_EPISODES_STOCK"],
               let mode = environment["MOONFIN_TV_PGS_EPISODES_MODE"],
-              ["accepted", "refused", "off", "ambiguous", "unavailable"].contains(mode) else {
+              ["accepted", "refused", "release-refused", "off", "ambiguous", "unavailable"].contains(mode) else {
             throw XCTSkip("Run with the stock TV PGS episode fixture.")
         }
         struct Episode: Decodable {
@@ -2052,7 +2064,8 @@ final class PlaybackInformationUITests: XCTestCase {
             let events: [Event]
             let captionRoutes: [CaptionRoute]
         }
-        let embedded = route == .embeddedEpisodes
+        let embedded = route.carriesEmbedded
+        let terminalEmbedded = embedded && !route.usesEpisodePicker
         let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
         XCTAssertNotEqual(stock.first.bitmap, stock.second.bitmap)
         XCTAssertNotEqual(stock.first.audio, stock.second.audio)
@@ -2074,8 +2087,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(hls.subtitle == nil || hls.subtitle == "-1")
             XCTAssertNotEqual(hls.method?.lowercased(), "encode")
         }
-        func wait(_ description: String, for predicate: (Event) -> Bool) async throws -> Event {
-            let deadline = ContinuousClock.now + .seconds(18)
+        func wait(_ description: String, timeout: Duration = .seconds(18), for predicate: (Event) -> Bool) async throws -> Event {
+            let deadline = ContinuousClock.now + timeout
             repeat {
                 if let matching = try await events().first(where: predicate) { return matching }
                 try await Task.sleep(for: .milliseconds(140))
@@ -2086,7 +2099,7 @@ final class PlaybackInformationUITests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
-        let autoplay = route == .autoplay
+        let autoplay = route.usesAutoplay
         app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
                                "-autoplayNextEpisode", autoplay ? "YES" : "NO", "-playback.nextUpDisplay", "extended",
                                "-playback.nextUpTimeout", autoplay ? "9000" : "0",
@@ -2220,6 +2233,14 @@ final class PlaybackInformationUITests: XCTestCase {
             select(element("playback.episodes.item.\(stock.second.id)"), down)
         } else {
             remote.press(.playPause)
+            if terminalEmbedded {
+                let naturalEnd = try await wait("Let the original episode finish before selecting Play Next.", timeout: .seconds(35)) {
+                    $0.event == "stopPending" && $0.session == first.session
+                }
+                XCTAssertEqual(naturalEnd.ticks, stock.first.runtime)
+                let beforeActivation = try await events()
+                XCTAssertFalse(beforeActivation.contains { $0.event == "stop" || $0.item == stock.second.id })
+            }
             let next = app.buttons["playback.next-up.play"].firstMatch
             XCTAssertTrue(next.waitForExistence(timeout: 32), app.debugDescription)
             XCTAssertTrue(next.label.contains("Second Signal"), next.label)
@@ -2227,7 +2248,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 let timer = app.staticTexts["playback.next-up.countdown"].firstMatch
                 XCTAssertTrue(timer.waitForExistence(timeout: 3), app.debugDescription)
                 let remaining = try XCTUnwrap(timer.label.split(separator: ":").last.flatMap { Int($0) })
-                XCTAssertTrue((4...9).contains(remaining), timer.label)
+                XCTAssertTrue((terminalEmbedded ? 1...9 : 4...9).contains(remaining), timer.label)
                 countdownEnds = .now + .seconds(remaining)
             } else {
                 XCTAssertTrue(next.hasFocus, app.debugDescription)
@@ -2254,12 +2275,25 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(held.contains { $0.event == "stop" }, "Only the viewer's exact original Stop may be pending.")
             _ = try await events("release", method: "POST")
         }
-
-        if mode == "refused" {
-            let refused = try await wait("Stock refusal must be surfaced.") {
-                $0.event == "stop" && $0.session == first.session && $0.status == 409
+        if terminalEmbedded {
+            _ = try await wait("Jellyfin must receive the exact original encoder release after Stop.") {
+                $0.event == "encoderPending" && $0.session == first.session && $0.authorized
             }
-            XCTAssertEqual(refused.source, stock.first.source)
+            let encoderHeld = try await events()
+            XCTAssertTrue(encoderHeld.contains {
+                $0.event == "stop" && $0.session == first.session && $0.status == (mode == "refused" ? 409 : 204)
+            })
+            XCTAssertFalse(encoderHeld.contains {
+                $0.item == stock.second.id || ($0.event == "encoderRelease" && $0.session == first.session)
+            }, "The successor must still make no requests before encoder release is accepted.")
+            _ = try await events("release-encoder", method: "POST")
+        }
+
+        if ["refused", "release-refused"].contains(mode) {
+            let refused = try await wait("The exact original playback cleanup refusal must be surfaced.") {
+                $0.event == (mode == "refused" ? "stop" : "encoderRelease") && $0.session == first.session && $0.status == 409
+            }
+            if mode == "refused" { XCTAssertEqual(refused.source, stock.first.source) }
             let alert = app.alerts["Playback Unavailable"].firstMatch
             XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(alert.buttons[route.usesEpisodePicker ? "OK" : "Close Player"].exists, app.debugDescription)
@@ -2326,12 +2360,22 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         let final = try await events()
-        XCTAssertEqual(final.filter { $0.event == "start" }.count, mode == "refused" ? 1 : 2)
+        XCTAssertEqual(final.filter { $0.event == "start" }.count, ["refused", "release-refused"].contains(mode) ? 1 : 2)
         XCTAssertTrue(final.allSatisfy(\.authorized))
         if mode == "refused" {
             XCTAssertFalse(final.contains { $0.item == stock.second.id || $0.source == stock.otherSource })
             let statuses = final.filter { $0.event == "stop" && $0.session == first.session }.map(\.status)
             XCTAssertEqual(statuses, route.usesEpisodePicker ? [409, 204] : [409])
+            if terminalEmbedded {
+                XCTAssertEqual(final.filter { $0.event == "encoderRelease" && $0.session == first.session }.map(\.status), [204])
+            }
+        } else if mode == "release-refused" {
+            XCTAssertFalse(final.contains { $0.item == stock.second.id || $0.source == stock.otherSource })
+            XCTAssertEqual(final.filter { $0.event == "stop" && $0.session == first.session }.map(\.status), [204])
+            XCTAssertEqual(final.filter { $0.event == "encoderRelease" && $0.session == first.session }.map(\.status), [409])
+        } else if terminalEmbedded {
+            XCTAssertEqual(final.filter { $0.event == "stop" && $0.session == first.session }.map(\.status), [204])
+            XCTAssertEqual(final.filter { $0.event == "encoderRelease" && $0.session == first.session }.map(\.status), [204])
         }
     }
 

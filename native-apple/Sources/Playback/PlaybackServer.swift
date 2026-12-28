@@ -638,7 +638,8 @@ struct PlaybackServer {
     @discardableResult
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
                 volume: Int? = nil, canSeek: Bool? = nil, confirmsPlexEncoderRelease: Bool = false,
-                requiresAcceptedJellyfinStop: Bool = false, releaseAfterStop: Bool = true) async -> Bool {
+                requiresAcceptedJellyfinStop: Bool = false, releaseAfterStop: Bool = true,
+                requiresAcceptedJellyfinEncoderRelease: Bool = false) async -> Bool {
         if let plex {
             return await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused,
                                      confirmsEncoderRelease: confirmsPlexEncoderRelease)
@@ -666,12 +667,12 @@ struct PlaybackServer {
         let reported = (try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload)) != nil
         guard event == .stop, releaseAfterStop else { return reported }
         if requiresAcceptedJellyfinStop && !reported { return false }
-        let released = await release(stream)
+        let released = await release(stream, requiresAcceptedEncoderRelease: requiresAcceptedJellyfinEncoderRelease)
         return reported && released
     }
 
     @discardableResult
-    func release(_ stream: Stream) async -> Bool {
+    func release(_ stream: Stream, requiresAcceptedEncoderRelease: Bool = false) async -> Bool {
         if let plex {
             await plex.release(stream, isAudio: request.isAudio)
             return true
@@ -682,13 +683,17 @@ struct PlaybackServer {
                 .appending(queryItems: [URLQueryItem(name: "LiveStreamId", value: liveStreamID)])
             released = (try? await send(url, method: "POST")) != nil
         }
-        if stream.usesServerEncoder || stream.method == "Transcode", let deviceID = request.deviceID, !deviceID.isEmpty,
-           let sessionID = stream.sessionID, !sessionID.isEmpty {
+        if stream.usesServerEncoder || stream.method == "Transcode" {
+            guard let deviceID = request.deviceID, !deviceID.isEmpty,
+                  let sessionID = stream.sessionID, !sessionID.isEmpty else {
+                return released && !requiresAcceptedEncoderRelease
+            }
             let url = baseURL.appending(path: "Videos/ActiveEncodings").appending(queryItems: [
                 URLQueryItem(name: "deviceId", value: deviceID),
                 URLQueryItem(name: "playSessionId", value: sessionID)
             ])
-            _ = try? await send(url, method: "DELETE")
+            let encoderReleased = (try? await send(url, method: "DELETE")) != nil
+            if requiresAcceptedEncoderRelease { released = released && encoderReleased }
         }
         return released
     }

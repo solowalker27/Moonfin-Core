@@ -40,6 +40,8 @@ IPHONE_TESTS = {
 TESTS = {
     "episodes": "testStockJellyfinEpisodesCarryTheExactExternalPGSAfterAcceptedStop",
     "embedded-episodes": "testStockJellyfinEpisodesCarryTheExactEmbeddedPGSAfterAcceptedStop",
+    "embedded-next-up": "testStockJellyfinTerminalNextUpCarriesTheExactEmbeddedPGS",
+    "embedded-autoplay": "testStockJellyfinTerminalAutoplayCarriesTheExactEmbeddedPGS",
     "next-up": "testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
     "autoplay": "testStockJellyfinTimedNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
 }
@@ -50,7 +52,7 @@ CHAPTER_SEGMENTS_SHA256 = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d
 
 
 def episode_edl(ordinal, route):
-    if ordinal == 1 and route in {"next-up", "autoplay"}:
+    if ordinal == 1 and route in {"next-up", "autoplay", "embedded-next-up", "embedded-autoplay"}:
         return "0 6 0\n27 101 0\n"
     return "0 6 0\n" if ordinal == 1 else "0 9 0\n"
 
@@ -106,7 +108,7 @@ title=Main Episode
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{name}</title><season>1</season><episode>{ordinal}</episode></episodedetails>\n")
         (season / "edl" / f"{stem.name}.edl").write_text(episode_edl(ordinal, route))
-        if route == "embedded-episodes":
+        if route.startswith("embedded-"):
             embedded_media(root, file, mode, ordinal, cut)
             continue
         suffix = ".spa.sup" if ordinal == 1 else ".spa.sdh.sup"
@@ -206,7 +208,7 @@ def prepare(address, root, mode, route):
     expected_labels = []
     for ordinal, key, episode in ((1, "first", first), (2, "second", sequel)):
         detail = viewer.request(f"/Users/{user}/Items/{episode['Id']}?Fields=MediaSources")
-        embedded = route == "embedded-episodes"
+        embedded = route.startswith("embedded-")
         source, = [row for row in detail["MediaSources"]
                    if (row["Id"] == detail["Id"] if embedded else row["Container"] == "mp4")]
         if embedded:
@@ -277,8 +279,29 @@ def prepare(address, root, mode, route):
 
 
 class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
+    def exchange(self):
+        if self.command == "POST" and urlsplit(self.path).path == "/fixture/release-encoder":
+            if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            self.server.encoder_released.set()
+            return self.reply(200, json.dumps(self.server.receipt).encode())
+        return super().exchange()
+
+    do_POST = exchange
+
     def request_rejection(self, path, query, body):
         server = self.server
+        if server.route in {"embedded-next-up", "embedded-autoplay"} and self.command == "DELETE" and path == "/Videos/ActiveEncodings":
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with server.lock:
+                original = next((event for event in server.receipt["events"]
+                                 if event["event"] == "start" and event["item"] == server.stock["first"]["id"]), None)
+                holds = original and token and token[1] in server.tokens and query.get("playsessionid") == original["session"]
+                if holds:
+                    server.receipt["events"].append(dict(original, event="encoderPending"))
+            if holds and (not server.encoder_released.wait(timeout=13) or server.mode == "release-refused"):
+                self.observe_response(path, query, body, 409)
+                return 409
         if server.mode == "unavailable" and self.command == "GET":
             target = server.stock["second"]
             if path == f"/Videos/{target['id']}/{target['source']}/Subtitles/{target['bitmap']}/0/Stream.pgssub":
@@ -322,7 +345,7 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
                 })
             return
         super().observe_response(path, query, body, status)
-        if self.server.route == "embedded-episodes" and status == 200 and path.lower().endswith(".m3u8"):
+        if self.server.route.startswith("embedded-") and status == 200 and path.lower().endswith(".m3u8"):
             rendition = {"source": query.get("mediasourceid"), "session": query.get("playsessionid"),
                          "audio": query.get("audiostreamindex"), "subtitle": query.get("subtitlestreamindex"),
                          "method": query.get("subtitlemethod")}
@@ -334,7 +357,7 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--mode", choices=("accepted", "refused", "off", "ambiguous", "unavailable"), required=True)
+    parser.add_argument("--mode", choices=("accepted", "refused", "release-refused", "off", "ambiguous", "unavailable"), required=True)
     parser.add_argument("--route", choices=TESTS | IPHONE_TESTS, default="episodes")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
     parser.add_argument("--plugin-build", type=Path, required=True)
@@ -343,10 +366,12 @@ def main():
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--probe-only", action="store_true", help="Verify stock media and EDL discovery without starting Xcode")
     args = parser.parse_args()
-    if args.platform == "iphone" and args.route == "embedded-episodes":
-        parser.error("Embedded Episodes exercises the Apple TV picker.")
-    if args.mode == "unavailable" and args.route != "embedded-episodes":
-        parser.error("The unavailable extraction check is for embedded Episodes.")
+    if args.platform == "iphone" and args.route.startswith("embedded-"):
+        parser.error("The embedded PGS fixtures exercise Apple TV playback.")
+    if args.mode == "unavailable" and not args.route.startswith("embedded-"):
+        parser.error("The unavailable extraction check is for embedded PGS.")
+    if args.mode == "release-refused" and args.route not in {"embedded-next-up", "embedded-autoplay"}:
+        parser.error("The encoder release check is for terminal embedded PGS on Apple TV.")
     early = args.route.startswith("early-")
     if early and (args.platform != "iphone" or args.chapter_segments is None):
         parser.error("Early routes require --platform iphone and --chapter-segments.")
@@ -393,6 +418,7 @@ def main():
                 relay.inline_capture = None
                 relay.inline_scrub = None
                 relay.released = Event()
+                relay.encoder_released = Event()
                 relay.lock = Lock()
                 relay.tokens = set()
                 relay.receipt = {"events": [], "captionRoutes": []}
@@ -434,6 +460,7 @@ def main():
                     assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     relay.released.set()
+                    relay.encoder_released.set()
                     relay.shutdown()
                     thread.join()
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)

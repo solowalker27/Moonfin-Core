@@ -109,6 +109,7 @@ struct PlaybackFinishReport {
     let plexTracks: PlaybackEpisodeTrackSelection?
     var plexSplitChild: PlexSplitNextUpChild? = nil
     var jellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle? = nil
+    var jellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection? = nil
 
     func tracks(matching file: PlexDirectEpisodeFile?) -> PlaybackEpisodeTrackSelection? {
         guard let file, file == plexFile else { return nil }
@@ -414,11 +415,16 @@ struct PlaybackQueue {
     @discardableResult
     mutating func advance(_ prompt: NextUp, requiring file: PlexDirectEpisodeFile? = nil,
                           requiringPlexSplit split: PlexSplitEpisode? = nil,
-                          carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil) -> Bool {
+                          carryingPlexTracks tracks: PlaybackEpisodeTrackSelection? = nil,
+                          applyingJellyfinTracks jellyfinTracks: PlaybackTrackSelection? = nil) -> Bool {
         guard nextUp == prompt, mixedPlexNextUpTarget == nil,
               file == nil || upcomingEntries.first?.request.plexDirectEpisodeFile == file,
               split == nil || (file == nil && splitNextUpTarget == split),
               playUpcoming(at: 0) else { return false }
+        if let jellyfinTracks {
+            items[position].request.mediaSourceID = jellyfinTracks.sourceID
+            items[position].request.trackSelection = jellyfinTracks
+        }
         plexEpisodePlayback = file.map { ($0, tracks) }
         if current.maxStreamingBitrate == nil {
             plexDirectSplitEpisode = split
