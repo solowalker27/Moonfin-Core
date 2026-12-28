@@ -636,26 +636,40 @@ private enum ComicDirection: String, CaseIterable {
 import SwiftUI
 
 struct TVBookReadingAvailabilityButton: View {
+    let resumesReading: Bool
     @State private var showsNotice = false
     @FocusState private var readFocused: Bool
 
     var body: some View {
-        Button("Read", systemImage: "book") { showsNotice = true }
-            .buttonStyle(.bordered)
-            .accessibilityIdentifier("bookReader.open")
-            .focused($readFocused)
-            .alert("Books can't be read on Apple TV", isPresented: $showsNotice) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Open it in Moonfin on a phone, tablet or computer to read it. Audiobooks still play here.")
-            }
-            .onChange(of: showsNotice) { wasPresented, isPresented in
-                guard wasPresented, !isPresented else { return }
-                Task { @MainActor in
-                    await Task.yield()
-                    readFocused = true
+        Button {
+            showsNotice = true
+        } label: {
+            Label {
+                if resumesReading {
+                    Text("Resume Reading")
+                } else {
+                    Text("Read")
                 }
+            } icon: {
+                Image(systemName: "book")
             }
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("bookReader.open")
+        .focused($readFocused)
+        .defaultFocus($readFocused, true)
+        .alert("Books can't be read on Apple TV", isPresented: $showsNotice) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Open it in Moonfin on a phone, tablet or computer to read it. Audiobooks still play here.")
+        }
+        .onChange(of: showsNotice) { wasPresented, isPresented in
+            guard wasPresented, !isPresented else { return }
+            Task { @MainActor in
+                await Task.yield()
+                readFocused = true
+            }
+        }
     }
 }
 #endif

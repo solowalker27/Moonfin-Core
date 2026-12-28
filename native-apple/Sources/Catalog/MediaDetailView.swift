@@ -1049,11 +1049,6 @@ struct MediaDetailView: View {
                 AutoDownloadSeriesControl(library: downloads, session: server.session, series: current)
             }
         }
-        #elseif os(tvOS)
-        if catalog.server?.session.kind == .jellyfin, kidsModePolicy.allows(.read),
-           current.type == "Book", current.mediaType != "Audio" {
-            TVBookReadingAvailabilityButton()
-        }
         #endif
         if detailStyle != .premiere { mediaVersionPicker }
         #if os(iOS)
@@ -1225,6 +1220,19 @@ struct MediaDetailView: View {
     }
 
     @ViewBuilder private var primaryPlaybackAction: some View {
+        #if os(tvOS)
+        if catalog.server?.session.kind == .jellyfin, kidsModePolicy.allows(.read),
+           current.type == "Book", current.mediaType != "Audio" {
+            TVBookReadingAvailabilityButton(resumesReading: (current.userData?.positionTicks ?? 0) > 0)
+        } else {
+            mediaPlaybackAction
+        }
+        #else
+        mediaPlaybackAction
+        #endif
+    }
+
+    @ViewBuilder private var mediaPlaybackAction: some View {
         if current.isPlayable {
             Button(action: startPrimaryPlayback) {
                 Label(current.progress > 0 ? "Resume" : "Play", systemImage: "play.fill")

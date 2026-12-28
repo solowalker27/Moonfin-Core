@@ -1100,6 +1100,18 @@ Moonbase saves use a read-before-upload comparison against the last synchronized
 
 The gameplay fixture also serves synthetic firmware and ZIP-delivered disc tracks. Moonfin stages BIOS files in the Libretro system directory, prepares archived PlayStation CUE tracks and M3U playlists, and switches discs in-session on cores that advertise disk control.
 
+## Apple TV Jellyfin Books
+
+Run the stock Books fixture with one dedicated Apple TV simulator. Repeat with `--resume-book` and a fresh result bundle to verify the primary **Resume Reading** action from a real saved Jellyfin position.
+
+```sh
+python3 native-apple/Integration/run-live-jellyfin-tvos-books.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinStockBookBuild \
+  --result-bundle /private/tmp/MoonfinStockBooks.xcresult
+```
+
+The fixture scans a synthetic EPUB and an M4B in the ordinary viewer’s Books library and gives a private library a separate copy of the same book title. One Siri Remote Select opens the native availability notice. Back or OK restores the exact book’s Read or Resume Reading focus. Another Back returns to its library card. The book’s Jellyfin reading state stays unchanged, and the app sends no book download or playback request. The neighboring audiobook plays and stops on its exact authorized source and session.
+
 ## Chaptered music playback
 
 Run `python3 native-apple/Integration/run-audiobook-chapters-fixture.py jellyfin --chaptered-music` and set `TEST_RUNNER_MOONFIN_CHAPTERED_MUSIC_URL` to the printed address. Run `AudiobookNowPlayingUITests/testChapteredTrackFromAnExplicitMusicLibraryKeepsTheMusicTransport` to verify a chaptered recording with a Music library ancestor keeps its Music time display and normal speed. Run with `emby` and set `TEST_RUNNER_MOONFIN_CHAPTERED_MUSIC_PROVIDER=emby` for the Emby route.
