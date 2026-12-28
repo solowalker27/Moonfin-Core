@@ -2027,10 +2027,11 @@ struct HomeLayoutEditor: View {
     @State private var expandedRowGroups: Set<DisabledRowGroup> = []
     #if os(tvOS)
     private enum RowFocus: Hashable {
-        case visibility(String), up(String), down(String), group(DisabledRowGroup)
+        case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow
     }
     @FocusState private var rowFocus: RowFocus?
     @State private var visibilityFocusTarget: RowFocus?
+    @State private var showsCustomRowPicker = false
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var editorFocusScope
     #endif
@@ -2155,10 +2156,29 @@ struct HomeLayoutEditor: View {
         .accessibilityIdentifier("home.row.\(row.id)")
     }
 
-    private func removeRow(_ id: String) -> some View {
+    private func removeRow(_ id: String, onRemove: @escaping () -> Void = {}) -> some View {
         Button("Remove Row", systemImage: "trash", role: .destructive) {
             update { $0.removeCustomRow(id, accountID: accountID) }
+            onRemove()
         }
+    }
+
+    private func groupedRemoveRow(_ id: String, leaving: [String]) -> some View {
+        HStack {
+            removeRow(id) {
+                #if os(tvOS)
+                if let index = leaving.firstIndex(of: id),
+                   let neighbor = leaving.dropFirst(index + 1).first ?? leaving.prefix(index).last {
+                    visibilityFocusTarget = .visibility(neighbor)
+                }
+                #endif
+            }
+            .accessibilityIdentifier("home.row.remove.\(id)")
+        }
+        .buttonStyle(.bordered)
+        #if os(tvOS)
+        .focusSection()
+        #endif
     }
 
     @ViewBuilder
@@ -2208,17 +2228,12 @@ struct HomeLayoutEditor: View {
     }
 
     private func groupedRowVisibility(_ row: Row, enabled: [String], leaving: [String], defaults: [String],
-                                      customIDs: Set<String>, availability: HomeLiveTV.Availability) -> some View {
-        VStack(alignment: .leading) {
-            rowVisibility(row, availability: availability) { visible in
-                changeVisibility(visible, row: row, enabledOrder: enabled, leaving: leaving, defaults: defaults)
-            }
-            #if os(tvOS)
-            .focused($rowFocus, equals: .visibility(row.id))
-            #endif
-            if customIDs.contains(row.id) { removeRow(row.id) }
+                                      availability: HomeLiveTV.Availability) -> some View {
+        rowVisibility(row, availability: availability) { visible in
+            changeVisibility(visible, row: row, enabledOrder: enabled, leaving: leaving, defaults: defaults)
         }
         #if os(tvOS)
+        .focused($rowFocus, equals: .visibility(row.id))
         .id(RowFocus.visibility(row.id))
         #endif
     }
@@ -2231,7 +2246,7 @@ struct HomeLayoutEditor: View {
             Section("Enabled") {
                 ForEach(enabled) { row in
                     groupedRowVisibility(row, enabled: enabledIDs, leaving: enabledIDs, defaults: defaults,
-                                         customIDs: customIDs, availability: availability)
+                                         availability: availability)
                     if enabled.count > 1 {
                         HStack { rowMoveButtons(row.id, order: enabledIDs, defaults: defaults) }
                             .buttonStyle(.bordered)
@@ -2239,6 +2254,7 @@ struct HomeLayoutEditor: View {
                             .focusSection()
                             #endif
                     }
+                    if customIDs.contains(row.id) { groupedRemoveRow(row.id, leaving: enabledIDs) }
                 }
             }
         }
@@ -2266,13 +2282,49 @@ struct HomeLayoutEditor: View {
                         if expanded {
                             ForEach(rows) { row in
                                 groupedRowVisibility(row, enabled: enabledIDs, leaving: rows.map(\.id), defaults: defaults,
-                                                     customIDs: customIDs, availability: availability)
+                                                     availability: availability)
+                                if customIDs.contains(row.id) {
+                                    groupedRemoveRow(row.id, leaving: rows.map(\.id))
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func addCustomRowControl(catalog: CatalogModel, server: MediaServer) -> some View {
+        let link = NavigationLink {
+            HomeCustomRowPicker(catalog: catalog, server: server, accountID: accountID)
+        } label: {
+            Label("Add a Home Row", systemImage: "plus")
+        }
+        .accessibilityIdentifier("home.custom.add")
+        #if os(tvOS)
+        if usesTVJellyfinRows {
+            Button {
+                showsCustomRowPicker = true
+            } label: {
+                HStack {
+                    Label("Add a Home Row", systemImage: "plus")
+                    Spacer()
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .accessibilityIdentifier("home.custom.add")
+            .focused($rowFocus, equals: .addCustomRow)
+            .id(RowFocus.addCustomRow)
+        } else {
+            link
+        }
+        #else
+        link
+        #endif
     }
 
     var body: some View {
@@ -2449,12 +2501,7 @@ struct HomeLayoutEditor: View {
                 }
                 if let customCatalog, let server = customCatalog.server {
                     Section {
-                        NavigationLink {
-                            HomeCustomRowPicker(catalog: customCatalog, server: server, accountID: accountID)
-                        } label: {
-                            Label("Add a Home Row", systemImage: "plus")
-                        }
-                        .accessibilityIdentifier("home.custom.add")
+                        addCustomRowControl(catalog: customCatalog, server: server)
                     }
                 }
                 if includesRecommendations {
@@ -2468,6 +2515,16 @@ struct HomeLayoutEditor: View {
                 }
             }
             .navigationTitle("Edit Home")
+            #if os(tvOS)
+            .navigationDestination(isPresented: $showsCustomRowPicker) {
+                if let customCatalog, let server = customCatalog.server {
+                    HomeCustomRowPicker(catalog: customCatalog, server: server, accountID: accountID)
+                }
+            }
+            .onChange(of: showsCustomRowPicker) { wasPresented, presented in
+                if wasPresented && !presented { visibilityFocusTarget = .addCustomRow }
+            }
+            #endif
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }

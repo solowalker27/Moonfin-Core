@@ -1523,6 +1523,296 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(receipt.pages.allSatisfy { $0.offset == 0 && $0.authorized && $0.status == 200 })
     }
 
+    // The pinned grouped Collections test enables exactly one collection via Select.
+    @MainActor
+    func testStockJellyfinEditHomeAddsAndRemovesTheExactCollection() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin Edit Home collection fixture.")
+        }
+        struct Stock: Decodable {
+            struct Order: Decodable { let movieID: String; let episodeID: String }
+            struct Collection: Decodable {
+                let title: String
+                let retained: String
+                let added: String
+                let retainedMovie: String
+                let targetMovie: String
+                let targetDetails: String
+                let targetSource: String
+                let bookmarkTicks: Int64
+                let peerName: String
+            }
+            let editOrder: Order
+            let editCollection: Collection
+        }
+        struct Receipt: Decodable {
+            struct Transport: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let position: Int64?
+                let authorized: Bool
+                let status: Int
+            }
+            struct CollectionRequest: Decodable { let collection: String?; let status: Int; let viewer: String }
+            struct Write: Decodable { let method: String; let path: String }
+            let transport: [Transport]
+            let collections: [CollectionRequest]
+            let unexpectedWrites: [Write]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let collection = stock.editCollection
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var current = try await receipt()
+            while !condition(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(condition(current), "The signed renderer should report the intended authenticated requests.")
+            return current
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let picker = app.navigationBars["Add a Home Row"].firstMatch
+        let collections = app.navigationBars["Collections"].firstMatch
+        let add = app.descendants(matching: .any).matching(identifier: "home.custom.add").firstMatch
+        let category = app.descendants(matching: .any).matching(identifier: "home.custom.BoxSet").firstMatch
+        let resume = app.switches["home.row.builtin:resume"].firstMatch
+        let nextUp = app.switches["home.row.builtin:next"].firstMatch
+        let retainedRow = rowID(collection.retained)
+        let targetRow = rowID(collection.added)
+        let retainedToggle = app.switches["home.row.\(retainedRow)"].firstMatch
+        let targetToggle = app.switches["home.row.\(targetRow)"].firstMatch
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let nextHeading = app.staticTexts["catalog.shelf.heading.builtin:next"].firstMatch
+        let retainedHeading = app.staticTexts["catalog.shelf.heading.\(retainedRow)"].firstMatch
+        let targetHeading = app.staticTexts["catalog.shelf.heading.\(targetRow)"].firstMatch
+        let retainedMovie = app.buttons["catalog.item.\(collection.retainedMovie)"].firstMatch
+        let targetMovie = app.buttons["catalog.item.\(collection.targetMovie)"].firstMatch
+        let resumeMovie = app.buttons["catalog.item.\(stock.editOrder.movieID)"].firstMatch
+        let episode = app.buttons["catalog.item.\(stock.editOrder.episodeID)"].firstMatch
+        let details = app.staticTexts[collection.targetDetails].firstMatch
+
+        func rowID(_ providerID: String) -> String {
+            "home-custom:10:collection\(providerID.utf8.count):\(providerID)"
+        }
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let identifier = element.identifier
+            let cell = identifier.isEmpty
+                ? app.cells.matching(NSPredicate(format: "label == %@", element.label)).firstMatch
+                : app.cells.containing(element.elementType, identifier: identifier).firstMatch
+            return cell.exists && cell.hasFocus
+        }
+        func waitForFocus(_ element: XCUIElement, because message: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while !focused(element), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(focused(element), message + "\n" + app.debugDescription)
+        }
+        func reach(_ element: XCUIElement, using direction: XCUIRemote.Button, moves: Int = 18) {
+            for _ in 0..<moves {
+                if focused(element) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func openEditor() {
+            XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+            if !focused(options) {
+                for _ in 0..<8 where !focused(options) && !focused(home) { remote.press(.up) }
+            }
+            reach(options, using: .down)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Edit Home")).firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func assertHome(hasTarget: Bool) {
+            XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+            for _ in 0..<7 {
+                if resumeHeading.exists { break }
+                remote.press(.up)
+            }
+            XCTAssertTrue(resumeHeading.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(nextHeading.exists && resumeMovie.exists && episode.exists, app.debugDescription)
+            XCTAssertLessThan(resumeHeading.frame.minY, nextHeading.frame.minY)
+            reach(retainedMovie, using: .down, moves: 8)
+            XCTAssertTrue(retainedHeading.exists, app.debugDescription)
+            if hasTarget {
+                reach(targetMovie, using: .down, moves: 4)
+                XCTAssertTrue(targetHeading.exists, app.debugDescription)
+            } else {
+                reach(options, using: .down, moves: 5)
+                XCTAssertFalse(targetHeading.exists || targetMovie.exists, app.debugDescription)
+            }
+        }
+        func openCollections() {
+            reach(add, using: .down, moves: 28)
+            remote.press(.select)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            reach(category, using: .down, moves: 5)
+            remote.press(.select)
+            XCTAssertTrue(collections.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func returnThroughPicker() async throws {
+            remote.press(.menu)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(collections.exists, app.debugDescription)
+            try await waitForFocus(category, because: "One Back restores the Collections category.")
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(picker.exists, app.debugDescription)
+            try await waitForFocus(add, because: "One Back restores Add a Home Row in Edit Home.")
+        }
+        func leaveEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        assertHome(hasTarget: false)
+        openEditor()
+        XCTAssertEqual(retainedToggle.value as? String, "1")
+        XCTAssertFalse(targetToggle.exists)
+        openCollections()
+        let sameNamedChoices = app.buttons.matching(NSPredicate(format: "label == %@", collection.title))
+        let choice = sameNamedChoices.matching(NSPredicate(format: "enabled == true")).firstMatch
+        let choiceCell = app.cells.containing(NSPredicate(format: "elementType == %d AND label == %@ AND enabled == true",
+                                                         XCUIElement.ElementType.button.rawValue, collection.title)).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(sameNamedChoices.count, 2)
+        try await returnThroughPicker()
+        XCTAssertFalse(targetToggle.exists, "Backing out of the picker leaves both local row selections untouched.")
+
+        openCollections()
+        XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 {
+            if choice.hasFocus || (choiceCell.exists && choiceCell.hasFocus) { break }
+            remote.press(.down)
+        }
+        XCTAssertTrue(choice.hasFocus || (choiceCell.exists && choiceCell.hasFocus), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(sameNamedChoices.count, 2)
+        try await returnThroughPicker()
+        XCTAssertEqual(targetToggle.value as? String, "1")
+        XCTAssertEqual(retainedToggle.value as? String, "1")
+        XCTAssertEqual(resume.value as? String, "1")
+        XCTAssertEqual(nextUp.value as? String, "1")
+        leaveEditor()
+        assertHome(hasTarget: true)
+        let edited = try await receipt()
+        XCTAssertTrue(edited.transport.isEmpty && edited.unexpectedWrites.isEmpty)
+
+        app.terminate()
+        app.launch()
+        assertHome(hasTarget: true)
+        reach(targetMovie, using: .down)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertEqual(play.label, "Resume")
+        reach(play, using: .down, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received {
+            $0.transport.contains { $0.event == "start" } &&
+            $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > collection.bookmarkTicks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, collection.targetSource)
+        XCTAssertEqual(start.position, collection.bookmarkTicks)
+        remote.press(.menu)
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await waitForFocus(targetMovie, because: "Backing out of Details restores focus to the exact collection member.")
+        let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy {
+            $0.item == collection.targetMovie && $0.authorized && (200..<300).contains($0.status)
+        })
+
+        openEditor()
+        reach(targetToggle, using: .down)
+        let targetCell = app.cells.containing(.switch, identifier: targetToggle.identifier).firstMatch
+        let exactRemoval = app.buttons["home.row.remove.\(targetRow)"].firstMatch
+        let remove = exactRemoval.exists ? exactRemoval : targetCell.buttons["Remove Row"].firstMatch
+        XCTAssertTrue(remove.exists, app.debugDescription)
+        if exactRemoval.exists {
+            for _ in 0..<2 {
+                if remove.hasFocus { break }
+                remote.press(.down)
+            }
+        } else {
+            if !remove.hasFocus { remote.press(.right) }
+            if !remove.hasFocus { remote.press(.down) }
+            if !remove.hasFocus { remote.press(.right) }
+        }
+        XCTAssertTrue(remove.hasFocus, "The exact collection needs an independently focusable Remove Row control.\n" + app.debugDescription)
+        XCTAssertGreaterThan(remove.frame.width, remove.frame.height, "The Remove Row label should fit on one line.")
+        XCTAssertEqual(targetToggle.value as? String, "1")
+        remote.press(.select)
+        XCTAssertTrue(targetToggle.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await waitForFocus(retainedToggle, because: "Removing this last row keeps focus on its surviving neighbor.")
+        XCTAssertEqual(retainedToggle.value as? String, "1")
+        leaveEditor()
+        assertHome(hasTarget: false)
+        app.terminate()
+        app.launch()
+        assertHome(hasTarget: false)
+
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let switchProfile = app.buttons["Switch or Add Account"].firstMatch
+        let peer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", collection.peerName)).firstMatch
+        for _ in 0..<7 where !focused(home) && !focused(settings) { remote.press(.up) }
+        reach(settings, using: .right, moves: 5)
+        if !switchProfile.waitForExistence(timeout: 2) { remote.press(.select) }
+        for _ in 0..<8 {
+            if focused(switchProfile) { break }
+            remote.press(.up)
+        }
+        reach(switchProfile, using: .down, moves: 8)
+        remote.press(.select)
+        XCTAssertTrue(peer.waitForExistence(timeout: 8), app.debugDescription)
+        reach(peer, using: .down, moves: 5)
+        remote.press(.select)
+        XCTAssertTrue(targetHeading.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(targetMovie.exists && !retainedHeading.exists, app.debugDescription)
+        let finished = try await received { $0.collections.contains { $0.collection == collection.added && $0.viewer == "peer" } }
+        XCTAssertEqual(finished.transport.filter { $0.event == "stop" }.count, 1)
+        XCTAssertTrue(finished.unexpectedWrites.isEmpty, "\\(finished.unexpectedWrites)")
+        XCTAssertTrue(finished.collections.contains { $0.collection == nil && $0.viewer == "active" && $0.status == 200 })
+        XCTAssertTrue(finished.collections.contains { $0.collection == collection.added && $0.viewer == "active" && $0.status == 200 })
+        XCTAssertTrue(finished.collections.contains { $0.collection == collection.retained && $0.viewer == "active" && $0.status == 200 })
+        XCTAssertTrue(finished.collections.allSatisfy { $0.status == 200 && $0.viewer != "unknown" })
+    }
+
     @MainActor
     func testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries() async throws {
         let environment = ProcessInfo.processInfo.environment

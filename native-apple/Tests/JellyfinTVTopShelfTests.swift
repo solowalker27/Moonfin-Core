@@ -237,6 +237,14 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                 let libraryIDs: [String]
                 let pinnedLibraryID: String
             }
+            struct Collection: Decodable {
+                let title: String
+                let retained: String
+                let added: String
+                let peer: String
+                let peerName: String
+            }
+            let editCollection: Collection?
             let viewer: String
             let hidden: Set<String>
             let standalone: Bool
@@ -265,9 +273,34 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                 layout.setEnabled(false, row: row, accountID: viewer.accountID)
             }
         }
+        var peer: ServerSession?
+        if let collection = stock.editCollection {
+            let second = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: collection.peerName,
+                                                      password: XCTUnwrap(environment["MOONFIN_TV_HIDDEN_PAGING_PEER_PASSWORD"]),
+                                                      deviceID: "moonfin-stock-hidden-paging-tv")
+            XCTAssertEqual(second.userID, collection.peer)
+            XCTAssertNotEqual(viewer.accountID, second.accountID)
+            layout.saveCustomRow(.init(source: .collection(collection.retained), title: collection.title), accountID: viewer.accountID)
+            layout.saveCustomRow(.init(source: .collection(collection.added), title: collection.title), accountID: second.accountID)
+            layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: second.accountID)
+            if let order = stock.editOrder {
+                for row in [HomeLayout.featured, HomeLayout.latest, HomeLayout.rewatch] + order.libraryIDs.map(HomeLayout.latestInLibrary) {
+                    layout.setEnabled(false, row: row, accountID: second.accountID)
+                }
+            }
+            peer = second
+            bar.set(.off, for: second.accountID)
+            defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        }
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
         defaults.set(try JSONEncoder().encode([viewer.accountID: stock.hidden]), forKey: "hiddenHomeTitles")
         let accounts = Accounts(demo: false, defaults: defaults)
+        if let peer {
+            for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && [viewer.userName, peer.userName].contains(saved.userName) {
+                accounts.remove(saved)
+            }
+            try accounts.add(peer)
+        }
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)

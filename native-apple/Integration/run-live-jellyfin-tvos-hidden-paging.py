@@ -26,7 +26,10 @@ UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHiddenHomePa
 RESUME_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinStandaloneResumePagesKeepTheirBookmarkAndScope"
 ORDER_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries"
 GROUPS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeGroupsStartCollapsedAndPreserveEnabledOrder"
+CUSTOM_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeAddsAndRemovesTheExactCollection"
 USERNAME = "Hidden Home Paging Viewer"
+PEER_USERNAME = "Collection Row Peer"
+COLLECTION_NAME = "Evening Collection"
 PAGE_SIZE = 18
 COUNT = 40
 LATER_COUNT = 58
@@ -134,7 +137,7 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     next_counts = (next_up_count, next_up_count + 1) if resume_series else (next_up_count,)
     next_up = actual_pages(viewer, viewer_id, "nextUp", *next_counts)
     assert all(item["series"] for item in next_up)
-    edit_order = layout in {"edit-order", "edit-groups"}
+    edit_order = layout in {"edit-order", "edit-groups", "edit-collection"}
     resume_prefix = 0 if edit_order or layout == "standalone" else len(resume) if exhaust else 2 * PAGE_SIZE
     next_prefix = 0 if edit_order or layout == "standalone-resume" else len(next_up) if exhaust else 2 * PAGE_SIZE
     hidden = {f"series:{item['series']}" if item["series"] else f"item:{item['id']}" for item in resume[:resume_prefix]}
@@ -168,14 +171,84 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     if edit_order:
         libraries = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
         movie_library, = (library for library in libraries if library["Name"] == "Paging Movies")
-        movie, = resume
+        movie = resume[-1] if layout == "edit-collection" else resume[0]
         episode, = next_up
         data = viewer.request(f"/Users/{viewer_id}/Items/{movie['id']}")
         source, = data["MediaSources"]
         stock["editOrder"] = {"libraryIDs": [library["Id"] for library in libraries], "pinnedLibraryID": movie_library["Id"],
                               "movieID": movie["id"], "episodeID": episode["id"], "movieDetails": data["Overview"],
                               "source": source["Id"], "ticks": bookmark_ticks[movie["id"]]}
-    return stock, password
+    if layout != "edit-collection":
+        return stock, password, None, None
+    scan_path = "/ScheduledTasks/" + next(task["Id"] for task in admin.request("/ScheduledTasks")
+                                          if task["Key"] == "RefreshLibrary")
+
+    def completed_scan(after=None):
+        for _ in range(40):
+            scan = admin.request(scan_path)
+            result = scan.get("LastExecutionResult") or {}
+            if scan["State"] == "Idle" and result.get("Status") == "Completed" and result != after:
+                return result
+            time.sleep(1)
+        raise RuntimeError("Stock Jellyfin did not finish indexing the owned fixture libraries.")
+
+    previous_scan = completed_scan()
+    peer, peer_id, peer_password = HIDE["ordinary_viewer"](admin, address, PEER_USERNAME)
+    owned, target, neighbor = resume
+    same_name = urlencode({"Name": COLLECTION_NAME, "Ids": owned["id"]})
+    kept = admin.request("/Collections?" + same_name, "POST")["Id"]
+    candidate = admin.request("/Collections?" + urlencode({"Name": "Collection Fixture Temporary", "Ids": target["id"]}), "POST")["Id"]
+    metadata = admin.request("/Items/" + candidate)
+    metadata["Name"] = COLLECTION_NAME
+    metadata["LockData"] = True
+    admin.request("/Items/" + candidate, "POST", metadata)
+    assert candidate != kept
+
+    # The first BoxSet also creates Jellyfin's virtual Collections library.
+    # Write the exact links once that new library has completed its first scan.
+    admin.request("/Library/Refresh", "POST")
+    completed_scan(after=previous_scan)
+    for collection, movie in ((kept, owned), (candidate, target)):
+        admin.request(f"/Collections/{collection}/Items?" + urlencode({"Ids": movie["id"]}), "POST")
+
+    def collections(viewer, viewer_id):
+        scope = f"/Users/{viewer_id}/Items?"
+        query = urlencode({"IncludeItemTypes": "BoxSet", "Recursive": "true"})
+        available = {item["Id"]: item["Name"] for item in viewer.request(scope + query)["Items"]}
+        return (available, {
+            collection: [item["Id"] for item in viewer.request(scope + urlencode(
+                {"ParentId": collection, "Recursive": "false"}))["Items"]]
+            for collection in (kept, candidate)
+        })
+
+    expected = ({kept: COLLECTION_NAME, candidate: COLLECTION_NAME}, {kept: [owned["id"]], candidate: [target["id"]]})
+    for _ in range(25):
+        observed = (collections(viewer, viewer_id), collections(peer, peer_id))
+        if observed == (expected, expected):
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError(f"Stock Jellyfin did not index both same-name collections and their exact members: {observed}")
+    stock["hidden"] += ["item:" + item["id"] for item in (owned, target)]
+    movie = viewer.request(f"/Users/{viewer_id}/Items/{target['id']}")
+    source, = movie["MediaSources"]
+    after_collections = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+    stock["editOrder"]["libraryIDs"] = [item["Id"] for item in after_collections]
+    stock["editCollection"] = {
+        "title": COLLECTION_NAME, "retained": kept, "added": candidate, "retainedMovie": owned["id"],
+        "targetMovie": target["id"], "targetDetails": movie["Overview"], "targetSource": source["Id"],
+        "bookmarkTicks": bookmark_ticks[target["id"]], "peer": peer_id, "peerName": PEER_USERNAME,
+    }
+    def verify_after():
+        observed = (collections(viewer, viewer_id), collections(peer, peer_id))
+        assert observed == (expected, expected), observed
+        for item in (owned, neighbor):
+            assert HIDE["user_data"](viewer, item) == {"position": bookmark_ticks[item["id"]], "played": False}
+        for item in (owned, neighbor, target):
+            assert HIDE["user_data"](peer, item) == {"position": 0, "played": False}
+        return {"stockCollectionsIntact": True, "unplayedBookmarksIntact": True, "secondViewerStockStateIntact": True}
+
+    return stock, password, peer_password, verify_after
 
 
 class PagingRelay(ACTIVITY["ActivityRelay"]):
@@ -203,6 +276,28 @@ class PagingRelay(ACTIVITY["ActivityRelay"]):
                                                      "authorized": authorized and scope})
             elif "startindex" in query and query["startindex"] != "0":
                 self.server.receipt["otherPaging"].append(dict(path=path, status=status))
+            if self.server.collection_ids:
+                collection = query.get("parentid")
+                if self.command == "GET" and (collection in self.server.collection_ids or query.get("includeitemtypes") == "BoxSet"):
+                    self.server.receipt["collections"].append({
+                        "collection": collection, "status": status,
+                        "viewer": "active" if authorized and path == f"/Users/{self.server.viewer_id}/Items" else
+                        "peer" if token and token[1] in self.server.peer_tokens and path == f"/Users/{self.server.peer_id}/Items"
+                        else "unknown",
+                    })
+                elif self.command in {"POST", "DELETE", "PUT", "PATCH"} and not (
+                    path in {"/Users/AuthenticateByName", "/Sessions/Capabilities/Full"} or
+                    path.startswith("/Sessions/Playing") or path.endswith("/PlaybackInfo")
+                ):
+                    self.server.receipt["unexpectedWrites"].append({"path": path, "method": self.command, "status": status})
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        if self.server.peer_id and status == 200 and self.path == "/Users/AuthenticateByName":
+            login = json.loads(body)
+            if login["User"]["Id"] == self.server.peer_id and not login["User"]["Policy"]["IsAdministrator"]:
+                with self.server.lock:
+                    self.server.peer_tokens.add(login["AccessToken"])
+        return super().reply(status, body, content_type, headers)
 
     do_DELETE = ACTIVITY["ActivityRelay"].exchange
 
@@ -211,7 +306,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("later-visible", "exhausted"), required=True)
-    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups"), default="combined")
+    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection"), default="combined")
     parser.add_argument("--hold-first", action="store_true", help="Hold the first continuation of the row under test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -219,7 +314,7 @@ def main():
     args = parser.parse_args()
     if args.hold_first and (args.layout not in {"standalone", "standalone-both"} or args.case != "later-visible"):
         parser.error("--hold-first requires later-visible with the standalone or standalone-both layout.")
-    edit_home_tests = {"edit-order": ORDER_UI, "edit-groups": GROUPS_UI}
+    edit_home_tests = {"edit-order": ORDER_UI, "edit-groups": GROUPS_UI, "edit-collection": CUSTOM_UI}
     if args.layout in edit_home_tests and args.case != "later-visible":
         parser.error("The Edit Home layouts use the later-visible case.")
     with TemporaryDirectory(prefix="moonfin-stock-tv-hidden-paging-") as temporary:
@@ -233,6 +328,8 @@ def main():
         next_up_count = COUNT if exhaust or args.layout == "standalone-resume" else LATER_COUNT
         if args.layout in edit_home_tests:
             movie_count, next_up_count = 1, 1
+        if args.layout == "edit-collection":
+            movie_count = 3
         test = edit_home_tests.get(args.layout, RESUME_UI if resume_series else UI)
         make_media(root, movie_count, next_up_count, resume_series)
         container = subprocess.check_output([
@@ -245,17 +342,22 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, exhaust, movie_count, next_up_count, args.layout, args.hold_first)
+            stock, password, peer_password, verify_after = prepare(address, exhaust, movie_count, next_up_count, args.layout, args.hold_first)
             with ThreadingHTTPServer(("127.0.0.1", 0), PagingRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = stock["viewer"]
                 relay.tokens = set()
+                relay.peer_tokens = set()
+                collection = stock.get("editCollection")
+                relay.peer_id = collection["peer"] if collection else None
+                relay.collection_ids = {collection["added"], collection["retained"]} if collection else set()
                 relay.lock = Lock()
                 relay.hold_path = ({"standalone": "/Shows/NextUp", "standalone-both": "/UserItems/Resume"}[args.layout]
                                    if args.hold_first else None)
                 relay.released = Event()
-                relay.receipt = {"transport": [], "details": [], "edl": [], "pages": [], "otherPaging": [], "held": False}
+                relay.receipt = {"transport": [], "details": [], "edl": [], "pages": [], "otherPaging": [], "held": False,
+                                 "collections": [], "unexpectedWrites": []}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{
@@ -265,6 +367,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_HIDDEN_PAGING_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_HIDDEN_PAGING_STOCK": json.dumps(stock),
                 })
+                if peer_password is not None:
+                    environment["TEST_RUNNER_MOONFIN_TV_HIDDEN_PAGING_PEER_PASSWORD"] = peer_password
                 try:
                     status = subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
@@ -280,6 +384,8 @@ def main():
                             "--path", str(args.result_bundle.resolve()),
                         ]))
                         assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                    if verify_after is not None:
+                        relay.receipt["readback"] = verify_after()
                 finally:
                     with relay.lock:
                         args.receipt.write_text(json.dumps({"stock": stock, **relay.receipt}, indent=2) + "\n")
