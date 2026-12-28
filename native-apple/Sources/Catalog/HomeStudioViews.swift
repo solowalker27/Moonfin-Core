@@ -4,8 +4,12 @@ struct HomeStudioShelfView: View {
     let cards: [HomeStudioShelf.Card]
     let shared: Bool
     let open: (FederatedSearch.Hit) -> Void
+    var returnFocus: Binding<FederatedSearch.Hit.ID?>? = nil
 
     @Environment(\.horizontalSizeClass) private var sizeClass
+    #if os(tvOS)
+    @FocusState private var focused: FederatedSearch.Hit.ID?
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -16,13 +20,7 @@ struct HomeStudioShelfView: View {
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
                     ForEach(cards) { card in
-                        Button { open(.init(session: card.session, item: card.item)) } label: { tile(card) }
-                            #if os(tvOS)
-                            .buttonStyle(.card)
-                            #else
-                            .buttonStyle(.plain)
-                            #endif
-                            .accessibilityLabel(shared ? "\(card.item.name) on \(card.session.serverName)" : card.item.name)
+                        studioButton(card)
                     }
                 }
                 .scrollTargetLayout()
@@ -36,6 +34,35 @@ struct HomeStudioShelfView: View {
         }
         #if os(tvOS)
         .focusSection()
+        .task(id: returnTarget) {
+            guard let returnTarget else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            focused = returnTarget
+            returnFocus?.wrappedValue = nil
+        }
+        #endif
+    }
+
+    #if os(tvOS)
+    private var returnTarget: FederatedSearch.Hit.ID? {
+        guard let id = returnFocus?.wrappedValue, cards.contains(where: { $0.id == id }) else { return nil }
+        return id
+    }
+    #endif
+
+    @ViewBuilder
+    private func studioButton(_ card: HomeStudioShelf.Card) -> some View {
+        let button = Button { open(.init(session: card.session, item: card.item)) } label: { tile(card) }
+            .accessibilityLabel(shared ? "\(card.item.name) on \(card.session.serverName)" : card.item.name)
+        #if os(tvOS)
+        if returnFocus != nil {
+            button.buttonStyle(.card).focused($focused, equals: card.id)
+        } else {
+            button.buttonStyle(.card)
+        }
+        #else
+        button.buttonStyle(.plain)
         #endif
     }
 

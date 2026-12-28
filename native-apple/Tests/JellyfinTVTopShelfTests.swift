@@ -222,6 +222,54 @@ final class AppleTVHomeRowOrderTests: XCTestCase {
     }
 }
 
+final class AppleTVStudioRowTests: XCTestCase {
+    func testStudioMasterInheritsLegacyVisibilityAndKeepsViewerOptionsAndPosition() {
+        let owner = "owner"
+        let peer = "peer"
+        let order = [HomeLayout.nextUp, HomeLayout.studios, HomeLayout.genres]
+        let choices: Set<HomeStudioShelf.Selection> = [.init(accountID: owner, studioID: "studio-a")]
+        let options = HomeStudioShelf.Options(sort: .name, descending: true, selected: choices)
+        var previous = HomeLayout()
+        previous.setEnabled(true, row: HomeLayout.studios, accountID: owner)
+        previous.setEnabled(true, row: HomeLayout.genres, accountID: owner)
+        previous.setStudioOptions(options, accountID: owner)
+        previous.move(row: HomeLayout.studios, after: HomeLayout.nextUp, defaults: order, accountID: owner)
+        var layout = HomeLayout(data: previous.data)
+
+        XCTAssertTrue(layout.displaysStudioRow(accountID: owner))
+        XCTAssertFalse(layout.displaysStudioRow(accountID: peer))
+        layout.setDisplaysStudioRow(false, accountID: owner)
+        layout = HomeLayout(data: layout.data)
+        XCTAssertFalse(layout.displaysStudioRow(accountID: owner))
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.studios, accountID: owner))
+        XCTAssertTrue(layout.isEnabled(row: HomeLayout.genres, accountID: owner))
+        XCTAssertEqual(layout.studioOptions(accountID: owner), options)
+        XCTAssertEqual(layout.studioOptions(accountID: peer), .init())
+        XCTAssertEqual(layout.rows(defaults: order, accountID: owner), order)
+
+        layout.setDisplaysStudioRow(true, accountID: owner)
+        XCTAssertTrue(layout.displaysStudioRow(accountID: owner))
+        XCTAssertTrue(layout.isEnabled(row: HomeLayout.studios, accountID: owner))
+        XCTAssertFalse(layout.displaysStudioRow(accountID: peer))
+        XCTAssertEqual(layout.studioOptions(accountID: owner), options)
+        XCTAssertEqual(layout.rows(defaults: order, accountID: owner), order)
+    }
+
+    func testDisablingOnlyTheGroupedStudioRowRetainsTheMasterForLegacyLayouts() {
+        let owner = "owner"
+        var layout = HomeLayout()
+        layout.setEnabled(true, row: HomeLayout.studios, accountID: owner)
+        layout.setStudioRowEnabledInLayout(false, accountID: owner)
+        layout = HomeLayout(data: layout.data)
+        XCTAssertTrue(layout.displaysStudioRow(accountID: owner))
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.studios, accountID: owner))
+
+        layout.setStudioRowEnabledInLayout(true, accountID: owner)
+        XCTAssertTrue(layout.displaysStudioRow(accountID: owner))
+        XCTAssertTrue(layout.isEnabled(row: HomeLayout.studios, accountID: owner))
+    }
+}
+
 final class AppleTVGenreDiscoveryTests: XCTestCase {
     func testGenreShelfCursorUsesRawOffsetsAndStopsAtStockEndOrRepeatedItems() throws {
         let scope = genrePagingScope()
@@ -1060,6 +1108,75 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
         let accounts = Accounts(demo: false, defaults: defaults)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
+    func testSeedStockJellyfinStudioRowViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_STUDIO_ROW_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let fixture = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Studio row viewers.")
+        }
+        struct Stock: Decodable {
+            struct Studio: Decodable { let id: String }
+            let viewer: String
+            let peer: String
+            let username: String
+            let peerName: String
+            let genre: String
+            let peerGenre: String
+            let selected: [Studio]
+            let hiddenLibraries: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        func signIn(_ name: String, passwordKey: String, expectedID: String) async throws -> ServerSession {
+            let session = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: name,
+                                                       password: try XCTUnwrap(environment[prefix + passwordKey]),
+                                                       deviceID: "moonfin-stock-studio-row-tv")
+            XCTAssertEqual(session.userID, expectedID)
+            return session
+        }
+        let viewer = try await signIn(stock.username, passwordKey: "PASSWORD", expectedID: stock.viewer)
+        let peer = try await signIn(stock.peerName, passwordKey: "PEER_PASSWORD", expectedID: stock.peer)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+        var bar = NativeMediaBarPreferences(data: Data())
+        var layout = HomeLayout()
+        let genreRow = "home-discovered-genre:\(stock.genre.lowercased())"
+        for session in [viewer, peer] {
+            bar.set(.off, for: session.accountID)
+            for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest,
+                        HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.resume]
+                + stock.hiddenLibraries.map(HomeLayout.latestInLibrary) {
+                layout.setEnabled(false, row: row, accountID: session.accountID)
+            }
+        }
+        layout.setDiscoversGenreRows(true, accountID: viewer.accountID)
+        layout.setEnabled(true, row: genreRow, accountID: viewer.accountID)
+        layout.setGenreOptions(.init(scope: .movies), accountID: viewer.accountID)
+        layout.setDiscoversGenreRows(true, accountID: peer.accountID)
+        layout.setEnabled(true, row: "home-discovered-genre:\(stock.peerGenre.lowercased())", accountID: peer.accountID)
+        layout.setGenreOptions(.init(scope: .movies), accountID: peer.accountID)
+        layout.setEnabled(true, row: HomeLayout.studios, accountID: viewer.accountID)
+        layout.move(row: HomeLayout.studios, after: genreRow, defaults: [HomeLayout.nextUp, genreRow, HomeLayout.studios],
+                    accountID: viewer.accountID)
+        let selected = Set(stock.selected.map { HomeStudioShelf.Selection(accountID: viewer.accountID, studioID: $0.id) })
+        layout.setStudioOptions(.init(sort: .name, descending: true, selected: selected), accountID: viewer.accountID)
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let names = Set([viewer.userName, peer.userName])
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && names.contains(saved.userName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(peer)
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)

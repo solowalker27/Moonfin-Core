@@ -4752,6 +4752,293 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinStudioMasterKeepsTheExactSavedShelf() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_STUDIO_ROW_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let fixture = environment[prefix + "STOCK"], let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Studio row fixture.")
+        }
+        struct Stock: Decodable {
+            struct Studio: Decodable { let name: String; let id: String }
+            let selected: [Studio]
+            let genre: String
+            let peerGenre: String
+            let unselected: String
+            let denied: String
+            let deniedItem: String
+            let anchorID: String
+            let target: String
+            let synopsis: String
+            let source: String
+            let ticks: Int64
+            let peerName: String
+        }
+        struct Receipt: Decodable {
+            struct Query: Decodable {
+                let event: String
+                let role: String
+                let authorized: Bool
+                let status: Int
+                let studio: String?
+                let genre: String?
+                let types: String?
+                let sort: String?
+                let direction: String?
+                let recursive: String?
+                let limit: Int
+                let offset: Int
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let method: String?
+            }
+            let catalog: [Query]
+            let transport: [Event]
+            let writes: [Event]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ message: String, _ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let timeout = ContinuousClock.now + .seconds(15)
+            var current = try await receipt()
+            while !condition(current), ContinuousClock.now < timeout {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(condition(current), message)
+            return current
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        XCTAssertEqual(Set(stock.selected.map(\.name)), ["Willow Studio", "Cedar Studio"])
+        let exactStudio = try XCTUnwrap(stock.selected.first { $0.name == "Willow Studio" })
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let settingsTab = app.tabBars.buttons["Settings"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let master = app.switches["home.studios.display"].firstMatch
+        let configure = app.buttons["home.studios.settings"].firstMatch
+        let studioSettings = app.navigationBars["Studios"].firstMatch
+        let selectStudios = app.buttons["home.studios.select"].firstMatch
+        let studioLibrary = app.navigationBars[exactStudio.name].firstMatch
+        let genre = app.staticTexts["catalog.shelf.heading.home-discovered-genre:\(stock.genre.lowercased())"].firstMatch
+        var anchor = app.buttons["catalog.item.\(stock.anchorID)"].firstMatch
+        let title = app.buttons["catalog.item.\(stock.target)"].firstMatch
+        let details = app.staticTexts.matching(NSPredicate(format: "label == %@", stock.synopsis)).firstMatch
+        let player = app.playerCloseControl
+
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = item.identifier.isEmpty ? app.cells[item.label].firstMatch :
+                app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ item: XCUIElement, _ direction: XCUIRemote.Button, moves: Int = 20, message: String = "") {
+            for _ in 0..<moves where !focused(item) { remote.press(direction) }
+            XCTAssertTrue(focused(item), "\(message)\n\(app.debugDescription)")
+        }
+        func waitUntilFocused(_ item: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(item), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(120)) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusHomeOptions() {
+            for _ in 0..<12 where !focused(options) {
+                remote.press(.left)
+                remote.press(.down)
+            }
+            XCTAssertTrue(focused(options), app.debugDescription)
+        }
+        func openEditor() {
+            focusHomeOptions()
+            remote.press(.select)
+            XCTAssertTrue(app.descendants(matching: .any)["Edit Home"].firstMatch.waitForExistence(timeout: 8))
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func reachMaster() {
+            reach(master, .down, moves: 34, message: "Edit Home must expose the native Display Studio Row switch.")
+        }
+        func leaveEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func studioCard(_ studio: String) -> XCUIElement { app.buttons[studio].firstMatch }
+        func selectedRail() {
+            focusHomeOptions()
+            remote.press(.up)
+            let cards = stock.selected.map { studioCard($0.name) }
+            XCTAssertTrue(cards.allSatisfy(\.exists), app.debugDescription)
+            XCTAssertEqual(cards.sorted { $0.frame.minX < $1.frame.minX }.map(\.label), stock.selected.map(\.name))
+            XCTAssertTrue(cards.contains(where: focused), app.debugDescription)
+            XCTAssertFalse(studioCard(stock.unselected).exists)
+            XCTAssertFalse(studioCard(stock.denied).exists)
+        }
+        func studioQueries(_ state: Receipt) -> [Receipt.Query] {
+            state.catalog.filter { ["studioCatalog", "studioMembers", "logos"].contains($0.event) }
+        }
+        func ownedShelfCatalog(_ query: Receipt.Query) -> Bool {
+            query.event == "studioCatalog" && query.role == "primary" && query.authorized && query.status == 200
+                && query.types == nil && query.sort == "SortName" && query.direction == "Descending"
+                && query.recursive == "true" && query.offset == 0 && query.limit == 200
+        }
+
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        selectedRail()
+        let initial = try await received("The legacy enabled Studio row must keep the saved native order.") {
+            $0.catalog.contains(where: ownedShelfCatalog)
+        }
+        XCTAssertTrue(genre.exists, app.debugDescription)
+        XCTAssertTrue(initial.catalog.contains { $0.event == "genreMembers" && $0.genre == stock.genre && $0.authorized })
+
+        openEditor()
+        reachMaster()
+        XCTAssertEqual(master.value as? String, "1")
+        XCTAssertTrue(configure.exists, app.debugDescription)
+        remote.press(.select)
+        try await waitUntilFocused(master)
+        XCTAssertEqual(master.value as? String, "0")
+        XCTAssertTrue(configure.waitForNonExistence(timeout: 4), app.debugDescription)
+        let disabled = try await receipt()
+        leaveEditor()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        focusHomeOptions()
+        XCTAssertTrue(genre.exists, app.debugDescription)
+        XCTAssertFalse(studioCard(exactStudio.name).exists)
+        let relaunchedOff = try await receipt()
+        XCTAssertEqual(studioQueries(relaunchedOff).count, studioQueries(disabled).count)
+        XCTAssertTrue(relaunchedOff.catalog.contains { $0.event == "genreMembers" && $0.genre == stock.genre && $0.authorized })
+
+        openEditor()
+        reachMaster()
+        XCTAssertEqual(master.value as? String, "0")
+        XCTAssertFalse(configure.exists)
+        remote.press(.select)
+        try await waitUntilFocused(master)
+        XCTAssertEqual(master.value as? String, "1")
+        reach(configure, .down, moves: 5)
+        remote.press(.select)
+        XCTAssertTrue(studioSettings.waitForExistence(timeout: 8), app.debugDescription)
+        reach(selectStudios, .down, moves: 5)
+        remote.press(.select)
+        let selectedChoices = stock.selected.map { app.switches["home.studios.choice.\($0.id)"].firstMatch }
+        for choice in selectedChoices {
+            XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(choice.value as? String, "1")
+        }
+        let deniedChoice = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", stock.denied)).firstMatch
+        XCTAssertFalse(deniedChoice.exists)
+        let visibleChoice = try XCTUnwrap(selectedChoices.first)
+        reach(visibleChoice, .down, moves: 10)
+        remote.press(.menu)
+        XCTAssertTrue(visibleChoice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(studioSettings.exists)
+        remote.press(.menu)
+        XCTAssertTrue(studioSettings.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(editor.exists)
+        try await waitUntilFocused(configure)
+        leaveEditor()
+
+        let reenabled = try await received("Re-enabling must reload the original authorized Studio ordering.") {
+            $0.catalog.filter(ownedShelfCatalog).count > relaunchedOff.catalog.filter(ownedShelfCatalog).count
+        }
+        XCTAssertTrue(reenabled.catalog.contains { $0.event == "studioCatalog" && $0.types == "Movie,Series"
+            && $0.authorized && $0.role == "primary" })
+        selectedRail()
+        reach(studioCard(exactStudio.name), .right, moves: 3)
+        remote.press(.select)
+        XCTAssertTrue(studioLibrary.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["catalog.item.\(stock.deniedItem)"].exists)
+        reach(title, .down, moves: 8)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertEqual(play.label, "Resume")
+        let detailActions = [play, app.buttons["detail.favorite"].firstMatch,
+                             app.buttons["detail.personal-rating"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<6 where !detailActions.contains(where: focused) { remote.press(.down) }
+        reach(play, .left, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received("The exact Studio title must start at its bookmark and move.") {
+            $0.transport.contains { $0.event == "start" } &&
+                $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.position, stock.ticks)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        let session = try XCTUnwrap(start.session)
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(studioLibrary.exists)
+        try await waitUntilFocused(title)
+        remote.press(.menu)
+        XCTAssertTrue(studioLibrary.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await waitUntilFocused(studioCard(exactStudio.name))
+        let stopped = try await received("Exactly the original Studio title playback session must stop.") {
+            $0.transport.contains { $0.event == "stop" && $0.session == session }
+        }
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.target && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        let memberReads = stopped.catalog.filter { $0.event == "studioMembers" }
+        XCTAssertFalse(memberReads.isEmpty)
+        XCTAssertTrue(memberReads.allSatisfy {
+            $0.role == "primary" && $0.studio == exactStudio.name && $0.authorized && $0.status == 200 && $0.types == "Movie,Series"
+        })
+        XCTAssertTrue(stopped.writes.isEmpty)
+
+        for _ in 0..<15 where !focused(home) && !focused(settingsTab) { remote.press(.up) }
+        reach(settingsTab, .right, moves: 6)
+        let accounts = app.buttons["Switch or Add Account"].firstMatch
+        if !accounts.waitForExistence(timeout: 2) { remote.press(.select) }
+        reach(accounts, .down)
+        remote.press(.select)
+        let peer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", stock.peerName)).firstMatch
+        XCTAssertTrue(peer.waitForExistence(timeout: 8), app.debugDescription)
+        reach(peer, .down, moves: 9)
+        remote.press(.select)
+        anchor = app.buttons["catalog.item.\(stock.deniedItem)"].firstMatch
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        openEditor()
+        reachMaster()
+        XCTAssertEqual(master.value as? String, "0")
+        XCTAssertFalse(configure.exists)
+        leaveEditor()
+        let final = try await receipt()
+        XCTAssertFalse(studioQueries(final).contains { $0.role != "primary" })
+        XCTAssertTrue(final.catalog.contains { $0.event == "genreMembers" && $0.role == "peer"
+            && $0.genre == stock.peerGenre && $0.authorized })
+    }
+
+    @MainActor
     func testStockJellyfinGenreShelfContinuesAtTheFocusedTail() async throws {
         try await stockJellyfinGenrePaging(holdsFirstPage: false)
     }

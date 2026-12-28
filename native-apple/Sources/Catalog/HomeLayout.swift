@@ -84,6 +84,7 @@ struct HomeLayout {
         var nextUpMaxDays: Int?
         var genreOptions: FederatedHomeGenres.Options?
         var studioOptions: HomeStudioShelf.Options?
+        var displaysStudioRow: Bool?
         var seasonalHomePreferences: SeasonalHomePreferences?
         var syncsSeasonalPreferences: Bool?
         var pendingSeasonalPreferences: MoonbaseSeasonalPreferences?
@@ -177,6 +178,21 @@ struct HomeLayout {
 
     mutating func setGenreOptions(_ options: FederatedHomeGenres.Options, accountID: String) {
         accounts[accountID, default: AccountLayout()].genreOptions = options
+    }
+
+    func displaysStudioRow(accountID: String) -> Bool {
+        accounts[accountID]?.displaysStudioRow ?? isEnabled(row: Self.studios, accountID: accountID)
+    }
+
+    mutating func setDisplaysStudioRow(_ displayed: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].displaysStudioRow = displayed
+        setEnabled(displayed, row: Self.studios, accountID: accountID)
+    }
+
+    mutating func setStudioRowEnabledInLayout(_ enabled: Bool, accountID: String) {
+        let displayed = displaysStudioRow(accountID: accountID)
+        accounts[accountID, default: AccountLayout()].displaysStudioRow = displayed
+        setEnabled(enabled, row: Self.studios, accountID: accountID)
     }
 
     func studioOptions(accountID: String) -> HomeStudioShelf.Options {

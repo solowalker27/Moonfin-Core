@@ -142,6 +142,17 @@ struct HomeView: View {
         let sources: [ServerSession]
         let options: HomeStudioShelf.Options
         let revision: Int
+        let profileRevision: UUID?
+
+        func matchesShelf(_ other: StudioLoad) -> Bool {
+            sources == other.sources && options == other.options && profileRevision == other.profileRevision
+        }
+    }
+
+    private struct StudioFocusReturn {
+        let id: FederatedSearch.Hit.ID
+        let load: StudioLoad
+        var ready = false
     }
 
     private struct ReleaseLoad: Equatable {
@@ -263,6 +274,7 @@ struct HomeView: View {
     @State private var genreResult: (GenreLoad, FederatedHomeGenres.Snapshot)?
     @State private var genrePage: Task<Void, Never>?
     @State private var studioResult: (StudioLoad, [HomeStudioShelf.Card])?
+    @State private var studioFocusReturn: StudioFocusReturn?
     @State private var rowImageSyncRetry = 0
     @State private var seasonalSyncRetry = 0
 
@@ -648,14 +660,41 @@ struct HomeView: View {
     private var studioLoad: StudioLoad? {
         guard !kidsModePolicy.enabled, layout.isEnabled(row: HomeLayout.studios, accountID: accountID),
               let active = catalog.server?.session, accounts.active == active else { return nil }
+        #if os(tvOS)
+        if active.kind == .jellyfin, !layout.displaysStudioRow(accountID: accountID) { return nil }
+        let profileRevision = active.kind == .jellyfin ? accounts.activeProfileRevision : nil
+        #else
+        let profileRevision: UUID? = nil
+        #endif
         let shared = federatedActivitySources
         return StudioLoad(sources: shared.isEmpty ? [active] : shared,
-                          options: layout.studioOptions(accountID: accountID), revision: catalog.homeRevision)
+                          options: layout.studioOptions(accountID: accountID), revision: catalog.homeRevision,
+                          profileRevision: profileRevision)
     }
 
     private var studioCards: [HomeStudioShelf.Card] {
-        guard let studioResult, studioResult.0 == studioLoad else { return [] }
+        guard let studioResult, let load = studioLoad,
+              studioResult.0 == load || (load.profileRevision != nil && load.matchesShelf(studioResult.0)) else { return [] }
         return studioResult.1
+    }
+
+    private var studioReturnFocus: Binding<FederatedSearch.Hit.ID?>? {
+        guard studioLoad?.profileRevision != nil else { return nil }
+        return Binding {
+            guard atCatalogRoot, let target = studioFocusReturn, target.ready,
+                  studioLoad?.matchesShelf(target.load) == true else { return nil }
+            return target.id
+        } set: { target in
+            if target == nil { studioFocusReturn = nil }
+        }
+    }
+
+    private func openHomeStudio(_ hit: FederatedSearch.Hit) {
+        if atCatalogRoot, hit.session == accounts.active, hit.session == catalog.server?.session,
+           let load = studioLoad, load.profileRevision != nil {
+            studioFocusReturn = .init(id: hit.id, load: load)
+        }
+        openFederatedHomeHit(hit)
     }
 
     private var recommendationOptions: HomeRecommendationOptions { layout.recommendations(accountID: accountID) }
@@ -1300,7 +1339,7 @@ struct HomeView: View {
                                                 loading: genrePage != nil, loadMore: loadMoreGenres)
                             } else if row == HomeLayout.studios {
                                 HomeStudioShelfView(cards: studios, shared: !federatedActivitySources.isEmpty,
-                                                    open: openFederatedHomeHit)
+                                                    open: openHomeStudio, returnFocus: studioReturnFocus)
                             } else if row == HomeLayout.seasonal, let seasonal {
                                 seasonalShelf(seasonal, suggestions: suggested, navigation: seasonalNavigation)
                             } else if let shelf = shelves[row] {
@@ -1323,7 +1362,16 @@ struct HomeView: View {
                         }
                         #if os(tvOS)
                         if !kidsModePolicy.enabled {
-                            homeOptions.padding(.horizontal, CatalogLayout.inset)
+                            if catalog.server?.session.kind == .jellyfin {
+                                HStack {
+                                    homeOptions
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, CatalogLayout.inset)
+                                .focusSection()
+                            } else {
+                                homeOptions.padding(.horizontal, CatalogLayout.inset)
+                            }
                         }
                         #endif
                     }
@@ -1419,7 +1467,11 @@ struct HomeView: View {
             Task { await catalog.updateHomeNextUpWindow(window) }
         }
         .onChange(of: atCatalogRoot) { _, atRoot in
-            if !atRoot { cancelActivityPaging() }
+            if atRoot {
+                studioFocusReturn?.ready = true
+            } else {
+                cancelActivityPaging()
+            }
         }
         .task(id: observedActivityPagingRequest) { await loadActivityPage(observedActivityPagingRequest) }
         .task { await catalog.loadHome() }
@@ -1643,6 +1695,7 @@ struct HomeView: View {
 
     private func loadStudios(_ request: StudioLoad?) async {
         guard !Task.isCancelled, request == studioLoad else { return }
+        if let target = studioFocusReturn, request?.matchesShelf(target.load) != true { studioFocusReturn = nil }
         guard let request else { studioResult = nil; return }
         let cards = try? await HomeStudioShelf().cards(sources: request.sources, options: request.options)
         guard !Task.isCancelled, request == studioLoad else { return }
@@ -2407,6 +2460,7 @@ struct HomeLayoutEditor: View {
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
         case libraryListEpisodes(LibraryListKind), playlistDiscovery, genreDiscovery
+        case studioDisplay, studioSettings
         case libraryListSort(LibraryListSortRoute)
     }
 
@@ -2437,6 +2491,7 @@ struct HomeLayoutEditor: View {
     @FocusState private var rowFocus: RowFocus?
     @State private var visibilityFocusTarget: RowFocus?
     @State private var showsCustomRowPicker = false
+    @State private var showsStudioSettings = false
     @State private var libraryListSortRoute: LibraryListSortRoute?
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var editorFocusScope
@@ -2545,7 +2600,11 @@ struct HomeLayoutEditor: View {
                 layout.move(row: row.id, after: last, defaults: defaults, accountID: accountID,
                             moonbaseOrderEndpoint: moonbaseOrderEndpoint)
             }
-            layout.setEnabled(enabled, row: row.id, accountID: accountID)
+            if usesTVJellyfinRows, row.id == HomeLayout.studios {
+                layout.setStudioRowEnabledInLayout(enabled, accountID: accountID)
+            } else {
+                layout.setEnabled(enabled, row: row.id, accountID: accountID)
+            }
         }
         #if os(tvOS)
         guard let index = leaving.firstIndex(of: row.id) else { return }
@@ -2755,7 +2814,9 @@ struct HomeLayoutEditor: View {
         }
         let order = layout.rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint)
             .filter { availability.hasLineup || ($0 != HomeLayout.liveTV && $0 != HomeLayout.onNow) }
-        let orderedRows = order.compactMap { id in allRows.first { $0.id == id } }
+        let orderedRows = order.compactMap { id in allRows.first { $0.id == id } }.filter { row in
+            !usesTVJellyfinRows || row.id != HomeLayout.studios || layout.displaysStudioRow(accountID: accountID)
+        }
         let enabled = orderedRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
         let disabled = usesTVJellyfinRows ? Dictionary(grouping: orderedRows.filter {
             !layout.isEnabled(row: $0.id, accountID: accountID)
@@ -2897,14 +2958,7 @@ struct HomeLayoutEditor: View {
                     }
                 }
                 if let server = customCatalog?.server {
-                    Section {
-                        NavigationLink {
-                            HomeStudioSettingsView(server: server, accountID: accountID)
-                        } label: {
-                            Label("Studio Shelf", systemImage: "building.2")
-                        }
-                        .accessibilityIdentifier("home.studios.settings")
-                    }
+                    studioSettingsSection(server)
                 }
                 if includesLatestOptions {
                     Section("Recent Shelves") {
@@ -3004,6 +3058,14 @@ struct HomeLayoutEditor: View {
             .onChange(of: showsCustomRowPicker) { wasPresented, presented in
                 if wasPresented && !presented { visibilityFocusTarget = .addCustomRow }
             }
+            .navigationDestination(isPresented: $showsStudioSettings) {
+                if let server = customCatalog?.server, layout.displaysStudioRow(accountID: accountID) {
+                    HomeStudioSettingsView(server: server, accountID: accountID)
+                }
+            }
+            .onChange(of: showsStudioSettings) { wasPresented, presented in
+                if wasPresented && !presented { visibilityFocusTarget = .studioSettings }
+            }
             .navigationDestination(item: $libraryListSortRoute) { route in
                 libraryListSortOptions(route)
             }
@@ -3019,6 +3081,50 @@ struct HomeLayoutEditor: View {
             preferFirstRowFocus(editor, enabled: enabled.map(\.id), firstGroup: DisabledRowGroup.allCases.first { disabled[$0] != nil })
         }
         .task(id: liveTVSettingsScope) { await checkLiveTVAvailability(liveTVSettingsScope) }
+    }
+
+    @ViewBuilder
+    private func studioSettingsSection(_ server: MediaServer) -> some View {
+        #if os(tvOS)
+        if usesTVJellyfinRows {
+            Section {
+                Toggle("Display Studio Row", isOn: Binding {
+                    layout.displaysStudioRow(accountID: accountID)
+                } set: { displayed in
+                    update { $0.setDisplaysStudioRow(displayed, accountID: accountID) }
+                    visibilityFocusTarget = .studioDisplay
+                })
+                .accessibilityIdentifier("home.studios.display")
+                .focused($rowFocus, equals: .studioDisplay)
+                .id(RowFocus.studioDisplay)
+                if layout.displaysStudioRow(accountID: accountID) {
+                    Button {
+                        showsStudioSettings = true
+                    } label: {
+                        Label("Studio Shelf", systemImage: "building.2")
+                    }
+                    .accessibilityIdentifier("home.studios.settings")
+                    .focused($rowFocus, equals: .studioSettings)
+                    .id(RowFocus.studioSettings)
+                }
+            }
+        } else {
+            studioSettingsLink(server)
+        }
+        #else
+        studioSettingsLink(server)
+        #endif
+    }
+
+    private func studioSettingsLink(_ server: MediaServer) -> some View {
+        Section {
+            NavigationLink {
+                HomeStudioSettingsView(server: server, accountID: accountID)
+            } label: {
+                Label("Studio Shelf", systemImage: "building.2")
+            }
+            .accessibilityIdentifier("home.studios.settings")
+        }
     }
 
     private var releaseOptions: some View {
