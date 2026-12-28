@@ -4842,6 +4842,185 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, 1)
     }
 
+    // The pinned TV Chapters browser uses the chosen source's names and original source times.
+    @MainActor
+    func testStockAppleTVNamedChaptersUseTheOriginalAuthorizedSourceClock() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let data = environment["MOONFIN_TV_STOCK_NAMED_CHAPTERS"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the disposable stock Apple TV named Chapters fixture.")
+        }
+        struct Stock: Decodable {
+            struct Chapter: Decodable {
+                let startTicks: Int64
+                let name: String
+            }
+            let library: String
+            let item: String
+            let source: String
+            let chapters: [Chapter]
+        }
+        struct Receipt: Decodable {
+            struct Manifest: Decodable {
+                let media: Bool
+                let hasOriginalChapterNames: Bool
+                let containsDateRanges: Bool
+            }
+            let events: [Event]
+            let manifests: [Manifest]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func wait(_ description: String, matching predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(18)
+            var state = try await receipt()
+            while !predicate(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(170))
+                state = try await receipt()
+            }
+            XCTAssertTrue(predicate(state), description)
+            return state
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        XCTAssertEqual(stock.chapters.map(\.name), ["Opening Signal", "The Relay Room", "Last Beacon"])
+        XCTAssertEqual(stock.chapters.map(\.startTicks), [0, 240_000_000, 580_000_000])
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ control: XCUIElement, _ directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(control, in: app, remote: remote, moving: directions)
+        }
+        func focused(_ control: XCUIElement) -> Bool {
+            control.exists && (control.hasFocus || control.otherElements.firstMatch.exists && control.otherElements.firstMatch.hasFocus)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let library = element("catalog.library.\(stock.library)")
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(library, [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(stock.item)"), [.down, .right, .down, .down])
+        select(app.buttons["detail.play"].firstMatch, [.up, .left, .up])
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let started = try await wait("The original authorized source must open on real HLS.") {
+            $0.events.contains { $0.event == "start" && $0.item == stock.item && $0.source == stock.source }
+                && $0.manifests.contains(where: \.media)
+        }
+        let start = try XCTUnwrap(started.events.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertTrue(start.authorized)
+        XCTAssertEqual(start.method, "Transcode")
+        XCTAssertEqual(start.ticks, 40_000_000)
+        XCTAssertTrue(started.manifests.allSatisfy { !$0.hasOriginalChapterNames && !$0.containsDateRanges })
+        func original(_ event: Event) -> Bool {
+            event.authorized && event.item == stock.item && event.source == stock.source && event.session == session
+        }
+        func progress(_ event: Event) -> Bool { original(event) && event.event == "progress" }
+        try await Task.sleep(for: .seconds(1))
+        remote.press(.playPause)
+        let paused = try await wait("Native Play/Pause pauses the exact current source.") {
+            $0.events.contains { progress($0) && $0.paused == true }
+        }
+        let anchor = try XCTUnwrap(paused.events.last { progress($0) && $0.paused == true }?.ticks)
+        XCTAssertGreaterThan(anchor, 40_000_000)
+        XCTAssertLessThan(anchor, stock.chapters[1].startTicks)
+        let farTitle = stock.chapters[2].name
+        func chapterAction(_ title: String) -> XCUIElement {
+            app.cells.containing(.staticText, identifier: title).firstMatch
+        }
+        let chapters = app.cells["Chapters"].firstMatch
+        let speed = app.cells["Playback Speed"].firstMatch
+        func revealChaptersMenu() {
+            let transport = [app.cells["Playback Options"].firstMatch, chapters, speed,
+                             app.cells["AVLegibleSettings"].firstMatch, app.cells["AVAudibleSettings"].firstMatch]
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(chapters.waitForExistence(timeout: 8),
+                          "The exact Jellyfin HLS source must expose a native named Chapters browser.")
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !transport.contains(where: focused) {
+                remote.press(direction)
+            }
+            for _ in 0..<7 where !focused(chapters) {
+                guard let active = transport.first(where: focused) else { break }
+                remote.press(active.frame.midX < chapters.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(chapters), app.debugDescription)
+            remote.press(.select)
+        }
+        func openChapters() {
+            let first = chapterAction(stock.chapters[0].name)
+            revealChaptersMenu()
+            XCTAssertTrue(first.waitForExistence(timeout: 8), app.debugDescription)
+            let actions = stock.chapters.map { chapterAction($0.name) }
+            XCTAssertTrue(actions.allSatisfy(\.exists), app.debugDescription)
+            XCTAssertEqual(actions.map { $0.frame.midY }, actions.map { $0.frame.midY }.sorted())
+        }
+        openChapters()
+        remote.press(.menu)
+        XCTAssertTrue(close.exists && !chapterAction(farTitle).exists, app.debugDescription)
+        let canceled = try await receipt()
+        XCTAssertEqual(canceled.events.last(where: progress)?.ticks, anchor)
+        XCTAssertFalse(canceled.events.contains { $0.event == "stop" })
+        remote.press(.playPause)
+        let resumed = try await wait("The first native Play/Pause after Chapters Back resumes the same item.") {
+            $0.events.dropFirst(canceled.events.count).contains { progress($0) && $0.paused == false }
+        }
+        remote.press(.playPause)
+        let held = try await wait("The repeated native Play/Pause pauses the original item.") {
+            $0.events.dropFirst(resumed.events.count).contains { progress($0) && $0.paused == true }
+        }
+
+        openChapters()
+        let finalChapter = chapterAction(farTitle)
+        select(finalChapter, [.down, .down, .down, .down])
+        let jumped = try await wait("One chapter Select seeks to original source second 58 on the existing HLS session.") {
+            $0.events.dropFirst(held.events.count).contains {
+                progress($0) && $0.paused == true && (580_000_000...581_000_000).contains($0.ticks ?? 0)
+            }
+        }
+        XCTAssertTrue(close.exists && !chapterAction(farTitle).exists, app.debugDescription)
+        XCTAssertEqual(jumped.events.filter { $0.event == "start" }.count, 1)
+        XCTAssertFalse(jumped.events.contains { $0.event == "stop" })
+
+        remote.press(.playPause)
+        let movingAfterJump = try await wait("The first Play/Pause after Chapter Select resumes the same HLS source.") {
+            $0.events.dropFirst(jumped.events.count).contains { progress($0) && $0.paused == false && ($0.ticks ?? 0) >= 580_000_000 }
+        }
+        remote.press(.playPause)
+        _ = try await wait("The next Play/Pause still pauses that original HLS source.") {
+            $0.events.dropFirst(movingAfterJump.events.count).contains { progress($0) && $0.paused == true && ($0.ticks ?? 0) >= 580_000_000 }
+        }
+
+        for _ in 0..<3 where close.exists { remote.press(.menu) }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        let finished = try await wait("Close accepts exactly one Stop on the original authorized HLS source.") {
+            $0.events.contains { original($0) && $0.event == "stop" && $0.status == 204 }
+        }
+        XCTAssertEqual(finished.events.filter { $0.event == "stop" }.count, 1)
+        XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertTrue(finished.events.dropFirst(jumped.events.count).filter(progress).allSatisfy {
+            ($0.ticks ?? 0) >= 580_000_000
+        }, "AVKit must never recommit the pre-chapter scrub position.")
+    }
+
     private enum StockTVMovieWorkflow {
         case chapters, clickpad, playerButtons, playerZoom, favorite, cast
 

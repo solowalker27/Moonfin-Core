@@ -3,6 +3,34 @@ import XCTest
 @testable import MoonfinNative
 
 final class PlaybackInformationTests: XCTestCase {
+    func testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback() throws {
+        let data = Data("""
+        {
+          "Id": "main",
+          "Chapters": [{"Name": "First edition", "StartPositionTicks": 0}],
+          "MediaSources": [
+            {"Id": "main"},
+            {"Id": "withChapters", "Chapters": [{"Name": "Its own chapter", "StartPositionTicks": 50000000}]},
+            {"Id": "withoutChapters"}
+          ]
+        }
+        """.utf8)
+
+        let canonical = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "main", runtime: 120)
+        XCTAssertEqual(canonical.verifiedChapterSourceID, "main")
+        XCTAssertEqual(canonical.chapters.map(\.title), ["First edition"])
+
+        let explicit = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "WITHCHAPTERS", runtime: 120)
+        XCTAssertEqual(explicit.verifiedChapterSourceID, "withChapters")
+        XCTAssertEqual(explicit.chapters.map(\.title), ["Its own chapter"])
+
+        for uncertainSource in ["withoutChapters", "a missing source", nil] {
+            let navigation = try PlaybackNavigationMetadata.decodeItem(data, sourceID: uncertainSource, runtime: 120)
+            XCTAssertNil(navigation.verifiedChapterSourceID)
+            XCTAssertEqual(navigation.chapters.map(\.title), ["First edition"])
+        }
+    }
+
     // test/playback/playback_info_sections_test.dart
     func testEncodedTranscodingReasonsAreDeduplicatedAndStreamCredentialsAreExcluded() throws {
         let url = try XCTUnwrap(URL(string: "https://media.example.net/emby/master.m3u8?transcodereasons=VideoCodecNotSupported%2CAudioCodecNotSupported%2Caudiocodecnotsupported&VideoCodec=h264&AudioCodec=aac&VideoBitrate=3808000&api_key=probe-secret"))

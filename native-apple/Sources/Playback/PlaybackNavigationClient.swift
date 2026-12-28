@@ -32,7 +32,8 @@ struct PlaybackNavigationClient {
         async let frameManifest = loadEmbyFrames(includePreviews: includePreviews)
         let (metadata, frames) = await (item, frameManifest)
         return PlaybackNavigationMetadata(chapters: metadata.chapters, previewManifest: metadata.previewManifest ?? frames,
-                                          runtime: runtime, embyMarkers: metadata.embyMarkers)
+                                          runtime: runtime, embyMarkers: metadata.embyMarkers,
+                                          verifiedChapterSourceID: metadata.verifiedChapterSourceID)
     }
 
     func isInMusicLibrary() async -> Bool {

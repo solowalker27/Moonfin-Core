@@ -28,16 +28,18 @@ struct PlaybackNavigationMetadata {
     }
 
     let chapters: [PlaybackChapter]
+    let verifiedChapterSourceID: String?
     let previewManifest: PlaybackPreviewManifest?
     let embyMarkers: [PlaybackServer.Segment]
 
     init(chapters: [PlaybackChapter] = [], previewManifest: PlaybackPreviewManifest? = nil, runtime: Double? = nil,
-         embyMarkers: [PlaybackServer.Segment] = []) {
+         embyMarkers: [PlaybackServer.Segment] = [], verifiedChapterSourceID: String? = nil) {
         var starts = Set<Double>()
         self.chapters = chapters.filter { chapter in
             chapter.start.isFinite && chapter.start >= 0 && (runtime.map { chapter.start < $0 } ?? true)
                 && starts.insert(chapter.start).inserted
         }.sorted { $0.start < $1.start }
+        self.verifiedChapterSourceID = verifiedChapterSourceID
         self.previewManifest = previewManifest
         self.embyMarkers = embyMarkers
     }
@@ -161,8 +163,19 @@ struct PlaybackNavigationMetadata {
         } else {
             [PlaybackServer.Segment]()
         }
+        // Jellyfin can return root-level chapters for its canonical item source.
+        // With multiple editions, only explicit source metadata can identify any other version.
+        let verifiedSource: String?
+        if !selectedChapters.isEmpty {
+            verifiedSource = source?.id
+        } else if !defaultChapters.isEmpty, let sourceID,
+                  item.id?.caseInsensitiveCompare(sourceID) == .orderedSame || (item.sources.count == 1 && source != nil) {
+            verifiedSource = sourceID
+        } else {
+            verifiedSource = nil
+        }
         return Self(chapters: selectedChapters.isEmpty ? defaultChapters : selectedChapters, previewManifest: manifest,
-                    runtime: runtime, embyMarkers: markers)
+                    runtime: runtime, embyMarkers: markers, verifiedChapterSourceID: verifiedSource)
     }
 }
 

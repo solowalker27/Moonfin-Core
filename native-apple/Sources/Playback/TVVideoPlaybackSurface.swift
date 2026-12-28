@@ -42,6 +42,12 @@ enum TVClickpadSeekMode: String, CaseIterable {
     }
 }
 
+
+struct TVPlaybackChapter: Equatable {
+    let title: String
+    let sourceTime: Double
+}
+
 // SwiftUI's VideoPlayer does not expose the Apple TV transport menu.
 struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let player: AVPlayer
@@ -50,6 +56,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let onSelectSpeed: (PlaybackVideoSpeed) -> Void
     var onOpenEpisodes: (() -> Void)?
     var onOpenTimeline: (() -> Void)?
+    var chapters: [TVPlaybackChapter] = []
+    var onSelectChapter: ((TVPlaybackChapter, AVPlayerItem) async -> Void)?
     var videoFit: PlaybackVideoFit? = nil
     var onCycleVideoFit: (() -> Void)? = nil
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
@@ -134,6 +142,9 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.updateClickpadMode(clickpadSeekMode, on: controller)
         configureLiveOverlay(controller, coordinator: coordinator)
         configurePlaybackInfoTabs(controller, coordinator: coordinator)
+        let chapterItem = chapters.isEmpty ? nil : player.currentItem
+        coordinator.chapterItem = chapterItem
+        coordinator.onSelectChapter = onSelectChapter
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
                                               videoFit: onCycleVideoFit == nil ? nil : videoFit,
@@ -144,7 +155,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               titleFavorite: titleFavorite?.state,
                                               showsPlaybackInformation: onOpenPlaybackInformation != nil,
                                               showsStreamingQuality: onOpenStreamingQuality != nil,
-                                              showsChapters: onOpenChapters != nil,
+                                              showsChapters: onOpenChapters != nil, chapters: chapters,
+                                              chapterItem: chapterItem.map(ObjectIdentifier.init),
                                               showsLiveChannels: onOpenLiveChannels != nil,
                                               showsLiveGuide: onOpenLiveGuide != nil,
                                               showsLiveTimeline: onOpenLiveTimeline != nil, liveRecording: liveRecording,
@@ -221,6 +233,21 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                 identifier: UIMenu.Identifier("playback.options"), children: playbackOptions))
         } else if let action = playbackOptions.first {
             items.append(action)
+        }
+        if let chapterItem, !configuration.chapters.isEmpty {
+            let actions = configuration.chapters.enumerated().map { index, chapter in
+                let action = UIAction(title: chapter.title, identifier: UIAction.Identifier("playback.chapters.\(index)")) {
+                    [weak coordinator, weak controller, weak chapterItem] _ in
+                    guard let coordinator, let controller, let chapterItem else { return }
+                    Task { await coordinator.selectChapter(chapter, on: chapterItem, controller: controller) }
+                }
+                action.subtitle = Duration.seconds(chapter.sourceTime).formatted(.time(
+                    pattern: chapter.sourceTime >= 3600 ? .hourMinuteSecond : .minuteSecond
+                ))
+                return action
+            }
+            items.append(UIMenu(title: String(localized: "Chapters"), image: UIImage(systemName: "bookmark"),
+                                identifier: UIMenu.Identifier("playback.chapters"), children: actions))
         }
         if configuration.showsChapters {
             items.append(UIAction(title: String(localized: "Chapters"), image: UIImage(systemName: "bookmark"),
@@ -353,6 +380,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsPlaybackInformation: Bool
         let showsStreamingQuality: Bool
         let showsChapters: Bool
+        let chapters: [TVPlaybackChapter]
+        let chapterItem: ObjectIdentifier?
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool
         let showsLiveTimeline: Bool
@@ -364,6 +393,22 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
         var configuration: MenuConfiguration?
         var managesVideoFit = false
+        weak var chapterItem: AVPlayerItem?
+        var onSelectChapter: ((TVPlaybackChapter, AVPlayerItem) async -> Void)?
+        private weak var seekingChapterItem: AVPlayerItem?
+
+        func selectChapter(_ chapter: TVPlaybackChapter, on item: AVPlayerItem, controller: AVPlayerViewController) async {
+            guard chapterItem === item, controller.player?.currentItem === item,
+                  seekingChapterItem == nil, let onSelectChapter else { return }
+            // Clear AVKit's pending scrub position while committing the selected chapter.
+            seekingChapterItem = item
+            updateClickpadAvailability(on: controller)
+            defer {
+                seekingChapterItem = nil
+                updateClickpadAvailability(on: controller)
+            }
+            await onSelectChapter(chapter, item)
+        }
         var liveChannels: LiveChannels?
         var externalSubtitleTab: ExternalSubtitlesTabController?
         var castTab: UIHostingController<TVPlaybackCastCredits>?
@@ -416,8 +461,10 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             case .pausedOnly:
                 blocksSeeking = !transportVisible || controller.player?.timeControlStatus != .paused
             }
-            if controller.requiresLinearPlayback != blocksSeeking {
-                controller.requiresLinearPlayback = blocksSeeking
+            let ownsChapterSeek = seekingChapterItem != nil && seekingChapterItem === controller.player?.currentItem
+            let requiresLinearPlayback = blocksSeeking || ownsChapterSeek
+            if controller.requiresLinearPlayback != requiresLinearPlayback {
+                controller.requiresLinearPlayback = requiresLinearPlayback
             }
         }
 

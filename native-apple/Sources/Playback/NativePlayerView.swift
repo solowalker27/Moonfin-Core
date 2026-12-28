@@ -1789,6 +1789,10 @@ struct NativePlayerView: View {
                                       selectedSpeed: session.videoPlaybackSpeed, onSelectSpeed: session.setVideoPlaybackSpeed,
                                       onOpenEpisodes: canBrowseEpisodes ? openEpisodeBrowser : nil,
                                       onOpenTimeline: offersTVJellyfinTimeline ? openPlaybackNavigation : nil,
+                                      chapters: isStandaloneJellyfinVideo && !hasCompatibilityPlayback
+                                          && session.request.cinemaPreroll == nil && session.request.activeRecording == nil
+                                          ? session.tvPlaybackChapters : [],
+                                      onSelectChapter: session.selectTVChapter,
                                       videoFit: tvVideoFit,
                                       onCycleVideoFit: canCycleTVVideoFit ? cycleTVVideoFit : nil,
                                       externalSubtitleTab: canOpenTVExternalSubtitles ? TVExternalSubtitleControls(

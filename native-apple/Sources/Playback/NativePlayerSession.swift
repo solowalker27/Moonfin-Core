@@ -1120,6 +1120,24 @@ final class NativePlayerSession {
     }
 
     var canStepVideo: Bool { offersVideoSteps && !seeking }
+
+    var tvPlaybackChapters: [TVPlaybackChapter] {
+        guard offersVideoSteps, let stream, stream.url.pathExtension.lowercased() == "m3u8",
+              let sourceID = stream.sourceID,
+              navigation.verifiedChapterSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame else { return [] }
+        let chapters = navigation.chapters
+        return chapters.enumerated().compactMap { index, chapter in
+            let target = timeline.resolve(mediaTime: chapter.start)
+            let nextStart = index + 1 < chapters.count ? chapters[index + 1].start : nil
+            guard !target.isFinished, nextStart.map({ target.mediaTime < $0 }) ?? true else { return nil }
+            return TVPlaybackChapter(title: chapter.title, sourceTime: chapter.start)
+        }
+    }
+
+    func selectTVChapter(_ chapter: TVPlaybackChapter, on item: AVPlayerItem) async {
+        guard player.currentItem === item, tvPlaybackChapters.contains(chapter) else { return }
+        await seekFromNavigation(to: chapter.sourceTime)
+    }
     #endif
 
     @discardableResult
