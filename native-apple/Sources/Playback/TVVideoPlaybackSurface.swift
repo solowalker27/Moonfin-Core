@@ -53,6 +53,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var videoFit: PlaybackVideoFit? = nil
     var onCycleVideoFit: (() -> Void)? = nil
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
+    var castTab: TVMovieCastCredits? = nil
     var onOpenQueue: (() -> Void)?
     var onVideoNext: (() -> Void)?
     var onVideoPrevious: (() -> Void)?
@@ -132,7 +133,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         controller.delegate = onSelectMediaOption == nil && clickpadSeekMode == .always ? nil : coordinator
         coordinator.updateClickpadMode(clickpadSeekMode, on: controller)
         configureLiveOverlay(controller, coordinator: coordinator)
-        configureExternalSubtitlesTab(controller, coordinator: coordinator)
+        configurePlaybackInfoTabs(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
                                               videoFit: onCycleVideoFit == nil ? nil : videoFit,
@@ -285,7 +286,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         controller.transportBarCustomMenuItems = items
     }
 
-    private func configureExternalSubtitlesTab(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+    private func configurePlaybackInfoTabs(_ controller: AVPlayerViewController, coordinator: Coordinator) {
         if let content = externalSubtitleTab {
             if let tab = coordinator.externalSubtitleTab {
                 tab.rootView = content
@@ -294,11 +295,25 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                 tab.title = String(localized: "External Subtitles")
                 tab.preferredContentSize = CGSize(width: 1500, height: 380)
                 coordinator.externalSubtitleTab = tab
-                controller.customInfoViewControllers = [tab]
             }
-        } else if coordinator.externalSubtitleTab != nil {
-            controller.customInfoViewControllers = []
+        } else {
             coordinator.externalSubtitleTab = nil
+        }
+        if let content = castTab {
+            if let tab = coordinator.castTab {
+                tab.rootView = content
+            } else {
+                let tab = UIHostingController(rootView: content)
+                tab.title = String(localized: LocalizedStringResource("Cast & Crew"))
+                tab.preferredContentSize = CGSize(width: 1500, height: 380)
+                coordinator.castTab = tab
+            }
+        } else {
+            coordinator.castTab = nil
+        }
+        let tabs = [coordinator.externalSubtitleTab as UIViewController?, coordinator.castTab].compactMap { $0 }
+        if tabs.map(ObjectIdentifier.init) != controller.customInfoViewControllers.map(ObjectIdentifier.init) {
+            controller.customInfoViewControllers = tabs
         }
     }
 
@@ -351,6 +366,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var managesVideoFit = false
         var liveChannels: LiveChannels?
         var externalSubtitleTab: ExternalSubtitlesTabController?
+        var castTab: UIHostingController<TVMovieCastCredits>?
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
         var onCycleVideoFit: (() -> Void)?

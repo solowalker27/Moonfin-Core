@@ -11,6 +11,13 @@ struct PlaybackTitleFavorite {
     let select: (Bool) -> Void
 }
 
+struct PlaybackMovieCast {
+    let people: [MediaItem.Person]
+    let catalog: CatalogModel
+    let isCurrent: () -> Bool
+    let openPerson: (MediaItem.Person) -> Bool
+}
+
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -46,6 +53,10 @@ struct NativePlayerView: View {
     @State private var tvVideoFitOverride: PlaybackVideoFit?
     @State private var showsTVPrimaryCaptionPositionPreview = false
     @State private var showsTVStreamingQuality = false
+    @State private var isTVCastFocused = false
+    @State private var isOpeningTVCastPerson = false
+    @State private var defersTVCastClose = false
+    @State private var tvCastStopRefused = false
     @State private var showsTVLiveTimeShift = false
     @State private var showsAudiobookSleepReplacement = false
     @State private var isApplyingTVStreamingQuality = false
@@ -283,6 +294,7 @@ struct NativePlayerView: View {
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let tvPlaylistSteps: TVVideoSteps?
     let tvTitleFavorite: PlaybackTitleFavorite?
+    let tvMovieCast: PlaybackMovieCast?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
@@ -321,6 +333,7 @@ struct NativePlayerView: View {
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         tvPlaylistSteps: TVVideoSteps? = nil,
         tvTitleFavorite: PlaybackTitleFavorite? = nil,
+        tvMovieCast: PlaybackMovieCast? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
@@ -367,6 +380,7 @@ struct NativePlayerView: View {
         self.onShowQueue = onShowQueue
         self.tvPlaylistSteps = tvPlaylistSteps
         self.tvTitleFavorite = tvTitleFavorite
+        self.tvMovieCast = tvMovieCast
         self.onShowEpisodes = onShowEpisodes
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
@@ -1713,6 +1727,7 @@ struct NativePlayerView: View {
                                           onContentFocus: {
                                               isTVExternalSubtitlesFocused = $0 && canOpenTVExternalSubtitles
                                           }) : nil,
+                                      castTab: movieCastTab,
                                       onOpenQueue: tvPlaylistQueueAction,
                                       onVideoNext: tvVideoNextAction,
                                       onVideoPrevious: tvVideoPreviousAction,
@@ -1821,6 +1836,35 @@ struct NativePlayerView: View {
     private func openTVNativeStreamingQuality() {
         guard canOpenTVNativeStreamingQuality else { return }
         showsTVStreamingQuality = true
+    }
+
+    private var movieCastTab: TVMovieCastCredits? {
+        guard offersTVJellyfinPlaybackActions, let tvMovieCast, tvMovieCast.isCurrent() else { return nil }
+        return TVMovieCastCredits(people: tvMovieCast.people, catalog: tvMovieCast.catalog,
+                                  isPreparing: isOpeningTVCastPerson, stopRefused: tvCastStopRefused,
+                                  onFocusChanged: { isTVCastFocused = $0 }, onSelect: openTVMovieCastPerson, onClose: close)
+    }
+
+    private func openTVMovieCastPerson(_ person: MediaItem.Person) {
+        guard let tvMovieCast, tvMovieCast.isCurrent(), tvMovieCast.people.contains(person),
+              offersTVJellyfinPlaybackActions, !isOpeningTVCastPerson, !session.isChangingStreamingQuality else { return }
+        tvCastStopRefused = false
+        isOpeningTVCastPerson = true
+        Task {
+            let accepted = tvMovieCast.isCurrent() ? await session.confirmJellyfinStopForQueueSelection() : false
+            isOpeningTVCastPerson = false
+            if defersTVCastClose {
+                defersTVCastClose = false
+                if !accepted { session.stop() }
+                return
+            }
+            guard tvMovieCast.isCurrent() else { return }
+            guard accepted else {
+                tvCastStopRefused = true
+                return
+            }
+            if !tvMovieCast.openPerson(person) { close() }
+        }
     }
 
     private var usesTVCinemaControls: Bool {
@@ -2643,7 +2687,7 @@ struct NativePlayerView: View {
 
     private var ordinaryTVMarkerTransportAvailable: Bool {
         isStandaloneJellyfinVideo && !session.isLoading && !session.isFinished && session.prompt == nil && !isPresentingNextUp
-            && !showsNavigation && !showsPlaybackInformation && !isTVExternalSubtitlesFocused
+            && !showsNavigation && !showsPlaybackInformation && !isTVExternalSubtitlesFocused && !isTVCastFocused
             && !showsTVStreamingQuality && !showsSubtitleDelay
     }
 
@@ -2940,6 +2984,13 @@ struct NativePlayerView: View {
     }
 
     private func stopPlayerSession() {
+        #if os(tvOS)
+        // The cast handoff owns the exact source's in-flight Stop and release.
+        if isOpeningTVCastPerson {
+            defersTVCastClose = true
+            return
+        }
+        #endif
         // The confirmed Stop request owns the tuner release while leaving the live Guide.
         if preparesGuideRecording {
             defersGuideRecordingTeardown = true
@@ -2953,6 +3004,77 @@ struct NativePlayerView: View {
 }
 
 #if os(tvOS)
+struct TVMovieCastCredits: View {
+    private enum FocusTarget: Hashable {
+        case credit(Int), close
+    }
+
+    let people: [MediaItem.Person]
+    let catalog: CatalogModel
+    let isPreparing: Bool
+    let stopRefused: Bool
+    let onFocusChanged: (Bool) -> Void
+    let onSelect: (MediaItem.Person) -> Void
+    let onClose: () -> Void
+    @FocusState private var focus: FocusTarget?
+    @State private var selectedCredit: Int?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if stopRefused {
+                Text("Jellyfin did not confirm the previous playback session ended.")
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("playback.cast.stopRefused")
+            }
+            if isPreparing {
+                HStack(spacing: 20) {
+                    ProgressView().accessibilityLabel("Loading")
+                    Button("Close Player", role: .cancel, action: onClose)
+                        .buttonStyle(.bordered)
+                        .focused($focus, equals: .close)
+                        .accessibilityIdentifier("playback.cast.closePlayer")
+                        .onAppear { focus = .close }
+                }
+            }
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: 28) {
+                    ForEach(Array(people.enumerated()), id: \.offset) { index, person in
+                        let role = person.role ?? person.type ?? ""
+                        Button {
+                            selectedCredit = index
+                            onSelect(person)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 8) {
+                                MediaArtwork(catalog: catalog, item: person.catalogItem)
+                                    .frame(width: 224, height: 184)
+                                    .clipShape(.rect(cornerRadius: 12))
+                                    .frame(maxWidth: .infinity)
+                                Text(person.name).font(.headline).lineLimit(2)
+                                if !role.isEmpty { Text(role).foregroundStyle(.secondary).lineLimit(2) }
+                            }
+                            .padding(12)
+                            .frame(width: 336, alignment: .leading)
+                        }
+                        .buttonStyle(.card)
+                        .focused($focus, equals: .credit(index))
+                        .accessibilityLabel(role.isEmpty ? person.name : "\(person.name), \(role)")
+                        .accessibilityIdentifier("playback.cast.person.\(person.id)")
+                        .disabled(isPreparing)
+                    }
+                }
+                .padding(.horizontal, 28)
+                .padding(.vertical, 18)
+            }
+        }
+        .padding(.horizontal, 28)
+        .onChange(of: focus) { _, next in onFocusChanged(next != nil) }
+        .onChange(of: isPreparing) { _, preparing in
+            if !preparing, let selectedCredit { focus = .credit(selectedCredit) }
+        }
+        .onDisappear { onFocusChanged(false) }
+    }
+}
+
 private struct TVCinemaSkipControls: View {
     private enum FocusTarget { case remote, skip }
 

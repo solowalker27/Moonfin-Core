@@ -101,6 +101,7 @@ struct QueuePlayerView: View {
     let episodeBrowserAccess: @MainActor () -> Bool
     let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
     let onOpenGuideRecordings: (() -> Void)?
+    let onOpenCastPerson: ((MediaItem.Person) -> Bool)?
     let makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)?
 
     init(
@@ -124,6 +125,7 @@ struct QueuePlayerView: View {
         episodeBrowserAccess: @escaping @MainActor () -> Bool = { false },
         makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil,
         onOpenGuideRecordings: (() -> Void)? = nil,
+        onOpenCastPerson: ((MediaItem.Person) -> Bool)? = nil,
         makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request, preceding: preceding))
@@ -146,6 +148,7 @@ struct QueuePlayerView: View {
         self.episodeBrowserAccess = episodeBrowserAccess
         self.makeEpisodePlayback = makeEpisodePlayback
         self.onOpenGuideRecordings = onOpenGuideRecordings
+        self.onOpenCastPerson = onOpenCastPerson
         self.makeRecordingPlayback = makeRecordingPlayback
     }
 
@@ -218,6 +221,22 @@ struct QueuePlayerView: View {
                                                           enabled: !expected, isCurrent: isCurrent)
             }
         }
+        #else
+        nil
+        #endif
+    }
+
+    private func movieCast(for request: PlaybackRequest, playbackID: UUID) -> PlaybackMovieCast? {
+        #if os(tvOS)
+        guard request.isMovie, !request.movieCast.isEmpty, let catalog, let owner = catalog.server?.session,
+              owner.kind == .jellyfin, request.matchesServerSession(owner), let onOpenCastPerson else { return nil }
+        func isCurrent() -> Bool {
+            queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing && !kidsModePolicy.enabled
+                && episodeTransition == nil && nextUpTransition == nil && authorizesAutomation()
+        }
+        guard isCurrent() else { return nil }
+        return PlaybackMovieCast(people: request.movieCast, catalog: catalog, isCurrent: isCurrent,
+                                 openPerson: onOpenCastPerson)
         #else
         nil
         #endif
@@ -310,6 +329,7 @@ struct QueuePlayerView: View {
                } : nil,
            tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
            tvTitleFavorite: titleFavorite(for: request, playbackID: playbackID),
+           tvMovieCast: movieCast(for: request, playbackID: playbackID),
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },

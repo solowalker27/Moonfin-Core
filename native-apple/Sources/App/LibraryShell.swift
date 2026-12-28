@@ -10,6 +10,7 @@ private struct NotifiedLibraryItem: Equatable {
     var profileRevision: UUID? = nil
     #if os(tvOS)
     var playbackIntent: NativeMediaBarActivation.Intent? = nil
+    var fromPlaybackCast = false
     #endif
 }
 
@@ -602,6 +603,7 @@ struct MoonfinLibraryShell: View {
             episodeBrowserAccess: { accounts.active == session && kidsModePolicy.allows(.play) },
             makeEpisodePlayback: { makeRequest(for: $0, startAtBeginning: true) },
             onOpenGuideRecordings: guideRecordingsAction(for: playback),
+            onOpenCastPerson: castPersonAction(for: playback),
             makeRecordingPlayback: { item, resumeTicks in
                 makeRequest(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
                             runtimeTicks: item.runtimeTicks, activeRecording: item.activeRecording)
@@ -613,6 +615,27 @@ struct MoonfinLibraryShell: View {
     private func cinemaPrerollLoader(for playback: PresentedPlayback) -> (@MainActor () async -> [PlaybackRequest])? {
         guard playback.cinemaMode != nil else { return nil }
         return { await loadCinemaPrerolls(for: playback) }
+    }
+
+    private func castPersonAction(for presented: PresentedPlayback) -> ((MediaItem.Person) -> Bool)? {
+        #if os(tvOS)
+        let originatingTab = selectedTab
+        guard [.home, .libraries, .search].contains(originatingTab) else { return nil }
+        return { person in
+            guard selectedTab == originatingTab, playback?.tvPresentationID == presented.tvPresentationID,
+                  accounts.isCurrentPlaybackAutomation(presented.automationSelection),
+                  let session, session.kind == .jellyfin, presented.request.matchesServerSession(session) else { return false }
+            let destination = NotifiedLibraryItem(item: person.catalogItem, session: session, companion: nil,
+                                                   profileRevision: accounts.activeProfileRevision, fromPlaybackCast: true)
+            guard canOpenNotificationLibraryItem(destination) else { return false }
+            dismissTVPlayback()
+            notifiedTab = originatingTab
+            notifiedLibraryItem = destination
+            return true
+        }
+        #else
+        nil
+        #endif
     }
 
     #if os(tvOS)
@@ -1031,6 +1054,9 @@ struct MoonfinLibraryShell: View {
         request.isMovie = item.type == "Movie"
         if request.serverKind == .jellyfin, request.localURL == nil, !synchronized, request.isMovie || request.isEpisode {
             request.catalogFavorite = catalog.resolved(item).userData?.isFavorite == true
+            if request.isMovie {
+                request.movieCast = (item.people ?? []).filter { !$0.id.isEmpty }
+            }
         }
         #endif
         if !synchronized {
@@ -1617,7 +1643,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
             notifiedItem = nil
             guard canOpenNotifiedItem(request) else { return }
             #if os(tvOS)
-            if request.profileRevision != nil {
+            if request.profileRevision != nil && !request.fromPlaybackCast {
                 let title = LinkedJellyfinTVTitle(item: request.item, playbackIntent: request.playbackIntent)
                 var entry = Transaction()
                 entry.disablesAnimations = true

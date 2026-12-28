@@ -21,6 +21,8 @@ NATIVE = Path(__file__).resolve().parents[1]
 LIBRARY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 DVR = LIBRARY["DVR"]
 TITLE = "Playback Diagnostics Fixture"
+CAST = (("Cast Finch One", "Cartographer"), ("Cast Finch Two", "Lighthouse Keeper"))
+CAST_DISPLAY_NAME = "Shared Cast Finch"
 DECOY = "Unplayed Diagnostics Fixture"
 VIEWER = "Playback Diagnostics Viewer"
 SECOND_VIEWER = "Playback Diagnostics Second Viewer"
@@ -73,6 +75,8 @@ IPHONE_PIP_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
 IPHONE_CONTROLS_LOCK_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                              "testStockJellyfinIPhoneControlsLockExposesTheAccessibleUnlockTarget")
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
+CAST_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
+             "testStockJellyfinAppleTVCastOpensOnlyTheSelectedPersonAfterTheOriginalStop")
 PLAYER_FAVORITE_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
                         "testStockJellyfinAppleTVFavoriteChangesOnlyThePlayingTitle")
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
@@ -162,6 +166,13 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         fields = urlsplit(self.path).path.strip("/").split("/")
+        if (status == 200 and getattr(self.server, "player_cast", None) and self.command == "GET"
+                and fields == ["Users", self.server.viewer_id, "Items", self.server.fixture_item]):
+            movie = json.loads(body)
+            for credit in movie.get("People", []):
+                if credit.get("Id") in self.server.cast_ids:
+                    credit["Name"] = CAST_DISPLAY_NAME
+            body = json.dumps(movie).encode()
         if status == 200 and getattr(self.server, "caption_viewers", None) and fields == ["Users", "AuthenticateByName"]:
             login = json.loads(body)
             viewer = login["User"]["Id"]
@@ -208,6 +219,18 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def catalog_rejection(self, path, query):
         self.favorite_probe = self.favorite_activity(path)
+        if getattr(self.server, "player_cast", None) and path == "/Sessions/Playing/Stopped":
+            mode = self.server.player_cast
+            if mode in {"select", "refused", "detached"} and not self.server.cast_intercepted:
+                token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+                if token and token[1] in self.server.tokens:
+                    self.server.cast_intercepted = True
+                    with self.server.lock:
+                        self.server.receipt["castEvents"].append({"kind": "stopPending"})
+                    if mode == "refused" or not self.server.released.wait(timeout=24):
+                        length = int(self.headers.get("Content-Length", "0"))
+                        self.observe_response(path, query, self.rfile.read(length), 409)
+                        return 409
         if activity := self.favorite_probe:
             favorite_log = self.server.receipt["favoriteEvents"]
             status = None
@@ -254,6 +277,16 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
             with self.server.lock:
                 self.server.receipt["favoriteEvents"].append(dict(activity, status=status))
         fields = path.strip("/").split("/")
+        if getattr(self.server, "player_cast", None) and self.command == "GET" and len(fields) == 4:
+            if fields[0] == "Users" and fields[2] == "Items" and fields[-1] in self.server.cast_ids:
+                token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+                with self.server.lock:
+                    self.server.receipt["castEvents"].append({
+                        "kind": "person", "id": fields[-1], "status": status,
+                        "authorized": bool(token and token[1] in self.server.tokens and fields[1] == self.server.viewer_id),
+                        "stopAccepted": any(event["event"] == "stop" and event["status"] == 204
+                                            for event in self.server.receipt["events"]),
+                    })
         if path in {"/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"}:
             event = {"/Sessions/Playing": "start", "/Sessions/Playing/Progress": "progress",
                      "/Sessions/Playing/Stopped": "stop"}[path]
@@ -440,7 +473,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
                   primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
                   iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None, solid_clickpad=False,
-                  portrait_caption_background=False, size_sample=False, secondary_size_sample=False):
+                  portrait_caption_background=False, size_sample=False, secondary_size_sample=False, player_cast=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -477,7 +510,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             if standalone_steps == "chapters":
                 add_embedded_chapters(folder / f"{stem}.mp4", STANDALONE_CHAPTERS, duration)
             write_movie(other_file, "libx264", "320x180", color="magenta")
-        metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
+        credits = "".join(f"<actor><name>{person}</name><role>{role}</role></actor>" for person, role in CAST) if player_cast and name == TITLE else ""
+        metadata = f"<movie><title>{name}</title><year>2025</year>{credits}</movie>\n"
         for movie in folder.glob(f"*.{extension}"):
             movie.with_suffix(".nfo").write_text(metadata)
         if name == TITLE:
@@ -572,7 +606,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
                    preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False,
                    primary_text=False, expected_external_pgs=None, preplay_pgs=False, iphone_pgs=False, framing=False,
-                   standalone_steps=None):
+                   standalone_steps=None, player_cast=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -649,6 +683,16 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
         assert film["Type"] == "Movie" and source["RunTimeTicks"] > other["RunTimeTicks"]
         standalone_metadata = {"chapters": chapters, "runtime": source["RunTimeTicks"], "alternate": other["Id"]}
         print(json.dumps({"stockStandaloneChapters": standalone_metadata}, sort_keys=True), flush=True)
+    if player_cast:
+        movie = viewer.request(f"/Users/{user['Id']}/Items/{item_id}")
+        cast_stock = []
+        for name, role in CAST:
+            credit, = [credit for credit in movie["People"] if credit["Name"] == name and credit["Role"] == role]
+            person = viewer.request(f"/Users/{user['Id']}/Items/{credit['Id']}")
+            assert (person["Id"], person["Name"], person["Type"]) == (credit["Id"], name, "Person")
+            cast_stock.append({"id": credit["Id"], "role": role, "name": CAST_DISPLAY_NAME, "personName": name})
+        assert len({credit["id"] for credit in cast_stock}) == len(CAST)
+        standalone_metadata["cast"] = cast_stock
     delay_tracks = {}
     if player_sheet:
         playback_query = urlencode({"UserId": user["Id"], "MediaSourceId": source_id})
@@ -790,6 +834,8 @@ def main():
                           help="Verify the stock iPhone unlock target at the current or larger system text size.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
                           help="Verify a selected edition's native pre-play PGS, independent audio and Off.")
+    scenario.add_argument("--tv-player-cast", choices=("cancel", "select", "refused", "detached"),
+                          help="Verify native Cast & Crew, focused duplicate credits and the exact authorized person handoff.")
     scenario.add_argument("--tv-player-favorite", choices=("toggle", "hidden", "settings", "refused", "stale"),
                           help="Verify stock title Favorite in Apple TV Playback Options for the exact viewer and edition.")
     scenario.add_argument("--tv-player-quality", choices=("hidden", "restored", "configured-hidden"),
@@ -884,7 +930,7 @@ def main():
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
     chapter_fixture = (arguments.tv_clickpad_policy or arguments.tv_player_speed or arguments.tv_player_zoom
-                       or arguments.tv_player_quality or arguments.tv_player_favorite
+                       or arguments.tv_player_quality or arguments.tv_player_favorite or arguments.tv_player_cast
                        or (arguments.tv_player_info and arguments.mode == "direct"))
     standalone_steps = "chapters" if chapter_fixture else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
@@ -909,7 +955,8 @@ def main():
                       preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing,
                       standalone_steps=standalone_steps, solid_clickpad=bool(arguments.tv_clickpad_policy),
                       portrait_caption_background=arguments.iphone_caption_background,
-                      size_sample=arguments.iphone_caption_size, secondary_size_sample=iphone_secondary_appearance)
+                      size_sample=arguments.iphone_caption_size, secondary_size_sample=iphone_secondary_appearance,
+                      player_cast=bool(arguments.tv_player_cast))
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -934,7 +981,7 @@ def main():
                 or iphone_player_buttons or bool(arguments.tv_player_favorite),
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
-                standalone_steps=standalone_steps)
+                standalone_steps=standalone_steps, player_cast=bool(arguments.tv_player_cast))
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -949,6 +996,10 @@ def main():
                 relay.speed_samples = iphone_player_speed
                 relay.caption_tokens = {}
                 relay.fixture_item = item
+                relay.player_cast = arguments.tv_player_cast
+                relay.cast_intercepted = False
+                cast_stock = standalone_metadata.get("cast", []) if relay.player_cast else []
+                relay.cast_ids = {credit["id"] for credit in cast_stock}
                 relay.player_favorite = arguments.tv_player_favorite
                 relay.favorite_armed = False
                 relay.favorite_held = False
@@ -980,6 +1031,9 @@ def main():
                 relay.lock = Lock()
                 relay.tokens = set()
                 relay.receipt = {"events": []}
+                if relay.player_cast:
+                    relay.receipt["castEvents"] = []
+                    relay.receipt["cast"] = cast_stock
                 if relay.player_favorite:
                     relay.receipt["favoriteEvents"] = []
                 if standalone_metadata:
@@ -999,7 +1053,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
-                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (f"favorite-{arguments.tv_player_favorite}" if arguments.tv_player_favorite
+                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (f"cast-{arguments.tv_player_cast}" if arguments.tv_player_cast
+                                                            else f"favorite-{arguments.tv_player_favorite}" if arguments.tv_player_favorite
                                                             else f"zoom-{arguments.tv_player_zoom}" if arguments.tv_player_zoom
                                                             else f"info-{arguments.tv_player_info}" if arguments.tv_player_info
                                                             else f"speed-{arguments.tv_player_speed}" if arguments.tv_player_speed
@@ -1096,6 +1151,8 @@ def main():
                     tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
+                elif arguments.tv_player_cast:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], CAST_TEST]
                 elif arguments.tv_player_favorite:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_FAVORITE_TEST]
                 elif arguments.tv_player_quality:

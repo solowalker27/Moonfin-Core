@@ -17,6 +17,7 @@ LITERALS = re.compile(
 TRANSLATION_KEYS = {
     "Playback Information": "playbackInformation",
     "Player Buttons": "osdButtons",
+    "Cast & Crew": "castAndCrew",
     "Playback Speed": "playerTooltipPlaybackSpeed",
     "Allow Clickpad Seeking": "clickpadSeeking",
     "When Left, Right and touchpad swipes can seek. Otherwise the first one brings up the controls.": "clickpadSeekingDescription",

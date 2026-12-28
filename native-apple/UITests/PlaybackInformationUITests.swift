@@ -4110,8 +4110,13 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinStandaloneMovie(.favorite)
     }
 
+    @MainActor
+    func testStockJellyfinAppleTVCastOpensOnlyTheSelectedPersonAfterTheOriginalStop() async throws {
+        try await verifyStockJellyfinStandaloneMovie(.cast)
+    }
+
     private enum StockTVMovieWorkflow {
-        case chapters, clickpad, playerButtons, playerZoom, favorite
+        case chapters, clickpad, playerButtons, playerZoom, favorite, cast
 
         var scenarios: Set<String> {
             switch self {
@@ -4120,6 +4125,7 @@ final class PlaybackInformationUITests: XCTestCase {
             case .playerButtons: ["speed-hidden", "speed-restored", "speed-configured-hidden"]
             case .playerZoom: ["zoom-hidden", "zoom-restored", "zoom-configured-hidden", "zoom-default"]
             case .favorite: ["favorite-toggle", "favorite-hidden", "favorite-settings", "favorite-refused", "favorite-stale"]
+            case .cast: ["cast-cancel", "cast-select", "cast-refused", "cast-detached"]
             }
         }
     }
@@ -4151,6 +4157,21 @@ final class PlaybackInformationUITests: XCTestCase {
             let events: [Event]
             let standalone: Standalone
             let favoriteEvents: [Favorite]?
+            struct Credit: Decodable {
+                let id: String
+                let role: String
+                let name: String
+                let personName: String
+            }
+            struct CastActivity: Decodable {
+                let kind: String
+                let id: String?
+                let status: Int?
+                let authorized: Bool?
+                let stopAccepted: Bool?
+            }
+            let cast: [Credit]?
+            let castEvents: [CastActivity]?
         }
         func fixtureRequest(_ path: String, method: String = "GET") async throws -> Data {
             var request = URLRequest(url: address.appending(path: "fixture/\(path)"))
@@ -4534,6 +4555,166 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(reports.contains { $0.event == "stop" })
             XCTAssertEqual(reports.filter { $0.event == "negotiate" }.count, 1)
             return reports
+        }
+        if workflow == .cast {
+            let cast = try XCTUnwrap(initial.cast)
+            XCTAssertEqual(cast.count, 2)
+            XCTAssertNotEqual(cast[0].id, cast[1].id)
+            XCTAssertEqual(cast[0].name, cast[1].name)
+            XCTAssertNotEqual(cast[0].role, cast[1].role)
+            let primary = app.buttons["playback.cast.person.\(cast[0].id)"].firstMatch
+            let secondary = app.buttons["playback.cast.person.\(cast[1].id)"].firstMatch
+            func openContentTab(_ title: String, showing content: XCUIElement) {
+                let tabs = app.collectionViews["AVInfoMenuCollection"].cells
+                if !speed.exists { remote.press(.up) }
+                XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+                for direction in [XCUIRemote.Button.down, .down, .up, .down, .up]
+                    where !content.exists && !tabs.allElementsBoundByIndex.contains(where: focused) {
+                    remote.press(direction)
+                }
+                let target = tabs.containing(.staticText, identifier: title).firstMatch
+                XCTAssertTrue(target.waitForExistence(timeout: 8), "The exact playing Movie must expose the native \(title) tab.")
+                for _ in 0..<6 where !content.exists && !focused(target) {
+                    guard let focusedTab = tabs.allElementsBoundByIndex.first(where: focused) else { break }
+                    remote.press(focusedTab.frame.midX < target.frame.midX ? .right : .left)
+                }
+                if !content.exists && focused(target) { remote.press(.select) }
+                XCTAssertTrue(content.waitForExistence(timeout: 8), app.debugDescription)
+            }
+            func openCast() {
+                openContentTab("Cast & Crew", showing: primary)
+                XCTAssertTrue(secondary.exists)
+                XCTAssertTrue(primary.label.contains(cast[0].name) && primary.label.contains(cast[0].role))
+                XCTAssertTrue(secondary.label.contains(cast[1].name) && secondary.label.contains(cast[1].role))
+            }
+            func waitForCast(_ kind: String) async throws -> [Receipt.CastActivity] {
+                let deadline = ContinuousClock.now + .seconds(13)
+                var result = try await receipt().castEvents ?? []
+                while !result.contains(where: { $0.kind == kind }), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(150))
+                    result = try await receipt().castEvents ?? []
+                }
+                XCTAssertTrue(result.contains { $0.kind == kind }, kind)
+                return result
+            }
+            openCast()
+            let panel = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            panel.name = "Native Cast & Crew duplicate credits \(scenario)"
+            panel.lifetime = .keepAlways
+            add(panel)
+            if scenario == "cast-cancel" {
+                for direction in [XCUIRemote.Button.down, .right, .down, .right] where !focused(secondary) {
+                    remote.press(direction)
+                }
+                XCTAssertTrue(focused(secondary), app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(primary.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                let dismissed = try await receipt()
+                XCTAssertTrue(dismissed.castEvents?.isEmpty ?? false)
+                XCTAssertFalse(dismissed.events.contains { $0.event == "stop" })
+                XCTAssertEqual(dismissed.events.last(where: progress)?.ticks, originalPause.ticks)
+                remote.press(.playPause)
+                let (_, resumed) = try await waitFor("The first Play/Pause after native Cast Back resumes the same source.",
+                                                     after: dismissed.events.count) {
+                    progress($0) && $0.paused == false && ($0.ticks ?? 0) >= (originalPause.ticks ?? 0)
+                }
+                remote.press(.playPause)
+                let (_, held) = try await waitFor("Repeated native Play/Pause pauses the original movie.", after: resumed.count) {
+                    progress($0) && $0.paused == true
+                }
+                let subtitles = element("playback.captions.primary")
+                openContentTab("External Subtitles", showing: subtitles)
+                XCTAssertTrue(subtitles.waitForExistence(timeout: 8), app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(subtitles.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                remote.press(.playPause)
+                let (_, resumedAfterSubtitles) = try await waitFor("External Subtitles still returns the first native Play/Pause.",
+                                                                    after: held.count) {
+                    progress($0) && $0.paused == false
+                }
+                remote.press(.playPause)
+                let (_, heldAfterSubtitles) = try await waitFor("Native Play/Pause still returns to the same paused movie.",
+                                                                 after: resumedAfterSubtitles.count) {
+                    progress($0) && $0.paused == true
+                }
+                openCast()
+                remote.press(.menu)
+                XCTAssertTrue(primary.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                _ = try await seek("Next", to: chapterOne, after: heldAfterSubtitles)
+                for _ in 0..<3 where close.exists { remote.press(.menu) }
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+                let (_, closed) = try await waitFor("Close leaves one exact original Stop.") {
+                    $0.event == "stop" && $0.session == active && $0.status == 204
+                }
+                XCTAssertEqual(closed.filter { $0.event == "negotiate" }.count, 1)
+                XCTAssertEqual(closed.filter { $0.event == "stop" }.count, 1)
+                return
+            }
+            selectCaptionPaneControl(secondary, in: app, remote: remote, moving: [.down, .right, .down, .right])
+            let pending = try await waitForCast("stopPending")
+            XCTAssertEqual(pending.map(\.kind), ["stopPending"])
+            if scenario == "cast-refused" {
+                let error = element("playback.cast.stopRefused")
+                XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+                let (_, refused) = try await waitFor("Jellyfin refused the exact old Stop.") {
+                    $0.event == "stop" && $0.session == active && $0.status == 409
+                }
+                XCTAssertTrue(close.exists && secondary.exists)
+                let outcome = try await receipt()
+                XCTAssertEqual(outcome.castEvents?.map(\.kind), ["stopPending"])
+                remote.press(.menu)
+                XCTAssertTrue(primary.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                invoke("Next")
+                _ = try await waitFor("After refusal, native Next seeks the same movie.", after: refused.count) {
+                    progress($0) && $0.paused == true && $0.ticks == chapterOne
+                }
+                for _ in 0..<3 where close.exists { remote.press(.menu) }
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+                _ = try await waitFor("The deliberate Close accepts current Stop after refusal.") {
+                    $0.event == "stop" && $0.session == active && $0.status == 204
+                }
+                let final = try await receipt()
+                XCTAssertEqual(final.castEvents?.map(\.kind), ["stopPending"])
+                XCTAssertEqual(final.events.filter { $0.event == "stop" }.map(\.status), [409, 204])
+                return
+            }
+            if scenario == "cast-detached" {
+                let pendingClose = app.buttons["playback.cast.closePlayer"].firstMatch
+                selectCaptionPaneControl(pendingClose, in: app, remote: remote, moving: [.up, .up, .left, .right, .down])
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            } else {
+                XCTAssertTrue(close.exists)
+            }
+            _ = try await fixtureRequest("release", method: "POST")
+            if scenario == "cast-detached" {
+                let (_, outcome) = try await waitFor("The held original Stop completes after deliberate Close.") {
+                    $0.event == "stop" && $0.session == active && $0.status == 204
+                }
+                XCTAssertEqual(outcome.filter { $0.event == "stop" }.count, 1)
+                try await Task.sleep(for: .milliseconds(450))
+                let final = try await receipt()
+                XCTAssertEqual(final.castEvents?.map(\.kind), ["stopPending"])
+                XCTAssertEqual(final.events.filter { $0.event == "stop" }.count, 1)
+                return
+            }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 12), app.debugDescription)
+            let openedPerson = try await waitForCast("person")
+            XCTAssertEqual(openedPerson.map(\.kind), ["stopPending", "person"])
+            XCTAssertEqual(openedPerson.last?.id, cast[1].id)
+            XCTAssertEqual(openedPerson.last?.authorized, true)
+            XCTAssertEqual(openedPerson.last?.stopAccepted, true)
+            XCTAssertEqual(openedPerson.last?.status, 200)
+            XCTAssertTrue(app.staticTexts[cast[1].personName].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertFalse(app.staticTexts[cast[0].personName].firstMatch.exists)
+            let closed = try await receipt()
+            let stops = closed.events.filter { $0.event == "stop" }
+            XCTAssertEqual(stops.count, 1)
+            let oldStop = try XCTUnwrap(stops.first)
+            XCTAssertEqual(oldStop.session, active)
+            XCTAssertEqual(oldStop.status, 204)
+            XCTAssertEqual(oldStop.ticks, originalPause.ticks)
+            XCTAssertEqual(closed.events.filter { $0.event == "start" }.count, 1)
+            return
         }
         if workflow == .favorite {
             struct FavoriteState: Decodable, Equatable { let viewer: Bool; let peer: Bool }

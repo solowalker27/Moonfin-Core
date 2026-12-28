@@ -29,6 +29,11 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         let type: String?
         let primaryImageTag: String?
 
+        var catalogItem: MediaItem {
+            MediaItem(id: id, name: name, type: "Person", artists: (role ?? type).map { [$0] },
+                      imageTags: primaryImageTag.map { ["Primary": $0] })
+        }
+
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", role = "Role", type = "Type", primaryImageTag = "PrimaryImageTag"
         }

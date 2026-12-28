@@ -1748,10 +1748,7 @@ struct MediaDetailView: View {
         #else
         let credits = people.prefix(30)
         #endif
-        return credits.map { person in
-            MediaItem(id: person.id, name: person.name, type: "Person", artists: (person.role ?? person.type).map { [$0] },
-                      imageTags: person.primaryImageTag.map { ["Primary": $0] })
-        }
+        return credits.map(\.catalogItem)
     }
 
     private func episodeShelf(_ episodes: [MediaItem]) -> some View {
