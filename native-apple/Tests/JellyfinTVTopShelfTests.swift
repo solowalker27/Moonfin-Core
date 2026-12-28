@@ -222,6 +222,69 @@ final class AppleTVHomeRowOrderTests: XCTestCase {
     }
 }
 
+final class AppleTVCollectionDiscoveryTests: XCTestCase {
+    func testDiscoveryAdvancesByRawPageSizeAndStopsWhenARepeatAddsNothing() async throws {
+        let first = MediaItem(id: "First", name: "Same Name", type: "BoxSet")
+        let second = MediaItem(id: "second", name: "Same Name", type: "BoxSet")
+        let filtered = (1...248).map { MediaItem(id: "blank-\($0)", name: "", type: "BoxSet") }
+        let firstPage = [first, first] + filtered
+        let secondPage = [first, second] + filtered
+        var offsets: [Int] = []
+
+        let rows = try await LibraryListsClient.collectJellyfinCollectionRows { offset, size in
+            XCTAssertEqual(size, 250)
+            offsets.append(offset)
+            switch offset {
+            case 0: return .init(items: firstPage, total: nil)
+            case 250: return .init(items: secondPage, total: nil)
+            case 500: return .init(items: Array(secondPage.reversed()), total: nil)
+            default:
+                XCTFail("A page containing only previously seen IDs must terminate discovery.")
+                return .init(items: [], total: nil)
+            }
+        }
+
+        XCTAssertEqual(offsets, [0, 250, 500])
+        XCTAssertEqual(rows.map(\.id), ["home-discovered-collection:first", "home-discovered-collection:second"])
+    }
+
+    func testDiscoveryDiscardsAPageThatReturnsAfterCancellation() async throws {
+        let row = MediaItem(id: "late", name: "Late Collection", type: "BoxSet")
+        let work = Task {
+            try await LibraryListsClient.collectJellyfinCollectionRows { _, _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+                return .init(items: [row], total: 1)
+            }
+        }
+        do {
+            _ = try await work.value
+            XCTFail("A cancelled discovery must discard a fetch that still returns an item.")
+        } catch is CancellationError {}
+    }
+
+    func testDiscoveryAndRowVisibilityRoundTripPerAccountWithOlderManualRows() {
+        let manual = HomeCustomRow(source: .collection("shared"), title: "Shared")
+        let discovered = HomeCustomRow(source: .discoveredCollection("shared"), title: "Shared")
+        var older = HomeLayout()
+        older.saveCustomRow(manual, accountID: "first")
+        older.saveCustomRow(manual, accountID: "second")
+        var layout = HomeLayout(data: older.data)
+        XCTAssertFalse(layout.discoversCollectionRows(accountID: "first"))
+        XCTAssertFalse(layout.isEnabled(row: discovered.id, accountID: "first"))
+        layout.setDiscoversCollectionRows(true, accountID: "first")
+        layout.setEnabled(true, row: discovered.id, accountID: "first")
+
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertTrue(restored.discoversCollectionRows(accountID: "first"))
+        XCTAssertTrue(restored.isEnabled(row: discovered.id, accountID: "first"))
+        XCTAssertFalse(restored.discoversCollectionRows(accountID: "second"))
+        XCTAssertFalse(restored.isEnabled(row: discovered.id, accountID: "second"))
+        XCTAssertEqual(restored.customRows(accountID: "first"), [manual])
+        XCTAssertEqual(restored.customRows(accountID: "second"), [manual])
+        XCTAssertTrue(restored.isEnabled(row: manual.id, accountID: "first"))
+    }
+}
+
 @MainActor
 final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
     func testSeedStockJellyfinHiddenHomePagingViewer() async throws {

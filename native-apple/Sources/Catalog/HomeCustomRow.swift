@@ -1,9 +1,12 @@
 import Foundation
 
 struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
+    static let discoveredCollectionPrefix = "home-discovered-collection:"
+
     enum Source: Codable, Hashable, Sendable {
         case playlist(String)
         case collection(String)
+        case discoveredCollection(String)
         case genre(libraryID: String, genreID: String, scope: GenreScope)
     }
 
@@ -15,6 +18,7 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         switch source {
         case .playlist(let id): parts = ["playlist", id]
         case .collection(let id): parts = ["collection", id]
+        case .discoveredCollection(let id): return Self.discoveredCollectionPrefix + id.lowercased()
         case .genre(let libraryID, let genreID, let scope): parts = ["genre", libraryID, genreID, scope.rawValue]
         }
         return "home-custom:" + parts.map { "\($0.utf8.count):\($0)" }.joined()
@@ -24,7 +28,7 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         switch source {
         case .playlist(let id):
             return try await listEntries(.playlist, id: id, server: server)
-        case .collection(let id):
+        case .collection(let id), .discoveredCollection(let id):
             return try await listEntries(.collection, id: id, server: server)
         case .genre(let libraryID, let genreID, let scope):
             let genre = GenreCategory(id: genreID, name: title, count: nil)

@@ -1813,6 +1813,253 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(finished.collections.allSatisfy { $0.status == 200 && $0.viewer != "unknown" })
     }
 
+    // Follow the pinned TV Collections group: discovery and each newly found row start off.
+    @MainActor
+    func testStockJellyfinEditHomeDiscoversOnlyOptedInCollectionShelves() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin Edit Home collection discovery fixture.")
+        }
+        struct Stock: Decodable {
+            struct Order: Decodable { let movieID: String; let episodeID: String }
+            struct Collection: Decodable {
+                let retained: String
+                let added: String
+                let retainedMovie: String
+                let targetMovie: String
+                let targetDetails: String
+                let targetSource: String
+                let bookmarkTicks: Int64
+                let peerName: String
+            }
+            let editOrder: Order
+            let editCollection: Collection
+        }
+        struct Receipt: Decodable {
+            struct Request: Decodable {
+                let collection: String?
+                let status: Int
+                let viewer: String
+                let offset: Int
+                let limit: Int
+                let recursive: String?
+                let sortBy: String?
+                let sortOrder: String?
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Write: Decodable {}
+            let collections: [Request]
+            let transport: [Event]
+            let unexpectedWrites: [Write]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let collection = stock.editCollection
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var current = try await receipt()
+            while !condition(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(condition(current), "The stock fixture should see the exact authorized collection or playback read.")
+            return current
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let discovery = app.switches["home.collections.discovery"].firstMatch
+        let group = app.buttons["home.rows.group.collections"].firstMatch
+        let manualID = "home-custom:10:collection\(collection.retained.utf8.count):\(collection.retained)"
+        let peerManualID = "home-custom:10:collection\(collection.added.utf8.count):\(collection.added)"
+        let foundID = "home-discovered-collection:\(collection.added.lowercased())"
+        let overlapID = "home-discovered-collection:\(collection.retained.lowercased())"
+        let aggregate = app.switches["home.row.supplement:collections"].firstMatch
+        let found = app.switches["home.row.\(foundID)"].firstMatch
+        let overlap = app.switches["home.row.\(overlapID)"].firstMatch
+        let manual = app.switches["home.row.\(manualID)"].firstMatch
+        let manualHeading = app.staticTexts["catalog.shelf.heading.\(manualID)"].firstMatch
+        let peerManualHeading = app.staticTexts["catalog.shelf.heading.\(peerManualID)"].firstMatch
+        let foundHeading = app.staticTexts["catalog.shelf.heading.\(foundID)"].firstMatch
+        let overlapHeading = app.staticTexts["catalog.shelf.heading.\(overlapID)"].firstMatch
+        let manualMember = app.buttons["catalog.item.\(collection.retainedMovie)"].firstMatch
+        let foundMember = app.buttons["catalog.item.\(collection.targetMovie)"].firstMatch
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let nextHeading = app.staticTexts["catalog.shelf.heading.builtin:next"].firstMatch
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let identifier = element.identifier
+            let cell = identifier.isEmpty ? app.cells[element.label].firstMatch :
+                app.cells.containing(element.elementType, identifier: identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ element: XCUIElement, using direction: XCUIRemote.Button, moves: Int = 24) {
+            for _ in 0..<moves {
+                if focused(element) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func openEditor() {
+            reach(options, using: .down)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Edit Home")).firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func leaveEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func assertShelves(found expected: Bool) {
+            XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+            for _ in 0..<8 {
+                if resumeHeading.exists || focused(home) { break }
+                remote.press(.up)
+            }
+            XCTAssertTrue(resumeHeading.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(nextHeading.exists, app.debugDescription)
+            XCTAssertLessThan(resumeHeading.frame.minY, nextHeading.frame.minY)
+            XCTAssertTrue(app.buttons["catalog.item.\(stock.editOrder.movieID)"].exists)
+            XCTAssertTrue(app.buttons["catalog.item.\(stock.editOrder.episodeID)"].exists)
+            reach(manualMember, using: .down, moves: 8)
+            XCTAssertTrue(manualHeading.exists, app.debugDescription)
+            if expected {
+                reach(foundMember, using: .down, moves: 6)
+                XCTAssertTrue(foundHeading.exists, app.debugDescription)
+            } else {
+                reach(options, using: .down, moves: 8)
+                XCTAssertFalse(foundHeading.exists || foundMember.exists, app.debugDescription)
+            }
+            XCTAssertFalse(overlapHeading.exists, "A manually configured shelf for a collection owns its one Home row.")
+        }
+        func discoveryReads(_ read: Receipt, viewer: String) -> [Receipt.Request] {
+            read.collections.filter { $0.viewer == viewer && $0.collection == nil }
+        }
+
+        assertShelves(found: false)
+        let initial = try await receipt()
+        XCTAssertTrue(discoveryReads(initial, viewer: "active").isEmpty)
+        openEditor()
+        XCTAssertTrue(discovery.waitForExistence(timeout: 6),
+                      "Edit Home needs the ordinary Display Collections Rows opt-in.\n" + app.debugDescription)
+        XCTAssertEqual(discovery.value as? String, "0")
+        XCTAssertFalse(found.exists || overlap.exists, app.debugDescription)
+        reach(discovery, using: .down)
+        remote.press(.select)
+        let listed = try await received { !discoveryReads($0, viewer: "active").isEmpty }
+        let initialRequests = discoveryReads(listed, viewer: "active")
+        XCTAssertEqual(initialRequests.count, 1)
+        XCTAssertTrue(initialRequests.allSatisfy {
+            $0.offset == 0 && $0.limit == 250 && $0.status == 200 && $0.recursive == "true" &&
+                $0.sortBy == "SortName" && $0.sortOrder == "Ascending"
+        })
+        XCTAssertFalse(listed.collections.contains { $0.collection == collection.added })
+        XCTAssertEqual(discovery.value as? String, "1")
+        XCTAssertFalse(found.exists, "Discovery must leave new rows in the collapsed Collections group.")
+        reach(group, using: .up)
+        remote.press(.select)
+        XCTAssertTrue(found.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(found.value as? String, "0")
+        XCTAssertEqual(aggregate.value as? String, "0")
+        XCTAssertFalse(app.buttons["home.row.move-up.\(foundID)"].exists)
+        XCTAssertFalse(overlap.exists)
+        XCTAssertEqual(manual.value as? String, "1")
+        reach(found, using: .down, moves: 6)
+        remote.press(.select)
+        XCTAssertEqual(found.value as? String, "1")
+        let focusDeadline = ContinuousClock.now + .seconds(6)
+        while !focused(aggregate), ContinuousClock.now < focusDeadline { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(focused(aggregate), "Enabling the last discovered row returns focus to its surviving Collections neighbor.")
+        leaveEditor()
+        assertShelves(found: true)
+
+        app.terminate()
+        app.launch()
+        assertShelves(found: true)
+        remote.press(.select)
+        let details = app.staticTexts[collection.targetDetails].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(play.label, "Resume")
+        reach(play, using: .down, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received {
+            $0.transport.contains { $0.event == "start" } &&
+                $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > collection.bookmarkTicks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, collection.targetSource)
+        XCTAssertEqual(start.position, collection.bookmarkTicks)
+        remote.press(.menu)
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(foundMember.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy {
+            $0.item == collection.targetMovie && $0.authorized && (200..<300).contains($0.status)
+        })
+
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let switchProfile = app.buttons["Switch or Add Account"].firstMatch
+        let peer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", collection.peerName)).firstMatch
+        for _ in 0..<8 {
+            if focused(home) || focused(settings) { break }
+            remote.press(.up)
+        }
+        reach(settings, using: .right, moves: 5)
+        if !switchProfile.waitForExistence(timeout: 2) { remote.press(.select) }
+        for _ in 0..<8 {
+            if focused(switchProfile) { break }
+            remote.press(.up)
+        }
+        reach(switchProfile, using: .down, moves: 8)
+        remote.press(.select)
+        XCTAssertTrue(peer.waitForExistence(timeout: 8), app.debugDescription)
+        reach(peer, using: .down, moves: 5)
+        remote.press(.select)
+        XCTAssertTrue(peerManualHeading.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(foundHeading.exists, "The other viewer has only their manually configured shelf.")
+        let finished = try await received { $0.collections.contains { $0.collection == collection.added && $0.viewer == "peer" } }
+        XCTAssertTrue(discoveryReads(finished, viewer: "peer").isEmpty)
+        XCTAssertTrue(finished.collections.allSatisfy { $0.status == 200 && $0.viewer != "unknown" })
+        XCTAssertTrue(finished.unexpectedWrites.isEmpty)
+        XCTAssertEqual(finished.transport.filter { $0.event == "stop" }.count, 1)
+    }
+
     @MainActor
     func testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries() async throws {
         let environment = ProcessInfo.processInfo.environment

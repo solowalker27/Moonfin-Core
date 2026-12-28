@@ -27,6 +27,7 @@ RESUME_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinStand
 ORDER_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries"
 GROUPS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeGroupsStartCollapsedAndPreserveEnabledOrder"
 CUSTOM_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeAddsAndRemovesTheExactCollection"
+DISCOVERY_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeDiscoversOnlyOptedInCollectionShelves"
 USERNAME = "Hidden Home Paging Viewer"
 PEER_USERNAME = "Collection Row Peer"
 COLLECTION_NAME = "Evening Collection"
@@ -137,7 +138,8 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     next_counts = (next_up_count, next_up_count + 1) if resume_series else (next_up_count,)
     next_up = actual_pages(viewer, viewer_id, "nextUp", *next_counts)
     assert all(item["series"] for item in next_up)
-    edit_order = layout in {"edit-order", "edit-groups", "edit-collection"}
+    collection_workflow = layout in {"edit-collection", "edit-discovered"}
+    edit_order = layout in {"edit-order", "edit-groups"} or collection_workflow
     resume_prefix = 0 if edit_order or layout == "standalone" else len(resume) if exhaust else 2 * PAGE_SIZE
     next_prefix = 0 if edit_order or layout == "standalone-resume" else len(next_up) if exhaust else 2 * PAGE_SIZE
     hidden = {f"series:{item['series']}" if item["series"] else f"item:{item['id']}" for item in resume[:resume_prefix]}
@@ -171,14 +173,14 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     if edit_order:
         libraries = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
         movie_library, = (library for library in libraries if library["Name"] == "Paging Movies")
-        movie = resume[-1] if layout == "edit-collection" else resume[0]
+        movie = resume[-1] if collection_workflow else resume[0]
         episode, = next_up
         data = viewer.request(f"/Users/{viewer_id}/Items/{movie['id']}")
         source, = data["MediaSources"]
         stock["editOrder"] = {"libraryIDs": [library["Id"] for library in libraries], "pinnedLibraryID": movie_library["Id"],
                               "movieID": movie["id"], "episodeID": episode["id"], "movieDetails": data["Overview"],
                               "source": source["Id"], "ticks": bookmark_ticks[movie["id"]]}
-    if layout != "edit-collection":
+    if not collection_workflow:
         return stock, password, None, None
     scan_path = "/ScheduledTasks/" + next(task["Id"] for task in admin.request("/ScheduledTasks")
                                           if task["Key"] == "RefreshLibrary")
@@ -281,6 +283,8 @@ class PagingRelay(ACTIVITY["ActivityRelay"]):
                 if self.command == "GET" and (collection in self.server.collection_ids or query.get("includeitemtypes") == "BoxSet"):
                     self.server.receipt["collections"].append({
                         "collection": collection, "status": status,
+                        "offset": int(query.get("startindex", "0")), "limit": int(query.get("limit", "0")),
+                        "recursive": query.get("recursive"), "sortBy": query.get("sortby"), "sortOrder": query.get("sortorder"),
                         "viewer": "active" if authorized and path == f"/Users/{self.server.viewer_id}/Items" else
                         "peer" if token and token[1] in self.server.peer_tokens and path == f"/Users/{self.server.peer_id}/Items"
                         else "unknown",
@@ -306,7 +310,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("later-visible", "exhausted"), required=True)
-    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection"), default="combined")
+    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection", "edit-discovered"), default="combined")
     parser.add_argument("--hold-first", action="store_true", help="Hold the first continuation of the row under test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -314,7 +318,7 @@ def main():
     args = parser.parse_args()
     if args.hold_first and (args.layout not in {"standalone", "standalone-both"} or args.case != "later-visible"):
         parser.error("--hold-first requires later-visible with the standalone or standalone-both layout.")
-    edit_home_tests = {"edit-order": ORDER_UI, "edit-groups": GROUPS_UI, "edit-collection": CUSTOM_UI}
+    edit_home_tests = {"edit-order": ORDER_UI, "edit-groups": GROUPS_UI, "edit-collection": CUSTOM_UI, "edit-discovered": DISCOVERY_UI}
     if args.layout in edit_home_tests and args.case != "later-visible":
         parser.error("The Edit Home layouts use the later-visible case.")
     with TemporaryDirectory(prefix="moonfin-stock-tv-hidden-paging-") as temporary:
@@ -328,7 +332,7 @@ def main():
         next_up_count = COUNT if exhaust or args.layout == "standalone-resume" else LATER_COUNT
         if args.layout in edit_home_tests:
             movie_count, next_up_count = 1, 1
-        if args.layout == "edit-collection":
+        if args.layout in {"edit-collection", "edit-discovered"}:
             movie_count = 3
         test = edit_home_tests.get(args.layout, RESUME_UI if resume_series else UI)
         make_media(root, movie_count, next_up_count, resume_series)

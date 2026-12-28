@@ -137,6 +137,42 @@ struct LibraryListsClient {
         return try JSONDecoder().decode(MediaPage.self, from: response).items
     }
 
+    func discoveredJellyfinCollections() async throws -> [HomeCustomRow] {
+        guard server.session.kind == .jellyfin else { return [] }
+        return try await Self.collectJellyfinCollectionRows { offset, limit in
+            let data = try await server.send(server.request(
+                path: ["Users", server.session.userID, "Items"],
+                query: query(("IncludeItemTypes", LibraryListKind.collection.itemType), ("Recursive", "true"),
+                             ("SortBy", "SortName"), ("SortOrder", "Ascending"),
+                             ("StartIndex", String(offset)), ("Limit", String(limit)))
+            ))
+            return try JSONDecoder().decode(MediaPage.self, from: data)
+        }
+    }
+
+    static func collectJellyfinCollectionRows(fetch: (Int, Int) async throws -> MediaPage) async throws -> [HomeCustomRow] {
+        let limit = 250
+        var offset = 0
+        var total: Int?
+        var rows: [HomeCustomRow] = []
+        var seen: Set<String> = []
+        while true {
+            try Task.checkCancellation()
+            let page = try await fetch(offset, limit)
+            try Task.checkCancellation()
+            if total == nil { total = page.total }
+            let distinct = page.items.filter { seen.insert($0.id.lowercased()).inserted }
+            for item in distinct where !item.id.isEmpty && !item.name.isEmpty &&
+                item.type == LibraryListKind.collection.itemType {
+                rows.append(.init(source: .discoveredCollection(item.id), title: item.name))
+            }
+            let next = offset.addingReportingOverflow(page.items.count)
+            guard page.items.count >= limit, !distinct.isEmpty, !next.overflow, next.partialValue > offset,
+                  total.map({ next.partialValue < $0 }) ?? true else { return rows }
+            offset = next.partialValue
+        }
+    }
+
     @MainActor
     func ownedPrivatePlaylists(whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
         guard whileCurrent() else { throw CancellationError() }
