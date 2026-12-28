@@ -501,7 +501,8 @@ struct PlaybackServer {
         #if os(iOS)
         let supportsTitle = request.isMovie || (request.iPhoneEpisodeAllowsHLSAudio && request.isEpisode && request.episodeContext != nil)
         #else
-        let supportsTitle = request.isMovie
+        let supportsEpisode = request.isEpisode && request.episodeContext != nil && request.trackSelection?.subtitles == .off
+        let supportsTitle = request.isMovie || supportsEpisode
         #endif
         guard request.serverKind == .jellyfin, supportsTitle, !request.isLive, !request.isAudio,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,

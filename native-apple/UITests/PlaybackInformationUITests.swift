@@ -6434,6 +6434,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         continueAfterFailure = false
         let activeSRT = mode.hasPrefix("hls-audio-srt-")
+        let usesEpisode = mode.hasPrefix("hls-audio-episode-")
         let refusesStop = mode.hasSuffix("-refused")
         let rejectsMismatchedCaption = mode.hasSuffix("-mismatched-caption")
         struct Receipt: Decodable {
@@ -6454,7 +6455,16 @@ final class PlaybackInformationUITests: XCTestCase {
                 let index: Int
                 let text: String
             }
+            struct Episode: Decodable {
+                let title: String
+                let series: String
+                let season: String
+                let sibling: String
+                let decoy: String
+                let startTicks: Int64
+            }
             let caption: Caption?
+            let episode: Episode?
             let mismatchedCaptions: Int
             let events: [Event]
             let signals: [Signal]
@@ -6486,9 +6496,18 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
 
+        let episode: Receipt.Episode?
+        if usesEpisode {
+            let state = try await receipt()
+            episode = try XCTUnwrap(state.episode)
+        } else {
+            episode = nil
+        }
+        let opening = episode?.startTicks ?? 40_000_000
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
-        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000"]
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000",
+                               "-autoplayNextEpisode", "NO"]
         app.launch()
         defer { app.terminate() }
         func element(_ identifier: String) -> XCUIElement {
@@ -6508,7 +6527,15 @@ final class PlaybackInformationUITests: XCTestCase {
         let libraryCard = element("catalog.library.\(library)")
         if !libraryCard.waitForExistence(timeout: 2) { remote.press(.select) }
         select(libraryCard, [.down, .down, .right, .down, .right])
-        select(element("catalog.item.\(item)"), [.down, .right, .down, .down])
+        if let episode {
+            let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+            for id in [episode.series, episode.season, item] {
+                select(element("catalog.item.\(id)"), down)
+            }
+            XCTAssertTrue(app.staticTexts[episode.title].firstMatch.exists, app.debugDescription)
+        } else {
+            select(element("catalog.item.\(item)"), [.down, .right, .down, .down])
+        }
         let version = app.buttons["detail.version"].firstMatch
         select(version, Array(repeating: .down, count: 7))
         let cut = app.buttons[edition].firstMatch
@@ -6532,14 +6559,14 @@ final class PlaybackInformationUITests: XCTestCase {
         let original = try XCTUnwrap(first.session)
         XCTAssertEqual(first.status, 204)
         XCTAssertEqual(first.method, "Transcode")
-        XCTAssertEqual(first.ticks, 40_000_000)
+        XCTAssertEqual(first.ticks, opening)
         let playing = try await wait("The actual initial rendition must carry the English test signal.") {
             signal(440, in: $0, session: original)
         }
         XCTAssertEqual(playing.audioIndices.count, 2)
         XCTAssertTrue(playing.playlists.contains { $0.session == original && $0.audioGroups <= 1 })
         XCTAssertTrue(playing.playlists.filter { $0.session == original }.allSatisfy {
-            $0.subtitleIndex == nil || $0.subtitleIndex == "-1"
+            $0.subtitleIndex == "-1" || !usesEpisode && $0.subtitleIndex == nil
         })
         func progress(_ event: Event, in session: String) -> Bool {
             event.event == "progress" && event.item == item && event.source == source
@@ -6550,7 +6577,7 @@ final class PlaybackInformationUITests: XCTestCase {
             $0.events.contains { progress($0, in: original) && $0.paused == true }
         }
         let anchor = try XCTUnwrap(paused.events.last { progress($0, in: original) && $0.paused == true }?.ticks)
-        XCTAssertGreaterThanOrEqual(anchor, 40_000_000)
+        XCTAssertGreaterThanOrEqual(anchor, opening)
 
         func checkVisibleCaption(_ caption: Receipt.Caption, stage: String) throws {
             let cue = app.staticTexts["playback.subtitleText"].firstMatch
@@ -6586,8 +6613,8 @@ final class PlaybackInformationUITests: XCTestCase {
         func focusTransport(_ target: XCUIElement) {
             if !speed.exists { remote.press(.up) }
             XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
-            let controls = [app.cells["Playback Options"].firstMatch, app.cells["Chapters"].firstMatch,
-                            speed, providerAudio, nativeAudio, nativeSubtitles]
+            let controls = [app.cells["Episodes"].firstMatch, app.cells["Playback Options"].firstMatch,
+                            app.cells["Chapters"].firstMatch, speed, providerAudio, nativeAudio, nativeSubtitles]
             for direction in [XCUIRemote.Button.up, .up, .down, .up] where !controls.contains(where: focused) {
                 remote.press(direction)
             }
@@ -6606,7 +6633,12 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         XCTAssertTrue(close.exists)
-        _ = providerAudio.waitForExistence(timeout: 3)
+        if usesEpisode {
+            XCTAssertTrue(providerAudio.waitForExistence(timeout: 8),
+                          "Native Audio Track must expose the exact episode’s indexed audio on single-rendition HLS.")
+        } else {
+            _ = providerAudio.waitForExistence(timeout: 3)
+        }
         let audio = providerAudio.exists ? providerAudio : nativeAudio
         XCTAssertTrue(audio.waitForExistence(timeout: 8), "The native transport must offer the source's indexed audio choices on single-rendition HLS.")
         focusTransport(audio)
@@ -6650,6 +6682,10 @@ final class PlaybackInformationUITests: XCTestCase {
             let error = app.alerts.firstMatch
             XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertEqual(refused.events.filter { $0.event == "start" }.count, 1)
+            if usesEpisode {
+                XCTAssertTrue(signal(440, in: refused, session: original))
+                XCTAssertEqual(refused.events.last { $0.event == "stop" && $0.session == original }?.ticks, anchor)
+            }
             XCTAssertFalse(refused.events.contains { $0.event == "encoderRelease" && $0.session == original })
             remote.press(.select)
             XCTAssertTrue(error.waitForNonExistence(timeout: 8))
@@ -6733,6 +6769,15 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(finished.viewerConfigurationWrites, 0)
         XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 2)
         XCTAssertTrue(finished.playlists.allSatisfy { $0.source == source })
+        if let episode {
+            XCTAssertFalse(finished.events.contains { $0.event == "subtitle" })
+            XCTAssertTrue(app.staticTexts[episode.title].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            func normalized(_ value: String?) -> String? { value?.replacingOccurrences(of: "-", with: "").lowercased() }
+            XCTAssertFalse(finished.events.contains { normalized($0.item) == normalized(episode.sibling)
+                || normalized($0.source) == normalized(episode.decoy) })
+            XCTAssertTrue(finished.events.filter { ["start", "stop", "hls", "negotiate"].contains($0.event) }
+                .allSatisfy { $0.authorized && normalized($0.item) == normalized(item) })
+        }
     }
 
     // The pinned TV Chapters browser uses the chosen source's names and original source times.

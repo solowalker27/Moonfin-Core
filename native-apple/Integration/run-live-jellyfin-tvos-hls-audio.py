@@ -344,7 +344,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--platform", choices=("tvos", "iphone"), default="tvos")
-    parser.add_argument("--iphone-episode", action="store_true", help="Use an exact Episode, alternate version and sibling.")
+    parser.add_argument("--iphone-episode", action="store_true", help="Use an exact iPhone Episode, alternate version and sibling.")
+    parser.add_argument("--tv-episode", action="store_true", help="Use an exact Apple TV Episode, alternate version and sibling.")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -357,11 +358,14 @@ def main():
         parser.error("mismatched-caption requires --caption-srt")
     if args.iphone_episode and args.platform != "iphone":
         parser.error("--iphone-episode requires --platform iphone")
+    if args.tv_episode and (args.platform != "tvos" or args.caption_srt):
+        parser.error("--tv-episode requires tvos and subtitles Off")
+    episode = args.iphone_episode or args.tv_episode
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
         root = Path(temp)
-        if args.iphone_episode:
+        if episode:
             create_episode_media(root)
         else:
             create_media(root, args.caption_srt)
@@ -375,7 +379,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, args.caption_srt, episode=args.iphone_episode)
+            stock, password = prepare(address, args.caption_srt, episode=episode)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
@@ -386,8 +390,9 @@ def main():
                 relay.lock, relay.released = Lock(), Event()
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
+                episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None
                 relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
-                                 "audioIndices": stock["audio"], "caption": stock["caption"], "mismatchedCaptions": 0,
+                                 "audioIndices": stock["audio"], "caption": stock["caption"], "episode": episode_scope, "mismatchedCaptions": 0,
                                  "viewerConfigurationWrites": 0}
                 relay.tokens, relay.intercepted, relay.closing = set(), False, False
                 relay.quality_stop = relay.inline_scrub = relay.inline_capture = None
@@ -400,7 +405,9 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": "hls-audio-" + ("srt-" if args.caption_srt else "") + args.mode,
+                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": "hls-audio-" + (
+                        "episode-" if args.tv_episode else "srt-" if args.caption_srt else ""
+                    ) + args.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_ITEM": stock["item"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": stock["source"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": stock["edition"],
@@ -409,9 +416,7 @@ def main():
                 if iphone:
                     env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"] = args.mode
                 if args.iphone_episode:
-                    env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps({
-                        key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")
-                    } | {"seriesTitle": SERIES})
+                    env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
                 tests = (IPHONE_TEST,) if iphone else (SEED, TEST)
                 try:
