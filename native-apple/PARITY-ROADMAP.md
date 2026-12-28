@@ -12,14 +12,18 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV linked Favorite Episodes | Reuse the verified typed linked paging and exact owner route for Episode cards | Verify exact linked Episode Details and bookmark playback, separate typed rows and Back with local and merge-off regressions. |
+| Jellyfin Apple TV Latest-in-library See All | Audit the pinned tail card on a default single-source library row | Verify exact authorized library routing, native focus and Back, and playback from the reached library. |
 | Jellyfin iPhone Playback Speed visibility | Audit the pinned mobile Player Buttons viewer scope and current optional accessory | Verify hide and restore for the selected viewer, peer isolation, and exact native playback and transport. |
-| Jellyfin Apple TV Quality visibility | Extend Player Buttons to the pinned optional quality action | Verify hide and restore on the native transport without changing the current session or exposing a second control. |
+| Jellyfin Apple TV in-player Favorite | Audit the pinned optional VOD action for the exact playing Jellyfin title | Verify explicit authorized Favorite and Unfavorite with the same native player clock and scoped readback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Quality visibility, `5176a2354`. Ten signed stock checks verified hidden Quality with the saved 8 Mbps limit and protected the original transport. Restored Quality completed an ordered Direct Play to genuine 2 Mbps encode to Automatic handoff with one accepted Stop per session on the same source clock. Speed, Zoom and signed iPhone passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV linked Favorite Episodes, `1e09913f7`. Twenty-one signed checks verified exact owner selection and native Episode Details, matching IDs kept distinct, Direct Play from 48 seconds, one accepted Stop, and Back. Merge Off, linked Series, local Episodes and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Zoom Mode visibility, `c5535eb17`. Twelve signed stock checks verified hidden Zoom with saved Stretch still applied, restored native cycling through measured Stretch, Fit and Zoom to Fill, independent fresh defaults, legacy preferences, exact chapters and Stop and the Speed regression. Dedicated resources were retired.
 
