@@ -187,7 +187,7 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
         8 + max(0, height) * JellyfinTVSecondaryCaptionSpacing.rendered(adjustment ?? separation)
     }
 
-    func style(basedOn primary: CaptionAppearance, color: JellyfinTVSecondaryCaptionColors.Choice? = nil,
+    func style(basedOn primary: CaptionAppearance, color: JellyfinSecondaryCaptionColors.Choice? = nil,
                sizeAdjustment: Double? = nil) -> CaptionAppearance {
         var style = primary
         if let color {
@@ -283,8 +283,9 @@ struct JellyfinSecondaryCaptionSizes {
     }
 }
 
-struct JellyfinTVSecondaryCaptionColors {
-    static let storageKey = "nativeTVJellyfinSecondaryCaptionColors"
+struct JellyfinSecondaryCaptionColors {
+    static let tvStorageKey = "nativeTVJellyfinSecondaryCaptionColors"
+    static let iPhoneStorageKey = "nativeIPhoneJellyfinSecondaryCaptionColors"
 
     enum Choice: String, CaseIterable, Identifiable {
         case matchPrimary, white, yellow, green, cyan, blue, magenta, red
@@ -302,9 +303,12 @@ struct JellyfinTVSecondaryCaptionColors {
 
     var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
 
+    func savedChoice(for accountID: String) -> Choice? {
+        saved[accountID].flatMap(Choice.init(rawValue:))
+    }
+
     func choice(for accountID: String, legacy: CaptionAppearance.Foreground?) -> Choice {
-        if let value = saved[accountID], let choice = Choice(rawValue: value) { return choice }
-        return legacy.flatMap { Choice(rawValue: $0.rawValue) } ?? .matchPrimary
+        savedChoice(for: accountID) ?? legacy.flatMap { Choice(rawValue: $0.rawValue) } ?? .matchPrimary
     }
 
     mutating func set(_ choice: Choice, for accountID: String) {

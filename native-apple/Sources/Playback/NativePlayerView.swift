@@ -13,6 +13,7 @@ struct NativePlayerView: View {
     @AppStorage(CaptionProfiles.separateHDRKey) private var separatesHDRCaptionAppearance = false
     #if os(iOS)
     @AppStorage(JellyfinIPhoneCaptionProfiles.storageKey) private var jellyfinIPhoneCaptionProfiles = Data()
+    @AppStorage(JellyfinSecondaryCaptionColors.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionColors = Data()
     @AppStorage(JellyfinSecondaryCaptionSizes.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionSizes = Data()
     #endif
     @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
@@ -26,7 +27,7 @@ struct NativePlayerView: View {
     @AppStorage(TVPlayerButtons.hiddenStorageKey) private var hiddenTVPlayerButtons = ""
     @AppStorage(TVClickpadSeekMode.storageKey) private var clickpadSeekMode = TVClickpadSeekMode.always
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
-    @AppStorage(JellyfinTVSecondaryCaptionColors.storageKey) private var jellyfinTVSecondaryCaptionColors = Data()
+    @AppStorage(JellyfinSecondaryCaptionColors.tvStorageKey) private var jellyfinTVSecondaryCaptionColors = Data()
     @AppStorage(JellyfinSecondaryCaptionSizes.tvStorageKey) private var jellyfinTVSecondaryCaptionSizes = Data()
     @AppStorage(JellyfinTVSecondaryCaptionSpacing.storageKey) private var jellyfinTVSecondaryCaptionSpacing = Data()
     @State private var fullTVTimelinePreview: CGImage?
@@ -382,11 +383,35 @@ struct NativePlayerView: View {
         return active.accountID
     }
 
+    private var iPhoneSecondaryCaptionColor: JellyfinSecondaryCaptionColors.Choice? {
+        guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
+        // An unedited viewer keeps the renderer's legacy foreground until choosing a named fill.
+        return JellyfinSecondaryCaptionColors(data: jellyfinIPhoneSecondaryCaptionColors).savedChoice(for: accountID)
+    }
+
     private var iPhoneSecondaryCaptionSizeAdjustment: Double? {
         guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
         return JellyfinSecondaryCaptionSizes(data: jellyfinIPhoneSecondaryCaptionSizes).adjustment(for: accountID)
     }
     #endif
+
+    private var iPhoneSecondaryCaptionColorBinding: Binding<JellyfinSecondaryCaptionColors.Choice>? {
+        #if os(iOS)
+        guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
+        return Binding(get: {
+            JellyfinSecondaryCaptionColors(data: jellyfinIPhoneSecondaryCaptionColors).choice(
+                for: accountID, legacy: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).foreground
+            )
+        }, set: { choice in
+            guard jellyfinIPhoneCaptionAccountID == accountID else { return }
+            var colors = JellyfinSecondaryCaptionColors(data: jellyfinIPhoneSecondaryCaptionColors)
+            colors.set(choice, for: accountID)
+            jellyfinIPhoneSecondaryCaptionColors = colors.data
+        })
+        #else
+        return nil
+        #endif
+    }
 
     private var iPhoneSecondaryCaptionSizeBinding: Binding<Double>? {
         #if os(iOS)
@@ -725,6 +750,7 @@ struct NativePlayerView: View {
                         download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
                         adjustPrimaryDelay: { activeSubtitleDelayTrack = .primary },
                         adjustSecondaryDelay: secondarySubtitleTimingTarget != nil ? { activeSubtitleDelayTrack = .secondary } : nil,
+                        secondaryColor: iPhoneSecondaryCaptionColorBinding,
                         secondarySize: iPhoneSecondaryCaptionSizeBinding,
                         onInteraction: revealPlayerActions,
                         onPrimarySeriesChoice: standalonePhoneSubtitleMemory
@@ -959,6 +985,7 @@ struct NativePlayerView: View {
                                   secondarySpacing: tvSecondaryCaptionSpacing)
             #elseif os(iOS)
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
+                                  secondaryColor: iPhoneSecondaryCaptionColor,
                                   secondarySizeAdjustment: iPhoneSecondaryCaptionSizeAdjustment,
                                   usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil)
             #endif
@@ -1907,16 +1934,16 @@ struct NativePlayerView: View {
         })
     }
 
-    private var tvSecondaryCaptionColor: JellyfinTVSecondaryCaptionColors.Choice? {
+    private var tvSecondaryCaptionColor: JellyfinSecondaryCaptionColors.Choice? {
         guard let accountID = jellyfinTVCaptionAccountID else { return nil }
-        return JellyfinTVSecondaryCaptionColors(data: jellyfinTVSecondaryCaptionColors).choice(
+        return JellyfinSecondaryCaptionColors(data: jellyfinTVSecondaryCaptionColors).choice(
             for: accountID, legacy: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).foreground
         )
     }
 
-    private var tvSecondaryCaptionColorBinding: Binding<JellyfinTVSecondaryCaptionColors.Choice>? {
+    private var tvSecondaryCaptionColorBinding: Binding<JellyfinSecondaryCaptionColors.Choice>? {
         tvSecondaryCaptionBinding(read: { tvSecondaryCaptionColor ?? .matchPrimary }) { accountID, choice in
-            var preferences = JellyfinTVSecondaryCaptionColors(data: jellyfinTVSecondaryCaptionColors)
+            var preferences = JellyfinSecondaryCaptionColors(data: jellyfinTVSecondaryCaptionColors)
             preferences.set(choice, for: accountID)
             jellyfinTVSecondaryCaptionColors = preferences.data
         }

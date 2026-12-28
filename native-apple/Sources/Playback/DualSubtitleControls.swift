@@ -56,6 +56,7 @@ struct NativeSubtitleMenu: View {
     var download: (() -> Void)? = nil
     var adjustPrimaryDelay: (() -> Void)? = nil
     var adjustSecondaryDelay: (() -> Void)? = nil
+    var secondaryColor: Binding<JellyfinSecondaryCaptionColors.Choice>? = nil
     var secondarySize: Binding<Double>? = nil
     var onInteraction: () -> Void = {}
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
@@ -98,7 +99,8 @@ struct NativeSubtitleMenu: View {
         .accessibilityIdentifier("playback.externalSubtitles")
         .disabled(session.isSwitchingBurnedSubtitle)
         .sheet(isPresented: $showsSecondarySettings, onDismiss: onInteraction) {
-            SecondarySubtitleSettingsPresentation(session: session, adjustDelay: adjustSecondaryDelay, size: secondarySize)
+            SecondarySubtitleSettingsPresentation(session: session, adjustDelay: adjustSecondaryDelay,
+                                                  color: secondaryColor, size: secondarySize)
         }
     }
 
@@ -354,7 +356,7 @@ struct TVExternalSubtitleControls: View {
     let initialDownloadLanguage: String
     let primarySize: Binding<Double>?
     let primaryOffset: Binding<Double>?
-    let secondaryColor: Binding<JellyfinTVSecondaryCaptionColors.Choice>?
+    let secondaryColor: Binding<JellyfinSecondaryCaptionColors.Choice>?
     let secondarySize: Binding<Double>?
     let secondarySpacing: Binding<Double>?
     let onPositionPreview: (Bool) -> Void
@@ -626,7 +628,7 @@ struct NativeSubtitleOverlay: View {
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var previewsTextAboveControls = false
     var previewsPrimaryPosition = false
-    var secondaryColor: JellyfinTVSecondaryCaptionColors.Choice? = nil
+    var secondaryColor: JellyfinSecondaryCaptionColors.Choice? = nil
     var secondarySizeAdjustment: Double? = nil
     var secondarySpacing: Double? = nil
     var usesJellyfinIPhoneTextLayout = false
@@ -740,6 +742,7 @@ struct NativeSubtitleOverlay: View {
 private struct SecondarySubtitleSettingsPresentation: View {
     let session: NativePlayerSession
     var adjustDelay: (() -> Void)?
+    var color: Binding<JellyfinSecondaryCaptionColors.Choice>?
     var size: Binding<Double>?
     @Environment(\.dismiss) private var dismiss
 
@@ -753,7 +756,7 @@ private struct SecondarySubtitleSettingsPresentation: View {
 
     var body: some View {
         NavigationStack {
-            SecondarySubtitleSettingsView(session: session, scopedSize: size, adjustDelay: openDelay)
+            SecondarySubtitleSettingsView(session: session, scopedColor: color, scopedSize: size, adjustDelay: openDelay)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
@@ -764,7 +767,7 @@ private struct SecondarySubtitleSettingsPresentation: View {
 private struct SecondarySubtitleSettingsView: View {
     let session: NativePlayerSession
     var showsEnableSwitch = false
-    var scopedColor: Binding<JellyfinTVSecondaryCaptionColors.Choice>? = nil
+    var scopedColor: Binding<JellyfinSecondaryCaptionColors.Choice>? = nil
     var scopedSize: Binding<Double>? = nil
     var scopedSpacing: Binding<Double>? = nil
     var adjustDelay: (() -> Void)? = nil
@@ -838,12 +841,11 @@ private struct SecondarySubtitleSettingsView: View {
     }
 
     @ViewBuilder private var foregroundPicker: some View {
-        #if os(tvOS)
         if let scopedColor {
             NavigationLink {
                 List {
                     Picker("Text Fill Color", selection: scopedColor) {
-                        ForEach(JellyfinTVSecondaryCaptionColors.Choice.allCases) { choice in
+                        ForEach(JellyfinSecondaryCaptionColors.Choice.allCases) { choice in
                             Text(choice.title).tag(choice)
                                 .accessibilityIdentifier("playback.captions.secondary.foreground.\(choice == .matchPrimary ? "default" : choice.rawValue)")
                         }
@@ -862,9 +864,6 @@ private struct SecondarySubtitleSettingsView: View {
         } else if !showsEnableSwitch {
             legacyForegroundPicker
         }
-        #else
-        legacyForegroundPicker
-        #endif
     }
 
     private var legacyForegroundPicker: some View {

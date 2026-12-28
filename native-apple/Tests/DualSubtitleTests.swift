@@ -149,20 +149,20 @@ final class DualSubtitleTests: XCTestCase {
     }
 
     func testAppleTVJellyfinSecondaryPalettePersistsPerViewerAndDefaultFollowsOutput() throws {
-        let choices = JellyfinTVSecondaryCaptionColors.Choice.allCases
+        let choices = JellyfinSecondaryCaptionColors.Choice.allCases
         XCTAssertEqual(choices.map(\.rawValue), ["matchPrimary", "white", "yellow", "green", "cyan", "blue", "magenta", "red"])
-        var preferences = JellyfinTVSecondaryCaptionColors(data: Data(#"{"unrecognized":"future-color"}"#.utf8))
+        var preferences = JellyfinSecondaryCaptionColors(data: Data(#"{"unrecognized":"future-color"}"#.utf8))
         XCTAssertEqual(preferences.choice(for: "unrecognized", legacy: .cyan), .cyan)
         XCTAssertEqual(preferences.choice(for: "first", legacy: .cyan), .cyan)
         preferences.set(.green, for: "first")
         preferences.set(.blue, for: "peer")
-        let reopened = JellyfinTVSecondaryCaptionColors(data: preferences.data)
+        let reopened = JellyfinSecondaryCaptionColors(data: preferences.data)
         XCTAssertEqual(reopened.choice(for: "first", legacy: .cyan), .green)
         XCTAssertEqual(reopened.choice(for: "peer", legacy: .cyan), .blue)
         XCTAssertEqual(reopened.choice(for: "third", legacy: nil), .matchPrimary)
 
         preferences.set(.matchPrimary, for: "first")
-        let restored = JellyfinTVSecondaryCaptionColors(data: preferences.data)
+        let restored = JellyfinSecondaryCaptionColors(data: preferences.data)
         let selection = restored.choice(for: "first", legacy: .cyan)
         XCTAssertEqual(selection, .matchPrimary)
         XCTAssertEqual(restored.choice(for: "peer", legacy: .cyan), .blue)
@@ -182,6 +182,44 @@ final class DualSubtitleTests: XCTestCase {
         let chosen = legacy.style(basedOn: primary, color: reopened.choice(for: "first", legacy: .cyan))
         XCTAssertEqual(chosen.paletteForeground, .green)
         XCTAssertEqual(primary.paletteForeground, .gray)
+    }
+
+    func testIPhoneJellyfinSecondaryFillPreservesLegacyUntilThisViewerChooses() {
+        var legacy = SecondarySubtitleAppearance()
+        legacy.foreground = .cyan
+        legacy.textSize = 23
+        legacy.separation = 0.04
+        let legacyData = legacy.data
+        var standard = CaptionAppearance()
+        standard.paletteForeground = .yellow
+        var hdr = CaptionAppearance()
+        hdr.paletteForeground = .gray
+        hdr.paletteBackground = .black
+
+        XCTAssertNotEqual(JellyfinSecondaryCaptionColors.tvStorageKey, JellyfinSecondaryCaptionColors.iPhoneStorageKey)
+        var colors = JellyfinSecondaryCaptionColors()
+        XCTAssertEqual(colors.choice(for: "first", legacy: legacy.foreground), .cyan)
+        XCTAssertNil(colors.savedChoice(for: "first"))
+        let original = legacy.style(basedOn: standard, color: colors.savedChoice(for: "first"))
+        XCTAssertEqual(original.foreground, .cyan)
+        XCTAssertNil(original.paletteForeground)
+
+        colors.set(.green, for: "first")
+        var reopened = JellyfinSecondaryCaptionColors(data: colors.data)
+        XCTAssertNil(reopened.savedChoice(for: "peer"))
+        XCTAssertEqual(reopened.choice(for: "peer", legacy: legacy.foreground), .cyan)
+        XCTAssertEqual(legacy.style(basedOn: standard, color: reopened.savedChoice(for: "first")).paletteForeground, .green)
+        XCTAssertEqual(legacy.style(basedOn: hdr, color: reopened.savedChoice(for: "first")).paletteForeground, .green)
+        reopened.set(.matchPrimary, for: "first")
+        let inherited = JellyfinSecondaryCaptionColors(data: reopened.data).savedChoice(for: "first")
+        XCTAssertEqual(inherited, .matchPrimary)
+        XCTAssertEqual(legacy.style(basedOn: standard, color: inherited).paletteForeground, .yellow)
+        let hdrDefault = legacy.style(basedOn: hdr, color: inherited)
+        XCTAssertEqual(hdrDefault.paletteForeground, .gray)
+        XCTAssertEqual(hdrDefault.paletteBackground, .black)
+        XCTAssertEqual(hdrDefault.textSize, 23)
+        XCTAssertEqual(legacy.renderedSeparation, 0.04)
+        XCTAssertEqual(SecondarySubtitleAppearance(data: legacyData), legacy)
     }
 
     func testAppleTVJellyfinRelativeSecondarySizeResolvesAgainstTheActivePrimaryAndCapsTheRenderedPoints() {
