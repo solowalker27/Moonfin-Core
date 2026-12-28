@@ -163,7 +163,7 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
 }
 
 struct LinkedFavorites: Sendable {
-    static let sections: [HomeSupplement] = [.favoriteMovies, .favoriteShows]
+    static let sections: [HomeSupplement] = [.favoriteMovies, .favoriteShows, .favoriteEpisodes]
     static let pageSize = HomeSupplement.favoritePageSize
     private static let itemLimit = 100
     private static let focusLookAhead = 8

@@ -1866,10 +1866,15 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             layout.setDisplaysFavoriteRows(true, accountID: viewer.accountID)
             let movies = HomeSupplement.favoriteMovies.id
             layout.setEnabled(true, row: movies, accountID: viewer.accountID)
-            if kind == "Series" {
+            if kind == "Series" || kind == "Episode" {
                 let series = HomeSupplement.favoriteShows.id
                 layout.setEnabled(true, row: series, accountID: viewer.accountID)
                 layout.move(row: series, after: movies, defaults: [movies, series], accountID: viewer.accountID)
+                if kind == "Episode" {
+                    let episodes = HomeSupplement.favoriteEpisodes.id
+                    layout.setEnabled(true, row: episodes, accountID: viewer.accountID)
+                    layout.move(row: episodes, after: series, defaults: [movies, series, episodes], accountID: viewer.accountID)
+                }
             }
             layout.setFavoriteRowOptions(.init(descending: true), accountID: viewer.accountID)
         }

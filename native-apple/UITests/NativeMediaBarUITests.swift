@@ -7372,6 +7372,11 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinLinkedFavoriteEpisodesOpenTheirOwnDetails() async throws {
+        try await stockJellyfinLinkedFavorites(kind: "Episode")
+    }
+
+    @MainActor
     private func stockJellyfinLinkedFavorites(kind: String) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_LINKED_FAVORITES_"
@@ -7384,7 +7389,7 @@ final class NativeMediaBarUITests: XCTestCase {
             throw XCTSkip("Run against two disposable stock Jellyfin Favorite viewers.")
         }
 
-        struct Movie: Decodable {
+        struct Card: Decodable {
             let id: String
             let name: String
         }
@@ -7397,7 +7402,7 @@ final class NativeMediaBarUITests: XCTestCase {
         struct Profile: Decodable {
             let server: String
             let username: String
-            let favorites: [Movie]
+            let favorites: [Card]
             let ordinaryFavorites: [String]
             let target: String
             let synopsis: String
@@ -7405,6 +7410,9 @@ final class NativeMediaBarUITests: XCTestCase {
             let source: String
             let hierarchy: Scope?
             let movieSibling: String?
+            let seriesSibling: String?
+            let episodeSeries: String?
+            let sourceWidth: Int
         }
         struct Receipt: Decodable {
             struct Read: Decodable {
@@ -7462,6 +7470,20 @@ final class NativeMediaBarUITests: XCTestCase {
         func typedReads(_ value: Receipt) -> [Receipt.Read] {
             value.favorites.filter { $0.types == kind }
         }
+        func hasSiblingRead(_ value: Receipt, type: String, id: String?) -> Bool {
+            guard let id else { return false }
+            return value.favorites.contains {
+                $0.types == type && $0.authorized && $0.status == 200 && $0.limit == 15
+                    && $0.offset == 0 && $0.ids == [id]
+            }
+        }
+        func initialTypedRows(_ value: Receipt, profile: Profile) -> Bool {
+            guard !typedReads(value).isEmpty else { return false }
+            return kind != "Episode" || (
+                hasSiblingRead(value, type: "Movie", id: profile.movieSibling)
+                    && hasSiblingRead(value, type: "Series", id: profile.seriesSibling)
+            )
+        }
         func expectPages(_ reads: [Receipt.Read], expected: Profile, offsets: [Int]) {
             XCTAssertEqual(reads.map(\.offset), offsets)
             for read in reads {
@@ -7487,6 +7509,14 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertEqual(primaryScope.episode, linkedScope.episode)
             XCTAssertNotEqual(primaryScope.synopsis, linkedScope.synopsis)
         }
+        if kind == "Episode" {
+            let parent = try XCTUnwrap(linked.episodeSeries)
+            XCTAssertEqual(parent, primary.episodeSeries)
+            XCTAssertNotEqual(parent, linked.target)
+            XCTAssertNotEqual(parent, linked.seriesSibling)
+            XCTAssertEqual(primary.sourceWidth, 160)
+            XCTAssertEqual(linked.sourceWidth, 192)
+        }
         let ordered = (primary.favorites + linked.favorites).sorted { $0.name > $1.name }
         let selected = try XCTUnwrap(linked.favorites.first { $0.id == linked.target })
         XCTAssertEqual(ordered.firstIndex { $0.name == selected.name }, 28)
@@ -7500,15 +7530,18 @@ final class NativeMediaBarUITests: XCTestCase {
         let home = app.tabBars.buttons["Home"].firstMatch
         let libraries = app.tabBars.buttons["Libraries"].firstMatch
         let settings = app.tabBars.buttons["Settings"].firstMatch
-        let row = kind == "Series" ? "favoriteShows" : "favoriteMovies"
-        let rowName = kind == "Series" ? "Favorite Series" : "Favorite Movies"
+        let (row, rowName) = try XCTUnwrap([
+            "Movie": ("favoriteMovies", "Favorite Movies"),
+            "Series": ("favoriteShows", "Favorite Series"),
+            "Episode": ("favoriteEpisodes", "Favorite Episodes"),
+        ][kind])
         let header = app.staticTexts["catalog.shelf.heading.supplement:\(row)"].firstMatch
         let options = app.buttons["home.options"].firstMatch
         let confirm = app.buttons["Open on \(linked.server)"].firstMatch
         let player = app.playerCloseControl
         let play = app.buttons["detail.play"].firstMatch
-        func card(_ movie: Movie) -> XCUIElement {
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", movie.name)).firstMatch
+        func card(_ entry: Card) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", entry.name)).firstMatch
         }
         func focused(_ item: XCUIElement) -> Bool {
             guard item.exists, item.frame.intersects(app.frame) else { return false }
@@ -7526,13 +7559,22 @@ final class NativeMediaBarUITests: XCTestCase {
         func focusTabs() {
             for _ in 0..<16 where ![home, libraries, settings].contains(where: focused) { remote.press(.up) }
         }
-        func firstCard(_ movie: Movie) {
+        func focusHomeOptions() {
             for _ in 0..<12 where !focused(options) {
                 remote.press(.left)
                 remote.press(.down)
             }
             XCTAssertTrue(focused(options), app.debugDescription)
-            reach(card(movie), .up, moves: 5)
+        }
+        func firstCard(_ entry: Card) {
+            focusHomeOptions()
+            reach(card(entry), .up, moves: 5)
+        }
+        func traverseRight(through entries: ArraySlice<Card>) {
+            for entry in entries {
+                remote.press(.right)
+                XCTAssertTrue(card(entry).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+            }
         }
         func switchTo(_ profile: Profile) {
             focusTabs()
@@ -7545,6 +7587,10 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
             reach(account, .down, moves: 8)
             remote.press(.select)
+            if kind == "Episode" {
+                XCTAssertTrue(app.navigationBars["Home"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+                focusHomeOptions()
+            }
             XCTAssertTrue(header.waitForExistence(timeout: 12), app.debugDescription)
         }
         func checkOrdinaryLibrary(_ profile: Profile, address: URL, otherAddress: URL) async throws {
@@ -7572,21 +7618,27 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertTrue(favoriteLibrary.waitForNonExistence(timeout: 8), app.debugDescription)
             focusTabs()
             reach(home, .left, moves: 6)
-            if !header.waitForExistence(timeout: 2) { remote.press(.select) }
+            if kind == "Episode" {
+                if !app.navigationBars["Home"].firstMatch.waitForExistence(timeout: 2) { remote.press(.select) }
+                focusHomeOptions()
+            } else if !header.waitForExistence(timeout: 2) {
+                remote.press(.select)
+            }
             XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
         }
 
         let initiallyPrimary = try await received(primaryURL, "The ordinary primary viewer must read their local \(rowName).") {
-            !typedReads($0).isEmpty
+            initialTypedRows($0, profile: primary)
         }
         expectPages(typedReads(initiallyPrimary), expected: primary, offsets: [0])
         let unopened = try await receipt(linkedURL)
         XCTAssertTrue(unopened.favorites.isEmpty && unopened.details.isEmpty && unopened.hierarchy.isEmpty && unopened.transport.isEmpty)
+        if kind == "Episode" { firstCard(primary.favorites[0]) }
         XCTAssertTrue(card(primary.favorites[0]).waitForExistence(timeout: 8), app.debugDescription)
 
         switchTo(linked)
         let opened = try await received(linkedURL, "Opening the saved linked profile authorizes its own local typed Favorites.") {
-            !typedReads($0).isEmpty
+            initialTypedRows($0, profile: linked)
         }
         let primaryBeforeSwitch = try await receipt(primaryURL)
         switchTo(primary)
@@ -7603,6 +7655,9 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertFalse(card(linked.favorites[0]).exists)
             let off = try await receipt(linkedURL)
             XCTAssertEqual(typedReads(off).count, typedReads(opened).count)
+            if kind == "Episode" {
+                XCTAssertEqual(off.favorites.count, opened.favorites.count)
+            }
             XCTAssertFalse(off.details.contains { $0.item != "Latest" })
             XCTAssertTrue(off.hierarchy.isEmpty && off.transport.isEmpty && off.writes.isEmpty)
             try await checkOrdinaryLibrary(primary, address: primaryURL, otherAddress: linkedURL)
@@ -7614,19 +7669,26 @@ final class NativeMediaBarUITests: XCTestCase {
         }
         expectPages(Array(typedReads(back).dropFirst(typedReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0])
         expectPages(Array(typedReads(mergedLinked).dropFirst(typedReads(opened).count)), expected: linked, offsets: [0])
-        if kind == "Series" {
-            let otherRow = app.staticTexts["catalog.shelf.heading.supplement:favoriteMovies"].firstMatch
-            XCTAssertTrue(otherRow.waitForExistence(timeout: 8), app.debugDescription)
-            let movie = try XCTUnwrap(linked.movieSibling)
-            _ = try await received(linkedURL, "The separate linked Favorite Movies row must keep its own typed result.") {
-                $0.favorites.contains { $0.types == "Movie" && $0.authorized && $0.limit == 15 && $0.ids == [movie] }
+        var otherRows: [(type: String, identifier: String, linkedID: String)] = []
+        if kind != "Movie" {
+            otherRows.append(("Movie", "favoriteMovies", try XCTUnwrap(linked.movieSibling)))
+        }
+        if kind == "Episode" {
+            otherRows.append(("Series", "favoriteShows", try XCTUnwrap(linked.seriesSibling)))
+            focusTabs()
+        }
+        for other in otherRows {
+            let heading = app.staticTexts["catalog.shelf.heading.supplement:\(other.identifier)"].firstMatch
+            XCTAssertTrue(heading.waitForExistence(timeout: 8), app.debugDescription)
+            _ = try await received(linkedURL, "The linked \(other.type) row must keep its own typed result.") {
+                $0.favorites.dropFirst(opened.favorites.count).contains {
+                    $0.types == other.type && $0.authorized && $0.status == 200 && $0.limit == 15
+                        && $0.offset == 0 && $0.ids == [other.linkedID]
+                }
             }
         }
         firstCard(ordered[0])
-        for movie in ordered[1...6] {
-            remote.press(.right)
-            XCTAssertTrue(card(movie).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
-        }
+        traverseRight(through: ordered[1...6])
         let beforeTailPrimary = try await receipt(primaryURL)
         let beforeTailLinked = try await receipt(linkedURL)
         XCTAssertEqual(typedReads(beforeTailPrimary).count, typedReads(back).count)
@@ -7641,10 +7703,13 @@ final class NativeMediaBarUITests: XCTestCase {
         }
         expectPages(Array(typedReads(secondPrimary).dropFirst(typedReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0, 15])
         expectPages(Array(typedReads(secondLinked).dropFirst(typedReads(opened).count)), expected: linked, offsets: [0, 15])
-        for movie in ordered[8...28] {
-            remote.press(.right)
-            XCTAssertTrue(card(movie).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+        for other in otherRows {
+            XCTAssertEqual(secondLinked.favorites.filter { $0.types == other.type }.count,
+                           beforeTailLinked.favorites.filter { $0.types == other.type }.count)
+            XCTAssertEqual(secondPrimary.favorites.filter { $0.types == other.type }.count,
+                           beforeTailPrimary.favorites.filter { $0.types == other.type }.count)
         }
+        traverseRight(through: ordered[8...28])
         let selectedCard = card(selected)
         XCTAssertTrue(focused(selectedCard), app.debugDescription)
         let beforeCancel = try await receipt(linkedURL)
@@ -7670,6 +7735,14 @@ final class NativeMediaBarUITests: XCTestCase {
         var playbackDetails = ownerDetails
         let seasonHeading = app.staticTexts["Seasons"].firstMatch
         let episodeHeading = app.staticTexts["Episodes"].firstMatch
+        if kind == "Episode" {
+            XCTAssertFalse(seasonHeading.exists)
+            let openedEpisode = try await received(linkedURL, "The linked card must open Episode Details without starting playback.") {
+                $0.details.contains { $0.item == linked.target && $0.authorized && $0.status == 200 }
+            }
+            XCTAssertTrue(openedEpisode.transport.isEmpty)
+            XCTAssertFalse(openedEpisode.hierarchy.contains { $0.event == "Seasons" })
+        }
         if let hierarchy = linked.hierarchy {
             let season = app.buttons["catalog.item.\(hierarchy.season)"].firstMatch
             XCTAssertTrue(seasonHeading.waitForExistence(timeout: 8), app.debugDescription)
@@ -7705,6 +7778,11 @@ final class NativeMediaBarUITests: XCTestCase {
         let playing = try await received(linkedURL, "The exact linked source must resume and advance.") {
             $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > linked.ticks + 5_000_000 }
         }
+        if kind == "Episode" {
+            XCTAssertTrue(playing.transport.contains {
+                $0.event == "stream" && $0.item == playableID && $0.authorized && $0.status == 206
+            })
+        }
         let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
         XCTAssertEqual(start.item, playableID)
         XCTAssertEqual(start.source, linked.source)
@@ -7717,6 +7795,10 @@ final class NativeMediaBarUITests: XCTestCase {
         let stopped = try await received(linkedURL, "The linked owner must accept exactly one Stop.") {
             $0.transport.contains { $0.event == "stop" && $0.session == session }
         }
+        let stop = try XCTUnwrap(stopped.transport.first { $0.event == "stop" })
+        XCTAssertEqual(stop.session, session)
+        XCTAssertEqual(stop.source, linked.source)
+        XCTAssertEqual(stop.status, 204)
         XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
                        ["negotiate", "start", "stop"])
         XCTAssertTrue(stopped.transport.allSatisfy { $0.authorized && $0.item == playableID && (200..<300).contains($0.status) })
@@ -7734,6 +7816,7 @@ final class NativeMediaBarUITests: XCTestCase {
         }
         remote.press(.menu)
         XCTAssertTrue(ownerDetails.waitForNonExistence(timeout: 8), app.debugDescription)
+        if kind == "Episode" { focusHomeOptions() }
         XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
         try await checkOrdinaryLibrary(linked, address: linkedURL, otherAddress: primaryURL)
         let inactive = try await receipt(primaryURL)
@@ -7743,7 +7826,11 @@ final class NativeMediaBarUITests: XCTestCase {
 
         switchTo(primary)
         firstCard(ordered[0])
-        reach(selectedCard, .right, moves: 30)
+        if kind == "Episode" {
+            traverseRight(through: ordered[1...28])
+        } else {
+            reach(selectedCard, .right, moves: 30)
+        }
         remote.press(.select)
         XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
         remote.press(.menu)

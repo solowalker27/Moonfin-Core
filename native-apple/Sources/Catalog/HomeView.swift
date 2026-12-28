@@ -1589,6 +1589,9 @@ struct HomeView: View {
         .task(id: linkedFavoriteScope(for: .favoriteShows)) {
             await loadLinkedFavorites(for: .favoriteShows, scope: linkedFavoriteScope(for: .favoriteShows))
         }
+        .task(id: linkedFavoriteScope(for: .favoriteEpisodes)) {
+            await loadLinkedFavorites(for: .favoriteEpisodes, scope: linkedFavoriteScope(for: .favoriteEpisodes))
+        }
         .task(id: libraryListShelfLoad(.collection)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.collection)) }
         .task(id: libraryListShelfLoad(.playlist)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.playlist)) }
         .task(id: libraryListDiscoveryLoad(.collection)) { await discoverLibraryLists(libraryListDiscoveryLoad(.collection)) }
