@@ -118,14 +118,18 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let accounts = Accounts(demo: false, defaults: defaults)
         let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
                                                   password: password, deviceID: accounts.deviceID)
-        if fixture["MOONFIN_TV_PLAYER_SHEET"] == "subtitles-colors-paused" {
-            let peerName = try XCTUnwrap(fixture["MOONFIN_TV_CAPTION_PEER_NAME"])
-            let peerPassword = try XCTUnwrap(fixture["MOONFIN_TV_CAPTION_PEER_PASSWORD"])
+        let sheet = fixture["MOONFIN_TV_PLAYER_SHEET"]
+        if sheet == "subtitles-colors-paused" || sheet == "framing-relaunch-paused" {
+            let peerPrefix = sheet == "subtitles-colors-paused" ? "MOONFIN_TV_CAPTION_PEER" : "MOONFIN_TV_PLAYBACK_INFO_PEER"
+            let peerName = try XCTUnwrap(fixture[peerPrefix + "_NAME"])
+            let peerPassword = try XCTUnwrap(fixture[peerPrefix + "_PASSWORD"])
             let peer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: peerName,
                                                     password: peerPassword, deviceID: accounts.deviceID)
-            XCTAssertEqual(peer.userID, fixture["MOONFIN_TV_CAPTION_PEER_ID"])
+            XCTAssertEqual(peer.userID, fixture[peerPrefix + "_ID"])
             XCTAssertNotEqual(peer.userID, viewer.userID)
             try accounts.add(peer)
+        }
+        if sheet == "subtitles-colors-paused" {
             var captions = JellyfinTVCaptionPreferences(data: Data())
             captions.setSize(26, for: viewer.accountID, isHDR: false, separatesHDR: false)
             captions.setOffset(0.12, for: viewer.accountID, isHDR: false, separatesHDR: false)
@@ -136,7 +140,7 @@ final class LiveTVChannelPickerTests: XCTestCase {
             defaults.removeObject(forKey: CaptionAppearance.storageKey)
             defaults.removeObject(forKey: CaptionProfiles.alternateKey)
             defaults.set(false, forKey: CaptionProfiles.separateHDRKey)
-        } else if fixture["MOONFIN_TV_PLAYER_SHEET"] == "subtitles-pgs-paused" {
+        } else if sheet == "subtitles-pgs-paused" {
             var captions = JellyfinTVCaptionPreferences(data: Data())
             captions.setForeground(.red, for: viewer.accountID, isHDR: false, separatesHDR: false)
             captions.setBackground(.magenta, for: viewer.accountID, isHDR: false, separatesHDR: false)

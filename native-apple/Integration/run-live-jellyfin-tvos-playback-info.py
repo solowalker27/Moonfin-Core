@@ -548,7 +548,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
                                                           "subtitles-pgs-paused", "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused",
-                                   "framing-paused", "timeline-paused", "timeline-moving"),
+                                   "framing-paused", "framing-relaunch-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
                           help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
@@ -600,7 +600,8 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_colors = arguments.tv_player_sheet == "subtitles-colors-paused"
-    framing = arguments.tv_player_sheet == "framing-paused"
+    framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
+    framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch
     stable_primary_text = framing or primary_colors or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
     primary_text = stable_primary_text or arguments.tv_player_sheet == "subtitles-delay-paused"
     iphone_preplay_pgs = arguments.iphone_preplay_pgs
@@ -656,7 +657,7 @@ def main():
             address = "http://" + port
             password, viewer, library, item, source, cut, second_password, second_viewer_id, delay_tracks = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or primary_colors,
+                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or primary_colors or framing_relaunch,
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing)
             if arguments.preview_size:
@@ -701,6 +702,9 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if primary_colors else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if primary_colors else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if primary_colors else "",
+                    "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_NAME": SECOND_VIEWER if framing_relaunch else "",
+                    "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_ID": second_viewer_id if framing_relaunch else "",
+                    "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_PASSWORD": second_password if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_TEXT_TRACKS": json.dumps(delay_tracks),
                     "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
