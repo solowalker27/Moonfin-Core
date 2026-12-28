@@ -1602,6 +1602,8 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home
 
 The signed Siri Remote test opens Home Options, focuses Refresh, and backs out without fetching. One explicit Refresh preserves Continue Watching when its stock read is temporarily unavailable. The next explicit Refresh loads the active viewer's changed bookmark and keeps Recently Added available. Selecting the refreshed title opens its Details. The test resumes the exact original and verifies one accepted Stop. The separately authenticated fixture peer keeps its own bookmark.
 
+Repeat with `--automatic` and fresh result and receipt paths for foreground TV Home recovery. The loopback relay closes the actual connection while retaining the ordinary stock session. Authenticated HTTP 503 and 403 probe responses leave the old row visible. The app suspends pending Home probes in Details and while inactive. On foreground Home, one successful probe refreshes the viewer's exact bookmark and keeps the focused control. The test plays the recovered movie bookmark and checks that active playback stays free of Home probes.
+
 ## Jellyfin Home episode actions on Apple TV
 
 ```sh

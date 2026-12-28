@@ -212,11 +212,17 @@ struct HomeView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.locale) private var locale
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var homeAvailabilityScope: HomeAvailabilityRecovery.Scope? {
-        guard UIDevice.current.userInterfaceIdiom == .phone, scenePhase == .active,
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard scenePhase == .active,
               allowsFeaturedRotation, atCatalogRoot, !editingLayout, !kidsModePolicy.enabled,
               let owner = catalog.server?.session, owner.kind == .jellyfin, owner == accounts.active else { return nil }
+        #if os(tvOS)
+        guard !owner.token.isEmpty else { return nil }
+        #endif
         return .init(session: owner, profileRevision: accounts.activeProfileRevision)
     }
     #endif
@@ -1545,7 +1551,7 @@ struct HomeView: View {
         }
         .task(id: observedActivityPagingRequest) { await loadActivityPage(observedActivityPagingRequest) }
         .task { await catalog.loadHome() }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .task(id: homeAvailabilityScope) {
             if let scope = homeAvailabilityScope { await watchHomeAvailability(scope) }
         }
@@ -2184,7 +2190,7 @@ struct HomeView: View {
         genreShelfPaging[rowID]?.cancel()
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func watchHomeAvailability(_ scope: HomeAvailabilityRecovery.Scope) async {
         guard scope == homeAvailabilityScope, let server = catalog.server else { return }
         let observation = catalog.homeAvailability.begin(scope)

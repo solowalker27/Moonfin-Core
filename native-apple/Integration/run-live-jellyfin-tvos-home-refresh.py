@@ -19,6 +19,8 @@ HOME = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-home-recovery.
 BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinTVHomeRefreshViewer"
 UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVExplicitHomeRefreshKeepsTheViewerAndResume"
+AUTOMATIC_UI = ("MoonfinNativeTVUITests/NativeMediaBarUITests/"
+                "testStockJellyfinTVHomeRecoversOnlyWithTheActiveViewerAtHome")
 BOOKMARK_TICKS = 180_000_000
 
 
@@ -80,6 +82,7 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--automatic", action="store_true", help="Verify real connection loss and foreground TV Home recovery.")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="moonfin-stock-tv-home-refresh-") as temporary:
         root = Path(temporary)
@@ -141,7 +144,8 @@ def main():
                         "-scheme", "MoonfinNativeTV", "-destination", "id=" + args.device,
                         "-derivedDataPath", str(args.derived_data.resolve()),
                         "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST, "-only-testing:" + UI,
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST,
+                        "-only-testing:" + (AUTOMATIC_UI if args.automatic else UI),
                     ], env=environment).returncode
                     if status == 0:
                         summary = json.loads(subprocess.check_output([
