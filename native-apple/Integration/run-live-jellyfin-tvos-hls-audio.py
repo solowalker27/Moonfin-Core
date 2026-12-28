@@ -27,13 +27,15 @@ TITLE = "HLS Audio Stock Feature"
 VIEWER = "HLS Audio Stock Viewer"
 EDITION = "01 Verified Audio"
 DECOY = "02 Other Audio"
+CAPTION = "Authorized edition caption"
+DECOY_CAPTION = "Other edition caption"
 EDL = "0 4 0\n14 16 0\n"
 SEED = DIAGNOSTICS["LIBRARY"]["TV_LIBRARY_CARD_PLAY_SEED"]
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVChoosesCurrentJellyfinHLSServerAudio"
 IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSwitchesHLSAudioOnTheSelectedEdition"
 
 
-def create_media(root):
+def create_media(root, with_srt=False):
     folder = root / "media" / f"{TITLE} (2025)"
     (folder / "edl").mkdir(parents=True)
     for edition, tones in ((EDITION, (440, 880)), (DECOY, (620, 1040))):
@@ -51,11 +53,13 @@ def create_media(root):
             str(stem.with_suffix(".mkv")),
         ], check=True)
         stem.with_suffix(".nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
-        stem.with_suffix(".en.srt").write_text("1\n00:00:04,000 --> 00:00:36,000\nCaption decoy\n")
+        text = (CAPTION if edition == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
+        end = "00:00:13,000" if with_srt else "00:00:36,000"
+        stem.with_suffix(".en.srt").write_text(f"1\n00:00:04,000 --> {end}\n{text}\n")
         (folder / "edl" / (stem.name + ".edl")).write_text(EDL)
 
 
-def prepare(address):
+def prepare(address, with_srt=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -93,9 +97,24 @@ def prepare(address):
         raise RuntimeError(f"Stock Jellyfin did not finish indexing both exact MKV editions and audio metadata: {observed!r}.")
     assert source["Container"] == decoy["Container"] == "mkv" and source["Id"] != decoy["Id"]
     assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().splitlines() == EDL.splitlines()
+    caption = None
+    decoy_caption_path = None
+    if with_srt:
+        sidecar, = [row for row in source["MediaStreams"] if row.get("IsExternal") and row.get("Type") == "Subtitle"
+                    and row.get("Codec") in {"srt", "subrip"}]
+        payload = viewer.request(f"/Videos/{item['Id']}/{source['Id']}/Subtitles/{sidecar['Index']}/Stream.js")
+        rendered = payload.decode() if isinstance(payload, bytes) else json.dumps(payload)
+        assert CAPTION in rendered and DECOY_CAPTION not in rendered
+        other_sidecar, = [row for row in decoy["MediaStreams"] if row.get("IsExternal") and row.get("Type") == "Subtitle"
+                          and row.get("Codec") in {"srt", "subrip"}]
+        decoy_caption_path = other_sidecar["Path"]
+        assert decoy_caption_path and sidecar["Path"] and decoy_caption_path != sidecar["Path"]
+        assert other_sidecar["Index"] == sidecar["Index"]
+        caption = {"index": sidecar["Index"], "text": CAPTION}
     library, = [row["Id"] for row in viewer.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
     return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"],
-            "edition": source["Name"], "decoy": decoy["Id"], "audio": [track["Index"] for track in audio]}, password
+            "edition": source["Name"], "decoy": decoy["Id"], "audio": [track["Index"] for track in audio],
+            "caption": caption, "decoyCaptionPath": decoy_caption_path}, password
 
 
 def frequency(segment):
@@ -123,7 +142,11 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
         return self.viewer_token(query) in self.server.tokens
 
     def request_rejection(self, path, query, body):
-        if path == "/Sessions/Playing/Stopped" and body and self.authorized(query):
+        exact_plan = self.command == "POST" and path == f"/Items/{self.server.fixture_item}/PlaybackInfo"
+        self.mismatches_caption = (self.server.mode == "mismatched-caption" and exact_plan and body and self.authorized(query)
+                                   and json.loads(body).get("AudioStreamIndex") == self.server.stock["audio"][1])
+        if (self.server.mode in {"held", "refused"} and path == "/Sessions/Playing/Stopped"
+                and body and self.authorized(query)):
             report = json.loads(body)
             with self.server.lock:
                 first = next((row for row in self.server.receipt["events"] if row["event"] == "start"), None)
@@ -154,6 +177,13 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
         if status == 200 and route.path == f"/Items/{server.fixture_item}/PlaybackInfo" and self.command == "POST":
             plan = json.loads(body)
             if exact := next((row for row in plan.get("MediaSources", []) if row["Id"] == server.stock["source"]), None):
+                if getattr(self, "mismatches_caption", False):
+                    caption, = [row for row in exact["MediaStreams"] if row.get("Type") == "Subtitle"
+                                and row["Index"] == server.stock["caption"]["index"] and row.get("IsExternal")]
+                    caption["Path"] = server.stock["decoyCaptionPath"]
+                    body = json.dumps(plan).encode()
+                    with server.lock:
+                        server.receipt["mismatchedCaptions"] += 1
                 with server.lock:
                     server.receipt["plans"].append({"session": plan.get("PlaySessionId"),
                                                     "source": exact["Id"], "defaultAudio": exact.get("DefaultAudioStreamIndex")})
@@ -249,13 +279,18 @@ def main():
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
-    parser.add_argument("--mode", choices=("held", "refused"), default="held")
+    parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption"), default="held")
+    parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
     args = parser.parse_args()
+    if args.caption_srt and args.platform != "tvos":
+        parser.error("--caption-srt requires tvos")
+    if args.mode == "mismatched-caption" and not args.caption_srt:
+        parser.error("mismatched-caption requires --caption-srt")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
         root = Path(temp)
-        create_media(root)
+        create_media(root, args.caption_srt)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -266,8 +301,10 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address)
-            print("Stock authorized both distinct MKV editions, exact audio indices, caption Off, and EDL.", flush=True)
+            stock, password = prepare(address, args.caption_srt)
+            print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
+            if args.caption_srt:
+                print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
             with (ThreadingHTTPServer(("127.0.0.1", 0), AudioRelay) as relay,
                   ThreadPoolExecutor(max_workers=2) as samples):
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
@@ -276,7 +313,8 @@ def main():
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
-                                 "audioIndices": stock["audio"], "viewerConfigurationWrites": 0}
+                                 "audioIndices": stock["audio"], "caption": stock["caption"], "mismatchedCaptions": 0,
+                                 "viewerConfigurationWrites": 0}
                 relay.tokens, relay.intercepted, relay.closing = set(), False, False
                 relay.quality_stop = relay.inline_scrub = relay.inline_capture = None
                 relay.recognizes_subtitle_reads = True
@@ -288,7 +326,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": "hls-audio-" + args.mode,
+                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": "hls-audio-" + ("srt-" if args.caption_srt else "") + args.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_ITEM": stock["item"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": stock["source"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": stock["edition"],

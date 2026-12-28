@@ -48,6 +48,11 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
     var isExtractedEmbeddedPGS: Bool { embeddedPGSMetadata != nil }
     var isExternalPGSSidecar: Bool { savedFormat == .pgs && secondaryRestoreMetadata?.isExternal == true }
 
+    var isJellyfinExternalSubRip: Bool {
+        savedFormat == .text && plexSource == nil && localFile == nil && serverPath?.isEmpty == false
+            && secondaryRestoreMetadata?.isExternal == true && TextSubtitleFormat(codec: secondaryRestoreMetadata?.codec) == .subrip
+    }
+
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
         if let serverPath, let otherPath = other.serverPath { return serverPath == otherPath }

@@ -344,7 +344,7 @@ struct PlaybackServer {
                 externalSubtitles.append(contentsOf: sidecars)
             }
         }
-        return Stream(
+        let resolved = Stream(
             url: finalURL,
             sourceID: source.id,
             sessionID: info.sessionID,
@@ -361,6 +361,19 @@ struct PlaybackServer {
             jellyfinBitmapTracks: bitmapTracks,
             jellyfinBitmapSelection: selectedBitmap
         )
+        #if os(tvOS)
+        if selectedTracks?.subtitles == .off, subtitleIndices == ["-1"], jellyfinMovieHLSAudio(in: resolved) != nil {
+            // The server leaves captions out of this HLS rendition. Offer only authenticated external SubRip for primary rendering.
+            var movie = resolved
+            movie.externalSubtitles = (source.mediaStreams?.tracks ?? []).filter(\.isJellyfinExternalSubRip).map { sourceTrack in
+                var primaryTrack = sourceTrack
+                primaryTrack.supportsSecondary = false
+                return primaryTrack
+            }
+            return movie
+        }
+        #endif
+        return resolved
     }
 
     private func resolveActiveRecording(_ recording: JellyfinActiveRecording, timeout: TimeInterval) async throws -> Stream {

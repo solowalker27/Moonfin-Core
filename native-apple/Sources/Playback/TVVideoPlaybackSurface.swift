@@ -150,7 +150,9 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             ? nil : coordinator
         coordinator.updateClickpadMode(clickpadSeekMode, on: controller)
         configureLiveOverlay(controller, coordinator: coordinator)
-        configurePlaybackInfoTabs(controller, coordinator: coordinator)
+        if !coordinator.isSelectingJellyfinHLSAudio {
+            configurePlaybackInfoTabs(controller, coordinator: coordinator)
+        }
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
                                               showsEpisodes: onOpenEpisodes != nil, showsTimeline: onOpenTimeline != nil,
                                               videoFit: onCycleVideoFit == nil ? nil : videoFit,

@@ -465,6 +465,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var subtitleObserver: Any?
     @ObservationIgnored private var subtitleCues: PlaybackSubtitleCues?
+    @ObservationIgnored private var holdsJellyfinHLSAudioSubtitle = false
     @ObservationIgnored private var bitmapSubtitleCues: PGSSubtitleTimeline?
     @ObservationIgnored private let bitmapRenderer = PGSSubtitleRenderer()
     private(set) var subtitleBitmap: PGSSubtitleFrame?
@@ -1316,6 +1317,7 @@ final class NativePlayerSession {
     }
 
     private func selectExternalSubtitle(_ trackID: Int?, mode: ExternalSubtitleSelection, onSelected: (() -> Void)? = nil) {
+        guard !holdsJellyfinHLSAudioSubtitle else { return }
         if trackID != nil, selectedBurnedSubtitleID != nil { return }
         subtitleLoad?.cancel()
         subtitleLoad = nil
@@ -1657,6 +1659,7 @@ final class NativePlayerSession {
     }
 
     private func resetExternalSubtitles() {
+        holdsJellyfinHLSAudioSubtitle = false
         selectExternalSubtitle(nil)
         selectSecondaryExternalSubtitle(nil)
         primarySubtitleDelayMilliseconds = 0
@@ -1786,6 +1789,7 @@ final class NativePlayerSession {
     }
 
     private func updateSubtitleText() {
+        if holdsJellyfinHLSAudioSubtitle, seeking { return }
         var primary: String?
         var secondary: String?
         var frameIndex: Int?
@@ -3287,15 +3291,26 @@ final class NativePlayerSession {
         guard !startsPaused, !isLoading, !isFinished, !seeking, prompt == nil, startedReporting,
               !isChangingStreamingQuality, !isSwitchingBurnedSubtitle,
               player.currentItem?.status == .readyToPlay, mediaTracks.hasLoadedTracks, audioTracks.count <= 1,
-              selectedEmbeddedSubtitle == nil, selectedExternalSubtitle == nil, selectedSecondaryExternalSubtitle == nil,
-              selectedBurnedSubtitleID == nil, let server, let stream else { return nil }
+              selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil,
+              selectedBurnedSubtitleID == nil, let server, let stream,
+              selectedExternalSubtitle == nil || activeJellyfinHLSAudioSubtitle(in: stream) != nil else { return nil }
         return server.jellyfinMovieHLSAudio(in: stream)
+    }
+
+    private func activeJellyfinHLSAudioSubtitle(in stream: PlaybackServer.Stream) -> PlaybackSubtitleTrack? {
+        #if os(tvOS)
+        guard let id = selectedExternalSubtitle, subtitleCues != nil, bitmapSubtitleCues == nil else { return nil }
+        return stream.externalSubtitles.first { $0.id == id && $0.isJellyfinExternalSubRip }
+        #else
+        return nil
+        #endif
     }
 
     func selectJellyfinHLSAudio(_ id: Int, on item: AVPlayerItem) async {
         guard player.currentItem === item, let choices = jellyfinHLSAudioMenu, id != choices.selected,
               choices.tracks.contains(where: { $0.id == id }), let previous = stream, let server else { return }
         let attempt = generation
+        let subtitle = activeJellyfinHLSAudioSubtitle(in: previous)
         isLoading = true
         audioTrackError = nil
         defer { if generation == attempt { isLoading = false } }
@@ -3304,6 +3319,9 @@ final class NativePlayerSession {
                                                                              quality: qualityOverride,
                                                                              forceTranscoding: forceTranscoding)
             do {
+                if let subtitle, !replacement.externalSubtitles.contains(subtitle) {
+                    throw PlaybackFailure(String(localized: "The selected subtitle is unavailable."))
+                }
                 var prepared = try await prepareItem(for: replacement)
                 guard try await prepared.playerItem.asset.load(.isPlayable),
                       let off = await PreparedNativeSubtitleOff(asset: prepared.playerItem.asset),
@@ -3313,12 +3331,13 @@ final class NativePlayerSession {
                 prepared.jellyfinHLSAudioSubtitleOff = off
                 guard generation == attempt, player.currentItem === item, !isFinished, !Task.isCancelled,
                       startedReporting, !seeking, prompt == nil,
-                      selectedEmbeddedSubtitle == nil, selectedExternalSubtitle == nil,
+                      selectedEmbeddedSubtitle == nil, selectedExternalSubtitle == subtitle?.id,
+                      activeJellyfinHLSAudioSubtitle(in: previous) == subtitle,
                       selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil else {
                     throw CancellationError()
                 }
                 try await adoptJellyfinHLSAudio(replacement, replacing: previous, using: server, prepared: prepared,
-                                                 item: item, attempt: attempt)
+                                                 item: item, attempt: attempt, retainsSubtitle: subtitle != nil)
             } catch {
                 await server.release(replacement)
                 throw error
@@ -3333,11 +3352,21 @@ final class NativePlayerSession {
 
     private func adoptJellyfinHLSAudio(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
                                         using server: PlaybackServer, prepared: PreparedItem,
-                                        item: AVPlayerItem, attempt: Int) async throws {
+                                        item: AVPlayerItem, attempt: Int, retainsSubtitle: Bool) async throws {
         let position = currentMediaTime
         let policy = timeline.policy
         let autoplay = !isPaused
         let rate = player.rate > 0 ? player.rate : player.defaultRate
+        if retainsSubtitle {
+            updateSubtitleText()
+            holdsJellyfinHLSAudioSubtitle = true
+        }
+        defer {
+            if retainsSubtitle, generation == attempt {
+                holdsJellyfinHLSAudioSubtitle = false
+                updateSubtitleText()
+            }
+        }
         seeking = true
         player.pause()
         reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: true, releaseAfterStop: false)
@@ -3375,6 +3404,7 @@ final class NativePlayerSession {
         }
 
         removeItemObservers()
+        if retainsSubtitle { nativeSubtitleSelection = nil }
         canReportPosition = false
         stream = replacement
         lastObservedPlaybackTime = nil

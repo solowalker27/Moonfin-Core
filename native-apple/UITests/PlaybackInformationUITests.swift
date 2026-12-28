@@ -6405,6 +6405,9 @@ final class PlaybackInformationUITests: XCTestCase {
             throw XCTSkip("Run against the disposable stock Jellyfin Apple TV HLS audio fixture.")
         }
         continueAfterFailure = false
+        let activeSRT = mode.hasPrefix("hls-audio-srt-")
+        let refusesStop = mode.hasSuffix("-refused")
+        let rejectsMismatchedCaption = mode.hasSuffix("-mismatched-caption")
         struct Receipt: Decodable {
             struct Signal: Decodable {
                 let session: String
@@ -6419,6 +6422,12 @@ final class PlaybackInformationUITests: XCTestCase {
                 let audioIndex: String?
                 let subtitleIndex: String?
             }
+            struct Caption: Decodable {
+                let index: Int
+                let text: String
+            }
+            let caption: Caption?
+            let mismatchedCaptions: Int
             let events: [Event]
             let signals: [Signal]
             let playlists: [Playlist]
@@ -6515,6 +6524,33 @@ final class PlaybackInformationUITests: XCTestCase {
         let anchor = try XCTUnwrap(paused.events.last { progress($0, in: original) && $0.paused == true }?.ticks)
         XCTAssertGreaterThanOrEqual(anchor, 40_000_000)
 
+        func checkVisibleCaption(_ caption: Receipt.Caption, stage: String) throws {
+            let cue = app.staticTexts["playback.subtitleText"].firstMatch
+            XCTAssertTrue(cue.wait(for: \.label, toEqual: caption.text, timeout: 8), app.debugDescription)
+            let rendered = try measureCaptionGlyphs(cue, screenshot: XCUIScreen.main.screenshot(), in: app)
+            XCTAssertGreaterThan(rendered.pixels, 100, "The exact app-rendered SRT glyphs must appear over the same stock picture.")
+            print("Exact stock SRT at \(stage) showed \(rendered.pixels) bright glyph pixels.")
+        }
+        let caption: Receipt.Caption? = activeSRT ? try XCTUnwrap(playing.caption) : nil
+        if let caption {
+            app.openTVExternalSubtitles(with: remote)
+            let primary = element("playback.captions.primary")
+            let stockTrack = element("playback.captions.primary.external.\(caption.index)")
+            let down = Array(repeating: XCUIRemote.Button.down, count: 7)
+            let up = Array(repeating: XCUIRemote.Button.up, count: 7)
+            select(primary, down + up)
+            select(stockTrack, down + up)
+            if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+            XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(primary.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            try checkVisibleCaption(caption, stage: "original pause")
+            let selected = try await receipt()
+            XCTAssertEqual(selected.events.filter { $0.event == "subtitle" }.count, 1)
+            XCTAssertEqual(selected.events.filter { $0.event == "start" }.count, 1)
+            XCTAssertEqual(selected.events.last { progress($0, in: original) }?.ticks, anchor)
+        }
+
         let speed = app.cells["Playback Speed"].firstMatch
         let providerAudio = app.cells["Audio Track"].firstMatch
         let nativeAudio = app.cells["AVAudibleSettings"].firstMatch
@@ -6552,19 +6588,34 @@ final class PlaybackInformationUITests: XCTestCase {
             ? signalOption : app.cells.containing(.staticText, identifier: "Japanese").firstMatch
         XCTAssertTrue(japanese.waitForExistence(timeout: 8), "The exact source's Japanese stream must be selectable in the native Audio menu.")
         select(japanese, [.down, .down, .up, .down])
-        let pending = try await wait("The exact original Stop must reach the stock relay.") {
-            $0.events.contains { $0.event == "stopPending" && $0.session == original }
+        if !rejectsMismatchedCaption {
+            let pending = try await wait("The exact original Stop must reach the stock relay.") {
+                $0.events.contains { $0.event == "stopPending" && $0.session == original }
+            }
+            XCTAssertEqual(pending.events.filter { $0.event == "start" }.count, 1)
+            XCTAssertEqual(pending.events.first { $0.event == "stopPending" && $0.session == original }?.ticks, anchor)
+            XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == original })
+            if let caption, !refusesStop { try checkVisibleCaption(caption, stage: "held original Stop") }
+            let newIndex = playing.audioIndices[1]
+            XCTAssertTrue(pending.events.contains {
+                $0.event == "negotiate" && $0.requestedAudioIndex == newIndex && $0.source == source
+                    && $0.item == item && $0.authorized && $0.status == 200
+            })
         }
-        XCTAssertEqual(pending.events.filter { $0.event == "start" }.count, 1)
-        XCTAssertEqual(pending.events.first { $0.event == "stopPending" && $0.session == original }?.ticks, anchor)
-        XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == original })
-        let newIndex = playing.audioIndices[1]
-        XCTAssertTrue(pending.events.contains {
-            $0.event == "negotiate" && $0.requestedAudioIndex == newIndex && $0.source == source
-                && $0.item == item && $0.authorized && $0.status == 200
-        })
         let surviving: String
-        if mode == "hls-audio-refused" {
+        if rejectsMismatchedCaption {
+            let discarded = try await wait("Discard the candidate with the other edition’s sidecar descriptor.") {
+                $0.mismatchedCaptions == 1 && $0.events.contains { $0.event == "encoderRelease" && $0.session != original }
+            }
+            XCTAssertEqual(discarded.events.filter { $0.event == "start" }.count, 1)
+            XCTAssertFalse(discarded.events.contains { $0.event == "stop" || $0.event == "stopPending" })
+            let error = app.alerts.firstMatch
+            XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(error.waitForNonExistence(timeout: 8))
+            try checkVisibleCaption(try XCTUnwrap(caption), stage: "discarded mismatched caption")
+            surviving = original
+        } else if refusesStop {
             let refused = try await wait("Stock playback must handle the exact original Stop refusal.") {
                 $0.events.contains { $0.event == "stop" && $0.session == original && $0.status == 409 }
             }
@@ -6575,6 +6626,7 @@ final class PlaybackInformationUITests: XCTestCase {
             remote.press(.select)
             XCTAssertTrue(error.waitForNonExistence(timeout: 8))
             XCTAssertTrue(close.exists)
+            if let caption { try checkVisibleCaption(caption, stage: "refused Stop") }
             surviving = original
         } else {
             _ = try await receipt("release")
@@ -6604,6 +6656,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 signal(880, in: $0, session: surviving)
             }
             XCTAssertFalse(signal(440, in: delivered, session: surviving))
+            if let caption { try checkVisibleCaption(caption, stage: "new paused rendition") }
             XCTAssertTrue(delivered.playlists.filter { $0.session == surviving }.allSatisfy { $0.subtitleIndex == "-1" })
             XCTAssertTrue(japanese.waitForNonExistence(timeout: 8), "The native Audio Track popup must close after a deliberate selection.")
             remote.press(.playPause)
@@ -6619,7 +6672,9 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             XCTAssertGreaterThan(try XCTUnwrap(held.events.last { progress($0, in: surviving) }?.ticks),
                                  try XCTUnwrap(moving.ticks))
-            if nativeSubtitles.exists {
+            if let caption {
+                try checkVisibleCaption(caption, stage: "new rendition after Play/Pause")
+            } else if nativeSubtitles.exists {
                 let restoredOff = openNativeSubtitleOff()
                 XCTAssertTrue(restoredOff.isSelected || restoredOff.images["checkmark"].exists,
                               "The actual replacement must retain native Subtitles Off.")
@@ -6637,7 +6692,16 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         XCTAssertEqual(finished.events.filter { $0.event == "stop" && $0.session == surviving && $0.status == 204 }.count, 1)
-        XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, mode == "hls-audio-refused" ? 1 : 2)
+        XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, refusesStop || rejectsMismatchedCaption ? 1 : 2)
+        if let caption {
+            let reads = finished.events.filter { $0.event == "subtitle" }
+            func compact(_ value: String?) -> String? { value?.replacingOccurrences(of: "-", with: "").lowercased() }
+            XCTAssertEqual(reads.count, 1, "Retain the one verified exact active cue without reading another source or track.")
+            XCTAssertTrue(reads.allSatisfy {
+                $0.authorized && $0.status == 200 && compact($0.item) == compact(item)
+                    && compact($0.source) == compact(source) && $0.subtitleIndex == caption.index
+            })
+        }
         XCTAssertEqual(finished.viewerConfigurationWrites, 0)
         XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 2)
         XCTAssertTrue(finished.playlists.allSatisfy { $0.source == source })
@@ -7811,10 +7875,14 @@ final class PlaybackInformationUITests: XCTestCase {
         var exactBitmapIndex: Int?
         var exactSecondaryIndex: Int?
         if testsExternalPGS {
+            struct Tracks: Decodable {
+                let bitmap: Int
+                let secondary: Int
+            }
             let data = Data(try XCTUnwrap(environment["MOONFIN_TV_EXTERNAL_PGS_TRACKS"]).utf8)
-            let stock = try JSONDecoder().decode([String: Int].self, from: data)
-            exactBitmapIndex = try XCTUnwrap(stock["bitmap"])
-            exactSecondaryIndex = try XCTUnwrap(stock["secondary"])
+            let stock = try JSONDecoder().decode(Tracks.self, from: data)
+            exactBitmapIndex = stock.bitmap
+            exactSecondaryIndex = stock.secondary
         }
         let expectsFirstPressLoss = environment["MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS"] == "1"
         let sheetTitle = testsFraming ? "Playback Options" : scenario.hasPrefix("subtitles-") ? "External Subtitles" : "Playback Timeline"
