@@ -80,7 +80,7 @@ def make_media(root, selection):
         nfo.write_text(nfo.read_text().replace("</tvshow>", f"<studio>{SERIES_STUDIO}</studio></tvshow>"))
 
 
-def seed(address, selection, *, music_videos=False, music_artists=False):
+def seed(address, selection, *, music_videos=False, music_artists=False, private_shows=False):
     admin = DVR["Jellyfin"](address)
     administrator = DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -93,7 +93,10 @@ def seed(address, selection, *, music_videos=False, music_artists=False):
         names.update(musicvideos="Primary Synthetic Music Videos", private_musicvideos="Peer Synthetic Music Videos")
     if music_artists:
         names.update(music="Primary Synthetic Audio", private_music="Peer Synthetic Audio")
-    kinds = {"shows": "tvshows", "musicvideos": "musicvideos", "private_musicvideos": "musicvideos",
+    if private_shows:
+        names["private_shows"] = "Peer Synthetic Shows"
+    kinds = {"shows": "tvshows", "private_shows": "tvshows",
+             "musicvideos": "musicvideos", "private_musicvideos": "musicvideos",
              "music": "music", "private_music": "music"}
     for directory, name in names.items():
         kind = kinds.get(directory, "movies")
@@ -125,7 +128,7 @@ def seed(address, selection, *, music_videos=False, music_artists=False):
         return client, profile["Id"], password
 
     primary_folders = ("movies", "manual", "shows")
-    peer_folders = ("private", "manual", "shows")
+    peer_folders = ("private", "manual", "private_shows" if private_shows else "shows")
     if music_videos:
         primary_folders += ("musicvideos",)
         peer_folders += ("private_musicvideos",)

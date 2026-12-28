@@ -2049,7 +2049,8 @@ struct HomeView: View {
 
     #if os(tvOS)
     private func isCurrentLocalFavoriteShelf(_ scope: HomeFavoriteShelfScope) -> Bool {
-        guard scope.section == .favoriteMovies || scope.section == .favoriteEpisodes else { return false }
+        guard scope.section == .favoriteMovies || scope.section == .favoriteShows ||
+              scope.section == .favoriteEpisodes else { return false }
         return scope.session.kind == .jellyfin &&
             accounts.active == scope.session && catalog.server?.session == scope.session &&
             accounts.activeProfileRevision == scope.profileRevision && favoriteShelf(for: scope.section)?.scope == scope

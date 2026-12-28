@@ -27,6 +27,7 @@ SORT_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavorit
 PAGING_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsPageAtTheFocusedTail"
 REMOVAL_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLocalFavoriteMovieRemovalKeepsOwnerAndFocus"
 EPISODE_REMOVAL_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLocalFavoriteEpisodeRemovalKeepsOwnerAndFocus"
+SHOW_REMOVAL_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLocalFavoriteShowRemovalKeepsOwnerAndFocus"
 HELD_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange"
 EPISODES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteEpisodesKeepExactEpisodeAndViewer"
 PEOPLE_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoritePeopleKeepPersonAndAppearanceScope"
@@ -62,7 +63,11 @@ PEER_PERSON = "Z Avery Coast"
 NON_FAVORITE_PERSON = "Z Avery Cobalt"
 PAGING_MOVIES = tuple(f"Favorite Paging Movie {i:02}" for i in range(31)) + (STUDIOS["TARGET"],)
 PAGING_SERIES = tuple(f"Favorite Paging Series {i:02}" for i in range(18)) + (ACTOR_SERIES,)
+SHOW_REMOVAL_TITLES = tuple(f"Favorite Paging Series {i:02}" for i in range(32)) + (ACTOR_SERIES,)
+SHOW_SURVIVOR_OVERVIEW = "This is the original surviving series that keeps its saved episode."
+SHOW_PEER_OVERVIEW = "This separate series belongs to the peer's Favorite Shows."
 REMOVAL_INDEX = 16
+SHOW_REMOVAL_TITLE = SHOW_REMOVAL_TITLES[REMOVAL_INDEX]
 REMOVAL_TITLE = PAGING_MOVIES[REMOVAL_INDEX]
 REMOVAL_BOOKMARK = 260_000_000
 PEER_REMOVAL_BOOKMARK = 140_000_000
@@ -135,6 +140,8 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                         and query.get("sortby") == "SortName" and query.get("sortorder") == "Ascending")
                 if hold:
                     self.server.receipt["held"] = True
+        if self.server.removal_type == "Series" and self.command == "GET":
+            self.record_show_hierarchy(route.path, query, body, status)
         if self.server.records_people and self.command == "GET" and status == 200 and content_type.startswith("application/json"):
             self.record_people_response(route.path, query, body)
         if self.server.records_artists and self.command == "GET":
@@ -147,6 +154,20 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                     self.server.receipt["heldConnectionClosed"] = True
                 return
         return super().reply(status, body, content_type, headers)
+
+    def record_show_hierarchy(self, path, query, body, status):
+        match = re.fullmatch(r"/Shows/([^/]+)/(Seasons|Episodes)", path)
+        if not match:
+            return
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        response = json.loads(body) if status == 200 else {}
+        with self.server.lock:
+            user = self.server.viewer_tokens.get(token[1]) if token else None
+            self.server.receipt["showHierarchy"].append({
+                "series": match[1], "event": match[2], "season": query.get("seasonid"), "status": status,
+                "authorized": user == self.server.viewer_id and query.get("userid") == user,
+                "ids": [item["Id"] for item in response.get("Items", [])],
+            })
 
     def record_people_response(self, path, query, body):
         parts = path.strip("/").split("/")
@@ -199,7 +220,7 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
 
 
 def make_media(root, sorting, paging, episodes, people, music_videos, music_artists, music_albums, music_songs,
-               removal=False, episode_removal=False):
+               removal=False, episode_removal=False, show_removal=False):
     STUDIOS["make_media"](root, selection=False)
     anchor, = root.glob("media/manual/Paging Resume Movie 00 (2025)/*.nfo")
     anchor.write_text(anchor.read_text().replace("</movie>", f"<genre>{ANCHOR_GENRE}</genre></movie>"))
@@ -207,6 +228,8 @@ def make_media(root, sorting, paging, episodes, people, music_videos, music_arti
     shows = [PEER_SERIES]
     if sorting:
         shows.extend(name for name in SERIES_DATES if name != ACTOR_SERIES)
+    if show_removal:
+        shows.extend(SHOW_REMOVAL_TITLES[:-1])
     if paging:
         shows.extend(PAGING_SERIES[:-1])
         movie_source, = root.glob(f"media/movies/{STUDIOS['TARGET']} (2025)/*.mp4")
@@ -216,10 +239,13 @@ def make_media(root, sorting, paging, episodes, people, music_videos, music_arti
             os.link(movie_source, folder / f"{name}.mp4")
             (folder / f"{name}.nfo").write_text(f"<movie><title>{name}</title><year>2025</year></movie>\n")
     for name in shows:
-        show = root / "media" / "shows" / f"{name} (2025)"
+        directory = "private_shows" if show_removal and name == PEER_SERIES else "shows"
+        show = root / "media" / directory / f"{name} (2025)"
         season = show / "Season 01"
         season.mkdir(parents=True)
-        (show / "tvshow.nfo").write_text(f"<tvshow><title>{name}</title><year>2025</year></tvshow>\n")
+        show_title = SHOW_REMOVAL_TITLE if show_removal and name == PEER_SERIES else name
+        overview = f"<plot>{SHOW_PEER_OVERVIEW}</plot>" if show_title != name else ""
+        (show / "tvshow.nfo").write_text(f"<tvshow><title>{show_title}</title><year>2025</year>{overview}</tvshow>\n")
         target = season / f"{name} S01E01"
         os.link(source, target.with_suffix(".mp4"))
         title = SHARED_EPISODE_TITLE if episodes and name == PEER_SERIES else f"{name} Premiere"
@@ -227,6 +253,21 @@ def make_media(root, sorting, paging, episodes, people, music_videos, music_arti
         target.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{title}</title>{summary}<season>1</season><episode>1</episode>"
             "<aired>2025-02-01</aired></episodedetails>\n"
+        )
+    if show_removal:
+        survivor_nfo = source.parent.parent / "tvshow.nfo"
+        original_episode, = source.parent.glob("*S01E02.nfo")
+        original_episode.write_text(
+            "<episodedetails><title>Paging Next Up Episode 00</title><plot>This is the exact surviving episode bookmark.</plot>"
+            "<season>1</season><episode>2</episode><aired>2025-01-02</aired></episodedetails>\n"
+        )
+        survivor_text = re.sub(r"<plot>.*?</plot>", "", survivor_nfo.read_text(), flags=re.DOTALL)
+        survivor_nfo.write_text(survivor_text.replace("</tvshow>", f"<plot>{SHOW_SURVIVOR_OVERVIEW}</plot></tvshow>"))
+        second = root / "media" / "shows" / f"{SHOW_REMOVAL_TITLE} (2025)" / "Season 01" / f"{SHOW_REMOVAL_TITLE} S01E02"
+        os.link(source, second.with_suffix(".mp4"))
+        second.with_suffix(".nfo").write_text(
+            "<episodedetails><title>Separate Unfavorited Sibling</title><season>1</season>"
+            "<episode>2</episode></episodedetails>\n"
         )
     if removal:
         peer_movie = root / "media" / "private" / f"{REMOVAL_TITLE} Peer (2025)"
@@ -335,9 +376,10 @@ def reverse_dates(titles):
 
 
 def seed(address, sorting, paging, hold, episodes, people, music_videos, music_artists, music_albums, music_songs,
-         removal=None, episode_removal=None):
+         removal=None, episode_removal=None, show_removal=None):
     stock, password, peer_password, read_bookmark = STUDIOS["seed"](
         address, selection=False, music_videos=music_videos, music_artists=music_artists or music_albums or music_songs,
+        private_shows=bool(show_removal),
     )
 
     def sign_in(name, password, viewer, role):
@@ -357,16 +399,20 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
         actor_items = {item["Name"]: item["Id"] for item in
                        query_items(primary, stock["viewer"], IncludeItemTypes="Movie,Series")
                        if not (removal and item["Name"] == REMOVAL_TITLE and item["Type"] == "Series")}
-        peer_items = {item["Name"]: item["Id"] for item in
-                      query_items(peer, stock["peer"], IncludeItemTypes="Movie,Series")}
-        actor_titles = set(PAGING_MOVIES + PAGING_SERIES) if paging else set(SERIES_DATES) if sorting else {ACTOR_SERIES}
+        peer_items = {item["Name"]: item["Id"] for item in query_items(peer, stock["peer"], IncludeItemTypes="Movie,Series")}
+        if show_removal and SHOW_REMOVAL_TITLE in peer_items:
+            peer_items[PEER_SERIES] = peer_items.pop(SHOW_REMOVAL_TITLE)
+        actor_titles = (set(SHOW_REMOVAL_TITLES) if show_removal else set(PAGING_MOVIES + PAGING_SERIES)
+                        if paging else set(SERIES_DATES) if sorting else {ACTOR_SERIES})
         if actor_titles <= actor_items.keys() and PEER_SERIES in peer_items:
             break
         time.sleep(1)
     else:
-        raise RuntimeError("The disposable Favorites titles did not finish indexing.")
-    actor_favorites = (PAGING_MOVIES + PAGING_SERIES if paging else (*MOVIE_DATES, *SERIES_DATES)
-                       if sorting else (STUDIOS["TARGET"], ACTOR_SERIES))
+        raise RuntimeError(f"The disposable Favorites did not index expected titles: "
+                           f"actor missing {sorted(actor_titles - actor_items.keys())}, "
+                           f"peer Series indexed {PEER_SERIES in peer_items}.")
+    actor_favorites = ((STUDIOS["TARGET"],) + SHOW_REMOVAL_TITLES if show_removal else PAGING_MOVIES + PAGING_SERIES
+                       if paging else (*MOVIE_DATES, *SERIES_DATES) if sorting else (STUDIOS["TARGET"], ACTOR_SERIES))
     primary_favorites = [actor_items[title] for title in actor_favorites]
     peer_favorites = [stock["deniedItem"], peer_items[PEER_SERIES]]
     assert set(primary_favorites).isdisjoint(peer_favorites)
@@ -513,6 +559,8 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
                 orders[kind][name] = [item["Id"] for item in items]
         stock["orders"] = orders
 
+    if show_removal:
+        seed_show_removal(primary, peer, stock, actor_items[SHOW_REMOVAL_TITLE], show_removal)
     if paging:
         pages = {}
         for kind, titles in (("Movie", PAGING_MOVIES), ("Series", PAGING_SERIES)):
@@ -550,7 +598,7 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
         assert stock["pages"]["Movie"]["name"][REMOVAL_INDEX] == target
 
     def verify():
-        item_types = "Movie,Series,Episode" if episodes else "Movie,Series,MusicVideo" if music_videos else "Movie,Series"
+        item_types = "Movie,Series,Episode" if episodes or show_removal else "Movie,Series,MusicVideo" if music_videos else "Movie,Series"
         if music_artists or music_albums or music_songs:
             music = stock[music_key]
             actor_track = primary.request(f"/UserItems/{music['track']}/UserData")
@@ -597,6 +645,8 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
             assert not movie["Played"] and movie["PlaybackPositionTicks"] == stock["ticks"]
             check = {"storedTicks": own["PlaybackPositionTicks"], "peerEpisodeTicks": peer_progress["PlaybackPositionTicks"],
                      "crossViewerUntouched": True, "nonFavoriteUntouched": True, "movieUntouched": True}
+        elif show_removal:
+            check = verify_show_removal(primary, peer, stock)
         elif hold:
             target = primary.request(f"/UserItems/{stock['target']}/UserData")
             assert not target["Played"] and target["PlaybackPositionTicks"] == stock["ticks"]
@@ -614,7 +664,7 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
             check["personFavoritesUnchanged"] = True
         for client, viewer_id, ids in ((primary, stock["viewer"], primary_favorites), (peer, stock["peer"], peer_favorites)):
             data = query_items(client, viewer_id, Filters="IsFavorite", IncludeItemTypes=item_types)
-            removed = {stock["removal"]["target"]} if (removal or episode_removal) and viewer_id == stock["viewer"] else set()
+            removed = {stock["removal"]["target"]} if (removal or episode_removal or show_removal) and viewer_id == stock["viewer"] else set()
             assert {item["Id"] for item in data} == set(ids) - removed
         if episode_removal:
             operation = stock["removal"]
@@ -642,9 +692,78 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
             return {**check, "removedFavorite": removed["IsFavorite"], "removedMovieTicks": removed["PlaybackPositionTicks"],
                     "removedMoviePlayed": removed["Played"], "peerFavorite": neighbor["IsFavorite"],
                     "peerTicks": neighbor["PlaybackPositionTicks"], "sameNameSeriesFavorite": same_named["IsFavorite"]}
-        return {**check, "primaryFavoritesUnchanged": True, "peerFavoritesUnchanged": True}
+        return {**check, "primaryFavoritesUnchanged": not show_removal, "peerFavoritesUnchanged": True}
 
     return stock, password, peer_password, verify
+
+
+def stock_show_hierarchy(client, viewer, show):
+    seasons = client.request(f"/Shows/{show}/Seasons?" + urlencode({"UserId": viewer}))["Items"]
+    season, = seasons
+    episodes = client.request(f"/Shows/{show}/Episodes?" +
+                              urlencode({"UserId": viewer, "SeasonId": season["Id"], "Fields": "Overview"}))["Items"]
+    return season["Id"], episodes
+
+
+def seed_show_removal(primary, peer, stock, selected, mode):
+    viewer, peer_viewer = stock["viewer"], stock["peer"]
+    survivor, peer_show = stock["actorSeries"], stock["peerSeries"]
+    assert len({selected, survivor, peer_show}) == 3
+    actor_titles = GENRES["query_items"](primary, viewer, IncludeItemTypes="Series", Filters="IsFavorite",
+                                       SortBy="SortName", SortOrder="Ascending", Limit=60)
+    assert tuple(item["Name"] for item in actor_titles) == SHOW_REMOVAL_TITLES
+    assert actor_titles[REMOVAL_INDEX]["Id"] == selected and actor_titles[-1]["Id"] == survivor
+    stock["pages"] = {"Series": {"name": [item["Id"] for item in actor_titles]}}
+    peer_shows = GENRES["query_items"](peer, peer_viewer, IncludeItemTypes="Series")
+    assert [(item["Id"], item["Name"]) for item in peer_shows] == [(peer_show, SHOW_REMOVAL_TITLE)]
+    assert peer_show not in {item["Id"] for item in GENRES["query_items"](primary, viewer, IncludeItemTypes="Series")}
+
+    _, removed_children = stock_show_hierarchy(primary, viewer, selected)
+    _, peer_children = stock_show_hierarchy(peer, peer_viewer, peer_show)
+    season, surviving_children = stock_show_hierarchy(primary, viewer, survivor)
+    saved_child, unstarred_child = removed_children
+    peer_child, = peer_children
+    _, original = surviving_children
+    for client, episode, ticks in ((primary, saved_child, REMOVAL_BOOKMARK), (primary, unstarred_child, 180_000_000),
+                                    (peer, peer_child, PEER_REMOVAL_BOOKMARK), (primary, original, stock["ticks"])):
+        client.request(f"/UserItems/{episode['Id']}/UserData", "POST", {
+            "PlaybackPositionTicks": ticks, "LastPlayedDate": "2026-01-10T12:00:00Z",
+        })
+    for client, episode, account in ((primary, saved_child, "primaryFavorites"), (peer, peer_child, "peerFavorites")):
+        client.request(f"/UserFavoriteItems/{episode['Id']}", "POST")
+        stock[account].append(episode["Id"])
+    detail = primary.request(f"/Users/{viewer}/Items/{original['Id']}?Fields=MediaSources,Overview")
+    source, = detail["MediaSources"]
+    stock["showRemoval"] = {
+        "show": survivor, "showOverview": SHOW_SURVIVOR_OVERVIEW, "season": season,
+        "episodes": [episode["Id"] for episode in surviving_children], "episode": original["Id"],
+        "episodeOverview": detail["Overview"], "source": source["Id"],
+        "savedChild": saved_child["Id"], "unstarredChild": unstarred_child["Id"], "peerChild": peer_child["Id"],
+    }
+    stock["removal"] = {
+        "type": "Series", "target": selected, "peer": peer_show, "series": survivor, "name": SHOW_REMOVAL_TITLE,
+        "refused": mode == "refused",
+    }
+
+
+def verify_show_removal(primary, peer, stock):
+    operation, hierarchy = stock["removal"], stock["showRemoval"]
+    expected = (
+        (primary, operation["target"], False, 0),
+        (primary, hierarchy["savedChild"], True, REMOVAL_BOOKMARK),
+        (primary, hierarchy["unstarredChild"], False, 180_000_000),
+        (primary, stock["target"], True, stock["ticks"]),
+        (peer, operation["peer"], True, 0),
+        (peer, hierarchy["peerChild"], True, PEER_REMOVAL_BOOKMARK),
+    )
+    for client, item, favorite, ticks in expected:
+        data = client.request(f"/UserItems/{item}/UserData")
+        assert data["IsFavorite"] == favorite and not data["Played"] and data["PlaybackPositionTicks"] == ticks
+    original = primary.request(f"/UserItems/{hierarchy['episode']}/UserData")
+    assert not original["Played"] and original["PlaybackPositionTicks"] > stock["ticks"]
+    return {"storedTicks": original["PlaybackPositionTicks"], "savedChildFavorite": True,
+            "savedChildTicks": REMOVAL_BOOKMARK, "unstarredChildTicks": 180_000_000, "sameNamePeerFavorite": True,
+            "peerChildTicks": PEER_REMOVAL_BOOKMARK, "otherTypesAndViewerUnchanged": True}
 
 
 def seed_music_video_favorites(primary, peer, stock):
@@ -777,6 +896,7 @@ def main():
     modes.add_argument("--sort", action="store_true", help="Verify native Favorites row field and direction.")
     modes.add_argument("--paging", action="store_true", help="Verify the focus-triggered typed Favorites continuation.")
     modes.add_argument("--remove", choices=("accept", "refused"), help="Verify the exact local Favorite Movies removal.")
+    modes.add_argument("--show-remove", choices=("accept", "refused"), help="Verify the exact local Favorite Shows removal.")
     modes.add_argument("--episode-remove", choices=("accept", "refused"), help="Verify the exact local Favorite Episodes removal.")
     modes.add_argument("--episodes", action="store_true", help="Verify exact Favorite Episodes and same-title viewer isolation.")
     modes.add_argument("--people", action="store_true", help="Verify exact Favorite People and authorized filmography.")
@@ -793,14 +913,14 @@ def main():
         parser.error("--hold requires --paging.")
     paging = bool(args.paging or args.remove)
     episodes = args.episodes or bool(args.episode_remove)
-    test = (REMOVAL_UI if args.remove else EPISODE_REMOVAL_UI if args.episode_remove else SONGS_UI if args.songs else ALBUMS_UI if args.albums else ARTISTS_UI if args.artists else MUSIC_VIDEOS_UI if args.music_videos else PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
+    test = (SHOW_REMOVAL_UI if args.show_remove else REMOVAL_UI if args.remove else EPISODE_REMOVAL_UI if args.episode_remove else SONGS_UI if args.songs else ALBUMS_UI if args.albums else ARTISTS_UI if args.artists else MUSIC_VIDEOS_UI if args.music_videos else PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
             else PAGING_UI if args.paging else SORT_UI if args.sort else UI)
     with TemporaryDirectory(prefix="moonfin-stock-jellyfin-favorite-rows-") as temporary:
         root = Path(temporary)
         for part in ("media", "config", "cache"):
             (root / part).mkdir()
         make_media(root, args.sort, paging, episodes, args.people, args.music_videos, args.artists, args.albums, args.songs,
-                   removal=bool(args.remove), episode_removal=bool(args.episode_remove))
+                   removal=bool(args.remove), episode_removal=bool(args.episode_remove), show_removal=bool(args.show_remove))
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-favorite-rows",
@@ -813,7 +933,7 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password, peer_password, verify = seed(address, args.sort, paging, args.hold, episodes, args.people,
                                                           args.music_videos, args.artists, args.albums, args.songs,
-                                                          removal=args.remove, episode_removal=args.episode_remove)
+                                                          removal=args.remove, episode_removal=args.episode_remove, show_removal=args.show_remove)
             with ThreadingHTTPServer(("127.0.0.1", 0), FavoritesRelay) as relay:
                 relay.upstream, relay.fixture_key = urlsplit(address), secrets.token_urlsafe(24)
                 relay.viewer_id, relay.peer_id = stock["viewer"], stock["peer"]
@@ -829,7 +949,7 @@ def main():
                 relay.records_people = args.people
                 relay.records_artists = args.artists or args.albums or args.songs
                 relay.receipt = {key: [] for key in ("catalog", "favorites", "people", "artists", "transport",
-                                                        "edl", "details", "shelves", "writes", "removalFlow")}
+                                                        "edl", "details", "shelves", "writes", "removalFlow", "showHierarchy")}
                 relay.receipt.update(held=False, heldChunks=0, released=False, heldConnectionClosed=False)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()

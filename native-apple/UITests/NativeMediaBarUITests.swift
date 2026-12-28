@@ -4778,6 +4778,11 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinLocalFavoriteShowRemovalKeepsOwnerAndFocus() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, removesFavoriteType: "Series")
+    }
+
+    @MainActor
     func testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange() async throws {
         try await stockJellyfinFavoriteRows(sortsRows: false, pagesRows: true, holdsPage: true)
     }
@@ -4894,6 +4899,15 @@ final class NativeMediaBarUITests: XCTestCase {
                 let name: String
                 let refused: Bool
             }
+            struct ShowRemoval: Decodable {
+                let show: String
+                let showOverview: String
+                let season: String
+                let episodes: [String]
+                let episode: String
+                let episodeOverview: String
+                let source: String
+            }
             let genre: String
             let peerGenre: String
             let target: String
@@ -4916,6 +4930,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let albums: FavoriteAudioItems?
             let songs: FavoriteAudioItems?
             let removal: Removal?
+            let showRemoval: ShowRemoval?
         }
         struct Receipt: Decodable {
             struct Query: Decodable {
@@ -4969,6 +4984,15 @@ final class NativeMediaBarUITests: XCTestCase {
                 let authorized: Bool
                 let favorite: Bool?
             }
+            struct ShowHierarchy: Decodable {
+                let series: String
+                let event: String
+                let season: String?
+                let status: Int
+                let authorized: Bool
+                let ids: [String]
+            }
+            let showHierarchy: [ShowHierarchy]
             let favorites: [Query]
             let people: [Person]
             let artists: [Artist]
@@ -5183,8 +5207,9 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertEqual(removal.type, removesFavoriteType)
             let episodes = stock.episodes
             let removesEpisode = removesFavoriteType == "Episode"
-            let shelfName = removesEpisode ? "Favorite Episodes" : "Favorite Movies"
-            let ids = try XCTUnwrap(removesEpisode ? episodes?.ids : stock.pages?["Movie"]?["name"])
+            let removesShow = removesFavoriteType == "Series"
+            let shelfName = removesEpisode ? "Favorite Episodes" : removesShow ? "Favorite Shows" : "Favorite Movies"
+            let ids = try XCTUnwrap(removesEpisode ? episodes?.ids : stock.pages?[removesFavoriteType]?["name"])
             let index = try XCTUnwrap(ids.firstIndex(of: removal.target))
             XCTAssertEqual(index, 16)
             XCTAssertNotEqual(removal.target, removal.peer)
@@ -5205,13 +5230,17 @@ final class NativeMediaBarUITests: XCTestCase {
             let remove = app.descendants(matching: .any)["Remove from Favorites"].firstMatch
             let refusal = app.alerts["Could Not Update Favorites"].firstMatch
             XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
-            let initial = try await received("The exact local favorite shelf and its separate Series shelf must load before context actions.") {
-                !typedReads($0).isEmpty && shelfReads($0).contains { $0.types == "Series" && $0.ids.contains(removal.series) }
+            let initial = try await received("The exact local favorite shelf and its typed sibling must load before context actions.") {
+                let other = shelfReads($0).contains { query in
+                    removesShow ? query.types == "Movie" && query.ids == [stock.target]
+                        : query.types == "Series" && query.ids.contains(removal.series)
+                }
+                return !typedReads($0).isEmpty && other
             }
             XCTAssertEqual(typedReads(initial).map(\.offset), [0])
             XCTAssertTrue(initial.writes.isEmpty && initial.transport.isEmpty && initial.favorites.allSatisfy { $0.role == "primary" })
             focusHomeOptions()
-            if !removesEpisode { reach(card(removal.series), .up, moves: 5) }
+            if !removesEpisode && !removesShow { reach(card(removal.series), .up, moves: 5) }
             reach(card(ids[0]), .up, moves: 5)
             try await traverseRight(ids[1...index])
             XCTAssertEqual(selected.label, removal.name)
@@ -5279,7 +5308,10 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertEqual(typedReads(accepted).map(\.offset), [0, 15])
             let otherReads = shelfReads(accepted).filter { $0.types != removesFavoriteType }
             XCTAssertEqual(otherReads.map(\.offset), removesEpisode ? [0, 0] : [0])
-            XCTAssertTrue(otherReads.contains { $0.types == "Series" && $0.ids.contains(removal.series) })
+            XCTAssertTrue(otherReads.contains {
+                removesShow ? $0.types == "Movie" && $0.ids == [stock.target]
+                    : $0.types == "Series" && $0.ids.contains(removal.series)
+            })
 
             try await traverseRight(ids[(index + 2)...])
             let continued = try await received("The exact surviving favorites must fill the remainder of the local cursor.") {
@@ -5295,6 +5327,45 @@ final class NativeMediaBarUITests: XCTestCase {
                 try await playExactTitle(id: survivor.target, source: survivor.source, overview: survivor.overview,
                                          heading: heading, card: card(survivor.target), ticks: stock.ticks,
                                          expectedWrites: accepted.writes.count)
+            } else if removesShow {
+                let survivor = try XCTUnwrap(stock.showRemoval)
+                let season = card(survivor.season)
+                let first = card(try XCTUnwrap(survivor.episodes.first))
+                let episode = card(survivor.episode)
+                let showDetails = app.staticTexts[survivor.showOverview].firstMatch
+                let seasons = app.staticTexts["Seasons"].firstMatch
+                let episodesHeading = app.staticTexts["Episodes"].firstMatch
+                remote.press(.select)
+                XCTAssertTrue(showDetails.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(seasons.waitForExistence(timeout: 8), app.debugDescription)
+                reach(season, .down, moves: 10)
+                remote.press(.select)
+                XCTAssertTrue(episodesHeading.waitForExistence(timeout: 8), app.debugDescription)
+                reach(first, .down, moves: 8)
+                reach(episode, .right, moves: 3)
+                let browsed = try await received("The surviving show must open only its authorized Season and exact Episodes.") {
+                    $0.showHierarchy.contains {
+                        $0.event == "Seasons" && $0.series == survivor.show && $0.authorized
+                            && $0.status == 200 && $0.ids == [survivor.season]
+                    } && $0.showHierarchy.contains {
+                        $0.event == "Episodes" && $0.series == survivor.show && $0.season == survivor.season
+                            && $0.authorized && $0.status == 200 && $0.ids == survivor.episodes
+                    }
+                }
+                XCTAssertTrue(browsed.showHierarchy.allSatisfy { $0.series == survivor.show && $0.authorized })
+                XCTAssertTrue(browsed.transport.isEmpty)
+                try await playExactTitle(id: survivor.episode, source: survivor.source, overview: survivor.episodeOverview,
+                                         heading: episodesHeading, card: episode, ticks: stock.ticks,
+                                         expectedWrites: accepted.writes.count)
+                remote.press(.menu)
+                XCTAssertTrue(episodesHeading.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(showDetails.exists)
+                try await waitUntilFocused(season)
+                remote.press(.menu)
+                XCTAssertTrue(showDetails.waitForNonExistence(timeout: 8), app.debugDescription)
+                try await waitUntilFocused(card(survivor.show))
+                let returned = try await receipt()
+                XCTAssertEqual(typedReads(returned).map(\.offset), [0, 15, 29])
             } else {
                 try await playExactMovie(expectedWrites: accepted.writes.count)
             }
