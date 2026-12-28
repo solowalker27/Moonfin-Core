@@ -42,31 +42,33 @@ def prepare_media(media, archive_seconds=65):
     guide.write(guide_file, encoding="utf-8", xml_declaration=True)
 
 
-def completed_recording(administrator, admin_id, viewer, viewer_id):
+def completed_recording(administrator, admin_id, viewer, viewer_id, *, programme_title=TITLE, episode_title=None):
     ACTIVE["configure_guide"](administrator)
     query = urlencode({"UserId": admin_id})
     program = ACTIVE["wait_for"](
         lambda: next((row for row in administrator.request("/LiveTv/Programs?" + query)["Items"]
-                      if row.get("Name") == TITLE), None),
+                      if row.get("Name") == programme_title), None),
         "Jellyfin did not import the authored archive airing.",
     )
     timer = administrator.request("/LiveTv/Timers/Defaults?" + urlencode({"ProgramId": program["Id"]}))
     timer.update(PrePaddingSeconds=0, PostPaddingSeconds=0, IsPrePaddingRequired=False, IsPostPaddingRequired=False)
     administrator.request("/LiveTv/Timers", "POST", timer)
     viewer_query = urlencode({"UserId": viewer_id})
-    saw_active_recording = False
+    active_recording_id = None
+    names = {programme_title, episode_title or programme_title}
 
     def completed():
-        nonlocal saw_active_recording
+        nonlocal active_recording_id
         rows = viewer.request("/LiveTv/Recordings?" + viewer_query)["Items"]
-        candidate = next((item for item in rows if item.get("Name") == TITLE), None)
+        candidate = next((item for item in rows if item.get("Name") in names
+                          and (active_recording_id is None or item.get("Id") == active_recording_id)), None)
         if not candidate:
             return None
         detail = viewer.request(f"/LiveTv/Recordings/{candidate['Id']}?" + viewer_query)
         if detail.get("Status") == "InProgress" and detail.get("TimerId"):
-            saw_active_recording = True
-        # Stock removes the completed recording's timer and no longer supplies its in-progress status.
-        if saw_active_recording and detail.get("Status") in (None, "Completed") and not detail.get("TimerId"):
+            active_recording_id = detail["Id"]
+        # A completed episode can use its own title after the recording loses its timer.
+        if active_recording_id == detail["Id"] and detail.get("Status") in (None, "Completed") and not detail.get("TimerId"):
             if (detail.get("RunTimeTicks") or 0) >= 120_000_000:
                 return detail
         return None

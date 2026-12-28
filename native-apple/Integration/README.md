@@ -1233,6 +1233,8 @@ Run the same fixture with `--favorite` and set `TEST_RUNNER_MOONFIN_DVR_SAVED_FA
 
 Run `python3 native-apple/Integration/run-live-jellyfin-recording-watched.py SIMULATOR_ID --derived-data BUILD --result-bundle RESULT` for Watched and Unwatched in completed Jellyfin Recording Details on iPhone. A disposable stock tuner writes the real recording. The signed test verifies both actions against the exact recording, reads back the state for two distinct ordinary viewers, and plays the completed file without reopening the tuner. Close refreshes the same recording’s Watched label after the final playback report settles. Use `--mode revoked` with a fresh result bundle to decline the exact authorized Details reread and verify no Watched request is sent.
 
+Use `--episode-metadata` with a fresh result bundle for a completed stock Jellyfin episode. The ordinary viewer’s Recording Details shows the file’s own title, series and paired episode numbers. The signed test verifies exact playback, an accepted Stop and the return to the same Details with current Watched state. The completed Movie and growing recording checks preserve their native presentation.
+
 For Apple TV with Jellyfin, seed the same fixture with `LiveTVChannelPickerTests/testSeedAppleTVSavedRecordingFavoriteAccount` and run `LiveTVChannelPickerUITests/testSiriRemoteFavoritesTheExactSavedRecording` on that simulator. Siri Remote verifies that focusing the action changes no data and that selecting it twice adds and removes the exact recording without starting playback.
 
 ## Scheduled recordings

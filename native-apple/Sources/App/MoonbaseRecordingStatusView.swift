@@ -478,6 +478,14 @@ private struct LiveTVSavedRecordingDetail: View {
     }
 
     @ViewBuilder private var metadata: some View {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, client.session.kind == .jellyfin,
+           let episodeContext = currentRecording.episodeContext {
+            Text(episodeContext)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("dvr.recording.episodeContext")
+        }
+        #endif
         if let title = recording.episodeTitle, !title.isEmpty, title != recording.item.name {
             Text(title).font(.headline)
         }

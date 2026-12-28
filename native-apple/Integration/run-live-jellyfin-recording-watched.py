@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the ordinary viewer's completed recording Watched action on stock Jellyfin."""
+"""Verify ordinary completed recording Details on stock Jellyfin."""
 
 import argparse
 from contextlib import ExitStack
@@ -12,13 +12,33 @@ import secrets
 import subprocess
 from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
+import xml.etree.ElementTree as ET
 
 NATIVE = Path(__file__).resolve().parents[1]
 GUIDE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-guide-watch.py"))
 ACTIVE = GUIDE["ACTIVE"]
 DVR = GUIDE["DVR"]
-TEST = ("MoonfinNativeUITests/MoonbaseIncompleteRecordingsUITests/"
-        "testStockJellyfinCompletedRecordingTogglesOnlyTheExactViewersWatchedState")
+TEST_SUITE = "MoonfinNativeUITests/MoonbaseIncompleteRecordingsUITests/"
+WATCHED_TEST = TEST_SUITE + "testStockJellyfinCompletedRecordingTogglesOnlyTheExactViewersWatchedState"
+EPISODE_TEST = TEST_SUITE + "testStockJellyfinCompletedEpisodeShowsItsOwnSeriesAndNumber"
+SERIES = "Harbor Workshop"
+EPISODE = "A Compass in Winter"
+
+
+def prepare_episode(media):
+    GUIDE["prepare_media"](media, archive_seconds=53)
+    path = media / "guide.xml"
+    listing = ET.parse(path)
+    programme = listing.find("programme")
+    programme.find("title").text = SERIES
+    ET.SubElement(programme, "sub-title").text = EPISODE
+    ET.SubElement(programme, "desc").text = "A synthetic workshop learns to read its compass."
+    ET.SubElement(programme, "category").text = "Series"
+    ET.SubElement(programme, "episode-num", system="xmltv_ns").text = "2.6."
+    ET.SubElement(programme, "episode-num", system="dd_progid").text = "EP90712345.0026"
+    ET.SubElement(programme, "date").text = "20180203"
+    ET.SubElement(programme, "previously-shown", start="20180203000000 +0000")
+    listing.write(path, encoding="utf-8", xml_declaration=True)
 
 
 def detail(viewer, user, item):
@@ -63,19 +83,37 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--mode", choices=("accept", "revoked"), default="accept")
+    parser.add_argument("--episode-metadata", action="store_true", help="Verify the exact completed episode identity.")
     parser.add_argument("--derived-data", required=True, type=Path)
     parser.add_argument("--result-bundle", required=True, type=Path)
     options = parser.parse_args()
     if options.result_bundle.exists():
         parser.error("--result-bundle must be a new path.")
 
+    if options.episode_metadata and options.mode != "accept":
+        parser.error("--episode-metadata uses its own completed playback scenario.")
     with ExitStack() as cleanup:
-        root, tuner, address = ACTIVE["stock_dvr_server"](cleanup, lambda media: GUIDE["prepare_media"](media, archive_seconds=50))
+        prepare = prepare_episode if options.episode_metadata else lambda media: GUIDE["prepare_media"](media, archive_seconds=50)
+        root, tuner, address = ACTIVE["stock_dvr_server"](cleanup, prepare)
         administrator = DVR["Jellyfin"](address)
         admin_id = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         viewer, user, password, token = ACTIVE["authorize_viewer"](administrator, address)
         peer, peer_id, _, _ = ACTIVE["authorize_viewer"](administrator, address, name="dvr-peer")
-        recording, channel = GUIDE["completed_recording"](administrator, admin_id, viewer, user)
+        episode_details = {}
+        if options.episode_metadata:
+            recording, channel = GUIDE["completed_recording"](administrator, admin_id, viewer, user,
+                                                              programme_title=SERIES, episode_title=EPISODE)
+            identity = (recording.get("Type"), recording.get("Name"), recording.get("SeriesName"),
+                        recording.get("ParentIndexNumber"), recording.get("IndexNumber"))
+            if identity != ("Episode", EPISODE, SERIES, 3, 7):
+                raise RuntimeError("The completed tuner file must publish its own exact series and episode identity.")
+            generic = viewer.request(f"/Items/{recording['Id']}?" + urlencode({"UserId": user}))
+            if any(generic.get(key) != recording.get(key)
+                   for key in ("Id", "Name", "SeriesName", "ParentIndexNumber", "IndexNumber", "Type")):
+                raise RuntimeError("Generic Details and Recording Details disagree on the exact completed episode.")
+            episode_details = {"series": identity[2], "season": identity[3], "episode": identity[4]}
+        else:
+            recording, channel = GUIDE["completed_recording"](administrator, admin_id, viewer, user)
         item = recording["Id"]
         source_ids = [source["Id"] for source in recording.get("MediaSources", [])]
         file = root / "config" / PurePosixPath(recording["Path"]).relative_to("/config")
@@ -115,6 +153,7 @@ def main():
             "initialTunerOpens": opens, "tunerOpens": opens, "initialViewerPlayed": False,
             "initialPeerPlayed": True, "viewerPlayed": False, "peerPlayed": True, "events": [],
             "recordingWrites": 0, "sources": [], "requests": [], "windowSeconds": 0, "sawShortWindow": False,
+            "episodeIdentity": episode_details or None,
         }
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
@@ -130,7 +169,7 @@ def main():
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                 "-destination", f"id={options.device}", "-derivedDataPath", str(options.derived_data),
                 "-resultBundlePath", str(options.result_bundle), "-jobs", "3", "-parallel-testing-enabled", "NO",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + (EPISODE_TEST if options.episode_metadata else WATCHED_TEST),
             ], env=environment, check=True)
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(options.result_bundle),

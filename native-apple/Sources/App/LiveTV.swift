@@ -111,6 +111,9 @@ struct LiveTVRecordingDetails: Decodable {
     let item: LiveTVItem
     let overview: String?
     let episodeTitle: String?
+    let seriesName: String?
+    let parentIndexNumber: Int?
+    let indexNumber: Int?
     let channelName: String?
     let endDate: String?
     let status: String?
@@ -126,6 +129,7 @@ struct LiveTVRecordingDetails: Decodable {
     private enum CodingKeys: String, CodingKey {
         case status = "Status", type = "Type", playAccess = "PlayAccess", mediaSources = "MediaSources"
         case overview = "Overview", episodeTitle = "EpisodeTitle", channelName = "ChannelName", endDate = "EndDate"
+        case seriesName = "SeriesName", parentIndexNumber = "ParentIndexNumber", indexNumber = "IndexNumber"
     }
 
     init(from decoder: Decoder) throws {
@@ -133,6 +137,9 @@ struct LiveTVRecordingDetails: Decodable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         overview = try fields.decodeIfPresent(String.self, forKey: .overview)
         episodeTitle = try fields.decodeIfPresent(String.self, forKey: .episodeTitle)
+        seriesName = try? fields.decodeIfPresent(String.self, forKey: .seriesName)
+        parentIndexNumber = try? fields.decodeIfPresent(Int.self, forKey: .parentIndexNumber)
+        indexNumber = try? fields.decodeIfPresent(Int.self, forKey: .indexNumber)
         channelName = try fields.decodeIfPresent(String.self, forKey: .channelName)
         endDate = try fields.decodeIfPresent(String.self, forKey: .endDate)
         status = try fields.decodeIfPresent(String.self, forKey: .status)
@@ -143,6 +150,18 @@ struct LiveTVRecordingDetails: Decodable {
 
     var start: Date? { date(item.startDate) }
     var end: Date? { date(endDate) }
+
+    var episodeContext: String? {
+        guard type == "Episode" else { return nil }
+        var parts: [String] = []
+        if let series = seriesName?.trimmingCharacters(in: .whitespacesAndNewlines), !series.isEmpty {
+            parts.append(series)
+        }
+        if let season = parentIndexNumber, let episode = indexNumber, season >= 0, episode >= 0 {
+            parts.append("S\(season) E\(episode)")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " • ")
+    }
 
     var heroArtwork: LiveTVRecordingArtwork? {
         guard let tag = item.backdropImageTags?.first, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
