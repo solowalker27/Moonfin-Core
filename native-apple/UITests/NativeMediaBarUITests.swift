@@ -4793,6 +4793,11 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinFavoriteEpisodeOpensOnlyItsExactSeries() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, checksEpisodes: true, checksEpisodeSeries: true)
+    }
+
+    @MainActor
     func testStockJellyfinFavoritePeopleKeepPersonAndAppearanceScope() async throws {
         try await stockJellyfinFavoriteRows(sortsRows: false, checksPeople: true)
     }
@@ -4819,7 +4824,8 @@ final class NativeMediaBarUITests: XCTestCase {
 
     @MainActor
     private func stockJellyfinFavoriteRows(sortsRows: Bool, pagesRows: Bool = false, holdsPage: Bool = false,
-                                          checksEpisodes: Bool = false, checksPeople: Bool = false,
+                                          checksEpisodes: Bool = false, checksEpisodeSeries: Bool = false,
+                                          checksPeople: Bool = false,
                                           checksMusicVideos: Bool = false, checksArtists: Bool = false,
                                           checksAlbums: Bool = false, checksSongs: Bool = false,
                                           removesFavoriteType: String? = nil) async throws {
@@ -4891,6 +4897,14 @@ final class NativeMediaBarUITests: XCTestCase {
             let peerLibrary: [String]
         }
         struct Stock: Decodable {
+            struct EpisodeSeries: Decodable {
+                let id: String
+                let name: String
+                let overview: String
+                let season: String
+                let peer: String
+                let denied: Bool
+            }
             struct Removal: Decodable {
                 let type: String
                 let target: String
@@ -4924,6 +4938,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let orders: [String: [String: [String]]]?
             let pages: [String: [String: [String]]]?
             let episodes: FavoriteEpisodes?
+            let episodeSeries: EpisodeSeries?
             let people: FavoritePeople?
             let musicVideos: FavoriteMusicVideos?
             let artists: FavoriteArtists?
@@ -4993,6 +5008,12 @@ final class NativeMediaBarUITests: XCTestCase {
                 let ids: [String]
             }
             let showHierarchy: [ShowHierarchy]
+            struct SeriesRead: Decodable {
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+            let episodeSeries: [SeriesRead]
             let favorites: [Query]
             let people: [Person]
             let artists: [Artist]
@@ -6002,10 +6023,83 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertEqual(shelfReads(second).filter { $0.types != "Episode" }.map(\.offset), [0, 0])
             reach(card(episodes.target), .right, moves: 12)
             XCTAssertFalse(card(episodes.peer).exists || card(episodes.nonFavorite).exists)
+            if checksEpisodeSeries {
+                let parent = try XCTUnwrap(stock.episodeSeries)
+                XCTAssertEqual(parent.id, stock.actorSeries)
+                XCTAssertEqual(parent.peer, stock.peerSeries)
+                XCTAssertNotEqual(parent.id, parent.peer)
+                let target = card(episodes.target)
+                let action = app.descendants(matching: .any)["Go to Series"].firstMatch
+                let actionCell = app.cells.containing(NSPredicate(format: "label == %@", "Go to Series")).firstMatch
+                func openSeriesMenu() async throws {
+                    try await waitUntilFocused(target)
+                    remote.press(.select, forDuration: 1)
+                    XCTAssertTrue(action.waitForExistence(timeout: 8),
+                                  "The Apple TV local Favorite Episode card must offer Go to Series.")
+                    XCTAssertTrue(app.descendants(matching: .any)["Remove from Favorites"].firstMatch.exists)
+                    reach(actionCell, .down, moves: 6)
+                }
+                func attestIdle(_ report: Receipt) {
+                    XCTAssertTrue(report.episodeSeries.isEmpty)
+                    XCTAssertFalse(report.showHierarchy.contains { $0.event == "Seasons" })
+                    XCTAssertTrue(report.transport.isEmpty && report.writes.isEmpty)
+                    exactEpisodePages(episodeReads(report), offsets: [0, 15], ids: episodes.ids, sort: sort)
+                }
+                attestIdle(try await receipt())
+                try await openSeriesMenu()
+                attestIdle(try await receipt())
+                remote.press(.menu)
+                XCTAssertTrue(action.waitForNonExistence(timeout: 8), app.debugDescription)
+                try await waitUntilFocused(target)
+                attestIdle(try await receipt())
+
+                try await openSeriesMenu()
+                remote.press(.select)
+                if parent.denied {
+                    let unavailable = app.alerts["Series not found"].firstMatch
+                    XCTAssertTrue(unavailable.waitForExistence(timeout: 8), app.debugDescription)
+                    let denied = try await receipt()
+                    XCTAssertEqual(denied.episodeSeries.map(\.item), [parent.id])
+                    XCTAssertEqual(denied.episodeSeries.map(\.status), [403])
+                    XCTAssertTrue(denied.episodeSeries.allSatisfy(\.authorized))
+                    XCTAssertFalse(denied.showHierarchy.contains { $0.event == "Seasons" })
+                    XCTAssertTrue(denied.transport.isEmpty && denied.writes.isEmpty)
+                    let ok = unavailable.buttons["OK"].firstMatch
+                    XCTAssertTrue(ok.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+                    remote.press(.select)
+                    XCTAssertTrue(unavailable.waitForNonExistence(timeout: 8), app.debugDescription)
+                } else {
+                    let seriesOverview = app.staticTexts[parent.overview].firstMatch
+                    XCTAssertTrue(seriesOverview.waitForExistence(timeout: 10), app.debugDescription)
+                    XCTAssertTrue(app.staticTexts[parent.name].firstMatch.exists)
+                    XCTAssertTrue(card(parent.season).waitForExistence(timeout: 8), app.debugDescription)
+                    let opened = try await received("Only the exact authorized parent and its Season may be opened.") {
+                        $0.episodeSeries.contains { $0.item == parent.id && $0.authorized && $0.status == 200 }
+                            && $0.showHierarchy.contains {
+                                $0.event == "Seasons" && $0.series == parent.id && $0.authorized && $0.ids == [parent.season]
+                            }
+                    }
+                    XCTAssertTrue(opened.episodeSeries.allSatisfy { $0.item == parent.id && $0.authorized && $0.status == 200 })
+                    XCTAssertTrue(opened.showHierarchy.filter { $0.event == "Seasons" }.allSatisfy { $0.series == parent.id && $0.authorized })
+                    XCTAssertTrue(opened.transport.isEmpty && opened.writes.isEmpty)
+                    remote.press(.menu)
+                    XCTAssertTrue(seriesOverview.waitForNonExistence(timeout: 8), app.debugDescription)
+                }
+                try await waitUntilFocused(target)
+                let back = try await receipt()
+                exactEpisodePages(episodeReads(back), offsets: [0, 15], ids: episodes.ids, sort: sort)
+                XCTAssertTrue(back.transport.isEmpty && back.writes.isEmpty)
+            }
             try await playExactTitle(id: episodes.target, source: episodes.source, overview: episodes.overview,
                                     heading: episodeHeading, card: card(episodes.target), ticks: stock.ticks)
             let returned = try await receipt()
             exactEpisodePages(episodeReads(returned), offsets: [0, 15], ids: episodes.ids, sort: sort)
+
+            if checksEpisodeSeries, stock.episodeSeries?.denied == true {
+                XCTAssertEqual(returned.transport.filter { $0.event == "stop" }.map(\.status), [204])
+                XCTAssertTrue(returned.writes.isEmpty)
+                return
+            }
 
             app.terminate()
             app.launch()
@@ -6045,6 +6139,10 @@ final class NativeMediaBarUITests: XCTestCase {
             let final = try await receipt()
             XCTAssertTrue(final.writes.isEmpty)
             XCTAssertTrue(final.transport.allSatisfy { $0.item == episodes.target })
+            if checksEpisodeSeries {
+                let stops = final.transport.filter { $0.event == "stop" }
+                XCTAssertEqual(stops.map(\.status), [204])
+            }
             return
         }
 

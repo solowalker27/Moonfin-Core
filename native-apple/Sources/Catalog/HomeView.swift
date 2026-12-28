@@ -167,6 +167,7 @@ struct HomeView: View {
         let row: String
         let session: ServerSession
         let profileRevision: UUID
+        var favoriteShelf: HomeFavoriteShelfScope? = nil
     }
 
     private struct LocalHomeEpisodeSelection {
@@ -2553,17 +2554,27 @@ struct HomeView: View {
         if let section = HomeSupplement.allCases.first(where: { $0.id == row }),
            let paging = favoriteShelf(for: section) {
             let removeFromFavorites: ((MediaItem) -> Void)?
+            let openSeries: ((MediaItem) -> Void)?
             let returnFocus: Binding<String?>?
             #if os(tvOS)
             if isCurrentLocalFavoriteShelf(paging.scope) {
                 removeFromFavorites = { changeLocalFavorite($0, scope: .shelf(paging.scope)) }
-                returnFocus = localFavoriteReturnFocus(.shelf(paging.scope))
+                let favoriteFocus = localFavoriteReturnFocus(.shelf(paging.scope))
+                if let episodeScope = localHomeEpisodeScope(for: row), catalogOpenFullDetails != nil {
+                    openSeries = { openLocalEpisodeSeries($0, scope: episodeScope) }
+                    returnFocus = localHomeCardReturnFocus(for: row, fallback: favoriteFocus)
+                } else {
+                    openSeries = nil
+                    returnFocus = favoriteFocus
+                }
             } else {
                 removeFromFavorites = nil
+                openSeries = nil
                 returnFocus = nil
             }
             #else
             removeFromFavorites = nil
+            openSeries = nil
             returnFocus = nil
             #endif
             return MediaShelf(
@@ -2573,7 +2584,7 @@ struct HomeView: View {
                 loadingMore: paging.request != nil, retryingMore: paging.hasFailure,
                 loadMoreIdentifier: "home.favorites.retryPage",
                 onItemFocused: { loadMoreFavoriteShelf(section, focusedID: $0) },
-                removeFromFavorites: removeFromFavorites, returnFocus: returnFocus
+                removeFromFavorites: removeFromFavorites, openSeries: openSeries, returnFocus: returnFocus
             )
         }
 
@@ -2653,10 +2664,14 @@ struct HomeView: View {
 
     #if os(tvOS)
     private func localHomeEpisodeScope(for row: String) -> LocalHomeEpisodeScope? {
-        guard row == HomeLayout.resume || row == HomeLayout.nextUp, allowsActivityAction,
-              federatedActivitySources.isEmpty, layout.isEnabled(row: row, accountID: accountID),
+        guard allowsActivityAction, federatedActivitySources.isEmpty, layout.isEnabled(row: row, accountID: accountID),
               let session = catalog.server?.session, session.kind == .jellyfin, !session.token.isEmpty else { return nil }
-        return .init(row: row, session: session, profileRevision: accounts.activeProfileRevision)
+        if row == HomeLayout.resume || row == HomeLayout.nextUp {
+            return .init(row: row, session: session, profileRevision: accounts.activeProfileRevision)
+        }
+        guard row == HomeSupplement.favoriteEpisodes.id,
+              let shelf = favoriteShelf(for: .favoriteEpisodes), isCurrentLocalFavoriteShelf(shelf.scope) else { return nil }
+        return .init(row: row, session: session, profileRevision: accounts.activeProfileRevision, favoriteShelf: shelf.scope)
     }
 
     private func isCurrentLocalHomeEpisode(_ selection: LocalHomeEpisodeSelection) -> Bool {
@@ -2691,7 +2706,7 @@ struct HomeView: View {
     }
 
     private func markLocalHomeEpisodeWatched(_ episode: MediaItem, scope: LocalHomeEpisodeScope) {
-        guard atCatalogRoot, !mergesActivity, !markingEpisodeWatched, !catalog.loadingHome,
+        guard atCatalogRoot, scope.favoriteShelf == nil, !mergesActivity, !markingEpisodeWatched, !catalog.loadingHome,
               episode.type == "Episode", catalog.resolved(episode).userData?.played != true,
               let seriesID = episode.seriesID, !seriesID.isEmpty, seriesID != episode.id,
               let index = visibleShelves[scope.row]?.items.firstIndex(where: { $0.id == episode.id }) else { return }
@@ -2755,8 +2770,8 @@ struct HomeView: View {
         }
     }
 
-    private func localHomeCardReturnFocus(for row: String) -> Binding<String?> {
-        Binding {
+    private func localHomeCardReturnFocus(for row: String, fallback: Binding<String?>? = nil) -> Binding<String?> {
+        let seriesFocus = Binding<String?> {
             guard atCatalogRoot, let target = localHomeCardReturn, target.ready, target.scope.row == row,
                   localHomeEpisodeScope(for: row) == target.scope,
                   let item = visibleShelves[row]?.items.first(where: { $0.id == target.itemID }) else { return nil }
@@ -2765,6 +2780,16 @@ struct HomeView: View {
             return target.itemID
         } set: { value in
             if value == nil, localHomeCardReturn?.scope.row == row { localHomeCardReturn = nil }
+        }
+        guard let fallback else { return seriesFocus }
+        return Binding {
+            seriesFocus.wrappedValue ?? fallback.wrappedValue
+        } set: { value in
+            if seriesFocus.wrappedValue != nil {
+                seriesFocus.wrappedValue = value
+            } else {
+                fallback.wrappedValue = value
+            }
         }
     }
     #endif
