@@ -178,7 +178,9 @@ def prepare(address, with_srt=False, *, episode=False):
         decoy_caption_path = other_sidecar["Path"]
         assert decoy_caption_path and sidecar["Path"] and decoy_caption_path != sidecar["Path"]
         assert other_sidecar["Index"] == sidecar["Index"]
-        caption = {"index": sidecar["Index"], "text": CAPTION}
+        caption_name = sidecar.get("DisplayTitle") or sidecar.get("Title")
+        assert caption_name, "The selected stock SRT must have its advertised menu title."
+        caption = {"index": sidecar["Index"], "text": CAPTION, "name": caption_name}
     library, = [row["Id"] for row in viewer.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
     return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"],
             "edition": source["Name"], "decoy": decoy["Id"], "audio": [track["Index"] for track in audio],
@@ -352,8 +354,8 @@ def main():
     parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
     args = parser.parse_args()
-    if args.caption_srt and args.platform != "tvos":
-        parser.error("--caption-srt requires tvos")
+    if args.caption_srt and args.iphone_episode:
+        parser.error("--caption-srt is a Movie fixture")
     if args.mode == "mismatched-caption" and not args.caption_srt:
         parser.error("mismatched-caption requires --caption-srt")
     if args.iphone_episode and args.platform != "iphone":
@@ -415,6 +417,8 @@ def main():
                 iphone = args.platform == "iphone"
                 if iphone:
                     env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"] = args.mode
+                    if args.caption_srt:
+                        env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] = "1"
                 if args.iphone_episode:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"

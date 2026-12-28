@@ -361,8 +361,8 @@ struct PlaybackServer {
             jellyfinBitmapTracks: bitmapTracks,
             jellyfinBitmapSelection: selectedBitmap
         )
-        #if os(tvOS)
-        if request.isMovie, selectedTracks?.subtitles == .off, subtitleIndices == ["-1"],
+        #if os(iOS) || os(tvOS)
+        if request.isMovie, !googleCast, selectedTracks?.subtitles == .off, subtitleIndices == ["-1"],
            jellyfinHLSAudio(in: resolved) != nil {
             // The server leaves captions out of this HLS rendition. Offer only authenticated external SubRip for primary rendering.
             var movie = resolved

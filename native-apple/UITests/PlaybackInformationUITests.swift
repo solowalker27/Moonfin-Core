@@ -1938,6 +1938,8 @@ final class PlaybackInformationUITests: XCTestCase {
             throw XCTSkip("Run the disposable stock Jellyfin iPhone HLS audio fixture.")
         }
         continueAfterFailure = false
+        let activeSRT = environment["MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] == "1"
+        let expectsReplacement = mode == "held"
 
         struct Episode: Decodable {
             let title: String
@@ -1965,6 +1967,13 @@ final class PlaybackInformationUITests: XCTestCase {
                 let audioIndex: String?
                 let subtitleIndex: String?
             }
+            struct Caption: Decodable {
+                let index: Int
+                let text: String
+                let name: String
+            }
+            let caption: Caption?
+            let mismatchedCaptions: Int
             let events: [SubtitleReport]
             let signals: [Signal]
             let playlists: [Playlist]
@@ -2029,6 +2038,19 @@ final class PlaybackInformationUITests: XCTestCase {
             predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition),
             object: version)
         XCTAssertEqual(XCTWaiter.wait(for: [selectedCut], timeout: 6), .completed)
+        if activeSRT {
+            let detailsSubtitles = app.buttons["detail.subtitles"].firstMatch
+            for _ in 0..<5 where !detailsSubtitles.isHittable { app.swipeUp() }
+            XCTAssertTrue(detailsSubtitles.isHittable)
+            detailsSubtitles.tap()
+            let sheet = app.navigationBars["Subtitle Track"]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 6))
+            let detailsOff = app.buttons["Off"].firstMatch
+            XCTAssertTrue(detailsOff.waitForExistence(timeout: 7) && detailsOff.isHittable)
+            detailsOff.tap()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 6))
+            XCTAssertEqual(detailsSubtitles.value as? String, "Off")
+        }
         let play = app.buttons["detail.play"].firstMatch
         for _ in 0..<5 where !play.isHittable { app.swipeDown() }
         openPlayback(in: app)
@@ -2049,7 +2071,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertNotEqual(playing.audioIndices[0], playing.audioIndices[1])
         XCTAssertTrue(playing.playlists.contains { $0.session == original && $0.source == source && $0.audioGroups <= 1 })
         XCTAssertTrue(playing.playlists.filter { $0.session == original }.allSatisfy {
-            $0.subtitleIndex == nil || $0.subtitleIndex == "-1"
+            $0.subtitleIndex == "-1" || (!activeSRT && $0.subtitleIndex == nil)
         })
 
         let pause = nativeTransport(in: app, paused: false).firstMatch
@@ -2061,41 +2083,89 @@ final class PlaybackInformationUITests: XCTestCase {
         let pausedTicks = try XCTUnwrap(paused.events.last {
             $0.event == "progress" && $0.paused == true && exact($0, in: original)
         }?.ticks)
+        func waitForVisibleControl(_ control: XCUIElement, message: String) {
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                control.exists && control.isHittable && app.showsPlaybackControl(in: control.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 8), .completed, message)
+        }
         func reveal(_ control: XCUIElement, message: String) {
             if !control.exists || !app.showsPlaybackControl(in: control.frame) { tapPicture(in: app) }
-            XCTAssertTrue(control.waitForExistence(timeout: 8), message)
-            XCTAssertTrue(control.isHittable && app.showsPlaybackControl(in: control.frame), message)
+            waitForVisibleControl(control, message: message)
         }
         let captions = app.buttons["playback.externalSubtitles"].firstMatch
-        reveal(captions, message: "Use the native iPhone Subtitles menu to confirm Off.")
+        let caption = activeSRT ? try XCTUnwrap(playing.caption) : nil
+        func checkCue(_ caption: Receipt.Caption, at stage: String) throws {
+            let cue = app.staticTexts["playback.subtitleText"].firstMatch
+            XCTAssertTrue(cue.wait(for: \.label, toEqual: caption.text, timeout: 8))
+            let glyphs = try measureIPhoneCaptionFill(cue, in: app, as: .white, background: nil)
+            XCTAssertGreaterThan(glyphs.matching, 100, "The exact current SRT glyphs must be visible over the video.")
+            print("iPhone stock SRT \(stage) showed \(glyphs.matching) white glyph pixels.")
+            attach(app.screenshot(), named: "Stock iPhone SRT \(stage)")
+        }
+        reveal(captions, message: "Use the native iPhone Subtitles menu on the original HLS session.")
         tap(captions.frame, in: app)
-        let off = app.buttons["Off"].firstMatch
-        XCTAssertTrue(off.waitForExistence(timeout: 7), "Select native Off before switching HLS audio.")
-        off.tap()
-        reveal(captions, message: "Native subtitle controls must retain Off on the original session.")
-        XCTAssertEqual(captions.value as? String, "Off")
+        if let caption {
+            XCTAssertLessThan(pausedTicks, 130_000_000, "The original test cue is active before source second 13.")
+            let track = app.buttons[caption.name].firstMatch
+            XCTAssertTrue(track.waitForExistence(timeout: 7) && track.isHittable,
+                          "The iPhone must offer the exact authorized external SRT for unburned Jellyfin Movie HLS.")
+            track.tap()
+            try checkCue(caption, at: "original pause")
+            let selected = try await receipt()
+            XCTAssertEqual(selected.events.filter { $0.event == "subtitle" }.count, 1)
+            XCTAssertEqual(selected.events.filter { $0.event == "start" }.compactMap(\.session), [original])
+            XCTAssertEqual(selected.events.last { $0.event == "progress" && exact($0, in: original) }?.ticks, pausedTicks)
+        } else {
+            let off = app.buttons["Off"].firstMatch
+            XCTAssertTrue(off.waitForExistence(timeout: 7), "Select native Off before switching HLS audio.")
+            off.tap()
+            reveal(captions, message: "Native subtitle controls must retain Off on the original session.")
+            XCTAssertEqual(captions.value as? String, "Off")
+        }
 
         let audio = app.buttons["playback.audioTracks"].firstMatch
-        reveal(audio, message: "The iPhone must offer the selected Jellyfin edition’s indexed audio on single-rendition HLS.")
+        if caption != nil {
+            waitForVisibleControl(audio, message: "The native Audio control must return when the authorized SRT finishes loading.")
+        } else {
+            reveal(audio, message: "The iPhone must offer the selected Jellyfin edition’s indexed audio on single-rendition HLS.")
+        }
         XCTAssertTrue((audio.value as? String)?.contains("English") == true)
-        attach(app.screenshot(), named: "Native stock iPhone HLS English and caption Off")
+        if caption == nil { attach(app.screenshot(), named: "Native stock iPhone HLS English and caption Off") }
         tap(audio.frame, in: app)
         let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
         XCTAssertTrue(japanese.waitForExistence(timeout: 7) && japanese.isHittable)
         japanese.tap()
 
-        let pending = try await wait("The selected alternate must request Stop for the exact original HLS session.") {
-            $0.events.contains { $0.event == "stopPending" && exact($0, in: original) }
+        if mode != "mismatched-caption" {
+            let pending = try await wait("The selected alternate must request Stop for the exact original HLS session.") {
+                $0.events.contains { $0.event == "stopPending" && exact($0, in: original) }
+            }
+            XCTAssertEqual(pending.events.filter { $0.event == "start" }.compactMap(\.session), [original])
+            XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == original })
+            XCTAssertEqual(pending.events.first { $0.event == "stopPending" && exact($0, in: original) }?.ticks, pausedTicks)
+            XCTAssertTrue(pending.events.contains {
+                $0.event == "negotiate" && $0.item == item && $0.source == source && $0.authorized && $0.status == 200
+                    && $0.requestedAudioIndex == playing.audioIndices[1] && $0.requestedSubtitleIndex == -1
+            })
+            if let caption, expectsReplacement { try checkCue(caption, at: "held original Stop") }
         }
-        XCTAssertEqual(pending.events.filter { $0.event == "start" }.compactMap(\.session), [original])
-        XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == original })
-        XCTAssertEqual(pending.events.first { $0.event == "stopPending" && exact($0, in: original) }?.ticks, pausedTicks)
-        XCTAssertTrue(pending.events.contains {
-            $0.event == "negotiate" && $0.item == item && $0.source == source && $0.authorized && $0.status == 200
-                && $0.requestedAudioIndex == playing.audioIndices[1] && $0.requestedSubtitleIndex == -1
-        })
         let active: String
-        if mode == "refused" {
+        if mode == "mismatched-caption" {
+            let discarded = try await wait("Discard the candidate with the other edition's subtitle descriptor.") {
+                $0.mismatchedCaptions == 1 && $0.events.contains {
+                    $0.event == "encoderRelease" && $0.session != original && $0.status == 204 && $0.authorized
+                }
+            }
+            XCTAssertEqual(discarded.events.filter { $0.event == "start" }.compactMap(\.session), [original])
+            XCTAssertFalse(discarded.events.contains { $0.event == "stop" || $0.event == "stopPending" })
+            let alert = app.alerts["Audio Track Unavailable"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 8))
+            alert.buttons["OK"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
+            try checkCue(try XCTUnwrap(caption), at: "rejected mismatched descriptor")
+            active = original
+        } else if mode == "refused" {
             let refused = try await wait("The refusal applies to the exact original Stop.") {
                 $0.events.contains { $0.event == "stop" && $0.status == 409 && exact($0, in: original) }
             }
@@ -2105,6 +2175,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(alert.waitForExistence(timeout: 8))
             alert.buttons["OK"].tap()
             XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
+            if let caption { try checkCue(caption, at: "refused original Stop") }
             active = original
         } else {
             _ = try await receipt("release", method: "POST")
@@ -2132,13 +2203,16 @@ final class PlaybackInformationUITests: XCTestCase {
             let replacementPlaylists = delivered.playlists.filter { $0.session == active && $0.source == source }
             XCTAssertFalse(replacementPlaylists.isEmpty)
             XCTAssertTrue(replacementPlaylists.allSatisfy { $0.subtitleIndex == "-1" && $0.audioGroups <= 1 })
+            if let caption { try checkCue(caption, at: "Japanese replacement pause") }
         }
 
         reveal(audio, message: "The native Audio menu remains available on the retained stream.")
-        XCTAssertTrue((audio.value as? String)?.contains(mode == "refused" ? "English" : "Japanese") == true)
-        if mode != "refused" { attach(app.screenshot(), named: "Native stock iPhone HLS Japanese after switching") }
-        reveal(captions, message: "Confirm native Subtitles Off on the retained original source.")
-        XCTAssertEqual(captions.value as? String, "Off")
+        XCTAssertTrue((audio.value as? String)?.contains(expectsReplacement ? "Japanese" : "English") == true)
+        if caption == nil {
+            if expectsReplacement { attach(app.screenshot(), named: "Native stock iPhone HLS Japanese after switching") }
+            reveal(captions, message: "Confirm native Subtitles Off on the retained original source.")
+            XCTAssertEqual(captions.value as? String, "Off")
+        }
 
         let beforeResume = try await receipt().events.count
         PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
@@ -2159,9 +2233,9 @@ final class PlaybackInformationUITests: XCTestCase {
                 && final.contains { $0.event == "encoderRelease" && $0.session == active && $0.authorized && $0.status == 204 }
         }
         XCTAssertEqual(closed.events.filter { $0.event == "start" }.compactMap(\.session),
-                       mode == "refused" ? [original] : [original, active])
+                       expectsReplacement ? [original, active] : [original])
         XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.status == 204 }.compactMap(\.session),
-                       mode == "refused" ? [original] : [original, active])
+                       expectsReplacement ? [original, active] : [original])
         func canonicalID(_ id: String) -> String {
             (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
         }
@@ -2173,6 +2247,14 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(closed.events.contains {
                 ["negotiate", "edl", "hls", "start", "stop"].contains($0.event) &&
                     (excludedItems.contains(canonicalID($0.item)) || $0.source.map(canonicalID) == canonicalID(episode.decoy))
+            })
+        }
+        if let caption {
+            let reads = closed.events.filter { $0.event == "subtitle" }
+            XCTAssertEqual(reads.count, 1, "The accepted or refused handoff keeps the one authorized cue without re-reading it.")
+            XCTAssertTrue(reads.allSatisfy {
+                $0.authorized && $0.status == 200 && canonicalID($0.item) == canonicalID(item)
+                    && $0.source.map(canonicalID) == canonicalID(source) && $0.subtitleIndex == caption.index
             })
         }
         XCTAssertEqual(closed.viewerConfigurationWrites, 0)

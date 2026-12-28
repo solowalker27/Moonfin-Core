@@ -464,7 +464,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var audiobookSleepFinishedAt: Double?
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var subtitleObserver: Any?
-    @ObservationIgnored private var subtitleCues: PlaybackSubtitleCues?
+    private var subtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var holdsJellyfinHLSAudioSubtitle = false
     @ObservationIgnored private var bitmapSubtitleCues: PGSSubtitleTimeline?
     @ObservationIgnored private let bitmapRenderer = PGSSubtitleRenderer()
@@ -3298,12 +3298,8 @@ final class NativePlayerSession {
     }
 
     private func activeJellyfinHLSAudioSubtitle(in stream: PlaybackServer.Stream) -> PlaybackSubtitleTrack? {
-        #if os(tvOS)
         guard request.isMovie, let id = selectedExternalSubtitle, subtitleCues != nil, bitmapSubtitleCues == nil else { return nil }
         return stream.externalSubtitles.first { $0.id == id && $0.isJellyfinExternalSubRip }
-        #else
-        return nil
-        #endif
     }
 
     func selectJellyfinHLSAudio(_ id: Int, on item: AVPlayerItem) async {
