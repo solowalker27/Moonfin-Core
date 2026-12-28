@@ -82,15 +82,23 @@ final class StreamingQualityUITests: XCTestCase {
         let authorized: Bool
     }
 
+    private enum PlayerQualityVisibility: String {
+        case hidden, restored
+        case configuredHidden = "configured-hidden"
+    }
+
     // The pinned tvOS Quality action reopens the current media at the selected cap or Auto.
     @MainActor
     func testStockJellyfinQualityResolvesOnlyThePlayingEdition() async throws {
         let fixture = ProcessInfo.processInfo.environment
+        let visibility = fixture["MOONFIN_TV_PLAYER_QUALITY"].flatMap(PlayerQualityVisibility.init(rawValue:))
+        let stopMode = fixture["MOONFIN_TV_QUALITY_STOP"]
+        let hidesQuality = visibility.map { $0 != .restored } ?? false
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
               address.host == "127.0.0.1", let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
               let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
               let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"], !edition.isEmpty,
-              let stopMode = fixture["MOONFIN_TV_QUALITY_STOP"], ["held", "refused"].contains(stopMode) else {
+              visibility != nil || stopMode == "held" || stopMode == "refused" else {
             throw XCTSkip("Run against the disposable stock Jellyfin Apple TV quality fixture.")
         }
         continueAfterFailure = false
@@ -181,6 +189,10 @@ final class StreamingQualityUITests: XCTestCase {
                 }
                 remote.press(.menu)
             }
+            if visibility == .restored && title == "Quality" {
+                XCTFail("The restored Quality action must open from the native AVKit transport.")
+                return
+            }
             move(to: overlay, directions: [.up, .up, .up, .left, .right, .down, .up])
             XCTAssertTrue(focused(overlay), "Siri Remote cannot reach \(title) in the AVKit transport or overlay. \(app.debugDescription)")
             remote.press(.select)
@@ -198,9 +210,16 @@ final class StreamingQualityUITests: XCTestCase {
             XCTAssertTrue(close.exists, "One Back should return to the playing edition.")
         }
 
-        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES",
+                               "-maximumBitrate", hidesQuality ? "8000000" : "0"]
+        if visibility == .configuredHidden {
+            app.launchArguments += ["-hiddenOsdButtonsTv", "favorite,quality,guide"]
+        }
         app.launch()
         defer { app.terminate() }
+        if let visibility, visibility != .configuredHidden {
+            configureQualityVisibility(visibility, in: app, remote: remote)
+        }
         let featured = element("catalog.featured")
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
         let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
@@ -225,6 +244,62 @@ final class StreamingQualityUITests: XCTestCase {
         XCTAssertEqual(initial.method, "DirectPlay")
         XCTAssertEqual(Double(try XCTUnwrap(initial.ticks)) / 10_000_000, 4, accuracy: 0.7)
         XCTAssertTrue(opened.contains { $0.event == "edl" && $0.source == source && $0.status == 200 })
+        if hidesQuality {
+            XCTAssertEqual(negotiations(opened).map(\.bitrate), [8_000_000])
+            XCTAssertFalse(opened.contains { $0.event == "hls" })
+        }
+        if let visibility {
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+            if hidesQuality {
+                XCTAssertFalse(app.cells["Quality"].firstMatch.exists)
+                XCTAssertFalse(app.buttons["playback.streamingQuality"].firstMatch.exists)
+            }
+            focusTransport(playbackOptions)
+            XCTAssertTrue(focused(playbackOptions), app.debugDescription)
+            remote.press(.select)
+            let next = app.cells.containing(.staticText, identifier: "Next").firstMatch
+            XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
+            let quality = app.cells.containing(.staticText, identifier: "Quality").firstMatch
+            let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            proof.name = "Native Playback Options with saved Quality \(visibility.rawValue)"
+            proof.lifetime = .keepAlways
+            add(proof)
+            if hidesQuality {
+                XCTAssertFalse(quality.exists, "Saved Quality visibility must hide the native action.")
+                XCTAssertFalse(app.buttons["playback.streamingQuality"].firstMatch.exists,
+                               "Hidden Quality must not appear in the SwiftUI transport.")
+            }
+            select(next, directions: Array(repeating: .down, count: 8))
+            let chapter: Int64 = 240_000_000
+            _ = try await until { events in
+                events.contains { $0.event == "progress" && $0.session == initialSession
+                    && abs(($0.ticks ?? 0) - chapter) <= 4_000_000 }
+            }
+            if hidesQuality {
+                remote.press(.playPause)
+                let held = try await until { events in
+                    events.contains { $0.event == "progress" && $0.session == initialSession && $0.paused == true }
+                }
+                remote.press(.playPause)
+                let moving = try await until { events in
+                    events.dropFirst(held.count).contains { $0.event == "progress" && $0.session == initialSession
+                        && $0.paused == false && ($0.ticks ?? 0) > chapter }
+                }
+                XCTAssertEqual(starts(moving).map(\.session), [initialSession])
+                XCTAssertEqual(negotiations(moving).map(\.bitrate), [8_000_000])
+                XCTAssertTrue(stops(moving).isEmpty)
+                XCTAssertFalse(moving.contains { $0.event == "hls" })
+                for _ in 0..<3 where close.exists { remote.press(.menu) }
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+                let closed = try await until { stops($0).count == 1 }
+                XCTAssertEqual(stops(closed).map(\.session), [initialSession])
+                XCTAssertEqual(stops(closed).map(\.status), [204])
+                XCTAssertTrue(closed.allSatisfy { $0.authorized })
+                XCTAssertEqual(stops(closed).first?.source, source)
+                return
+            }
+        }
         var paused: Int64?
         if stopMode == "held" {
             remote.press(.playPause)
@@ -327,6 +402,62 @@ final class StreamingQualityUITests: XCTestCase {
         func normalized(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(final.allSatisfy { normalized($0.item) == normalized(item) && $0.authorized })
         XCTAssertTrue(final.allSatisfy { $0.source == nil || $0.source.map(normalized) == normalized(source) })
+    }
+
+    @MainActor
+    private func configureQualityVisibility(_ mode: PlayerQualityVisibility, in app: XCUIApplication,
+                                            remote: XCUIRemote) {
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ control: XCUIElement) {
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            func focused() -> Bool {
+                control.hasFocus || app.cells.matching(NSPredicate(format: "label == %@", control.label))
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+                    || app.cells.containing(.button, identifier: control.identifier)
+                        .allElementsBoundByIndex.contains(where: \.hasFocus)
+            }
+            for direction in Array(repeating: XCUIRemote.Button.down, count: 8) + [.up, .down] where !focused() {
+                remote.press(direction)
+            }
+            XCTAssertTrue(focused(), app.debugDescription)
+            remote.press(.select)
+        }
+        func openPlayerButtons() {
+            let home = element("Home")
+            XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<6 where !home.hasFocus { remote.press(.up) }
+            let settings = element("Settings")
+            for _ in 0..<6 where !settings.hasFocus { remote.press(.right) }
+            XCTAssertTrue(settings.hasFocus, app.debugDescription)
+            if !app.navigationBars["Settings"].exists { remote.press(.select) }
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.down)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            search.typeText("Player Buttons")
+            select(element("settings.search.result.player-buttons"))
+        }
+        let toggle = element("settings.playback.playerButtons.quality")
+        func assertChoice(_ value: String) {
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8), "Playback Quality must have its own native switch.")
+            XCTAssertEqual(toggle.value as? String, value)
+        }
+        openPlayerButtons()
+        assertChoice("1")
+        select(toggle)
+        assertChoice("0")
+        app.terminate()
+        app.launch()
+        openPlayerButtons()
+        assertChoice("0")
+        if mode == .restored {
+            select(toggle)
+            assertChoice("1")
+        }
+        app.terminate()
+        app.launch()
     }
 }
 #endif

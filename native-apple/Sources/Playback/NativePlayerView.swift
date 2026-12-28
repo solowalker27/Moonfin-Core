@@ -779,7 +779,9 @@ struct NativePlayerView: View {
                         onPrimarySeriesChoice: standalonePhoneSubtitleMemory
                     )
                 }
-                if session.offersStreamingQuality && !usesTVNativeStreamingQuality { streamingQualityMenu }
+                if session.offersStreamingQuality && showsStreamingQualityButton && !usesTVNativeStreamingQuality {
+                    streamingQualityMenu
+                }
                 if hasPlaybackInformation {
                     Button("Playback Info", systemImage: "info.circle") { showsPlaybackInformation = true }
                         .labelStyle(.iconOnly)
@@ -1694,8 +1696,7 @@ struct NativePlayerView: View {
                                       onVideoPrevious: tvVideoPreviousAction,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation && showsPlaybackInformationButton
                                         ? openTVNativePlaybackInformation : nil,
-                                      onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
-                                        ? openTVNativeStreamingQuality : nil,
+                                      onOpenStreamingQuality: canOpenTVNativeStreamingQuality ? openTVNativeStreamingQuality : nil,
                                       liveChannels: liveChannels,
                                       onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
                                         ? { showsLiveChannels = true } : nil,
@@ -1740,6 +1741,15 @@ struct NativePlayerView: View {
         #endif
     }
 
+    private var showsStreamingQualityButton: Bool {
+        #if os(tvOS)
+        guard usesTVJellyfinVideoPreferences, session.request.isMovie || session.request.isEpisode else { return true }
+        return TVPlayerButtons.quality.isShown(in: hiddenTVPlayerButtons)
+        #else
+        true
+        #endif
+    }
+
     private var usesTVNativeStreamingQuality: Bool {
         #if os(tvOS)
         session.offersStreamingQuality && (offersTVJellyfinPlaybackActions || offersTVJellyfinLivePlaybackActions)
@@ -1776,8 +1786,12 @@ struct NativePlayerView: View {
         showsPlaybackInformation = true
     }
 
+    private var canOpenTVNativeStreamingQuality: Bool {
+        usesTVNativeStreamingQuality && showsStreamingQualityButton && !session.isChangingStreamingQuality
+    }
+
     private func openTVNativeStreamingQuality() {
-        guard usesTVNativeStreamingQuality, !session.isChangingStreamingQuality else { return }
+        guard canOpenTVNativeStreamingQuality else { return }
         showsTVStreamingQuality = true
     }
 

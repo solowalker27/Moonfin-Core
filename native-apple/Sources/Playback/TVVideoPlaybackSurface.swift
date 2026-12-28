@@ -8,6 +8,7 @@ enum TVPlayerButtons: String {
     case speed
     case info
     case zoom
+    case quality
 
     func isShown(in stored: String) -> Bool {
         !stored.split(separator: ",").contains(Substring(rawValue))

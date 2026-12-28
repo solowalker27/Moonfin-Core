@@ -713,6 +713,8 @@ def main():
                           help="Verify the stock iPhone unlock target at the current or larger system text size.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
                           help="Verify a selected edition's native pre-play PGS, independent audio and Off.")
+    scenario.add_argument("--tv-player-quality", choices=("hidden", "restored", "configured-hidden"),
+                          help="Verify native Apple TV playback Quality visibility and the exact elected quality route.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
                           help="Exercise a quality replan holding or refusing the original exact Stop.")
     scenario.add_argument("--iphone-inline-preview", action="store_true",
@@ -752,6 +754,9 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     arguments = parser.parse_args()
+    if arguments.tv_player_quality == "restored":
+        arguments.quality_stop = "held"
+    quality_fixture = arguments.quality_stop or ("held" if arguments.tv_player_quality else None)
     if arguments.expect_tv_player_sheet_first_press_loss and arguments.tv_player_sheet not in {"timeline-paused", "timeline-moving"}:
         parser.error("--expect-tv-player-sheet-first-press-loss requires a Timeline player-sheet mode.")
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
@@ -792,6 +797,7 @@ def main():
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
     chapter_fixture = (arguments.tv_clickpad_policy or arguments.tv_player_speed or arguments.tv_player_zoom
+                       or arguments.tv_player_quality
                        or (arguments.tv_player_info and arguments.mode == "direct"))
     standalone_steps = "chapters" if chapter_fixture else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
@@ -808,7 +814,7 @@ def main():
             preview_edl = IPHONE_SCRUB_EDL
         elif arguments.iphone_inline_preview:
             preview_edl = IPHONE_PREVIEW_EDL
-        arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
+        arrange_media(root / "media", arguments.mode, quality_fixture, seek_preview,
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip,
                       player_sheet=player_sheet or bool(arguments.iphone_pip or arguments.iphone_controls_lock),
@@ -835,7 +841,7 @@ def main():
             address = "http://" + port
             (password, viewer, library, item, source, cut, second_password, second_viewer_id,
              delay_tracks, standalone_metadata) = arrange_viewer(
-                address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
+                address, arguments.mode, quality_fixture, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch,
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
@@ -914,6 +920,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PREPLAY_PGS": "1" if preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS": "1" if arguments.expect_tv_player_sheet_first_press_loss else "",
                     "TEST_RUNNER_MOONFIN_TV_QUALITY_STOP": arguments.quality_stop or "",
+                    "TEST_RUNNER_MOONFIN_TV_PLAYER_QUALITY": arguments.tv_player_quality or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE": iphone_size or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_PLACEMENT": iphone_placement or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREVIEW_SIZE_USER": SECOND_VIEWER if iphone_compact else "",
@@ -971,6 +978,8 @@ def main():
                     tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
+                elif arguments.tv_player_quality:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], QUALITY_TEST]
                 elif arguments.tv_player_info:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_INFO_BUTTON_TEST]
                 elif arguments.tv_player_zoom:
