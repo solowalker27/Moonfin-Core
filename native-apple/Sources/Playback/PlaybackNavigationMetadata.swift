@@ -17,6 +17,11 @@ struct PlaybackPreview {
 }
 
 struct PlaybackNavigationMetadata {
+    enum PlaylistNextStep: Equatable {
+        case seek(Double)
+        case nextOccurrence
+    }
+
     enum PlaylistPreviousStep: Equatable {
         case seek(Double)
         case previousOccurrence
@@ -39,6 +44,13 @@ struct PlaybackNavigationMetadata {
 
     func nextChapter(after position: Double) -> PlaybackChapter? {
         chapters.first { $0.start > position }
+    }
+
+    func playlistNextStep(at position: Double, hasNext: Bool, terminalDuration: Double?) -> PlaylistNextStep? {
+        if let chapter = nextChapter(after: position) { return .seek(chapter.start) }
+        if hasNext { return .nextOccurrence }
+        guard let terminalDuration, terminalDuration.isFinite, terminalDuration > 0 else { return nil }
+        return .seek(terminalDuration)
     }
 
     func previousChapter(at position: Double) -> PlaybackChapter? {

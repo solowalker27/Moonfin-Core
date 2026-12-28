@@ -5665,6 +5665,176 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Translates the pinned native Next action, chapter_steps_test.dart and PlaybackManager's empty-tail finish.
+    func testAppleTVStockJellyfinTerminalPlaylistNextUsesChapterThenOrdinaryFinish() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let raw = fixture["MOONFIN_BROWSE_SEARCH_URL"], let endpoint = URL(string: raw), endpoint.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let mode = fixture["MOONFIN_BROWSE_SEARCH_PLAYLIST_TERMINAL_NEXT"],
+              let item = fixture["MOONFIN_BROWSE_SEARCH_DECOY"], let source = fixture["MOONFIN_BROWSE_SEARCH_PLAYBACK_FINALE_SOURCE"],
+              let chapter = fixture["MOONFIN_BROWSE_SEARCH_PLAYLIST_CHAPTER_TICKS"].flatMap(Int64.init),
+              let runtime = fixture["MOONFIN_BROWSE_SEARCH_PLAYLIST_RUNTIME_TICKS"].flatMap(Int64.init) else {
+            throw XCTSkip("Run with the disposable stock Apple TV terminal playlist Next fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let paused: Bool?
+                let method: String?
+            }
+            let transport: [Event]
+            let displayedOrder: [String]
+            let playlistWrites: [String]
+            let wrongViewer: Int
+            let chapters: [Int64]
+            let runtimeTicks: Int64
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: endpoint.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitFor(_ description: String, after count: Int = 0,
+                     matching predicate: (Receipt.Event) -> Bool) async throws -> (Receipt.Event, Receipt) {
+            let deadline = ContinuousClock.now + .seconds(19)
+            var state = try await receipt()
+            while state.transport.dropFirst(count).first(where: predicate) == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                state = try await receipt()
+            }
+            return (try XCTUnwrap(state.transport.dropFirst(count).first(where: predicate), description), state)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        _ = openTVSavedTitleList("Playlists", named: "Row Playback Queue", in: app, remote: remote)
+        defer { app.terminate() }
+        let finale = app.buttons["Amber Outside"].firstMatch
+        func waitForFinaleFocus() {
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.hasTVPlaylistFocus(finale) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [focus], timeout: timeout), .completed, app.debugDescription)
+        }
+        for _ in 0..<10 where !hasTVPlaylistFocus(finale) { remote.press(.down) }
+        XCTAssertTrue(finale.waitForExistence(timeout: timeout), app.debugDescription)
+        waitForFinaleFocus()
+        let initial = try await receipt()
+        XCTAssertEqual(initial.displayedOrder.last, item)
+        XCTAssertEqual(initial.displayedOrder.count, mode == "chapterless" ? 1 : 4)
+        XCTAssertEqual(initial.chapters, mode == "chapterless" ? [] : [0, chapter])
+        XCTAssertEqual(initial.runtimeTicks, runtime)
+        XCTAssertTrue(initial.transport.isEmpty)
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let (start, _) = try await waitFor("The last playlist row must open its exact authorized original video.") { $0.event == "start" }
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.source, source)
+        XCTAssertEqual(start.position, 0)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        let active = try XCTUnwrap(start.session)
+        func isOriginalProgress(_ event: Receipt.Event) -> Bool {
+            event.event == "progress" && event.item == item && event.source == source
+                && event.session == active && event.authorized && event.status == 204
+        }
+        remote.press(.playPause)
+        let (_, paused) = try await waitFor("Pause the terminal item on the original Direct Play session.") {
+            isOriginalProgress($0) && $0.paused == true && ($0.position ?? chapter) < chapter
+        }
+
+        func selectNext() {
+            let nextRows = app.cells.containing(.staticText, identifier: "Next")
+            let previousRows = app.cells.containing(.staticText, identifier: "Previous")
+            let speed = app.cells["Playback Speed"].firstMatch
+            openTVPlaylistTransportOptions(app, remote: remote)
+            // AVKit can keep its paused transport visible without opening the Options menu.
+            if !nextRows.firstMatch.waitForExistence(timeout: 3) && !previousRows.firstMatch.exists {
+                remote.press(.menu)
+                XCTAssertTrue(speed.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                openTVPlaylistTransportOptions(app, remote: remote)
+            }
+            XCTAssertTrue(nextRows.firstMatch.waitForExistence(timeout: 8),
+                          "Native Playback Options must offer the pinned Next on the last authorized playlist item.")
+            for direction in [XCUIRemote.Button.up, .up, .down, .down, .down, .down, .down, .down]
+                where !nextRows.allElementsBoundByIndex.contains(where: \.hasFocus) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(nextRows.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(nextRows.firstMatch.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        var beforeFinish = paused
+        if mode != "chapterless" {
+            selectNext()
+            let (position, atChapter) = try await waitFor("One Next on the final movie must seek to the exact later chapter.",
+                                                         after: paused.transport.count) {
+                isOriginalProgress($0) && $0.paused == true && $0.position == chapter
+            }
+            XCTAssertEqual(position.position, chapter)
+            XCTAssertEqual(atChapter.transport.filter { $0.event == "negotiate" }.map(\.item), [item])
+            XCTAssertFalse(atChapter.transport.contains { $0.event == "stop" })
+            XCTAssertTrue(close.exists, app.debugDescription)
+            beforeFinish = atChapter
+        }
+        if mode == "chapter-close" {
+            remote.press(.playPause)
+            let (_, moving) = try await waitFor("Native Play/Pause must advance the same movie after its chapter seek.",
+                                               after: beforeFinish.transport.count) {
+                isOriginalProgress($0) && $0.paused == false && ($0.position ?? 0) > chapter
+            }
+            XCTAssertFalse(moving.transport.contains { $0.event == "stop" })
+        } else {
+            selectNext()
+            let playAgain = app.buttons["Play Again"].firstMatch
+            XCTAssertTrue(playAgain.waitForExistence(timeout: 8), app.debugDescription)
+            let (stop, finished) = try await waitFor("A true empty tail must use ordinary completion at the source runtime.",
+                                                    after: beforeFinish.transport.count) {
+                $0.event == "stop" && $0.session == active
+            }
+            XCTAssertEqual(stop.position, runtime)
+            XCTAssertEqual(stop.status, 204)
+            XCTAssertEqual(finished.transport.filter { $0.event == "stop" }.count, 1)
+        }
+
+        let speed = app.cells["Playback Speed"].firstMatch
+        let controlsWereVisible = speed.exists
+        remote.press(.menu)
+        if controlsWereVisible && close.exists {
+            XCTAssertTrue(speed.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        waitForFinaleFocus()
+        let (stop, final) = try await waitFor("The last authorized movie must produce one exact accepted Stop.") {
+            $0.event == "stop" && $0.session == active
+        }
+        XCTAssertEqual(stop.source, source)
+        XCTAssertEqual(stop.item, item)
+        XCTAssertEqual(stop.status, 204)
+        if mode == "chapter-close" {
+            let position = try XCTUnwrap(stop.position)
+            XCTAssertGreaterThan(position, chapter)
+            XCTAssertLessThan(position, runtime)
+        }
+        XCTAssertEqual(final.transport.filter { $0.event == "stop" }.count, 1)
+        XCTAssertEqual(final.transport.filter { $0.event == "negotiate" }.map(\.item), [item])
+        XCTAssertEqual(final.transport.filter { $0.event == "start" }.map(\.item), [item])
+        XCTAssertEqual(Set(final.transport.map(\.item)), [item])
+        XCTAssertTrue(final.transport.allSatisfy(\.authorized))
+        XCTAssertTrue(final.playlistWrites.isEmpty)
+        XCTAssertEqual(final.wrongViewer, 0)
+    }
+
+    @MainActor
     // Translates chapter_steps_test.dart and the pinned Apple TV player's Previous action.
     func testAppleTVStockJellyfinPlaylistPreviousStepsChaptersAndTheExactPriorOccurrence() async throws {
         let fixture = ProcessInfo.processInfo.environment

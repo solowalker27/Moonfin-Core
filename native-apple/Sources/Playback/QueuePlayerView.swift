@@ -847,7 +847,9 @@ struct QueuePlayerView: View {
             }
         }
 
-        return .init(next: select(.next), previous: select(.previous))
+        return .init(next: select(.next), previous: select(.previous), isAtEnd: {
+            queue.playbackID == playbackID && !isClosing && authorizesAutomation() && queue.adjacentOccurrence(.next) == nil
+        })
         #else
         nil
         #endif

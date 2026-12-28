@@ -975,6 +975,24 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(queue.upcoming.map(\.itemID), [finale.itemID])
     }
 
+    func testAppleTVJellyfinPlaylistNextUsesChapterBeforeTheExactEligibleTail() {
+        let chapters = PlaybackNavigationMetadata(chapters: [
+            PlaybackChapter(title: "Opening", start: 0), PlaybackChapter(title: "Last Chapter", start: 64),
+        ])
+        XCTAssertEqual(chapters.playlistNextStep(at: 10, hasNext: true, terminalDuration: nil), .seek(64))
+        XCTAssertEqual(chapters.playlistNextStep(at: 10, hasNext: false, terminalDuration: 100), .seek(64))
+        XCTAssertEqual(chapters.playlistNextStep(at: 10, hasNext: false, terminalDuration: nil), .seek(64))
+        XCTAssertEqual(chapters.playlistNextStep(at: 64, hasNext: true, terminalDuration: nil), .nextOccurrence)
+        XCTAssertEqual(chapters.playlistNextStep(at: 64, hasNext: false, terminalDuration: 100), .seek(100))
+        XCTAssertNil(chapters.playlistNextStep(at: 64, hasNext: false, terminalDuration: nil))
+
+        let unchaptered = PlaybackNavigationMetadata()
+        XCTAssertEqual(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: 60), .seek(60))
+        XCTAssertNil(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: nil))
+        XCTAssertNil(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: .infinity))
+        XCTAssertNil(unchaptered.playlistNextStep(at: 0, hasNext: false, terminalDuration: 0))
+    }
+
     func testAppleTVJellyfinPlaylistPreviousUsesTheChapterGraceAndElapsedWholeSeconds() {
         let chapters = PlaybackNavigationMetadata(chapters: [
             PlaybackChapter(title: "Opening", start: 0), PlaybackChapter(title: "Last Chapter", start: 64),

@@ -258,6 +258,7 @@ struct NativePlayerView: View {
     struct TVPlaylistSteps {
         let next: PlaylistStep?
         let previous: PlaylistStep?
+        let isAtEnd: () -> Bool
     }
 
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
@@ -1707,13 +1708,19 @@ struct NativePlayerView: View {
     }
 
     private var tvPlaylistNextAction: (() -> Void)? {
-        guard let advance = activeTVPlaylistSteps?.next else { return nil }
+        guard let steps = activeTVPlaylistSteps else { return nil }
+        func target() -> PlaybackNavigationMetadata.PlaylistNextStep? {
+            session.navigation.playlistNextStep(at: session.navigationPosition, hasNext: steps.next != nil,
+                                                terminalDuration: steps.isAtEnd() ? session.navigationDuration : nil)
+        }
+        guard target() != nil else { return nil }
         return {
-            guard session.canStepPlaylistVideo else { return }
-            if let chapter = session.navigation.nextChapter(after: session.navigationPosition) {
-                Task { await session.seekFromNavigation(to: chapter.start) }
-            } else {
-                advance { await session.confirmJellyfinStopForQueueSelection() }
+            guard session.canStepPlaylistVideo, let step = target() else { return }
+            switch step {
+            case .seek(let position):
+                Task { await session.seekFromNavigation(to: position) }
+            case .nextOccurrence:
+                steps.next? { await session.confirmJellyfinStopForQueueSelection() }
             }
         }
     }
