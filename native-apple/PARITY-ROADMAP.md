@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Latest Movie Add to Favorites | Audit the pinned ordinary title context action on the authorized local Movie shelf | Verify explicit exact-title Add with readback, stable Home and See All focus, independent viewer and original bookmark playback. |
+| Jellyfin Apple TV Home Go to Series | Audit the pinned Episode card shortcut to its exact parent | Verify native parent Series and Seasons, direct Back to the correct Home Episode, separate authorization and existing Resume. |
 | Jellyfin iPhone Episode Cast after Next Up | Audit compact successor metadata and share the exact credit hydration with the Apple TV lane | Verify the new Episode’s own and inherited credits, exact Person and same paused session on Back after automatic Next Up. |
 | Jellyfin Apple TV Episode Cast after queue transitions | Audit the lightweight successor metadata and reuse the verified exact credit resolver | Verify successor Cast & Crew after manual or automatic transition with exact Episode and Person ownership and the original source clocks. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Latest Movie Add to Favorites, `db7ee437a`. Ten signed stock checks verified exact native card identity, authorized Add and readback, sibling and peer isolation, refusal and retry, See All and original bookmark playback. The candidate’s overlapping card hit area was fixed and validated before integration. Linked cards retained their existing scope. Signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin iPhone in-player Episode Cast & Crew, `c0de9a1d1`. Four signed stock Episode cases verified Season and Series fallback, wrong-parent rejection and Close during a held lookup. Person selection paused the original and Back retained it. Movie, landscape lock and the signed Apple TV Episode route passed. Dedicated resources were retired.
 
