@@ -714,22 +714,51 @@ final class CatalogModel {
         }
 
         if try await readFavorite() != enabled {
-            var request = try server.request(for: .favorite(itemID, enabled: enabled))
-            guard let url = request.url, PlaybackHTTP.sameOrigin(url, server.session.baseURL) else {
-                throw MediaServerError.invalidURL
-            }
-            request.httpShouldHandleCookies = false
-            try Task.checkCancellation()
-            guard isCurrent() else { throw CancellationError() }
-            let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
-            bytes.task.cancel()
-            guard response.url == url else { throw MediaServerError.invalidResponse }
-            guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
-            try Task.checkCancellation()
+            try await sendJellyfinCardMutation(.favorite(itemID, enabled: enabled), server: server, isCurrent: isCurrent)
             guard try await readFavorite() == enabled else { throw MediaServerError.invalidResponse }
         }
         guard isCurrent() else { throw CancellationError() }
         favorites[itemID] = enabled
+    }
+
+    func markJellyfinNextUpEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
+        guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        func readEpisode() async throws -> MediaItem.UserData {
+            guard isCurrent() else { throw CancellationError() }
+            let episode = try await server.item(itemID)
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            guard episode.id == itemID, episode.type == "Episode", episode.seriesID == seriesID,
+                  let userData = episode.userData, userData.played != nil else {
+                throw MediaServerError.invalidResponse
+            }
+            return userData
+        }
+
+        var state = try await readEpisode()
+        if state.played != true {
+            try await sendJellyfinCardMutation(.played(itemID, enabled: true), server: server, isCurrent: isCurrent)
+            state = try await readEpisode()
+            guard state.played == true else { throw MediaServerError.invalidResponse }
+        }
+        guard isCurrent() else { throw CancellationError() }
+        playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: true)
+    }
+
+    private func sendJellyfinCardMutation(_ endpoint: MediaServer.Endpoint, server: MediaServer,
+                                         isCurrent: () -> Bool) async throws {
+        var request = try server.request(for: endpoint)
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, server.session.baseURL) else {
+            throw MediaServerError.invalidURL
+        }
+        request.httpShouldHandleCookies = false
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        bytes.task.cancel()
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        try Task.checkCancellation()
     }
     #endif
 

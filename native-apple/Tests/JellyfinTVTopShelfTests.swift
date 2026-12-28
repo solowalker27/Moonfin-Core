@@ -2150,13 +2150,17 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
         struct FixtureEpisode: Decodable {
             struct Parent: Decodable { let id: String }
+            struct Watched: Decodable { let id: String }
             let parent: Parent?
+            let watched: Watched?
         }
-        if let encoded = environment["MOONFIN_TV_HOME_ACTIVITY_EPISODE"],
-           try JSONDecoder().decode(FixtureEpisode.self, from: Data(encoded.utf8)).parent != nil {
-            layout.setMergesContinueWatchingAndNextUp(false, accountID: viewer.accountID)
-            if scenario != "next-up" {
-                layout.setEnabled(false, row: HomeLayout.nextUp, accountID: viewer.accountID)
+        if let encoded = environment["MOONFIN_TV_HOME_ACTIVITY_EPISODE"] {
+            let fixture = try JSONDecoder().decode(FixtureEpisode.self, from: Data(encoded.utf8))
+            if fixture.parent != nil || fixture.watched != nil {
+                layout.setMergesContinueWatchingAndNextUp(false, accountID: viewer.accountID)
+                if scenario != "next-up" {
+                    layout.setEnabled(false, row: HomeLayout.nextUp, accountID: viewer.accountID)
+                }
             }
         }
         if scenario == "play-on-select" {

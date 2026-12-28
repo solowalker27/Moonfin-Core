@@ -9402,7 +9402,12 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
-    private func stockJellyfinHomeActivity(checksSeries: Bool = false) async throws {
+    func testStockJellyfinHomeNextUpMarksOnlyFocusedEpisodeWatched() async throws {
+        try await stockJellyfinHomeActivity(checksWatched: true)
+    }
+
+    @MainActor
+    private func stockJellyfinHomeActivity(checksSeries: Bool = false, checksWatched: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
               address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HOME_ACTIVITY_KEY"],
@@ -9418,7 +9423,15 @@ final class NativeMediaBarUITests: XCTestCase {
                 let denied: Bool
                 let decoyID: String
             }
+            struct Watched: Decodable {
+                let denied: Bool
+                let id: String
+                let source: String
+                let synopsis: String
+                let startTicks: Int64
+            }
             let parent: Parent?
+            let watched: Watched?
             let id: String
             let source: String
             let synopsis: String
@@ -9434,6 +9447,12 @@ final class NativeMediaBarUITests: XCTestCase {
                 let position: Int64?
                 let source: String?
                 let session: String?
+                let played: Bool?
+                let method: String?
+            }
+            struct NextUp: Decodable {
+                let items: [String]
+                let authorized: Bool
             }
             struct Hierarchy: Decodable {
                 let event: String
@@ -9448,6 +9467,8 @@ final class NativeMediaBarUITests: XCTestCase {
             let parents: [Event]
             let hierarchy: [Hierarchy]
             let writes: [Event]
+            let watched: [Event]
+            let nextUp: [NextUp]
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: address.appending(path: "fixture/state"))
@@ -9484,6 +9505,89 @@ final class NativeMediaBarUITests: XCTestCase {
         let focused = try await receipt()
         XCTAssertTrue(focused.transport.isEmpty, "Browsing to the Home episode must not start playback.")
 
+        if checksWatched {
+            let watched = try XCTUnwrap(episode.watched)
+            let nextShelf = app.staticTexts["catalog.shelf.heading.builtin:next"].firstMatch
+            XCTAssertTrue(nextShelf.exists, app.debugDescription)
+            let nextCard = app.buttons["catalog.item.\(watched.id)"].firstMatch
+            XCTAssertFalse(nextCard.exists)
+            XCTAssertTrue(focused.nextUp.contains { $0.authorized && $0.items == [episode.id] })
+            XCTAssertTrue(focused.watched.isEmpty && focused.edl.isEmpty)
+            let action = app.descendants(matching: .any)["Mark Watched"].firstMatch
+            let actionCell = app.cells.containing(NSPredicate(format: "label == %@", "Mark Watched")).firstMatch
+            func openWatchedMenu() {
+                XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+                remote.press(.select, forDuration: 1)
+                XCTAssertTrue(action.waitForExistence(timeout: 8),
+                              "The Apple TV local Next Up Episode card must offer Mark Watched.")
+                for _ in 0..<8 where !actionCell.exists || !actionCell.hasFocus { remote.press(.down) }
+                XCTAssertTrue(actionCell.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
+            }
+            openWatchedMenu()
+            let browsing = try await receipt()
+            XCTAssertTrue(browsing.watched.isEmpty && browsing.transport.isEmpty && browsing.edl.isEmpty)
+            remote.press(.menu)
+            XCTAssertTrue(action.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            let cancelled = try await receipt()
+            XCTAssertTrue(cancelled.watched.isEmpty && cancelled.transport.isEmpty && cancelled.edl.isEmpty)
+
+            openWatchedMenu()
+            remote.press(.select)
+            if watched.denied {
+                let error = app.alerts["Could Not Update Watched Status"].firstMatch
+                XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+                let denied = try await received { $0.watched.contains { $0.event == "mark" } }
+                XCTAssertEqual(denied.watched.map(\.event), ["read", "mark"])
+                XCTAssertEqual(denied.watched.map(\.status), [200, 403])
+                XCTAssertTrue(denied.watched.allSatisfy { $0.item == episode.id && $0.authorized })
+                XCTAssertFalse(nextCard.exists || player.exists)
+                XCTAssertTrue(denied.transport.isEmpty && denied.edl.isEmpty)
+                remote.press(.select)
+                XCTAssertTrue(error.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+                return
+            }
+            XCTAssertTrue(nextCard.wait(for: \.hasFocus, toEqual: true, timeout: 12), app.debugDescription)
+            XCTAssertFalse(card.exists || player.exists)
+            let marked = try await received { $0.nextUp.contains { $0.authorized && $0.items == [watched.id] } }
+            XCTAssertEqual(marked.watched.map(\.event), ["read", "mark", "read"])
+            XCTAssertEqual(marked.watched.map(\.status), [200, 200, 200])
+            XCTAssertEqual(marked.watched.compactMap(\.played), [false, true])
+            XCTAssertTrue(marked.watched.allSatisfy { $0.item == episode.id && $0.authorized })
+            XCTAssertTrue(marked.transport.isEmpty && marked.edl.isEmpty)
+
+            remote.press(.select, forDuration: 1)
+            let successorPlay = app.cells.containing(NSPredicate(format: "label == %@", "Play")).firstMatch
+            XCTAssertTrue(successorPlay.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+            let playing = try await received { state in
+                state.transport.contains { $0.event == "start" }
+                    && state.transport.contains { $0.event == "progress" && ($0.position ?? 0) > watched.startTicks + 5_000_000 }
+            }
+            let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+            XCTAssertEqual(start.position, watched.startTicks)
+            XCTAssertEqual(start.method, "DirectPlay")
+            remote.press(.menu)
+            XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+            let nextSynopsis = app.staticTexts[watched.synopsis].firstMatch
+            XCTAssertTrue(nextSynopsis.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(nextSynopsis.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+            let stopped = try await received { $0.transport.contains { $0.event == "stop" } }
+            let lifecycle = stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }
+            XCTAssertEqual(lifecycle.map(\.event), ["negotiate", "start", "stop"])
+            XCTAssertTrue(stopped.transport.allSatisfy { $0.item == watched.id && $0.authorized && (200..<300).contains($0.status) })
+            XCTAssertEqual(lifecycle.suffix(2).map(\.source), [watched.source, watched.source])
+            XCTAssertEqual(lifecycle.suffix(2).map(\.session), [start.session, start.session])
+            XCTAssertEqual(lifecycle.last?.status, 204)
+            XCTAssertTrue(stopped.edl.contains { $0.item == watched.id && $0.source == watched.source && $0.authorized && $0.status == 200 })
+            XCTAssertEqual(stopped.watched.filter { $0.event != "read" }.map(\.event), ["mark"])
+            return
+        }
+
         if checksSeries {
             let parent = try XCTUnwrap(episode.parent)
             XCTAssertNotEqual(parent.id, parent.decoyID)
@@ -9495,6 +9599,9 @@ final class NativeMediaBarUITests: XCTestCase {
                 remote.press(.select, forDuration: 1)
                 XCTAssertTrue(action.waitForExistence(timeout: 8),
                               "The Apple TV local Home Episode card must offer Go to Series.")
+                if scenario == "resume" {
+                    XCTAssertFalse(app.descendants(matching: .any)["Mark Watched"].firstMatch.exists)
+                }
                 for _ in 0..<8 where !actionCell.exists || !actionCell.hasFocus { remote.press(.down) }
                 XCTAssertTrue(actionCell.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
             }

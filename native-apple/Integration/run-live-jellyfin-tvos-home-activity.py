@@ -24,15 +24,17 @@ LIBRARY = runpy.run_path(str(SCRIPTS / "run-live-jellyfin-library-browse-search.
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinHomeActivityViewer"
 UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHomeActivityUsesTheExactEpisodeAndSourceClock"
 PARENT_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHomeEpisodeOpensOnlyItsExactSeries"
+WATCHED_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHomeNextUpMarksOnlyFocusedEpisodeWatched"
 DECOY_SERIES = "Other Activity Series"
 PARENT_OVERVIEW = "Exact parent series for the selected Home Activity episode."
+SUCCESSOR_OVERVIEW = "Exact successor of the marked episode."
 USERNAME = "home-activity-viewer"
 SERIES = "Home Activity Series"
 SYNOPSIS = "Exact selected Home Activity episode synopsis."
 BOOKMARK = 240_000_000
 
 
-def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=SYNOPSIS, go_to_series=False):
+def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=SYNOPSIS, go_to_series=False, mark_watched=False):
     clip = root / "episode.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -49,7 +51,10 @@ def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=
     for number, title in enumerate(("Previous Lantern", selected_title, "Next Lantern"), 1):
         stem = season / f"{SERIES} S01E{number:02d}"
         os.link(clip, stem.with_suffix(".mp4"))
-        plot = "" if number != 2 else f"<plot>{synopsis}</plot>"
+        overview = synopsis if number == 2 else ""
+        if number == 3 and mark_watched:
+            overview = SUCCESSOR_OVERVIEW
+        plot = f"<plot>{overview}</plot>" if overview else ""
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{title}</title><season>1</season><episode>{number}</episode>"
             f"<aired>2025-01-0{number}</aired>{plot}</episodedetails>\n"
@@ -57,7 +62,9 @@ def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=
     sidecar = season / "edl"
     sidecar.mkdir()
     (sidecar / f"{SERIES} S01E02.edl").write_text(f"0 {cut_length} 0\n")
-    if go_to_series:
+    if mark_watched:
+        (sidecar / f"{SERIES} S01E03.edl").write_text("0 11 0\n")
+    if go_to_series or mark_watched:
         decoy = root / "media" / f"{DECOY_SERIES} (2025)" / "Season 01"
         decoy.mkdir(parents=True)
         (decoy.parent / "tvshow.nfo").write_text(
@@ -70,7 +77,7 @@ def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=
 
 
 def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=None, synopsis=SYNOPSIS,
-            bookmark_ticks=BOOKMARK, go_to_series=None):
+            bookmark_ticks=BOOKMARK, go_to_series=None, mark_watched=None):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -100,8 +107,10 @@ def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=Non
         episodes = {episode["IndexNumber"]: episode for episode in indexed
                     if episode.get("SeriesName") == SERIES and episode.get("ParentIndexNumber") == 1}
         decoys = [episode for episode in indexed if episode.get("SeriesName") == DECOY_SERIES]
+        has_decoy = len(decoys) == 1 and decoys[0].get("Name") == episodes.get(2, {}).get("Name")
+        has_successor = episodes.get(3, {}).get("Overview") == SUCCESSOR_OVERVIEW and episodes[3].get("MediaSources")
         if set(episodes) == {1, 2, 3} and episodes[2].get("Overview") == synopsis and episodes[2].get("MediaSources") \
-                and (not go_to_series or len(decoys) == 1):
+                and (not (go_to_series or mark_watched) or has_decoy) and (not mark_watched or has_successor):
             break
         time.sleep(1)
     else:
@@ -113,7 +122,7 @@ def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=Non
     if export.decode().splitlines() != [f"0 {cut_length} 0"]:
         raise RuntimeError("The ordinary viewer did not receive the exact stock episode EDL.")
     viewer.request("/UserPlayedItems/" + episodes[1]["Id"], "POST")
-    if go_to_series:
+    if go_to_series or mark_watched:
         decoy, = decoys
         assert decoy["Name"] == episodes[2]["Name"] and decoy["SeriesId"] != episodes[2]["SeriesId"]
         viewer.request("/UserPlayedItems/" + decoy["Id"], "POST")
@@ -144,8 +153,52 @@ def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=Non
             "id": parent_id, "overview": PARENT_OVERVIEW, "season": season["Id"], "denied": go_to_series == "denied",
             "decoyID": decoy["SeriesId"],
         }
+    if mark_watched:
+        episode["watched"] = seed_watched_fixture(admin, viewer, viewer_id, episodes, decoy, mark_watched)
     return {"version": version, "viewer": viewer_id, "episode": episode, "edlCutSeconds": cut_length,
             "bookmarkedTicks": bookmark, "case": scenario}, password
+
+
+def seed_watched_fixture(admin, viewer, viewer_id, episodes, decoy, disposition):
+    # A distinct ordinary viewer owns a different bookmark on the exact same Episode ID.
+    password = secrets.token_urlsafe(18)
+    username = "home-activity-watched-peer"
+    admin.request("/Users/New", "POST", {"Name": username, "Password": password})
+    peer = DVR["Jellyfin"](viewer.address)
+    login = peer.request("/Users/AuthenticateByName", "POST", {"Username": username, "Pw": password})
+    assert not login["User"]["Policy"]["IsAdministrator"] and login["User"]["Id"] != viewer_id
+    peer.authorization += ', Token="' + login["AccessToken"] + '"'
+    item, previous, successor = episodes[2], episodes[1], episodes[3]
+    peer.request(f"/UserItems/{item['Id']}/UserData", "POST", {"PlaybackPositionTicks": 310_000_000})
+    peer.request(f"/UserItems/{successor['Id']}/UserData", "POST", {"PlaybackPositionTicks": 170_000_000})
+    for client, ids in ((viewer, (item["Id"], previous["Id"], decoy["Id"])), (peer, (item["Id"],))):
+        for item_id in ids:
+            client.request("/UserFavoriteItems/" + item_id, "POST")
+    source, = successor["MediaSources"]
+    exported = viewer.request(f"/Plugins/Edl/ByItem/{successor['Id']}?" + urlencode({"mediaSourceId": source["Id"]}))
+    assert exported.decode().splitlines() == ["0 11 0"]
+    initial, readback = watched_readback(viewer, peer, item["Id"], previous["Id"], successor["Id"], decoy["Id"])
+    assert initial["actorSelected"] == {"Played": False, "PlaybackPositionTicks": 0, "IsFavorite": True}
+    assert initial["peerSelected"] == {"Played": False, "PlaybackPositionTicks": 310_000_000, "IsFavorite": True}
+    return {"denied": disposition == "denied", "id": successor["Id"], "source": source["Id"],
+            "synopsis": successor["Overview"], "startTicks": 110_000_000, "initial": initial,
+            "peer": login["User"]["Id"], "readback": readback}
+
+
+def watched_readback(viewer, peer, selected, previous, successor, decoy):
+    def capture():
+        states = {
+            "actorSelected": (viewer, selected), "actorPrevious": (viewer, previous),
+            "actorSuccessor": (viewer, successor), "actorDecoy": (viewer, decoy),
+            "peerSelected": (peer, selected), "peerSuccessor": (peer, successor),
+        }
+        result = {}
+        for name, (client, item_id) in states.items():
+            data = client.request(f"/UserItems/{item_id}/UserData")
+            result[name] = {key: data[key] for key in ("Played", "PlaybackPositionTicks", "IsFavorite")}
+        return result
+
+    return capture(), capture
 
 
 class ActivityRelay(LIBRARY["TVLibraryCardPlaybackRelay"]):
@@ -156,6 +209,9 @@ class ActivityRelay(LIBRARY["TVLibraryCardPlaybackRelay"]):
         parent = getattr(self.server, "go_to_series", None)
         if parent and parent["denied"] and self.command == "GET" \
                 and path == f"/Users/{self.server.viewer_id}/Items/{parent['id']}":
+            return 403
+        watched = getattr(self.server, "mark_watched", None)
+        if watched and watched["denied"] and (self.command, path) == ("POST", "/UserPlayedItems/" + self.server.selected):
             return 403
         return super().request_rejection(path, query, body)
 
@@ -184,6 +240,29 @@ class ActivityRelay(LIBRARY["TVLibraryCardPlaybackRelay"]):
                 ):
                     item = route.path.split("/")[-2 if route.path.endswith("/UserData") else -1]
                     self.server.receipt["writes"].append(dict(event=self.command, item=item, status=status, authorized=authorized))
+        watched = getattr(self.server, "mark_watched", None)
+        if watched:
+            route = urlsplit(self.path)
+            query = {name.lower(): values[0] for name, values in parse_qs(route.query).items()}
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            authorized = bool(token and token[1] in self.server.tokens)
+            item_route = re.fullmatch(r"/Users/([^/]+)/Items/([^/]+)", route.path)
+            with self.server.lock:
+                if self.command == "GET" and item_route and item_route[2] == self.server.selected:
+                    played = json.loads(body).get("UserData", {}).get("Played") if status == 200 else None
+                    self.server.receipt["watched"].append(dict(
+                        event="read", item=item_route[2], status=status, played=played,
+                        authorized=authorized and item_route[1] == self.server.viewer_id,
+                    ))
+                if self.command in {"POST", "DELETE"} and (
+                    route.path.startswith(("/UserFavoriteItems/", "/UserPlayedItems/")) or route.path.endswith("/UserData")
+                ):
+                    item = route.path.split("/")[-2 if route.path.endswith("/UserData") else -1]
+                    event = "mark" if self.command == "POST" and route.path.startswith("/UserPlayedItems/") else "other"
+                    self.server.receipt["watched"].append(dict(event=event, item=item, status=status, authorized=authorized))
+                if self.command == "GET" and route.path == "/Shows/NextUp" and status == 200:
+                    items = [item["Id"] for item in json.loads(body)["Items"]]
+                    self.server.receipt["nextUp"].append(dict(items=items, authorized=authorized and query.get("userid") == self.server.viewer_id))
         return super().reply(status, body, content_type, headers)
 
     def observe_response(self, path, query, body, status):
@@ -209,18 +288,21 @@ def main():
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("resume", "next-up", "play-on-select"), required=True)
     parser.add_argument("--go-to-series", choices=("accept", "denied"), help="Verify the locally authorized parent-Series context action.")
+    parser.add_argument("--mark-watched", choices=("accept", "denied"), help="Verify the ordinary local Next Up Mark Watched action.")
     parser.add_argument("--plugin-build", type=Path, required=True, help="Compiled compatible Jellyfin EDL plugin directory.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    if args.mark_watched and (args.case != "next-up" or args.go_to_series):
+        parser.error("--mark-watched requires Next Up without the Go to Series fixture.")
     with TemporaryDirectory(prefix="moonfin-stock-tv-home-activity-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         cut_seconds = 9 if args.case == "next-up" else 7
-        make_media(root, cut_seconds, go_to_series=bool(args.go_to_series))
+        make_media(root, cut_seconds, go_to_series=bool(args.go_to_series), mark_watched=bool(args.mark_watched))
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-home-activity",
@@ -231,7 +313,7 @@ def main():
         ], text=True).strip()
         try:
             upstream = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(upstream, args.case, cut_seconds, go_to_series=args.go_to_series)
+            stock, password = prepare(upstream, args.case, cut_seconds, go_to_series=args.go_to_series, mark_watched=args.mark_watched)
             with ThreadingHTTPServer(("127.0.0.1", 0), ActivityRelay) as relay:
                 relay.upstream = urlsplit(upstream)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -239,7 +321,10 @@ def main():
                 relay.tokens = set()
                 relay.lock = Lock()
                 relay.go_to_series = stock["episode"].get("parent")
-                relay.receipt = {key: [] for key in ("transport", "edl", "details", "parents", "hierarchy", "writes")}
+                relay.mark_watched = stock["episode"].get("watched")
+                relay.selected = stock["episode"]["id"]
+                readback = relay.mark_watched.pop("readback") if relay.mark_watched else None
+                relay.receipt = {key: [] for key in ("transport", "edl", "details", "parents", "hierarchy", "writes", "watched", "nextUp")}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{
@@ -258,7 +343,7 @@ def main():
                         "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath",
                         str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
                         "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST,
-                        "-only-testing:" + (PARENT_UI if args.go_to_series else UI),
+                        "-only-testing:" + (WATCHED_UI if args.mark_watched else PARENT_UI if args.go_to_series else UI),
                     ], env=environment).returncode
                     if status == 0:
                         summary = json.loads(subprocess.check_output([
@@ -266,6 +351,18 @@ def main():
                             "--path", str(args.result_bundle.resolve()),
                         ]))
                         assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                        if readback:
+                            final = readback()
+                            initial = relay.mark_watched["initial"]
+                            for key in ("actorPrevious", "actorDecoy", "peerSelected", "peerSuccessor"):
+                                assert final[key] == initial[key], (key, final[key])
+                            accepted = args.mark_watched == "accept"
+                            assert final["actorSelected"] == {**initial["actorSelected"], "Played": accepted}
+                            if accepted:
+                                assert final["actorSuccessor"]["PlaybackPositionTicks"] > relay.mark_watched["startTicks"]
+                            else:
+                                assert final["actorSuccessor"] == initial["actorSuccessor"]
+                            relay.receipt["readback"] = final
                 finally:
                     with relay.lock:
                         args.receipt.write_text(json.dumps({"stock": stock, **relay.receipt}, indent=2) + "\n")

@@ -1640,6 +1640,8 @@ Repeat with `--case next-up` and `--case play-on-select` and fresh result and re
 
 Pass `--go-to-series accept` to the local Home episode runner with separate result and receipt paths for `--case resume` and `--case next-up`. The signed test holds Select and backs out without requesting the Series Details or its Seasons. Selecting Go to Series verifies the ordinary viewer’s exact Series ID against a different Series containing a same-named Episode. The route opens the authorized parent’s Seasons, and one Back returns focus to the original Home Episode. The existing explicit Resume or Play still advances on the exact EDL source and sends one accepted Stop. Use `--go-to-series denied` for the controlled parent denial and native return-focus check.
 
+Pass `--case next-up --mark-watched accept` for the ordinary Jellyfin Next Up Episode action on Apple TV. The signed test focuses Mark Watched and backs out without making a write. Selecting it reads the exact Episode, marks it once, confirms the change from Jellyfin and focuses the replacement Episode. A separate deliberate Play starts the successor at its authored EDL source time and sends one accepted Stop. The fixture verifies that the original favorite, unrelated Episode state and the second viewer’s bookmarks are preserved. Use `--mark-watched denied` for a controlled refusal of the exact watched request and native focus restoration.
+
 ## Merged Jellyfin Home episode actions on Apple TV
 
 ```sh
