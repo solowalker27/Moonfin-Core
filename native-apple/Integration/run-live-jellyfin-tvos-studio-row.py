@@ -80,7 +80,7 @@ def make_media(root, selection):
         nfo.write_text(nfo.read_text().replace("</tvshow>", f"<studio>{SERIES_STUDIO}</studio></tvshow>"))
 
 
-def seed(address, selection):
+def seed(address, selection, *, music_videos=False):
     admin = DVR["Jellyfin"](address)
     administrator = DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -88,9 +88,12 @@ def seed(address, selection):
     config = admin.request("/System/Configuration")
     config["MinResumeDurationSeconds"] = 0
     admin.request("/System/Configuration", "POST", config)
-    names = GENRES["LIBRARIES"]
+    names = dict(GENRES["LIBRARIES"])
+    if music_videos:
+        names.update(musicvideos="Primary Synthetic Music Videos", private_musicvideos="Peer Synthetic Music Videos")
     for directory, name in names.items():
-        admin.add_library(name, "tvshows" if directory == "shows" else "movies", f"/media/{directory}")
+        kind = "musicvideos" if directory.endswith("musicvideos") else "tvshows" if directory == "shows" else "movies"
+        admin.add_library(name, kind, f"/media/{directory}")
     views = {item["Name"]: item["Id"] for item in admin.request(f"/Users/{administrator}/Views")["Items"]}
     libraries = {folder: views[name] for folder, name in names.items()}
 
@@ -106,8 +109,13 @@ def seed(address, selection):
         client.authorization += ', Token="' + login["AccessToken"] + '"'
         return client, profile["Id"], password
 
-    viewer, user, password = sign_in(PRIMARY, ("movies", "manual", "shows"))
-    peer, peer_user, peer_password = sign_in(PEER, ("private", "manual", "shows"))
+    primary_folders = ("movies", "manual", "shows")
+    peer_folders = ("private", "manual", "shows")
+    if music_videos:
+        primary_folders += ("musicvideos",)
+        peer_folders += ("private_musicvideos",)
+    viewer, user, password = sign_in(PRIMARY, primary_folders)
+    peer, peer_user, peer_password = sign_in(PEER, peer_folders)
     admin.request("/Library/Refresh", "POST")
     query_items = GENRES["query_items"]
 

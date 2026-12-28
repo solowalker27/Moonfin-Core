@@ -28,6 +28,7 @@ PAGING_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavor
 HELD_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange"
 EPISODES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteEpisodesKeepExactEpisodeAndViewer"
 PEOPLE_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoritePeopleKeepPersonAndAppearanceScope"
+MUSIC_VIDEOS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteMusicVideosKeepExactTypeAndMovingPlayback"
 ANCHOR_GENRE = "Quiet Anchor Fiction"
 ACTOR_SERIES = "Paging Next Up Series 00"
 PEER_SERIES = "Peer Shore Series"
@@ -35,6 +36,12 @@ SHARED_EPISODE_TITLE = "Z Shared Premiere"
 ACTOR_EPISODE_OVERVIEW = "This synopsis belongs to the exact saved episode in the primary viewer’s series."
 PEER_EPISODE_OVERVIEW = "This is the separate same-named episode from the peer viewer’s series."
 PEER_EPISODE_TICKS = 140_000_000
+SHARED_MUSIC_VIDEO_TITLE = "Z Silent Test Pattern"
+MUSIC_VIDEO_TITLES = tuple(f"Silent Favorite Pattern {index:02}" for index in range(16)) + (SHARED_MUSIC_VIDEO_TITLE,)
+MUSIC_VIDEO_NONFAVORITE = "Z Unselected Test Pattern"
+ACTOR_VIDEO_OVERVIEW = "The primary viewer’s synthetic blue and green test video."
+PEER_VIDEO_OVERVIEW = "The peer viewer’s separate synthetic purple test video."
+PEER_MUSIC_VIDEO_TICKS = 140_000_000
 ACTOR_PEOPLE = tuple(f"Favorite Performer {index:02}" for index in range(16)) + ("Z Avery Cove",)
 PEER_PERSON = "Z Avery Coast"
 NON_FAVORITE_PERSON = "Z Avery Cobalt"
@@ -71,7 +78,7 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                 types = query.get("includeitemtypes")
                 self.server.receipt["favorites"].append({
                     "role": role,
-                    "event": "shelf" if limit in {15, 18} and types in {"Movie", "Series", "Episode", "Person", "MusicAlbum", "Audio"} else "library",
+                    "event": "shelf" if limit in {15, 18} and types in {"Movie", "Series", "Episode", "Person", "MusicVideo", "MusicAlbum", "Audio"} else "library",
                     "authorized": authorized, "status": status, "types": types, "limit": limit, "offset": offset,
                     "sort": query.get("sortby"), "direction": query.get("sortorder"),
                     "recursive": query.get("recursive"), "total": response.get("TotalRecordCount"),
@@ -115,7 +122,7 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                                                   "authorized": user is not None and user == parts[1]})
 
 
-def make_media(root, sorting, paging, episodes, people):
+def make_media(root, sorting, paging, episodes, people, music_videos):
     STUDIOS["make_media"](root, selection=False)
     anchor, = root.glob("media/manual/Paging Resume Movie 00 (2025)/*.nfo")
     anchor.write_text(anchor.read_text().replace("</movie>", f"<genre>{ANCHOR_GENRE}</genre></movie>"))
@@ -161,6 +168,8 @@ def make_media(root, sorting, paging, episodes, people):
                 f"<episodedetails><title>{title}</title><plot>{overview}</plot><season>1</season><episode>{index}</episode>"
                 f"<aired>2025-01-{index:02}</aired><dateadded>2024-01-{index:02} 12:00:00</dateadded></episodedetails>\n"
             )
+    if music_videos:
+        make_silent_music_videos(root)
     movie_dates = MOVIE_DATES if sorting else reverse_dates(PAGING_MOVIES) if paging else {}
     series_dates = SERIES_DATES if sorting else reverse_dates(PAGING_SERIES) if paging else {}
     for title, added in movie_dates.items():
@@ -171,12 +180,41 @@ def make_media(root, sorting, paging, episodes, people):
         nfo.write_text(nfo.read_text().replace("</tvshow>", f"<dateadded>{added} 12:00:00</dateadded></tvshow>"))
 
 
+def make_silent_music_videos(root):
+    primary_clip = root / "primary-silent-pattern.mp4"
+    peer_clip = root / "peer-silent-pattern.mp4"
+    moving_pattern = ("testsrc2=size=320x180:rate=24:duration=90,"
+                      "drawbox=x=118:y=58:w=84:h=64:color=blue:t=fill:enable='lt(mod(t,2),1)',"
+                      "drawbox=x=118:y=58:w=84:h=64:color=lime:t=fill:enable='gte(mod(t,2),1)'")
+    for output, pattern in ((primary_clip, moving_pattern),
+                            (peer_clip, "color=c=purple:size=320x180:rate=24:duration=90")):
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", pattern,
+            "-an", "-threads", "2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart", str(output),
+        ], check=True)
+    libraries = (
+        ("musicvideos", primary_clip, MUSIC_VIDEO_TITLES + (MUSIC_VIDEO_NONFAVORITE,), ACTOR_VIDEO_OVERVIEW),
+        ("private_musicvideos", peer_clip, (SHARED_MUSIC_VIDEO_TITLE,), PEER_VIDEO_OVERVIEW),
+    )
+    for directory, clip, titles, overview in libraries:
+        for index, title in enumerate(titles, start=1):
+            folder = root / "media" / directory / title
+            folder.mkdir(parents=True)
+            media = folder / title
+            os.link(clip, media.with_suffix(".mp4"))
+            media.with_suffix(".nfo").write_text(
+                f"<musicvideo><title>{title}</title><plot>{overview}</plot>"
+                f"<dateadded>2024-01-{index:02} 12:00:00</dateadded></musicvideo>\n"
+            )
+
+
 def reverse_dates(titles):
     return {name: (date(2020, 6, 1) - timedelta(days=index)).isoformat() for index, name in enumerate(titles)}
 
 
-def seed(address, sorting, paging, hold, episodes, people):
-    stock, password, peer_password, read_bookmark = STUDIOS["seed"](address, selection=False)
+def seed(address, sorting, paging, hold, episodes, people, music_videos):
+    stock, password, peer_password, read_bookmark = STUDIOS["seed"](address, selection=False, music_videos=music_videos)
 
     def sign_in(name, password, viewer, role):
         client = JELLYFIN(address)
@@ -294,6 +332,19 @@ def seed(address, sorting, paging, hold, episodes, people):
             "peer": peer_person, "peerName": PEER_PERSON, "nonFavorite": actors[NON_FAVORITE_PERSON],
         }
 
+    if music_videos:
+        stock["musicVideos"] = seed_music_video_favorites(primary, peer, stock)
+        primary_favorites.extend(stock["musicVideos"]["ids"])
+        peer_favorites.append(stock["musicVideos"]["peer"])
+        for account, user, scope, expected, media in (
+            (primary, stock["viewer"], "primaryLibrary", primary_favorites, primary_favorites[:2]),
+            (peer, stock["peer"], "peerLibrary", peer_favorites, peer_favorites[:2]),
+        ):
+            ordinary = query_items(account, user, Filters="IsFavorite", Limit=60)
+            ids = [item["Id"] for item in ordinary]
+            assert set(ids) in (set(expected), set(media)), (scope, ids)
+            stock["musicVideos"][scope] = ids
+
     if sorting:
         orders = {}
         for kind, dates in (("Movie", MOVIE_DATES), ("Series", SERIES_DATES)):
@@ -326,8 +377,20 @@ def seed(address, sorting, paging, hold, episodes, people):
         stock["pages"] = pages
 
     def verify():
-        item_types = "Movie,Series,Episode" if episodes else "Movie,Series"
-        if episodes:
+        item_types = "Movie,Series,Episode" if episodes else "Movie,Series,MusicVideo" if music_videos else "Movie,Series"
+        if music_videos:
+            videos = stock["musicVideos"]
+            own = primary.request(f"/UserItems/{videos['target']}/UserData")
+            other = peer.request(f"/UserItems/{videos['peer']}/UserData")
+            excluded = primary.request(f"/UserItems/{videos['nonFavorite']}/UserData")
+            movie = primary.request(f"/UserItems/{stock['target']}/UserData")
+            assert not own["Played"] and own["PlaybackPositionTicks"] > stock["ticks"]
+            assert not other["Played"] and other["PlaybackPositionTicks"] == PEER_MUSIC_VIDEO_TICKS
+            assert not excluded["Played"] and excluded["PlaybackPositionTicks"] == 0
+            assert not movie["Played"] and movie["PlaybackPositionTicks"] == stock["ticks"]
+            check = {"storedTicks": own["PlaybackPositionTicks"], "peerMusicVideoTicks": other["PlaybackPositionTicks"],
+                     "nonFavoriteUntouched": True, "movieUntouched": True}
+        elif episodes:
             actor_episode = stock["episodes"]["target"]
             peer_episode = stock["episodes"]["peer"]
             own = primary.request(f"/UserItems/{actor_episode}/UserData")
@@ -366,6 +429,48 @@ def seed(address, sorting, paging, hold, episodes, people):
     return stock, password, peer_password, verify
 
 
+def seed_music_video_favorites(primary, peer, stock):
+    listing = GENRES["query_items"]
+    actor_user, peer_user = stock["viewer"], stock["peer"]
+    expected = set(MUSIC_VIDEO_TITLES) | {MUSIC_VIDEO_NONFAVORITE}
+    for _ in range(35):
+        actor_videos = {item["Name"]: item for item in listing(primary, actor_user, IncludeItemTypes="MusicVideo")}
+        peer_videos = {item["Name"]: item for item in listing(peer, peer_user, IncludeItemTypes="MusicVideo")}
+        if actor_videos.keys() == expected and peer_videos.keys() == {SHARED_MUSIC_VIDEO_TITLE}:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError(f"Stock MusicVideo indexing did not match the isolated libraries: "
+                           f"{list(actor_videos)} and {list(peer_videos)}")
+    actor = actor_videos[SHARED_MUSIC_VIDEO_TITLE]
+    other = peer_videos[SHARED_MUSIC_VIDEO_TITLE]
+    assert actor["Type"] == other["Type"] == "MusicVideo" and actor["Id"] != other["Id"]
+    actor_ids = [actor_videos[title]["Id"] for title in MUSIC_VIDEO_TITLES]
+    assert other["Id"] not in {item["Id"] for item in actor_videos.values()}
+    for account, user, ids, order, ticks in ((primary, actor_user, actor_ids, "DateCreated,SortName", stock["ticks"]),
+                                             (peer, peer_user, [other["Id"]], "SortName", PEER_MUSIC_VIDEO_TICKS)):
+        for item in ids:
+            account.request(f"/UserFavoriteItems/{item}", "POST")
+        account.request(f"/UserItems/{ids[-1]}/UserData", "POST",
+                        {"PlaybackPositionTicks": ticks, "LastPlayedDate": "2026-01-10T12:00:00Z"})
+        favorites = listing(account, user, Filters="IsFavorite", IncludeItemTypes="MusicVideo",
+                            SortBy=order, SortOrder="Ascending", Limit=60)
+        assert [item["Id"] for item in favorites] == ids
+    actor_details = primary.request(f"/Users/{actor_user}/Items/{actor['Id']}")
+    peer_details = peer.request(f"/Users/{peer_user}/Items/{other['Id']}")
+    actor_source, = actor_details["MediaSources"]
+    peer_source, = peer_details["MediaSources"]
+    assert actor_source["Id"] != peer_source["Id"]
+    assert actor_details["Overview"] == ACTOR_VIDEO_OVERVIEW and peer_details["Overview"] == PEER_VIDEO_OVERVIEW
+    for source in (actor_source, peer_source):
+        assert [stream["Type"] for stream in source["MediaStreams"]] == ["Video"]
+    return {
+        "ids": actor_ids, "target": actor["Id"], "source": actor_source["Id"], "overview": actor_details["Overview"],
+        "peer": other["Id"], "peerSource": peer_source["Id"], "peerOverview": peer_details["Overview"],
+        "nonFavorite": actor_videos[MUSIC_VIDEO_NONFAVORITE]["Id"],
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
@@ -374,6 +479,7 @@ def main():
     modes.add_argument("--paging", action="store_true", help="Verify the focus-triggered typed Favorites continuation.")
     modes.add_argument("--episodes", action="store_true", help="Verify exact Favorite Episodes and same-title viewer isolation.")
     modes.add_argument("--people", action="store_true", help="Verify exact Favorite People and authorized filmography.")
+    modes.add_argument("--music-videos", action="store_true", help="Verify exact Favorite Music Videos and silent moving playback.")
     parser.add_argument("--hold", action="store_true", help="Hold the first genuine Movie continuation while changing sort.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -381,13 +487,13 @@ def main():
     args = parser.parse_args()
     if args.hold and not args.paging:
         parser.error("--hold requires --paging.")
-    test = (PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
+    test = (MUSIC_VIDEOS_UI if args.music_videos else PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
             else PAGING_UI if args.paging else SORT_UI if args.sort else UI)
     with TemporaryDirectory(prefix="moonfin-stock-jellyfin-favorite-rows-") as temporary:
         root = Path(temporary)
         for part in ("media", "config", "cache"):
             (root / part).mkdir()
-        make_media(root, args.sort, args.paging, args.episodes, args.people)
+        make_media(root, args.sort, args.paging, args.episodes, args.people, args.music_videos)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-favorite-rows",
@@ -398,7 +504,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password, peer_password, verify = seed(address, args.sort, args.paging, args.hold, args.episodes, args.people)
+            stock, password, peer_password, verify = seed(address, args.sort, args.paging, args.hold, args.episodes, args.people, args.music_videos)
             with ThreadingHTTPServer(("127.0.0.1", 0), FavoritesRelay) as relay:
                 relay.upstream, relay.fixture_key = urlsplit(address), secrets.token_urlsafe(24)
                 relay.viewer_id, relay.peer_id = stock["viewer"], stock["peer"]

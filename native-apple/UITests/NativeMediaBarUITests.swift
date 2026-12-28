@@ -4782,8 +4782,14 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinFavoriteMusicVideosKeepExactTypeAndMovingPlayback() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, checksMusicVideos: true)
+    }
+
+    @MainActor
     private func stockJellyfinFavoriteRows(sortsRows: Bool, pagesRows: Bool = false, holdsPage: Bool = false,
-                                          checksEpisodes: Bool = false, checksPeople: Bool = false) async throws {
+                                          checksEpisodes: Bool = false, checksPeople: Bool = false,
+                                          checksMusicVideos: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_FAVORITE_ROWS_"
         guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -4808,6 +4814,18 @@ final class NativeMediaBarUITests: XCTestCase {
             let peerName: String
             let nonFavorite: String
         }
+        struct FavoriteMusicVideos: Decodable {
+            let ids: [String]
+            let target: String
+            let source: String
+            let overview: String
+            let peer: String
+            let peerSource: String
+            let peerOverview: String
+            let nonFavorite: String
+            let primaryLibrary: [String]
+            let peerLibrary: [String]
+        }
         struct Stock: Decodable {
             let genre: String
             let peerGenre: String
@@ -4826,6 +4844,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let pages: [String: [String: [String]]]?
             let episodes: FavoriteEpisodes?
             let people: FavoritePeople?
+            let musicVideos: FavoriteMusicVideos?
         }
         struct Receipt: Decodable {
             struct Query: Decodable {
@@ -5014,7 +5033,7 @@ final class NativeMediaBarUITests: XCTestCase {
         }
 
         func playExactTitle(id: String, source: String, overview: String, heading: XCUIElement,
-                            card: XCUIElement, ticks: Int64) async throws {
+                            card: XCUIElement, ticks: Int64, verifyPicture: (() async throws -> Void)? = nil) async throws {
             let details = app.staticTexts.matching(NSPredicate(format: "label == %@", overview)).firstMatch
             remote.press(.select)
             XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
@@ -5035,6 +5054,7 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertEqual(start.source, source)
             XCTAssertEqual(start.method, "DirectPlay")
             let session = try XCTUnwrap(start.session)
+            try await verifyPicture?()
             remote.press(.menu)
             XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(details.exists)
@@ -5068,6 +5088,130 @@ final class NativeMediaBarUITests: XCTestCase {
             reach(peer, .down, moves: 9)
             remote.press(.select)
             XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        }
+
+        if checksMusicVideos {
+            let videos = try XCTUnwrap(stock.musicVideos)
+            XCTAssertEqual(videos.ids.count, 17)
+            XCTAssertEqual(videos.ids.last, videos.target)
+            XCTAssertNotEqual(videos.target, videos.peer)
+            XCTAssertNotEqual(videos.source, videos.peerSource)
+            let toggle = app.switches["home.row.supplement:favoriteMusicVideos"].firstMatch
+            let heading = app.staticTexts["catalog.shelf.heading.supplement:favoriteMusicVideos"].firstMatch
+            func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+            func musicVideoReads(_ state: Receipt, role: String = "primary") -> [Receipt.Query] {
+                shelfReads(state, role: role).filter { $0.types == "MusicVideo" }
+            }
+            func exactPages(_ requests: [Receipt.Query], offsets: [Int], ids: [String], sort: String) {
+                XCTAssertEqual(requests.map(\.offset), offsets)
+                for query in requests {
+                    XCTAssertTrue(query.authorized && query.status == 200 && query.limit == 15 && query.total == ids.count
+                                  && query.sort == sort && query.direction == "Ascending" && query.recursive == "true")
+                    XCTAssertEqual(query.ids, Array(ids.dropFirst(query.offset).prefix(15)))
+                }
+            }
+            func verifyMovingPicture() async throws {
+                let point = CGPoint(x: app.frame.midX, y: app.frame.height * 0.40 + app.frame.minY)
+                let deadline = ContinuousClock.now + .seconds(5)
+                var blue: [UInt8]?
+                var green: [UInt8]?
+                repeat {
+                    let pixel = try screenshotColor(in: app, at: point)
+                    let rgb = pixel.map(Int.init)
+                    if rgb[2] - rgb[1] > 65 && rgb[2] - rgb[0] > 65 { blue = pixel }
+                    if rgb[1] - rgb[2] > 65 && rgb[1] - rgb[0] > 65 { green = pixel }
+                    if blue != nil && green != nil { break }
+                    try await Task.sleep(for: .milliseconds(150))
+                } while ContinuousClock.now < deadline
+                let samples = "Silent Music Video playback colors: blue \(try XCTUnwrap(blue)), green \(try XCTUnwrap(green))."
+                let attachment = XCTAttachment(string: samples)
+                attachment.name = "Rendered synthetic video pixels"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                print(samples)
+            }
+
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+            let initial = try await received("The independent Genre should load before the Favorites master is enabled.") {
+                $0.catalog.contains { $0.event == "genreMembers" && $0.role == "primary" && $0.genre == stock.genre && $0.authorized }
+            }
+            XCTAssertTrue(initial.favorites.isEmpty)
+            XCTAssertFalse(heading.exists)
+            openEditor()
+            reachMaster()
+            XCTAssertEqual(master.value as? String, "0")
+            XCTAssertFalse(toggle.exists)
+            remote.press(.select)
+            try await waitUntilFocused(master)
+            reach(group, .up, moves: 15)
+            XCTAssertEqual(group.value as? String, "Collapsed")
+            remote.press(.select)
+            reach(toggle, .down, moves: 10, message: "Edit Home must expose the individually disabled Favorite Music Videos row.")
+            XCTAssertEqual(toggle.value as? String, "0")
+            let beforeEnable = try await receipt()
+            XCTAssertTrue(musicVideoReads(beforeEnable).isEmpty)
+            remote.press(.select)
+            leaveEditor()
+
+            let first = try await received("The opted-in row must read exact MusicVideo favorites through the authorized scope.") {
+                !musicVideoReads($0).isEmpty && sawExactShelves($0)
+            }
+            let sort = "DateCreated,SortName"
+            exactPages(musicVideoReads(first), offsets: [0], ids: videos.ids, sort: sort)
+            focusHomeOptions()
+            reach(card(videos.ids[0]), .up, moves: 5)
+            reach(card(videos.ids[6]), .right, moves: 8)
+            exactPages(musicVideoReads(try await receipt()), offsets: [0], ids: videos.ids, sort: sort)
+            remote.press(.right)
+            let second = try await received("MusicVideo favorites must keep their type and order on the next stock page.") {
+                musicVideoReads($0).contains { $0.offset == 15 }
+            }
+            exactPages(musicVideoReads(second), offsets: [0, 15], ids: videos.ids, sort: sort)
+            reach(card(videos.target), .right, moves: 12)
+            XCTAssertFalse(card(videos.peer).exists || card(videos.nonFavorite).exists)
+            try await playExactTitle(id: videos.target, source: videos.source, overview: videos.overview,
+                                    heading: heading, card: card(videos.target), ticks: stock.ticks,
+                                    verifyPicture: verifyMovingPicture)
+            let returned = try await receipt()
+            exactPages(musicVideoReads(returned), offsets: [0, 15], ids: videos.ids, sort: sort)
+
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+            let persisted = try await received("The enabled Music Videos shelf and its sort must survive relaunch.") {
+                musicVideoReads($0).count > musicVideoReads(returned).count
+            }
+            exactPages(musicVideoReads(persisted), offsets: [0, 15, 0], ids: videos.ids, sort: sort)
+            focusHomeOptions()
+            reach(card(videos.ids[0]), .up, moves: 5)
+            XCTAssertTrue(heading.exists)
+            let visible = videos.primaryLibrary.contains(videos.ids[0]) ? videos.ids[0] : stock.target
+            try await checkLibrary(videos.primaryLibrary, role: "primary", visibleIDs: [visible])
+            let beforePeer = try await receipt()
+
+            switchToPeer()
+            let peerState = try await received("The peer must receive only the separately authorized same-named MusicVideo.") {
+                !musicVideoReads($0, role: "peer").isEmpty
+            }
+            exactPages(musicVideoReads(peerState, role: "peer"), offsets: [0], ids: [videos.peer], sort: "SortName")
+            focusHomeOptions()
+            let peerCard = card(videos.peer)
+            reach(peerCard, .up, moves: 5)
+            XCTAssertFalse(card(videos.target).exists)
+            remote.press(.select)
+            let peerDetails = app.staticTexts[videos.peerOverview].firstMatch
+            XCTAssertTrue(peerDetails.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.staticTexts[videos.overview].firstMatch.exists)
+            XCTAssertEqual(app.buttons["detail.play"].firstMatch.label, "Resume")
+            remote.press(.menu)
+            XCTAssertTrue(peerDetails.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitUntilFocused(peerCard)
+            try await checkLibrary(videos.peerLibrary, role: "peer")
+            let final = try await receipt()
+            XCTAssertEqual(musicVideoReads(final).count, musicVideoReads(beforePeer).count)
+            XCTAssertTrue(final.writes.isEmpty)
+            XCTAssertTrue(final.transport.allSatisfy { $0.item == videos.target })
+            return
         }
 
         if checksPeople {
