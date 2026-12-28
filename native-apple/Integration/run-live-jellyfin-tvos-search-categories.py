@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from queue import Queue
 import re
 import runpy
 import secrets
@@ -13,12 +14,13 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 NATIVE = Path(__file__).resolve().parents[1]
 DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-dvr.py"))
 LibraryRelay = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))["LibraryRelay"]
+ReceiverFixture = runpy.run_path(str(NATIVE / "Integration/run-remote-receiver-fixture.py"))["Fixture"]
 IMAGE = "ghcr.io/jellyfin/jellyfin:12.4"
 USERNAME = "search-categories-fixture-viewer"
 TERM = "quartz"
@@ -29,6 +31,11 @@ SYNOPSIS = "An exact stock Jellyfin movie from the isolated Apple TV Search fixt
 HOST_TEST = "MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/testSeedStockJellyfinSearchCategoriesViewer"
 UI_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
            "testStockJellyfinAppleTVSearchFiltersByCategoryAndRestoresExactResultFocus")
+KEYBOARD_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                 "testStockJellyfinAppleTVKeyboardBackPreservesNewerRemoteSearch")
+KEYBOARD_DEVICE = "moonfin-stock-search-categories-tv"
+KEYBOARD_INPUT = "fixture-keyboard-search"
+KEYBOARD_TERMS = {"station", "aperture", "obsolete snapshot", "detached query"}
 
 
 def write_media(root):
@@ -122,13 +129,92 @@ class SearchCategoriesRelay(LibraryRelay):
                 receipt["unexpectedWrites"].append(path)
 
 
+class SearchKeyboardRelay(SearchCategoriesRelay):
+    protocol_version = "HTTP/1.1"
+    events = ReceiverFixture.events
+
+    def respond(self, code):
+        self.reply(code)
+
+    def exchange(self):
+        url = urlsplit(self.path)
+        if self.command == "GET" and url.path == "/socket":
+            query = parse_qs(url.query)
+            with self.server.lock:
+                authorized = (query.get("deviceId") == [KEYBOARD_DEVICE]
+                              and any(value in self.server.tokens for value in query.get("ApiKey", [])))
+                if authorized:
+                    self.server.receipt["socketConnections"] += 1
+            if authorized:
+                return self.events()
+            return self.reply(403)
+
+        if self.command == "POST" and url.path.startswith("/fixture/keyboard/"):
+            if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            name = url.path.rsplit("/", 1)[-1]
+            events = {
+                "begin": ("GoToSearch", {"MoonfinInputId": KEYBOARD_INPUT}),
+                "fresh": ("SendString", {"String": "aperture", "MoonfinInputId": KEYBOARD_INPUT,
+                                          "MoonfinRevision": "3"}),
+                "stale": ("SendString", {"String": "obsolete snapshot", "MoonfinInputId": KEYBOARD_INPUT,
+                                          "MoonfinRevision": "2"}),
+                "home": ("GoHome", {}),
+                "detached": ("SendString", {"String": "detached query", "MoonfinInputId": KEYBOARD_INPUT,
+                                             "MoonfinRevision": "4"}),
+                "checkpoint": ("DisplayMessage", {"Header": "Keyboard fixture checkpoint",
+                                                   "Text": "The earlier receiver edits have been delivered."}),
+            }
+            if name not in events:
+                return self.reply(404)
+            method, args = events[name]
+            self.server.pending.put({"MessageType": "GeneralCommand", "Data": {"Name": method, "Arguments": args}})
+            with self.server.lock:
+                self.server.receipt["remoteEvents"].append(name)
+            return self.reply(204)
+        return super().exchange()
+
+    do_GET = exchange
+    do_POST = exchange
+    do_HEAD = exchange
+
+    def catalog_rejection(self, path, query):
+        term = query.get("searchterm")
+        if term not in KEYBOARD_TERMS or not (path == "/Persons" or path.endswith("/Items")):
+            return super().catalog_rejection(path, query)
+        viewer = self.server.viewer_id
+        if path == "/Persons":
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            authorized = query.get("userid") == viewer and token and token[1] in self.server.tokens
+        else:
+            authorized = self.is_viewer(path)
+        if not authorized:
+            with self.server.lock:
+                self.server.receipt["invalid"].append("keyboard-search-scope")
+            return 403
+        return None
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        with self.server.lock:
+            if path == "/Sessions/Capabilities/Full" and self.command == "POST" and status in {200, 204}:
+                payload = json.loads(body)
+                if "SendString" in payload.get("SupportedCommands", []):
+                    self.server.receipt["keyboardRegistered"] = True
+            elif (self.command == "GET" and status == 200 and path == f"/Users/{self.server.viewer_id}/Items"
+                  and query.get("searchterm") in KEYBOARD_TERMS and query.get("fields") != "Type,OfficialRating"):
+                self.server.receipt["keyboardQueries"].append(query["searchterm"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--keyboard-back", action="store_true", help="Check native keyboard Back and newer remote input.")
     args = parser.parse_args()
+    handler = SearchKeyboardRelay if args.keyboard_back else SearchCategoriesRelay
     with TemporaryDirectory(prefix="moonfin-stock-search-categories-") as temporary:
         root = Path(temporary)
         for part in ("media", "config", "cache"):
@@ -145,7 +231,7 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address)
             print(json.dumps(stock), flush=True)
-            with ThreadingHTTPServer(("127.0.0.1", 0), SearchCategoriesRelay) as relay:
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = stock["viewer"]
@@ -155,6 +241,10 @@ def main():
                 relay.released = Event()
                 relay.receipt = {"heldPeople": 0, "peopleAnswers": 0, "exactTitleAnswers": 0,
                                  "details": [], "unexpectedWrites": [], "invalid": []}
+                if args.keyboard_back:
+                    relay.released.set()
+                    relay.pending = Queue()
+                    relay.receipt.update(socketConnections=0, keyboardRegistered=False, keyboardQueries=[], remoteEvents=[])
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{
@@ -170,7 +260,8 @@ def main():
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
                         "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                         "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST_TEST, "-only-testing:" + UI_TEST,
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST_TEST,
+                        "-only-testing:" + (KEYBOARD_TEST if args.keyboard_back else UI_TEST),
                     ], env=environment).returncode
                     if result == 0:
                         summary = json.loads(subprocess.check_output([

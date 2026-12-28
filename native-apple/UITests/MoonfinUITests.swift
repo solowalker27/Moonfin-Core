@@ -1428,6 +1428,157 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // Translates the visible lifecycle in the reference's tv_keyboard_back_test.dart.
+    func testStockJellyfinAppleTVKeyboardBackPreservesNewerRemoteSearch() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["MOONFIN_TV_SEARCH_CATEGORIES_URL"], let address = URL(string: url), address.host == "127.0.0.1",
+              let key = env["MOONFIN_TV_SEARCH_CATEGORIES_KEY"], let raw = env["MOONFIN_TV_SEARCH_CATEGORIES_STOCK"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin Search keyboard fixture with --keyboard-back.")
+        }
+        struct Stock: Decodable {
+            let movie: String
+            let series: String
+            let synopsis: String
+        }
+        struct Receipt: Decodable {
+            let socketConnections: Int
+            let keyboardRegistered: Bool
+            let keyboardQueries: [String]
+            let remoteEvents: [String]
+            let details: [String]
+            let invalid: [String]
+            let unexpectedWrites: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func request(_ path: String, method: String, status: Int) async throws -> Data {
+            var request = URLRequest(url: address.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, status)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            let data = try await request("state", method: "GET", status: 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func send(_ event: String) async throws {
+            _ = try await request("keyboard/" + event, method: "POST", status: 204)
+        }
+        func waitForFixture(_ ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var state = try await receipt()
+            while !ready(state) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(160))
+                state = try await receipt()
+            }
+            XCTAssertTrue(ready(state), "The exact authorized receiver or catalog read did not arrive.")
+            return state
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        defer { app.terminate() }
+        app.launchArguments += ["-receiveMediaServerRemoteControl", "YES"]
+        app.launch()
+        let remote = XCUIRemote.shared
+        let field = app.searchFields.firstMatch
+        let keyboard = app.keyboards.firstMatch
+        let searchTab = app.tabBars.buttons["Search"].firstMatch
+        let movie = app.buttons["catalog.item." + stock.movie].firstMatch
+        let series = app.buttons["catalog.item." + stock.series].firstMatch
+        let initial = try await waitForFixture { $0.socketConnections == 1 && $0.keyboardRegistered }
+        XCTAssertTrue(initial.keyboardQueries.isEmpty)
+        try await send("begin")
+        XCTAssertTrue(field.waitForExistence(timeout: 10), app.debugDescription)
+        _ = searchAppleTVCatalog("station", in: app, remote: remote, launch: false)
+        XCTAssertTrue(series.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(movie.exists)
+        _ = try await waitForFixture { $0.keyboardQueries.contains("station") }
+        XCTAssertTrue(keyboard.exists)
+        XCTAssertFalse(searchTab.hasFocus)
+
+        remote.press(.menu)
+        XCTAssertTrue(searchTab.wait(for: \.hasFocus, toEqual: true, timeout: 8),
+                      "One Back must leave keyboard editing and restore the Search tab focus. \(app.debugDescription)")
+        XCTAssertTrue(field.exists && series.exists, "Keyboard Back must leave the same Search page and results on screen.")
+        XCTAssertEqual(field.value as? String, "station")
+        try await send("fresh")
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(series.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(field.value as? String, "aperture")
+        try await send("stale")
+        let updated = try await waitForFixture { $0.keyboardQueries.contains("aperture") && $0.remoteEvents.contains("stale") }
+        XCTAssertFalse(updated.keyboardQueries.contains("obsolete snapshot"))
+
+        remote.press(.down)
+        XCTAssertTrue(searchTab.wait(for: \.hasFocus, toEqual: false, timeout: 8), app.debugDescription)
+        XCTAssertTrue(keyboard.exists)
+        let editingValue = try XCTUnwrap(field.value as? String)
+        XCTAssertEqual(editingValue.components(separatedBy: ", ").first, "aperture",
+                       "Re-entering the keyboard must retain the newer query even when tvOS appends dictation help.")
+        remote.press(.menu)
+        XCTAssertTrue(searchTab.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, "aperture")
+        for _ in 0..<8 where !movie.hasFocus { remote.press(.down) }
+        XCTAssertTrue(movie.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let details = app.staticTexts[stock.synopsis].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8),
+                      "After keyboard dismissal the next Back must belong to the active Details page.")
+        XCTAssertTrue(movie.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, "aperture")
+        try await send("home")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 8), app.debugDescription)
+        let home = app.tabBars.buttons["Home"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+        try await send("detached")
+        try await send("checkpoint")
+        let checkpoint = app.staticTexts["The earlier receiver edits have been delivered."].firstMatch
+        XCTAssertTrue(checkpoint.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(field.exists)
+        XCTAssertFalse(keyboard.exists)
+        let okay = app.alerts["Keyboard fixture checkpoint"].buttons["OK"].firstMatch
+        XCTAssertTrue(okay.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(checkpoint.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        for _ in 0..<6 where !home.hasFocus && !settings.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        let switchAccount = app.buttons["Switch or Add Account"].firstMatch
+        if !switchAccount.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(switchAccount.waitForExistence(timeout: 8), app.debugDescription)
+        func switchAccountFocused() -> Bool {
+            let row = app.cells["Switch or Add Account"].firstMatch
+            return switchAccount.hasFocus || row.exists && (row.hasFocus
+                || row.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        for _ in 0..<16 where !switchAccountFocused() { remote.press(.down) }
+        XCTAssertTrue(switchAccountFocused(), app.debugDescription)
+        remote.press(.select)
+        let signIn = app.navigationBars["Connect to a Server"].firstMatch
+        XCTAssertTrue(signIn.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(!field.exists || !field.hasFocus, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(signIn.waitForNonExistence(timeout: 8),
+                      "An inactive Search keyboard must not consume Back from the separate Add Account sheet.")
+        XCTAssertTrue(switchAccount.exists, app.debugDescription)
+        XCTAssertEqual(app.state, .runningForeground)
+
+        let detached = try await waitForFixture { $0.remoteEvents.contains("checkpoint") }
+        XCTAssertTrue(!field.exists || !field.hasFocus, app.debugDescription)
+        XCTAssertFalse(detached.keyboardQueries.contains("obsolete snapshot"))
+        XCTAssertFalse(detached.keyboardQueries.contains("detached query"))
+        XCTAssertEqual(Set(detached.details), [stock.movie])
+        XCTAssertTrue(detached.invalid.isEmpty, "\(detached.invalid)")
+        XCTAssertTrue(detached.unexpectedWrites.isEmpty, "\(detached.unexpectedWrites)")
+    }
+
+    @MainActor
     // Translates Flutter's search_late_people_test.dart actual-card focus check.
     func testAppleTVCatalogSearchKeepsFocusWhenJellyfinPeopleArriveLate() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_LATE_PEOPLE_FIXTURE"],
