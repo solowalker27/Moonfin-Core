@@ -163,7 +163,7 @@ struct HomeView: View {
     }
 
     #if os(tvOS)
-    private struct LocalFavoriteMovieCard {
+    private struct LocalFavoriteCard {
         let scope: HomeFavoriteShelfScope
         let id: String
     }
@@ -270,9 +270,9 @@ struct HomeView: View {
     @State private var favoriteShelfPaging: [HomeSupplement: HomeFavoriteShelfPaging] = [:]
     @State private var favoriteShelfPageTasks: [HomeSupplement: Task<Void, Never>] = [:]
     #if os(tvOS)
-    @State private var localFavoriteMovieRemoval: HomeFavoriteShelfScope?
-    @State private var failedFavoriteMovieRemoval: LocalFavoriteMovieCard?
-    @State private var localFavoriteMovieFocus: LocalFavoriteMovieCard?
+    @State private var localFavoriteRemoval: HomeFavoriteShelfScope?
+    @State private var failedFavoriteRemoval: LocalFavoriteCard?
+    @State private var localFavoriteFocus: LocalFavoriteCard?
     #endif
     @State private var linkedFavoriteResults: [HomeSupplement: LinkedFavorites.Snapshot] = [:]
     @State private var linkedFavoritePages: [HomeSupplement: Task<Void, Never>] = [:]
@@ -1531,12 +1531,16 @@ struct HomeView: View {
         }
         .modifier(HomeOnNowUnavailableAlert(shown: $liveTVWatchUnavailable))
         #if os(tvOS)
-        .alert("Could Not Update Favorites", isPresented: favoriteMovieRemovalAlert) {
+        .alert("Could Not Update Favorites", isPresented: favoriteRemovalAlert) {
             Button("OK", role: .cancel) {}
         }
-        .onChange(of: supplementLoad?.favoriteScopes[.favoriteMovies]) { _, _ in
-            failedFavoriteMovieRemoval = nil
-            localFavoriteMovieFocus = nil
+        .onChange(of: supplementLoad?.favoriteScopes) { _, scopes in
+            if let scope = failedFavoriteRemoval?.scope, scopes?[scope.section] != scope {
+                failedFavoriteRemoval = nil
+            }
+            if let scope = localFavoriteFocus?.scope, scopes?[scope.section] != scope {
+                localFavoriteFocus = nil
+            }
         }
         #endif
         .onChange(of: liveTVScope) { _, _ in
@@ -2017,8 +2021,7 @@ struct HomeView: View {
 
     private func loadMoreFavoriteShelf(_ section: HomeSupplement, focusedID: String? = nil) {
         #if os(tvOS)
-        if section == .favoriteMovies, let localFavoriteMovieRemoval,
-           favoriteShelf(for: section)?.scope == localFavoriteMovieRemoval { return }
+        if let localFavoriteRemoval, favoriteShelf(for: section)?.scope == localFavoriteRemoval { return }
         #endif
         guard scenePhase == .active, atCatalogRoot, !editingLayout, !catalog.loadingHome,
               let paging = favoriteShelf(for: section), let server = catalog.server,
@@ -2045,55 +2048,57 @@ struct HomeView: View {
     }
 
     #if os(tvOS)
-    private func isCurrentLocalFavoriteMovieShelf(_ scope: HomeFavoriteShelfScope) -> Bool {
-        scope.section == .favoriteMovies && scope.session.kind == .jellyfin &&
+    private func isCurrentLocalFavoriteShelf(_ scope: HomeFavoriteShelfScope) -> Bool {
+        guard scope.section == .favoriteMovies || scope.section == .favoriteEpisodes else { return false }
+        return scope.session.kind == .jellyfin &&
             accounts.active == scope.session && catalog.server?.session == scope.session &&
-            accounts.activeProfileRevision == scope.profileRevision && favoriteShelf(for: .favoriteMovies)?.scope == scope
+            accounts.activeProfileRevision == scope.profileRevision && favoriteShelf(for: scope.section)?.scope == scope
     }
 
-    private func removeLocalFavoriteMovie(_ item: MediaItem, scope: HomeFavoriteShelfScope) {
-        guard atCatalogRoot, localFavoriteMovieRemoval == nil, isCurrentLocalFavoriteMovieShelf(scope),
-              item.type == "Movie", catalog.resolved(item).userData?.isFavorite == true,
-              favoriteShelf(for: .favoriteMovies)?.items.contains(where: { $0.id == item.id }) == true else { return }
-        localFavoriteMovieRemoval = scope
-        cancelFavoriteShelfPage(.favoriteMovies)
+    private func removeLocalFavorite(_ item: MediaItem, scope: HomeFavoriteShelfScope) {
+        let section = scope.section
+        guard atCatalogRoot, localFavoriteRemoval == nil, isCurrentLocalFavoriteShelf(scope),
+              item.type == section.mediaType, catalog.resolved(item).userData?.isFavorite == true,
+              favoriteShelf(for: section)?.items.contains(where: { $0.id == item.id }) == true else { return }
+        localFavoriteRemoval = scope
+        cancelFavoriteShelfPage(section)
         Task {
-            defer { localFavoriteMovieRemoval = nil }
+            defer { localFavoriteRemoval = nil }
             do {
-                try await catalog.updateJellyfinFavorite(itemID: item.id, type: "Movie", enabled: false) {
-                    isCurrentLocalFavoriteMovieShelf(scope)
+                try await catalog.updateJellyfinFavorite(itemID: item.id, type: section.mediaType, enabled: false) {
+                    isCurrentLocalFavoriteShelf(scope)
                 }
-                guard isCurrentLocalFavoriteMovieShelf(scope) else { return }
-                let neighbor = favoriteShelfPaging[.favoriteMovies]?.removeLoadedItem(item.id)
+                guard isCurrentLocalFavoriteShelf(scope) else { return }
+                let neighbor = favoriteShelfPaging[section]?.removeLoadedItem(item.id)
                 if atCatalogRoot, let neighbor {
-                    localFavoriteMovieFocus = LocalFavoriteMovieCard(scope: scope, id: neighbor)
+                    localFavoriteFocus = LocalFavoriteCard(scope: scope, id: neighbor)
                 }
             } catch {
-                guard atCatalogRoot, isCurrentLocalFavoriteMovieShelf(scope) else { return }
-                failedFavoriteMovieRemoval = LocalFavoriteMovieCard(scope: scope, id: item.id)
+                guard atCatalogRoot, isCurrentLocalFavoriteShelf(scope) else { return }
+                failedFavoriteRemoval = LocalFavoriteCard(scope: scope, id: item.id)
             }
         }
     }
 
-    private var favoriteMovieRemovalAlert: Binding<Bool> {
+    private var favoriteRemovalAlert: Binding<Bool> {
         Binding {
-            guard atCatalogRoot, let failedFavoriteMovieRemoval else { return false }
-            return isCurrentLocalFavoriteMovieShelf(failedFavoriteMovieRemoval.scope)
+            guard atCatalogRoot, let failedFavoriteRemoval else { return false }
+            return isCurrentLocalFavoriteShelf(failedFavoriteRemoval.scope)
         } set: { shown in
-            guard !shown, let failedFavoriteMovieRemoval else { return }
-            if atCatalogRoot, isCurrentLocalFavoriteMovieShelf(failedFavoriteMovieRemoval.scope) {
-                localFavoriteMovieFocus = failedFavoriteMovieRemoval
+            guard !shown, let failedFavoriteRemoval else { return }
+            if atCatalogRoot, isCurrentLocalFavoriteShelf(failedFavoriteRemoval.scope) {
+                localFavoriteFocus = failedFavoriteRemoval
             }
-            self.failedFavoriteMovieRemoval = nil
+            self.failedFavoriteRemoval = nil
         }
     }
 
-    private func localFavoriteMovieReturnFocus(_ scope: HomeFavoriteShelfScope) -> Binding<String?> {
+    private func localFavoriteReturnFocus(_ scope: HomeFavoriteShelfScope) -> Binding<String?> {
         Binding {
-            guard atCatalogRoot, localFavoriteMovieFocus?.scope == scope else { return nil }
-            return localFavoriteMovieFocus?.id
+            guard atCatalogRoot, localFavoriteFocus?.scope == scope else { return nil }
+            return localFavoriteFocus?.id
         } set: { id in
-            if id == nil, localFavoriteMovieFocus?.scope == scope { localFavoriteMovieFocus = nil }
+            if id == nil, localFavoriteFocus?.scope == scope { localFavoriteFocus = nil }
         }
     }
     #endif
@@ -2475,9 +2480,9 @@ struct HomeView: View {
             let removeFromFavorites: ((MediaItem) -> Void)?
             let returnFocus: Binding<String?>?
             #if os(tvOS)
-            if isCurrentLocalFavoriteMovieShelf(paging.scope) {
-                removeFromFavorites = { removeLocalFavoriteMovie($0, scope: paging.scope) }
-                returnFocus = localFavoriteMovieReturnFocus(paging.scope)
+            if isCurrentLocalFavoriteShelf(paging.scope) {
+                removeFromFavorites = { removeLocalFavorite($0, scope: paging.scope) }
+                returnFocus = localFavoriteReturnFocus(paging.scope)
             } else {
                 removeFromFavorites = nil
                 returnFocus = nil

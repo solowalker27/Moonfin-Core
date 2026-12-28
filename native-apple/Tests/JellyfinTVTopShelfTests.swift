@@ -1593,6 +1593,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let orders: [String: [String: [String]]]?
             let pages: [String: [String: [String]]]?
             let episodes: FavoriteSeedItem?
+            let removal: FavoriteRemoval?
             let people: FavoriteSeedItem?
             let musicVideos: FavoriteSeedItem?
             let artists: FavoriteSeedItem?
@@ -1600,6 +1601,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let songs: FavoriteSeedItem?
 
             struct FavoriteSeedItem: Decodable { let target: String }
+            struct FavoriteRemoval: Decodable { let type: String }
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         func signIn(_ name: String, passwordKey: String, expectedID: String) async throws -> ServerSession {
@@ -1637,7 +1639,13 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                 let rowOrder = [anchor, HomeSupplement.favoriteMovies.id, HomeSupplement.favoriteShows.id]
                 layout.move(row: anchor, aheadOf: HomeSupplement.favoriteMovies.id, defaults: rowOrder, accountID: session.accountID)
                 let isActor = session.accountID == viewer.accountID
-                if stock.albums != nil || stock.songs != nil {
+                if stock.removal?.type == "Episode" {
+                    let row = HomeSupplement.favoriteEpisodes.id
+                    layout.setEnabled(true, row: row, accountID: session.accountID)
+                    layout.move(row: row, after: HomeSupplement.favoriteShows.id, defaults: rowOrder + [row],
+                                accountID: session.accountID)
+                    if isActor { layout.setFavoriteRowOptions(.init(sort: .dateAdded), accountID: session.accountID) }
+                } else if stock.albums != nil || stock.songs != nil {
                     let row = stock.songs == nil ? HomeSupplement.favoriteAlbums.id : HomeSupplement.favoriteSongs.id
                     layout.setEnabled(true, row: row, accountID: session.accountID)
                     layout.move(row: row, after: HomeSupplement.favoriteShows.id, defaults: rowOrder + [row],
