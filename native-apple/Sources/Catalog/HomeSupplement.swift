@@ -1,6 +1,6 @@
 import Foundation
 
-struct HomeCollectionRowOptions: Codable, Equatable, Sendable {
+struct HomeLibraryListRowOptions: Codable, Equatable, Sendable {
     static let limit = 18
 
     enum Sort: Codable, Hashable, CaseIterable, Identifiable, Sendable {

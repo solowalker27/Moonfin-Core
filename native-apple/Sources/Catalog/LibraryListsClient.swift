@@ -137,20 +137,20 @@ struct LibraryListsClient {
         return try JSONDecoder().decode(MediaPage.self, from: response).items
     }
 
-    func sortedJellyfinHomeCollections(_ options: HomeCollectionRowOptions) async throws -> [MediaItem] {
+    func sortedJellyfinHomeCollections(_ options: HomeLibraryListRowOptions) async throws -> [MediaItem] {
         let data = try await server.send(jellyfinHomeCollectionsRequest(options))
-        return Array(try JSONDecoder().decode(MediaPage.self, from: data).items.prefix(HomeCollectionRowOptions.limit))
+        return Array(try JSONDecoder().decode(MediaPage.self, from: data).items.prefix(HomeLibraryListRowOptions.limit))
     }
 
-    func jellyfinHomeCollectionsRequest(_ options: HomeCollectionRowOptions) throws -> URLRequest {
+    func jellyfinHomeCollectionsRequest(_ options: HomeLibraryListRowOptions) throws -> URLRequest {
         guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         return try server.request(path: ["Users", server.session.userID, "Items"],
                                   query: query(("IncludeItemTypes", LibraryListKind.collection.itemType),
                                                ("Recursive", "true"), ("SortBy", options.sort.sortBy),
-                                               ("SortOrder", options.sortOrder), ("Limit", String(HomeCollectionRowOptions.limit))))
+                                               ("SortOrder", options.sortOrder), ("Limit", String(HomeLibraryListRowOptions.limit))))
     }
 
-    func discoveredJellyfinCollectionMembers(_ id: String, options: HomeCollectionRowOptions,
+    func discoveredJellyfinCollectionMembers(_ id: String, options: HomeLibraryListRowOptions,
                                             showsEpisodes: Bool) async throws -> [MediaItem] {
         let request = try jellyfinDiscoveredCollectionMembersRequest(id, options: options)
         let data = try await server.send(request)
@@ -190,7 +190,7 @@ struct LibraryListsClient {
             try Task.checkCancellation()
             for card in candidates where seen.insert(card.id).inserted {
                 result.append(card)
-                if result.count == HomeCollectionRowOptions.limit { return result }
+                if result.count == HomeLibraryListRowOptions.limit { return result }
             }
         }
         return result
@@ -201,14 +201,33 @@ struct LibraryListsClient {
         return (season == 0 ? Int.max : season, item.indexNumber ?? 0)
     }
 
-    func jellyfinDiscoveredCollectionMembersRequest(_ id: String, options: HomeCollectionRowOptions) throws -> URLRequest {
+    func jellyfinDiscoveredCollectionMembersRequest(_ id: String, options: HomeLibraryListRowOptions) throws -> URLRequest {
         guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
-        var fields = query(("ParentId", id), ("Recursive", "false"), ("Limit", String(HomeCollectionRowOptions.limit)),
+        var fields = query(("ParentId", id), ("Recursive", "false"), ("Limit", String(HomeLibraryListRowOptions.limit)),
                            ("SortOrder", options.sortOrder))
         if let sortBy = options.sort.memberSortBy {
             fields.append(URLQueryItem(name: "SortBy", value: sortBy))
         }
         return try server.request(path: ["Users", server.session.userID, "Items"], query: fields)
+    }
+
+    func discoveredJellyfinPlaylistMembers(_ id: String, options: HomeLibraryListRowOptions) async throws -> [MediaItem] {
+        let request = try jellyfinDiscoveredPlaylistMembersRequest(id, options: options)
+        let data = try await server.send(request)
+        return try JSONDecoder().decode(MediaPage.self, from: data).items
+    }
+
+    func jellyfinDiscoveredPlaylistMembersRequest(_ id: String, options: HomeLibraryListRowOptions) throws -> URLRequest {
+        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        let fields = "Overview,Genres,UserData"
+        let limit = "500"
+        if let sortBy = options.sort.memberSortBy {
+            return try server.request(path: ["Users", server.session.userID, "Items"],
+                                      query: query(("ParentId", id), ("Recursive", "false"), ("SortBy", sortBy),
+                                                   ("SortOrder", options.sortOrder), ("Limit", limit), ("Fields", fields)))
+        }
+        return try server.request(path: ["Playlists", id, "Items"],
+                                  query: query(("UserId", server.session.userID), ("Limit", limit), ("Fields", fields)))
     }
 
     func discoveredJellyfinHomeLists(_ kind: LibraryListKind) async throws -> [HomeCustomRow] {

@@ -66,7 +66,8 @@ struct HomeLayout {
         var discoversCollectionRows: Bool?
         var discoversPlaylistRows: Bool?
         var showsDiscoveredCollectionEpisodes: Bool?
-        var collectionRowOptions: HomeCollectionRowOptions?
+        var collectionRowOptions: HomeLibraryListRowOptions?
+        var playlistRowOptions: HomeLibraryListRowOptions?
         var externalRows: [ExternalHomeRow]?
         var hiddenMoonbaseExternalRows: Set<String>?
         var moonbaseExternalRowReceipts: [String: Data]?
@@ -288,12 +289,20 @@ struct HomeLayout {
         accounts[accountID, default: AccountLayout()].showsDiscoveredCollectionEpisodes = enabled
     }
 
-    func collectionRowOptions(accountID: String) -> HomeCollectionRowOptions {
-        accounts[accountID]?.collectionRowOptions ?? HomeCollectionRowOptions()
+    func collectionRowOptions(accountID: String) -> HomeLibraryListRowOptions {
+        accounts[accountID]?.collectionRowOptions ?? HomeLibraryListRowOptions()
     }
 
-    mutating func setCollectionRowOptions(_ options: HomeCollectionRowOptions, accountID: String) {
+    mutating func setCollectionRowOptions(_ options: HomeLibraryListRowOptions, accountID: String) {
         accounts[accountID, default: AccountLayout()].collectionRowOptions = options
+    }
+
+    func playlistRowOptions(accountID: String) -> HomeLibraryListRowOptions {
+        accounts[accountID]?.playlistRowOptions ?? HomeLibraryListRowOptions()
+    }
+
+    mutating func setPlaylistRowOptions(_ options: HomeLibraryListRowOptions, accountID: String) {
+        accounts[accountID, default: AccountLayout()].playlistRowOptions = options
     }
 
     func discoversCollectionRows(accountID: String) -> Bool {

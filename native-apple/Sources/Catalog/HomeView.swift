@@ -19,7 +19,8 @@ struct HomeView: View {
         let session: ServerSession?
         let rows: [HomeCustomRow]
         let revision: Int
-        let discoveredOptions: HomeCollectionRowOptions?
+        let discoveredCollectionOptions: HomeLibraryListRowOptions?
+        let discoveredPlaylistOptions: HomeLibraryListRowOptions?
         let discoveredProfileRevision: UUID?
         let showsDiscoveredEpisodes: Bool
     }
@@ -35,7 +36,7 @@ struct HomeView: View {
         let session: ServerSession
         let profileRevision: UUID
         let revision: Int
-        let options: HomeCollectionRowOptions
+        let options: HomeLibraryListRowOptions
     }
 
     private struct FederatedActivityLoad: Equatable {
@@ -885,10 +886,11 @@ struct HomeView: View {
     private var customLoad: CustomLoad {
         let rows = customRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
         let hasDiscoveredCollections = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
-        let hasDiscoveredLists = hasDiscoveredCollections || rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) }
+        let hasDiscoveredPlaylists = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) }
         return CustomLoad(session: catalog.server?.session, rows: rows, revision: catalog.homeRevision,
-                          discoveredOptions: hasDiscoveredCollections ? layout.collectionRowOptions(accountID: accountID) : nil,
-                          discoveredProfileRevision: hasDiscoveredLists ? accounts.activeProfileRevision : nil,
+                          discoveredCollectionOptions: hasDiscoveredCollections ? layout.collectionRowOptions(accountID: accountID) : nil,
+                          discoveredPlaylistOptions: hasDiscoveredPlaylists ? layout.playlistRowOptions(accountID: accountID) : nil,
+                          discoveredProfileRevision: hasDiscoveredCollections || hasDiscoveredPlaylists ? accounts.activeProfileRevision : nil,
                           showsDiscoveredEpisodes: hasDiscoveredCollections && layout.showsDiscoveredCollectionEpisodes(accountID: accountID))
     }
 
@@ -1641,22 +1643,30 @@ struct HomeView: View {
         let ids = Set(load.rows.map(\.id))
         customItems = customItems.filter { ids.contains($0.key) }
         guard load.revision > 0 else { return }
-        let rows: [HomeCustomRow]
+        var rows = load.rows
         if let previous = completedCustomLoad, previous.session == load.session, previous.revision == load.revision,
-           previous.rows == load.rows, previous.discoveredProfileRevision == load.discoveredProfileRevision,
-           previous.discoveredOptions != load.discoveredOptions || previous.showsDiscoveredEpisodes != load.showsDiscoveredEpisodes {
-            rows = load.rows.filter { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
-        } else {
-            rows = load.rows
+           previous.rows == load.rows, previous.discoveredProfileRevision == load.discoveredProfileRevision {
+            let collectionsChanged = previous.discoveredCollectionOptions != load.discoveredCollectionOptions
+                || previous.showsDiscoveredEpisodes != load.showsDiscoveredEpisodes
+            let playlistsChanged = previous.discoveredPlaylistOptions != load.discoveredPlaylistOptions
+            if collectionsChanged || playlistsChanged {
+                rows = load.rows.filter { row in
+                    (collectionsChanged && row.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix))
+                        || (playlistsChanged && row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix))
+                }
+            }
         }
         await withTaskGroup(of: (String, [MediaItem]?).self) { group in
             var pending = rows.makeIterator()
             func enqueue() {
                 guard let row = pending.next() else { return }
                 group.addTask {
-                    let items = try? await row.items(on: server, discoveredOptions: load.discoveredOptions ?? .init(),
+                    let items = try? await row.items(on: server,
+                                                     discoveredCollectionOptions: load.discoveredCollectionOptions ?? .init(),
+                                                     discoveredPlaylistOptions: load.discoveredPlaylistOptions ?? .init(),
                                                      showsDiscoveredEpisodes: load.showsDiscoveredEpisodes)
-                    return (row.id, items.map { HomeCustomRow.preview($0) })
+                    let preservesOccurrences = row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix)
+                    return (row.id, items.map { HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences) })
                 }
             }
             for _ in 0..<4 { enqueue() }
@@ -1856,6 +1866,7 @@ struct HomeView: View {
             rowStyle: rowStyle, imageType: rowImageType(row),
             loadMore: loadMore,
             loadingMore: paging?.request != nil || (paging != nil && catalog.loadingHome),
+            preservesPlaylistOccurrences: row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix),
             retryingMore: paging?.hasFailure == true,
             loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore"
         )
@@ -2142,27 +2153,37 @@ struct HomeLayoutEditor: View {
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
         case collectionEpisodes, playlistDiscovery
-        case collectionSortField, collectionSortDirection
+        case libraryListSort(LibraryListSortRoute)
     }
 
-    private enum CollectionSortRoute: Hashable {
-        case field, direction
+    private enum LibraryListSortRoute: Hashable {
+        case field(LibraryListKind), direction(LibraryListKind)
+
+        var kind: LibraryListKind {
+            switch self {
+            case .field(let kind), .direction(let kind): kind
+            }
+        }
 
         var title: LocalizedStringResource {
             switch self {
-            case .field: LocalizedStringResource("Collections Row Sorting")
+            case .field(.collection): LocalizedStringResource("Collections Row Sorting")
+            case .field(.playlist): LocalizedStringResource("Playlist Row Sorting")
             case .direction: LocalizedStringResource("Sort Order")
             }
         }
 
-        var focus: RowFocus { self == .field ? .collectionSortField : .collectionSortDirection }
-        var identifier: String { self == .field ? "home.collections.sort" : "home.collections.sort-order" }
+        var identifier: String {
+            let subject = kind == .playlist ? "playlists" : "collections"
+            let field = self == .field(kind) ? "sort" : "sort-order"
+            return "home.\(subject).\(field)"
+        }
     }
 
     @FocusState private var rowFocus: RowFocus?
     @State private var visibilityFocusTarget: RowFocus?
     @State private var showsCustomRowPicker = false
-    @State private var collectionSortRoute: CollectionSortRoute?
+    @State private var libraryListSortRoute: LibraryListSortRoute?
     @Environment(\.resetFocus) private var resetFocus
     @Namespace private var editorFocusScope
     #endif
@@ -2507,7 +2528,7 @@ struct HomeLayoutEditor: View {
                             #endif
                             if layout.discoversCollectionRows(accountID: accountID) ||
                                 layout.isEnabled(row: HomeSupplement.collections.id, accountID: accountID) {
-                                collectionSortingControls
+                                libraryListSortingControls(.collection)
                             }
                             if layout.discoversCollectionRows(accountID: accountID) {
                                 collectionEpisodeControl
@@ -2526,6 +2547,9 @@ struct HomeLayoutEditor: View {
                             .focused($rowFocus, equals: .playlistDiscovery)
                             .id(RowFocus.playlistDiscovery)
                             #endif
+                            if layout.discoversPlaylistRows(accountID: accountID) {
+                                libraryListSortingControls(.playlist)
+                            }
                         }
                     }
                 }
@@ -2696,11 +2720,11 @@ struct HomeLayoutEditor: View {
             .onChange(of: showsCustomRowPicker) { wasPresented, presented in
                 if wasPresented && !presented { visibilityFocusTarget = .addCustomRow }
             }
-            .navigationDestination(item: $collectionSortRoute) { route in
-                collectionSortOptions(route)
+            .navigationDestination(item: $libraryListSortRoute) { route in
+                libraryListSortOptions(route)
             }
-            .onChange(of: collectionSortRoute) { previous, current in
-                if current == nil { visibilityFocusTarget = previous?.focus }
+            .onChange(of: libraryListSortRoute) { previous, current in
+                if current == nil, let previous { visibilityFocusTarget = .libraryListSort(previous) }
             }
             #endif
             .toolbar {
@@ -2736,11 +2760,11 @@ struct HomeLayoutEditor: View {
     }
 
     @ViewBuilder
-    private var collectionSortingControls: some View {
+    private func libraryListSortingControls(_ kind: LibraryListKind) -> some View {
         #if os(tvOS)
-        let options = layout.collectionRowOptions(accountID: accountID)
-        collectionSortLink(.field, value: options.sort.title)
-        collectionSortLink(.direction, value: options.descending ? String(localized: "Descending") : String(localized: "Ascending"))
+        let options = libraryListOptions(kind)
+        libraryListSortLink(.field(kind), value: options.sort.title)
+        libraryListSortLink(.direction(kind), value: options.descending ? String(localized: "Descending") : String(localized: "Ascending"))
         #endif
     }
 
@@ -2761,9 +2785,13 @@ struct HomeLayoutEditor: View {
     }
 
     #if os(tvOS)
-    private func collectionSortLink(_ route: CollectionSortRoute, value: String) -> some View {
+    private func libraryListOptions(_ kind: LibraryListKind) -> HomeLibraryListRowOptions {
+        kind == .playlist ? layout.playlistRowOptions(accountID: accountID) : layout.collectionRowOptions(accountID: accountID)
+    }
+
+    private func libraryListSortLink(_ route: LibraryListSortRoute, value: String) -> some View {
         Button {
-            collectionSortRoute = route
+            libraryListSortRoute = route
         } label: {
             HStack {
                 VStack(alignment: .leading) {
@@ -2778,33 +2806,33 @@ struct HomeLayoutEditor: View {
             }
         }
         .accessibilityIdentifier(route.identifier)
-        .focused($rowFocus, equals: route.focus)
-        .id(route.focus)
+        .focused($rowFocus, equals: .libraryListSort(route))
+        .id(RowFocus.libraryListSort(route))
     }
 
-    private func collectionSortOptions(_ route: CollectionSortRoute) -> some View {
-        let options = layout.collectionRowOptions(accountID: accountID)
+    private func libraryListSortOptions(_ route: LibraryListSortRoute) -> some View {
+        let options = libraryListOptions(route.kind)
         return List {
             switch route {
             case .field:
-                ForEach(HomeCollectionRowOptions.Sort.allCases) { sort in
-                    collectionSortChoice(sort.title, selected: options.sort == sort) {
-                        updateCollectionRowOption(\.sort, value: sort)
+                ForEach(HomeLibraryListRowOptions.Sort.allCases) { sort in
+                    libraryListSortChoice(sort.title, selected: options.sort == sort) {
+                        updateLibraryListRowOption(route.kind, \.sort, value: sort)
                     }
                 }
             case .direction:
-                collectionSortChoice(String(localized: "Ascending"), selected: !options.descending) {
-                    updateCollectionRowOption(\.descending, value: false)
+                libraryListSortChoice(String(localized: "Ascending"), selected: !options.descending) {
+                    updateLibraryListRowOption(route.kind, \.descending, value: false)
                 }
-                collectionSortChoice(String(localized: "Descending"), selected: options.descending) {
-                    updateCollectionRowOption(\.descending, value: true)
+                libraryListSortChoice(String(localized: "Descending"), selected: options.descending) {
+                    updateLibraryListRowOption(route.kind, \.descending, value: true)
                 }
             }
         }
         .navigationTitle(route.title)
     }
 
-    private func collectionSortChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    private func libraryListSortChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
                 Text(title)
@@ -2815,13 +2843,17 @@ struct HomeLayoutEditor: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func updateCollectionRowOption<Value>(_ keyPath: WritableKeyPath<HomeCollectionRowOptions, Value>, value: Value) {
+    private func updateLibraryListRowOption<Value>(_ kind: LibraryListKind, _ keyPath: WritableKeyPath<HomeLibraryListRowOptions, Value>,
+                                                   value: Value) {
+        var options = libraryListOptions(kind)
+        options[keyPath: keyPath] = value
         update { layout in
-            var options = layout.collectionRowOptions(accountID: accountID)
-            options[keyPath: keyPath] = value
-            layout.setCollectionRowOptions(options, accountID: accountID)
+            switch kind {
+            case .collection: layout.setCollectionRowOptions(options, accountID: accountID)
+            case .playlist: layout.setPlaylistRowOptions(options, accountID: accountID)
+            }
         }
-        collectionSortRoute = nil
+        libraryListSortRoute = nil
     }
     #endif
 

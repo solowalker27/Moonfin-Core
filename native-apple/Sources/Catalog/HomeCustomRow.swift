@@ -35,16 +35,21 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         }
     }
 
-    func items(on server: MediaServer, discoveredOptions: HomeCollectionRowOptions = .init(),
+    func items(on server: MediaServer, discoveredCollectionOptions: HomeLibraryListRowOptions = .init(),
+               discoveredPlaylistOptions: HomeLibraryListRowOptions = .init(),
                showsDiscoveredEpisodes: Bool = false) async throws -> [MediaItem] {
         switch source {
-        case .playlist(let id), .discoveredPlaylist(let id):
+        case .playlist(let id):
             return try await listEntries(.playlist, id: id, server: server)
+        case .discoveredPlaylist(let id):
+            return try await LibraryListsClient(server: server).discoveredJellyfinPlaylistMembers(
+                id, options: discoveredPlaylistOptions
+            )
         case .collection(let id):
             return try await listEntries(.collection, id: id, server: server)
         case .discoveredCollection(let id):
             return try await LibraryListsClient(server: server).discoveredJellyfinCollectionMembers(
-                id, options: discoveredOptions, showsEpisodes: showsDiscoveredEpisodes
+                id, options: discoveredCollectionOptions, showsEpisodes: showsDiscoveredEpisodes
             )
         case .genre(let libraryID, let genreID, let scope):
             let genre = GenreCategory(id: genreID, name: title, count: nil)
@@ -58,8 +63,9 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         return try await LibraryListsClient(server: server).entries(in: item, kind: kind)
     }
 
-    static func preview(_ items: [MediaItem], limit: Int = 18) -> [MediaItem] {
+    static func preview(_ items: [MediaItem], limit: Int = 18, preservesOccurrences: Bool = false) -> [MediaItem] {
         guard limit > 0 else { return [] }
+        if preservesOccurrences { return Array(items.prefix(limit)) }
         var seen = Set<String>()
         var titles: [MediaItem] = []
         for item in items where seen.insert(item.id).inserted {

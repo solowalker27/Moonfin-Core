@@ -29,6 +29,7 @@ GROUPS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditH
 CUSTOM_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeAddsAndRemovesTheExactCollection"
 DISCOVERY_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeDiscoversOnlyOptedInCollectionShelves"
 SORT_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinCollectionRowSortUsesServerOrderAndStaysWithItsViewer"
+PLAYLIST_ORDER_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinDiscoveredPlaylistSortPreservesStoredOccurrencesAndExactBack"
 PLAYLIST_DISCOVERY_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinDiscoversOnlyAuthorizedOptedInPlaylistShelves"
 MEMBER_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinDiscoveredCollectionMemberOrderKeepsSeriesCollapsed"
 USERNAME = "Hidden Home Paging Viewer"
@@ -117,7 +118,7 @@ def actual_pages(viewer, viewer_id, endpoint, *allowed_counts):
 
 
 
-def prepare_playlists(address, admin, viewer, viewer_id, stock, resume, bookmarks):
+def prepare_playlists(address, admin, viewer, viewer_id, stock, resume, bookmarks, ordering):
     peer, peer_id, peer_password = HIDE["ordinary_viewer"](admin, address, PEER_USERNAME)
     def create(account, user_id, title, movie, *, public=False, shares=()):
         return account.request("/Playlists", "POST", {
@@ -137,7 +138,28 @@ def prepare_playlists(address, admin, viewer, viewer_id, stock, resume, bookmark
         "peer": {public: "Public Evening Queue", shared: "Shared Evening Queue", private: "Private Peer Queue"},
     }
     assert len({manual, picked, public, shared, private}) == 5
-    expected_members = dict(zip((manual, picked, public, shared, private), [item["id"] for item in resume]))
+    expected_members = {playlist: [movie["id"]] for playlist, movie in zip((manual, picked, public, shared, private), resume)}
+    if ordering:
+        playlist_items = f"/Playlists/{picked}/Items"
+        for movie in (resume[3], resume[2], resume[1]):
+            viewer.request(playlist_items + "?" + urlencode({"Ids": movie["id"]}), "POST")
+        default_items = viewer.request(playlist_items + "?" + urlencode({"UserId": viewer_id, "Limit": 500}))["Items"]
+        expected_members[picked] = [resume[index]["id"] for index in (1, 3, 2, 1)]
+        assert [item["Id"] for item in default_items] == expected_members[picked]
+        repeated_ids = [item.get("PlaylistItemId") for item in default_items if item["Id"] == resume[1]["id"]]
+        assert len(repeated_ids) == 2 and repeated_ids[0] and repeated_ids[0] == repeated_ids[1]
+
+        def catalog_order(direction):
+            path = f"/Users/{viewer_id}/Items?" + urlencode({
+                "ParentId": picked, "Recursive": "false", "Limit": 500, "SortBy": "SortName", "SortOrder": direction,
+            })
+            items = viewer.request(path)["Items"]
+            assert all(not item.get("PlaylistItemId") for item in items)
+            return [item["Id"] for item in items]
+
+        assert catalog_order("Ascending") == [resume[index]["id"] for index in (1, 2, 3)]
+        descending = catalog_order("Descending")
+        assert descending == [resume[index]["id"] for index in (3, 2, 1)]
     def authorized_lists(account, user_id):
         query = urlencode({"IncludeItemTypes": "Playlist", "Recursive": "true", "SortBy": "SortName",
                            "SortOrder": "Ascending", "StartIndex": 0, "Limit": 250})
@@ -153,7 +175,7 @@ def prepare_playlists(address, admin, viewer, viewer_id, stock, resume, bookmark
         assert authorized_lists(peer, peer_id) == expected["peer"]
         for account, user, access in ((viewer, viewer_id, "active"), (peer, peer_id, "peer")):
             assert memberships(account, user, expected[access]) == {
-                playlist: [expected_members[playlist]] for playlist in expected[access]
+                playlist: expected_members[playlist] for playlist in expected[access]
             }
 
     verify_playlists()
@@ -167,6 +189,12 @@ def prepare_playlists(address, admin, viewer, viewer_id, stock, resume, bookmark
         "targetSource": source["Id"], "targetDetails": movie["Overview"], "bookmarkTicks": bookmarks[resume[1]["id"]],
         "peer": peer_id, "peerName": PEER_USERNAME, "activeIDs": sorted(expected["active"]), "peerIDs": sorted(expected["peer"]),
     }
+
+    if ordering:
+        stock["editPlaylists"]["ordering"] = {
+            "defaultOrder": expected_members[picked], "descendingOrder": descending,
+            "repeatedID": repeated_ids[0],
+        }
 
     def verify_after():
         verify_playlists()
@@ -231,7 +259,7 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     collection_sort = layout == "edit-collection-sort"
     collection_members = layout in {"edit-collection-members", "edit-collection-episodes"}
     collection_workflow = layout in {"edit-collection", "edit-discovered"} or collection_sort or collection_members
-    playlist_workflow = layout == "edit-discovered-playlists"
+    playlist_workflow = layout in {"edit-discovered-playlists", "edit-playlist-order"}
     edit_order = layout in {"edit-order", "edit-groups"} or collection_workflow or playlist_workflow
     resume_prefix = 0 if edit_order or layout == "standalone" else len(resume) if exhaust else 2 * PAGE_SIZE
     next_prefix = 0 if edit_order or layout == "standalone-resume" else len(next_up) if exhaust else 2 * PAGE_SIZE
@@ -274,7 +302,8 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
                               "movieID": movie["id"], "episodeID": episode["id"], "movieDetails": data["Overview"],
                               "source": source["Id"], "ticks": bookmark_ticks[movie["id"]]}
     if playlist_workflow:
-        peer_password, verify_after = prepare_playlists(address, admin, viewer, viewer_id, stock, resume, bookmark_ticks)
+        peer_password, verify_after = prepare_playlists(address, admin, viewer, viewer_id, stock, resume,
+                                                        bookmark_ticks, ordering=layout == "edit-playlist-order")
         return stock, password, peer_password, verify_after
     if not collection_workflow:
         return stock, password, None, None
@@ -503,6 +532,15 @@ class PagingRelay(ACTIVITY["ActivityRelay"]):
                 self.server.receipt["playlistReads"].append({
                     "playlist": match[1], "resource": match[2] or "metadata", "status": status, "viewer": viewer,
                     "scoped": query.get("userid") == (self.server.viewer_id if authorized else self.server.peer_id),
+                    "limit": int(query.get("limit", "0")),
+                })
+            if self.server.playlist_ids and self.command == "GET" and query.get("parentid") in self.server.playlist_ids:
+                viewer = ("active" if authorized and path == f"/Users/{self.server.viewer_id}/Items" else
+                          "peer" if token and token[1] in self.server.peer_tokens and path == f"/Users/{self.server.peer_id}/Items"
+                          else "unknown")
+                self.server.receipt["playlistParentReads"].append({
+                    "playlist": query["parentid"], "viewer": viewer, "status": status, "recursive": query.get("recursive"),
+                    "sortBy": query.get("sortby"), "sortOrder": query.get("sortorder"), "limit": int(query.get("limit", "0")),
                 })
             if self.server.collection_ids or self.server.playlist_ids:
                 collection = query.get("parentid")
@@ -552,7 +590,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("later-visible", "exhausted"), required=True)
-    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection", "edit-discovered", "edit-collection-sort", "edit-collection-members", "edit-collection-episodes", "edit-discovered-playlists"), default="combined")
+    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection", "edit-discovered", "edit-collection-sort", "edit-collection-members", "edit-collection-episodes", "edit-discovered-playlists", "edit-playlist-order"), default="combined")
     parser.add_argument("--hold-first", action="store_true", help="Hold the first continuation of the row under test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -562,7 +600,7 @@ def main():
         parser.error("--hold-first requires later-visible with the standalone or standalone-both layout.")
     edit_home_tests = {"edit-order": ORDER_UI, "edit-groups": GROUPS_UI, "edit-collection": CUSTOM_UI, "edit-discovered": DISCOVERY_UI,
                        "edit-collection-sort": SORT_UI, "edit-collection-members": MEMBER_UI,
-                       "edit-discovered-playlists": PLAYLIST_DISCOVERY_UI,
+                       "edit-discovered-playlists": PLAYLIST_DISCOVERY_UI, "edit-playlist-order": PLAYLIST_ORDER_UI,
                        "edit-collection-episodes":
                            "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinDiscoveredCollectionShowsIndividualEpisodes"}
     if args.layout in edit_home_tests and args.case != "later-visible":
@@ -580,7 +618,7 @@ def main():
             movie_count, next_up_count = 1, 1
         if args.layout in {"edit-collection", "edit-discovered", "edit-collection-sort"}:
             movie_count = 3
-        if args.layout in {"edit-collection-members", "edit-collection-episodes", "edit-discovered-playlists"}:
+        if args.layout in {"edit-collection-members", "edit-collection-episodes", "edit-discovered-playlists", "edit-playlist-order"}:
             movie_count = 5
         test = edit_home_tests.get(args.layout, RESUME_UI if resume_series else UI)
         make_media(root, movie_count, next_up_count, resume_series, args.layout == "edit-collection-episodes")
@@ -616,7 +654,7 @@ def main():
                 relay.released = Event()
                 relay.receipt = {"transport": [], "details": [], "edl": [], "pages": [], "otherPaging": [], "held": False,
                                  "collections": [], "unexpectedWrites": [], "seriesEpisodes": [],
-                                 "playlistDiscovery": [], "playlistReads": []}
+                                 "playlistDiscovery": [], "playlistReads": [], "playlistParentReads": []}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{

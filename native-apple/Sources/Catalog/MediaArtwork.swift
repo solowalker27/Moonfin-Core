@@ -52,11 +52,14 @@ struct MediaTile: View {
     let item: MediaItem
     var wide = false
     var homeImageType: NativeHomeRowImageType? = nil
+    var playlistOccurrence: Int? = nil
     let open: (MediaItem) -> Void
 
     var body: some View {
         let current = catalog.resolved(item)
         let activate = { open(current) }
+        let titleID = "catalog.item.\(current.id)"
+        let identifier = playlistOccurrence.map { "\(titleID).occurrence.\($0)" } ?? titleID
         Button(action: activate) {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear
@@ -102,12 +105,31 @@ struct MediaTile: View {
         #endif
         .accessibilityLabel(current.name)
         .accessibilityHint(current.metadata)
-        .accessibilityIdentifier("catalog.item.\(current.id)")
+        .accessibilityIdentifier(identifier)
         .modifier(RemoteCatalogTileFocus(activate: activate))
     }
 
     private var aspectRatio: Double {
         ["MusicAlbum", "MusicArtist", "Audio", "Person", "Photo"].contains(item.type) ? 1 : 2.0 / 3
+    }
+}
+
+struct PlaylistShelfOccurrence: Identifiable {
+    struct ID: Hashable {
+        let mediaID: String
+        let occurrence: Int
+    }
+
+    let id: ID
+    let item: MediaItem
+
+    static func ordered(_ items: [MediaItem]) -> [Self] {
+        var occurrences: [String: Int] = [:]
+        return items.map { item in
+            let occurrence = occurrences[item.id, default: 0]
+            occurrences[item.id] = occurrence + 1
+            return .init(id: .init(mediaID: item.id, occurrence: occurrence), item: item)
+        }
     }
 }
 
@@ -127,6 +149,7 @@ struct MediaShelf: View {
     var imageType: NativeHomeRowImageType? = nil
     var loadMore: (() -> Void)? = nil
     var loadingMore = false
+    var preservesPlaylistOccurrences = false
     var retryingMore = false
     var loadMoreIdentifier = "home.activity.loadMore"
     var hideActionTitle: LocalizedStringKey = "Hide from Continue Watching"
@@ -165,31 +188,19 @@ struct MediaShelf: View {
                 }
             }
             .padding(.horizontal, CatalogLayout.inset)
-            NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
-                identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
-                imageType: imageType) { item, wide, artwork in
-                tile(item, wide: wide, artwork: artwork)
-                    .contextMenu {
-                        if let openDetails {
-                            Button("Go to Details", systemImage: "info.circle") { openDetails(item) }
-                                .accessibilityIdentifier("home.activity.open-details")
-                        } else if let playFromMenu,
-                                  let playable = NativeMediaBarActivation.activityPlayableItem(catalog.resolved(item), policy: kidsModePolicy) {
-                            let hasBookmark = (playable.userData?.positionTicks ?? 0) > 0 && playable.userData?.played != true
-                            let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
-                            Button(title, systemImage: "play.fill") { playFromMenu(playable) }
-                                .accessibilityIdentifier("home.activity.play")
-                        }
-                        if let hideFromContinueWatching, canHideFromContinueWatching(item) {
-                            Button(hideActionTitle, systemImage: "eye.slash") {
-                                hideFromContinueWatching(item)
-                            }
-                        }
-                        if let hideFromNextUp, HomeVisibility.canHideFromNextUp(item) {
-                            Button("Hide from Next Up", systemImage: "eye.slash") { hideFromNextUp(item) }
-                                .accessibilityIdentifier("home.activity.hide-next-up")
-                        }
-                    }
+            if preservesPlaylistOccurrences {
+                let entries = PlaylistShelfOccurrence.ordered(shelf.items)
+                NativeHomeMediaRow(items: entries, style: rowStyle, prefersWide: shelf.wide,
+                    identifier: shelf.id, media: { catalog.resolved($0.item) }, imageType: imageType) { row, wide, artwork in
+                    let occurrence = row.id.occurrence
+                    tileWithMenu(row.item, wide: wide, artwork: artwork, playlistOccurrence: occurrence == 0 ? nil : occurrence)
+                }
+            } else {
+                NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
+                    identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
+                    imageType: imageType) { item, wide, artwork in
+                    tileWithMenu(item, wide: wide, artwork: artwork)
+                }
             }
         }
         #if os(tvOS)
@@ -210,9 +221,36 @@ struct MediaShelf: View {
         #endif
     }
 
+    private func tileWithMenu(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?,
+                              playlistOccurrence: Int? = nil) -> some View {
+        tile(item, wide: wide, artwork: artwork, playlistOccurrence: playlistOccurrence)
+        .contextMenu {
+            if let openDetails {
+                Button("Go to Details", systemImage: "info.circle") { openDetails(item) }
+                    .accessibilityIdentifier("home.activity.open-details")
+            } else if let playFromMenu,
+                      let playable = NativeMediaBarActivation.activityPlayableItem(catalog.resolved(item), policy: kidsModePolicy) {
+                let hasBookmark = (playable.userData?.positionTicks ?? 0) > 0 && playable.userData?.played != true
+                let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
+                Button(title, systemImage: "play.fill") { playFromMenu(playable) }
+                    .accessibilityIdentifier("home.activity.play")
+            }
+            if let hideFromContinueWatching, canHideFromContinueWatching(item) {
+                Button(hideActionTitle, systemImage: "eye.slash") {
+                    hideFromContinueWatching(item)
+                }
+            }
+            if let hideFromNextUp, HomeVisibility.canHideFromNextUp(item) {
+                Button("Hide from Next Up", systemImage: "eye.slash") { hideFromNextUp(item) }
+                    .accessibilityIdentifier("home.activity.hide-next-up")
+            }
+        }
+    }
+
     @ViewBuilder
-    private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?) -> some View {
-        let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork, open: open)
+    private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?) -> some View {
+        let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork,
+                             playlistOccurrence: playlistOccurrence, open: open)
         #if os(tvOS)
         if let play = remotePlaybackAction?(item) {
             tile

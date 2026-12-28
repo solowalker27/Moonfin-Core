@@ -296,9 +296,9 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
                              "CriticRating,SortName", "CommunityRating,SortName", "SortName", "DatePlayed,SortName",
                              "PlayCount,SortName", "AlbumArtist,Album,SortName", "Album,SortName", "Artist,Album,SortName",
                              "IndexNumber,SortName", "Genre,SortName", "IsFolder,SortName"]
-        XCTAssertEqual(HomeCollectionRowOptions.Sort.allCases.map(\.sortBy), expectedSorts)
+        XCTAssertEqual(HomeLibraryListRowOptions.Sort.allCases.map(\.sortBy), expectedSorts)
 
-        for (option, expected) in zip(HomeCollectionRowOptions.Sort.allCases, expectedSorts) {
+        for (option, expected) in zip(HomeLibraryListRowOptions.Sort.allCases, expectedSorts) {
             let request = try client.jellyfinHomeCollectionsRequest(.init(sort: option, descending: true))
             XCTAssertEqual(request.httpMethod, "GET")
             let url = try XCTUnwrap(request.url)
@@ -316,7 +316,7 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
             serverName: "Fixture", kind: .jellyfin, userID: "selected-viewer", userName: "Viewer",
             token: "fixture-collection-member-token", deviceID: "fixture-device"))
         let client = LibraryListsClient(server: server)
-        for (sort, expected) in [(HomeCollectionRowOptions.Sort.playlistOrder, nil),
+        for (sort, expected) in [(HomeLibraryListRowOptions.Sort.playlistOrder, nil),
                                  (.myRating, nil), (.items(.dateAdded), "DateCreated,SortName")] {
             let request = try client.jellyfinDiscoveredCollectionMembersRequest("the-collection",
                 options: .init(sort: sort, descending: true))
@@ -328,6 +328,59 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
             expectedQuery["SortBy"] = expected
             XCTAssertEqual(Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") }), expectedQuery)
         }
+    }
+
+    func testDiscoveredPlaylistMembersUseExactDedicatedAndSortedCatalogRoutes() throws {
+        let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!,
+            serverName: "Fixture", kind: .jellyfin, userID: "selected-viewer", userName: "Viewer",
+            token: "fixture-playlist-member-token", deviceID: "fixture-device"))
+        let client = LibraryListsClient(server: server)
+        for field in [HomeLibraryListRowOptions.Sort.playlistOrder, .myRating] {
+            let request = try client.jellyfinDiscoveredPlaylistMembersRequest("queue",
+                options: .init(sort: field, descending: true))
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(url.path, "/prefix/Playlists/queue/Items")
+            let parameters = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: parameters.map { ($0.name, $0.value ?? "") }), [
+                "UserId": "selected-viewer", "Limit": "500", "Fields": "Overview,Genres,UserData",
+            ])
+        }
+        let request = try client.jellyfinDiscoveredPlaylistMembersRequest("queue",
+            options: .init(sort: .items(.dateAdded), descending: true))
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.path, "/prefix/Users/selected-viewer/Items")
+        let parameters = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: parameters.map { ($0.name, $0.value ?? "") }), [
+            "ParentId": "queue", "Recursive": "false", "SortBy": "DateCreated,SortName",
+            "SortOrder": "Descending", "Limit": "500", "Fields": "Overview,Genres,UserData",
+        ])
+    }
+
+    func testPlaylistOccurrenceIdentityKeepsTheRepeatedTitleWithoutChangingCanonicalMedia() {
+        var repeated = MediaItem(id: "same", name: "Repeated Movie", type: "Movie")
+        repeated.playlistEntryID = "same-ambiguous-stock-key"
+        let separator = MediaItem(id: "middle", name: "Middle Movie", type: "Movie")
+        let stock = [repeated, separator, repeated]
+        let entries = PlaylistShelfOccurrence.ordered(HomeCustomRow.preview(stock, preservesOccurrences: true))
+        XCTAssertEqual(entries.map(\.item.id), ["same", "middle", "same"])
+        XCTAssertEqual(entries.map(\.item.playlistEntryID), ["same-ambiguous-stock-key", nil, "same-ambiguous-stock-key"])
+        XCTAssertEqual(Set(entries.map(\.id)).count, 3)
+        XCTAssertEqual(entries.map(\.id), PlaylistShelfOccurrence.ordered(stock).map(\.id))
+        XCTAssertEqual(HomeCustomRow.preview(stock).map(\.id), ["same", "middle"])
+    }
+
+    func testPlaylistSortingPersistsSeparatelyFromCollectionsAndOtherViewers() {
+        var layout = HomeLayout()
+        layout.setCollectionRowOptions(.init(sort: .items(.dateAdded), descending: true), accountID: "active")
+        let old = HomeLayout(data: layout.data)
+        XCTAssertEqual(old.playlistRowOptions(accountID: "active"), HomeLibraryListRowOptions())
+        layout.setPlaylistRowOptions(.init(sort: .items(.runtime), descending: true), accountID: "active")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertEqual(restored.playlistRowOptions(accountID: "active").sort, .items(.runtime))
+        XCTAssertEqual(restored.playlistRowOptions(accountID: "active").sortOrder, "Descending")
+        XCTAssertEqual(restored.collectionRowOptions(accountID: "active").sort, .items(.dateAdded))
+        XCTAssertEqual(restored.playlistRowOptions(accountID: "peer"), HomeLibraryListRowOptions())
     }
 
     func testPlaylistDiscoveryUsesTheExactOrdinaryViewerCatalogRequest() throws {
@@ -472,7 +525,7 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
         let restored = HomeLayout(data: layout.data)
         XCTAssertEqual(restored.collectionRowOptions(accountID: "active").sort.sortBy, "DateCreated,SortName")
         XCTAssertEqual(restored.collectionRowOptions(accountID: "active").sortOrder, "Descending")
-        XCTAssertEqual(restored.collectionRowOptions(accountID: "other"), HomeCollectionRowOptions())
+        XCTAssertEqual(restored.collectionRowOptions(accountID: "other"), HomeLibraryListRowOptions())
     }
 }
 
@@ -504,8 +557,11 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             struct Playlists: Decodable {
                 let manual: String
                 let manualTitle: String
+                let selected: String
                 let peer: String
                 let peerName: String
+                struct Ordering: Decodable { let defaultOrder: [String] }
+                let ordering: Ordering?
             }
             let editPlaylists: Playlists?
             let collectionSort: SortFixture?
@@ -576,6 +632,12 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             XCTAssertNotEqual(viewer.accountID, second.accountID)
             layout.saveCustomRow(.init(source: .playlist(playlists.manual), title: playlists.manualTitle),
                                  accountID: viewer.accountID)
+            if playlists.ordering != nil {
+                layout.setDiscoversPlaylistRows(true, accountID: viewer.accountID)
+                layout.setDiscoversPlaylistRows(true, accountID: second.accountID)
+                let row = HomeCustomRow(source: .discoveredPlaylist(playlists.selected), title: "Evening Queue")
+                layout.setEnabled(true, row: row.id, accountID: viewer.accountID)
+            }
             layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: second.accountID)
             if let order = stock.editOrder {
                 for row in [HomeLayout.featured, HomeLayout.latest, HomeLayout.rewatch] + order.libraryIDs.map(HomeLayout.latestInLibrary) {
