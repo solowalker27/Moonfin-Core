@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV linked Favorite Movies | Audit the pinned merged Favorite Movies row, authorized source cursors and existing owner navigation | Verify ordered pages, same-ID isolation, exact linked playback and Back, and no linked reads with merge disabled. |
 | Jellyfin iPhone secondary subtitle color | Audit the pinned named choices, default inheritance and legacy styles | Verify independent secondary glyph colors, primary color and sizing, viewer storage and the authored bitmap path. |
-| Jellyfin Apple TV Player Buttons visibility | Audit the pinned optional transport button settings and start with Playback Speed | Verify that hiding and restoring Speed changes the actual AVKit controls, survives relaunch and preserves native playback and chapters. |
+| Jellyfin Apple TV Playback Info visibility | Extend the verified Player Buttons settings to the pinned optional diagnostics action | Verify hide and restore on the native transport, exact Direct Play and remux diagnostics, and original native Back and playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Playback Speed visibility, `2c3d6de75`. Ten signed stock checks verified hidden and restored native Speed across relaunch, playback at 0.998× while hidden and 2.003× after selecting 2×, exact chapters, native Play/Pause, Stop, and both clickpad regressions. Signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin iPhone secondary subtitle size, `4cd0c8e69`. Signed stock measured 24-point French glyphs at Default and 31 points at +30%, with English fixed at 24 and unchanged anchoring. The other viewer kept Default and the first viewer’s choice survived relaunch. Sixteen models, stock PGS and Timing and signed Apple TV passed. Dedicated resources were retired.
 
