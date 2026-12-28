@@ -41,7 +41,7 @@ enum PlaybackVideoSpeed: Float, CaseIterable, Identifiable {
 
 struct IPhonePlayerButtonPreferences {
     enum Button: String {
-        case speed, info
+        case speed, info, quality
     }
 
     static let storageKey = "nativeIPhoneHiddenOsdButtons"

@@ -46,6 +46,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_PLAYER_QUALITY_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                             "testStockJellyfinIPhonePlayerButtonsControlOnlyOptionalQuality")
 IPHONE_PLAYER_INFO_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                           "testStockJellyfinIPhonePlayerButtonsControlOnlyOptionalInformation")
 IPHONE_PLAYER_SPEED_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -234,7 +236,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
             if self.server.intercepted_stop or not token or token[1] not in self.server.tokens:
                 return None
             events = self.server.receipt["events"]
-            active = next((entry for entry in events if entry["event"] == "start"), None)
+            active = next((entry for entry in reversed(events) if entry["event"] == "start"), None)
             changing_quality = any(entry["event"] == "negotiate" and entry["bitrate"] == 2_000_000 for entry in events)
             if not active or not changing_quality:
                 return None
@@ -722,12 +724,16 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     return password, user["Id"], library, item_id, source_id, cut, second_password, second_viewer_id, delay_tracks, standalone_metadata
 
 
-def video_processing(config):
+def video_processing(config, bitrate_limits=None):
     codecs = set()
     for log in (config / "log").glob("FFmpeg*.log"):
         content = log.read_text(errors="replace")
         if "-hls_time" in content:
-            codecs.update(re.findall(r"-(?:codec|c):v:(?:0|\d+) ([-A-Za-z0-9_]+)", content))
+            video_codecs = re.findall(r"-(?:codec|c):v:(?:0|\d+) ([-A-Za-z0-9_]+)", content)
+            codecs.update(video_codecs)
+            if bitrate_limits is not None and any(codec != "copy" for codec in video_codecs):
+                bitrate_limits.update(int(rate) for rate in
+                                      re.findall(r"-maxrate(?::v(?::\d+)?)? (\d+)\b", content))
     return sorted(codecs)
 
 
@@ -776,6 +782,8 @@ def main():
                           help="Verify native caption fill profiles on exact stock iPhone SRT playback.")
     scenario.add_argument("--iphone-player-speed", choices=("standard", "larger"),
                           help="Verify viewer-scoped native iPhone Speed visibility and real source-clock rates.")
+    scenario.add_argument("--iphone-player-quality", action="store_true",
+                          help="Verify viewer-scoped iPhone Quality with the real capped Jellyfin route.")
     scenario.add_argument("--iphone-player-info", choices=("standard", "larger"),
                           help="Verify viewer-scoped native iPhone Playback Information and exact source playback.")
     scenario.add_argument("--iphone-controls-lock", choices=("standard", "larger"),
@@ -825,7 +833,7 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     arguments = parser.parse_args()
-    if arguments.tv_player_quality == "restored":
+    if arguments.tv_player_quality == "restored" or arguments.iphone_player_quality:
         arguments.quality_stop = "held"
     quality_fixture = arguments.quality_stop or ("held" if arguments.tv_player_quality else None)
     if arguments.expect_tv_player_sheet_first_press_loss and arguments.tv_player_sheet not in {"timeline-paused", "timeline-moving"}:
@@ -845,7 +853,8 @@ def main():
     iphone_player_info = bool(arguments.iphone_player_info)
     if iphone_player_info and arguments.mode == "encode":
         parser.error("iPhone Playback Information verification supports direct and remux modes.")
-    two_viewer_receipts = secondary_appearance or iphone_caption or iphone_player_speed or iphone_player_info
+    iphone_player_buttons = iphone_player_speed or iphone_player_info or arguments.iphone_player_quality
+    two_viewer_receipts = secondary_appearance or iphone_caption or iphone_player_buttons
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch or bool(arguments.tv_player_zoom)
     stable_primary_text = ((framing and not arguments.tv_player_zoom) or caption_peer or iphone_player_speed
@@ -922,7 +931,7 @@ def main():
                 address, arguments.mode, quality_fixture, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip,
                 second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch
-                or iphone_player_speed or iphone_player_info or bool(arguments.tv_player_favorite),
+                or iphone_player_buttons or bool(arguments.tv_player_favorite),
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
                 standalone_steps=standalone_steps)
@@ -997,9 +1006,9 @@ def main():
                                                             else arguments.tv_clickpad_policy or arguments.tv_standalone_steps or ""),
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if two_viewer_receipts else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer or iphone_player_speed or iphone_player_info else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if caption_peer or iphone_player_speed or iphone_player_info else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if caption_peer or iphone_player_speed or iphone_player_info else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer or iphone_player_buttons else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if caption_peer or iphone_player_buttons else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if caption_peer or iphone_player_buttons else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_NAME": SECOND_VIEWER if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_ID": second_viewer_id if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_PASSWORD": second_password if framing_relaunch else "",
@@ -1015,6 +1024,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_BACKGROUND": "1" if arguments.iphone_caption_background else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_FILL": "1" if arguments.iphone_caption_fill else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PIP": arguments.iphone_pip or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_QUALITY": "1" if arguments.iphone_player_quality else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_INFO": arguments.iphone_player_info or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_SPEED": arguments.iphone_player_speed or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CONTROLS_LOCK": arguments.iphone_controls_lock or "",
@@ -1040,8 +1050,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_speed or iphone_player_info else "MoonfinNativeTV"
-                if iphone_player_info:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_buttons else "MoonfinNativeTV"
+                if arguments.iphone_player_quality:
+                    tests = [IPHONE_PLAYER_QUALITY_TEST]
+                elif iphone_player_info:
                     tests = [IPHONE_PLAYER_INFO_TEST]
                 elif iphone_player_speed:
                     tests = [IPHONE_PLAYER_SPEED_TEST]
@@ -1122,12 +1134,17 @@ def main():
                     if relay.capture_thread:
                         relay.capture_thread.join()
                     print(json.dumps(relay.receipt, sort_keys=True), flush=True)
-                    codecs = video_processing(root / "config")
+                    encoder_limits = set() if arguments.iphone_player_quality else None
+                    codecs = video_processing(root / "config", encoder_limits)
                     print(json.dumps({"stockHLSVideoProcessing": codecs}), flush=True)
+                    if encoder_limits is not None:
+                        print(json.dumps({"stockHLSEncoderBitrateLimits": sorted(encoder_limits)}), flush=True)
             if arguments.mode == "remux" and "copy" not in codecs:
                 raise RuntimeError("Stock Jellyfin did not verify video stream copy for the HLS fixture.")
             if (arguments.mode == "encode" or arguments.quality_stop == "held") and not any(codec != "copy" for codec in codecs):
                 raise RuntimeError("Stock Jellyfin did not verify video encoding for the HLS fixture.")
+            if encoder_limits is not None and not (encoder_limits and all(0 < cap <= 2_000_000 for cap in encoder_limits)):
+                raise RuntimeError("Stock Jellyfin did not encode video under the elected 2 Mbps limit.")
         finally:
             subprocess.run(["docker", "stop", container], stdout=subprocess.DEVNULL, check=True)
 

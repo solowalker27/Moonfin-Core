@@ -1771,8 +1771,10 @@ struct NativePlayerView: View {
         #if os(tvOS)
         guard usesTVJellyfinVideoPreferences, session.request.isMovie || session.request.isEpisode else { return true }
         return TVPlayerButtons.quality.isShown(in: hiddenTVPlayerButtons)
+        #elseif os(iOS)
+        return showsIPhonePlayerButton(.quality)
         #else
-        true
+        return true
         #endif
     }
 
