@@ -33,6 +33,7 @@ struct PlaybackEpisodeStop {
         case directOriginal(primarySubtitleOff: Bool)
         case unconfirmedPlexStop
         case unconfirmedJellyfinStop
+        case unconfirmedJellyfinEncoderRelease
     }
 
     let perform: @MainActor (Requirement) async -> Result

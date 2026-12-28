@@ -6,9 +6,7 @@ struct PlaybackEpisodeTrackSelection: Equatable {
         case track(PlaybackEpisodeTrackIdentity)
         case plexEmbedded(PlaybackEpisodeTrackIdentity)
         case jellyfinExternalPGS(PlaybackEpisodeTrackIdentity)
-        #if os(tvOS)
         case jellyfinEmbeddedPGS(PlaybackEpisodeTrackIdentity?)
-        #endif
     }
 
     var audio: PlaybackEpisodeTrackIdentity?
@@ -251,7 +249,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         })
     }
 
-    #if os(tvOS)
     static func embeddedPGSEpisodeSelection(subtitle: PlaybackEpisodeTrackIdentity?, audio: PlaybackEpisodeTrackIdentity?,
                                             episode: MediaItem, sourceID: String?) -> PlaybackTrackSelection? {
         let sources = episode.mediaSources ?? []
@@ -275,7 +272,6 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         if !bitmaps.isEmpty { selection.embeddedJellyfinPGS = .episode(bitmap) }
         return selection
     }
-    #endif
 
     private static func candidates(in tracks: [PlaybackInformation.Track]) -> [(id: Int, identity: TrackIdentity)] {
         let byID = Dictionary(grouping: tracks.filter { $0.kind == .subtitle }, by: \.id)

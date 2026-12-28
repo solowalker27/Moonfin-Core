@@ -26,9 +26,7 @@ struct PlaybackInformation {
     var subtitles: [Track] { tracks.filter { $0.kind == .subtitle } }
     var sourceVideo: Track? { video ?? unindexedLiveTracks.first { $0.kind == .video } }
     var sourceAudio: [Track] { audio + unindexedLiveTracks.filter { $0.kind == .audio } }
-    #if os(tvOS)
     var negotiatedJellyfinAudio: Track? { jellyfinSourceAudio }
-    #endif
     var usesHDRCaptionProfile: Bool { CaptionProfiles.isHDR(range: video?.range, isTranscoding: isTranscoding) }
 
     var convertedVideoSourceCodec: String? {

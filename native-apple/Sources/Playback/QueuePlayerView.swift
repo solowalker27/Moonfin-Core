@@ -514,7 +514,6 @@ struct QueuePlayerView: View {
                   !confirmsJellyfinStop || authorizesAutomation() else { return }
             switch result {
             case .ordinary(var tracks):
-                #if os(tvOS)
                 var restoresSeriesTracks = confirmsJellyfinStop
                 if confirmsJellyfinStop, case .jellyfinEmbeddedPGS(let subtitle) = tracks.subtitle {
                     let selection = JellyfinSeriesPrimarySubtitleChoices.embeddedPGSEpisodeSelection(
@@ -528,9 +527,6 @@ struct QueuePlayerView: View {
                     restoresSeriesTracks = false
                     tracks = PlaybackEpisodeTrackSelection()
                 }
-                #else
-                let restoresSeriesTracks = confirmsJellyfinStop
-                #endif
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
                 if restoresSeriesTracks {
                     let subtitle = restoredEpisodePrimarySubtitle(
@@ -566,6 +562,9 @@ struct QueuePlayerView: View {
                 }
             case .unconfirmedJellyfinStop:
                 queueSelectionStopRejected = true
+                return
+            case .unconfirmedJellyfinEncoderRelease:
+                // The retired player presents its close action with the cleanup error.
                 return
             case .unconfirmedPlexStop:
                 playbackStopUnconfirmed = true

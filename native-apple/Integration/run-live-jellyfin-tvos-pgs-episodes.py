@@ -30,6 +30,7 @@ IMAGE = "ghcr.io/jellyfin/jellyfin:12.4"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVStockJellyfinPreplaySubtitleViewer"
 IPHONE_TESTS = {
     "episodes": "testStockJellyfinIPhoneEpisodesCarriesExactExternalPGSAfterAcceptedStop",
+    "embedded-episodes": "testStockJellyfinIPhoneEpisodesCarriesExactEmbeddedPGSAfterAcceptedStop",
     "next-up": "testStockJellyfinIPhoneNextUpCarriesExactExternalPGSAfterAcceptedStop",
     "autoplay": "testStockJellyfinIPhoneTimedNextUpCarriesExactExternalPGSAfterAcceptedStop",
     "early-next-up": "testStockJellyfinIPhoneCreditsNextUpCarriesExactExternalPGSAfterAcceptedStop",
@@ -147,9 +148,9 @@ def embedded_media(root, video, mode, ordinal, cut):
     BITMAP(duplicate, display_times=(cut - 0.1,), clear_time=93, color=(150, 220, 190))
     text.write_text("1\n00:00:08,000 --> 00:01:26,000\nWrong same-language text\n")
     after = ordinal == 2
-    subtitles = ([(forced, "Forced Spanish", True)] if after else []) + [
-        (chosen, "Spanish Full Captions" if after else "Spanish Complete", False),
-    ]
+    subtitles = [(forced, "Forced Spanish", True)] if after else []
+    if not after or mode != "forced-only":
+        subtitles.append((chosen, "Spanish Full Captions" if after else "Spanish Complete", False))
     if after:
         subtitles.append((text, "Spanish Complete", False))
         if mode == "ambiguous":
@@ -232,7 +233,8 @@ def prepare(address, root, mode, route):
         spanish = [row for row in streams if row["Type"] == "Subtitle" and row.get("Language") in {"spa", "es"}]
         pgs = [row for row in spanish if row.get("IsExternal") is (not embedded) and row["Codec"].lower() in {"pgssub", "pgs"}]
         matching = [row for row in pgs if not row.get("IsForced")]
-        assert len(matching) == (2 if key == "second" and mode == "ambiguous" else 1), spanish
+        expected_matches = {"ambiguous": 2, "forced-only": 0}.get(mode, 1) if ordinal == 2 else 1
+        assert len(matching) == expected_matches, spanish
         expected_labels.append({row.get("Title") or row["DisplayTitle"] for row in spanish})
         if ordinal == 2:
             assert any(row.get("IsForced") for row in pgs)
@@ -240,6 +242,8 @@ def prepare(address, root, mode, route):
         if mode == "ambiguous" and ordinal == 2:
             assert all((row.get("Title") or row["DisplayTitle"]) != stock["first"]["bitmapTitle"] for row in matching)
             selected = next(row for row in matching if row["Index"] != stock["first"]["bitmap"])
+        elif mode == "forced-only" and ordinal == 2:
+            selected, = [row for row in pgs if row.get("IsForced")]
         else:
             selected = matching[0]
         exact_pgs_route = f"/Videos/{episode['Id']}/{source['Id']}/Subtitles/{selected['Index']}/0/Stream.pgssub"
@@ -250,7 +254,8 @@ def prepare(address, root, mode, route):
             if ordinal == 2:
                 forced, = [row for row in pgs if row.get("IsForced")]
                 decoy = viewer.request(f"/Videos/{episode['Id']}/{source['Id']}/Subtitles/{forced['Index']}/0/Stream.pgssub")
-                assert extracted != decoy
+                if mode != "forced-only":
+                    assert extracted != decoy
                 stock["forcedBitmap"] = forced["Index"]
         elif mode != "ambiguous" or ordinal == 1:
             suffix = ".spa.sup" if ordinal == 1 else ".spa.sdh.sup"
@@ -301,7 +306,10 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
 
     def request_rejection(self, path, query, body):
         server = self.server
-        if server.route in EMBEDDED_NEXT_UP and self.command == "DELETE" and path == "/Videos/ActiveEncodings":
+        iphone_embedded_picker = server.platform == "iphone" and server.route == "embedded-episodes"
+        holds_encoder = (server.route in EMBEDDED_NEXT_UP
+                         or (iphone_embedded_picker and server.mode != "refused"))
+        if holds_encoder and self.command == "DELETE" and path == "/Videos/ActiveEncodings":
             token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
             with server.lock:
                 original = next((event for event in server.receipt["events"]
@@ -331,7 +339,7 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
             server.intercepted_stop = True
             server.receipt["events"].append(dict(active, event="stopPending", ticks=report.get("PositionTicks")))
         if server.mode == "refused":
-            if server.route not in {"episodes", "embedded-episodes"}:
+            if iphone_embedded_picker or server.route not in {"episodes", "embedded-episodes"}:
                 released = server.released.wait(timeout=30)
                 if released and server.route.startswith("early-"):
                     viewer_id = server.viewer_id
@@ -367,7 +375,8 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--mode", choices=("accepted", "refused", "release-refused", "off", "ambiguous", "unavailable"), required=True)
+    parser.add_argument("--mode", choices=("accepted", "refused", "release-refused", "off", "ambiguous", "forced-only", "unavailable"),
+                        required=True)
     parser.add_argument("--route", choices=TESTS | IPHONE_TESTS, default="episodes")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
     parser.add_argument("--plugin-build", type=Path, required=True)
@@ -376,12 +385,17 @@ def main():
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--probe-only", action="store_true", help="Verify stock media and EDL discovery without starting Xcode")
     args = parser.parse_args()
-    if args.platform == "iphone" and args.route.startswith("embedded-"):
-        parser.error("The embedded PGS fixtures exercise Apple TV playback.")
+    iphone_embedded_picker = args.platform == "iphone" and args.route == "embedded-episodes"
+    if args.platform == "iphone" and args.route not in IPHONE_TESTS:
+        parser.error("This playback route requires the Apple TV fixture.")
+    if args.platform == "tvos" and args.route not in TESTS:
+        parser.error("This playback route requires the iPhone fixture.")
+    if args.mode == "forced-only" and not iphone_embedded_picker:
+        parser.error("The forced-only successor check uses the iPhone embedded Episodes route.")
     if args.mode == "unavailable" and not args.route.startswith("embedded-"):
         parser.error("The unavailable extraction check is for embedded PGS.")
-    if args.mode == "release-refused" and args.route not in EMBEDDED_NEXT_UP:
-        parser.error("The encoder release check is for embedded PGS Next Up on Apple TV.")
+    if args.mode == "release-refused" and not iphone_embedded_picker and args.route not in EMBEDDED_NEXT_UP:
+        parser.error("The encoder release check is for iPhone embedded Episodes or embedded PGS Next Up on Apple TV.")
     early = has_early_credits(args.route)
     if args.route.startswith("early-") and args.platform != "iphone":
         parser.error("The external PGS early routes exercise iPhone playback.")
@@ -424,6 +438,7 @@ def main():
                 relay.administrator = administrator
                 relay.mode = args.mode
                 relay.route = args.route
+                relay.platform = args.platform
                 relay.quality_stop = None
                 relay.recognizes_subtitle_reads = True
                 relay.intercepted_stop = False

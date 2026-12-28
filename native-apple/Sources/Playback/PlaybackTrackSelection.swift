@@ -18,9 +18,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     enum EmbeddedJellyfinPGS: Hashable, Sendable {
         case off
         case track(PlaybackInformation.Track)
-        #if os(tvOS)
         case episode(PlaybackInformation.Track?)
-        #endif
     }
 
     private(set) var sourceID: String?
