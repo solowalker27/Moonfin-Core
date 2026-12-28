@@ -28,6 +28,7 @@ PAGING_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavor
 HELD_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange"
 EPISODES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteEpisodesKeepExactEpisodeAndViewer"
 PEOPLE_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoritePeopleKeepPersonAndAppearanceScope"
+ALBUMS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteAlbumsContinueToExactAlbumAndTrack"
 ARTISTS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteArtistsKeepArtistAlbumAndAudioScope"
 MUSIC_VIDEOS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteMusicVideosKeepExactTypeAndMovingPlayback"
 ANCHOR_GENRE = "Quiet Anchor Fiction"
@@ -47,6 +48,7 @@ ACTOR_ARTIST = "Aster Calibration Ensemble"
 PEER_ARTIST = "Harbor Calibration Quartet"
 NON_FAVORITE_ARTIST = "Cobalt Calibration Collective"
 ARTIST_NAMES = tuple(f"Silent Calibration Artist {i:02}" for i in reversed(range(16))) + (ACTOR_ARTIST,)
+ALBUM_ARTISTS = ARTIST_NAMES + tuple(f"Silent Calibration Artist {i:02}" for i in range(16, 20))
 SHARED_ALBUM = "Calibration Reference"
 SHARED_TRACK = "Unmodulated Silence"
 ACTOR_PEOPLE = tuple(f"Favorite Performer {index:02}" for index in range(16)) + ("Z Avery Cove",)
@@ -143,7 +145,7 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                 event, item = "albums", query["artistids"]
             elif len(parts) == 3 and types == "Audio" and query.get("parentid"):
                 event, item = "tracks", query["parentid"]
-            elif len(parts) == 4 and isinstance(response, dict) and response.get("Type") == "MusicArtist":
+            elif len(parts) == 4 and isinstance(response, dict) and response.get("Type") in {"MusicArtist", "MusicAlbum"}:
                 event, item = "details", parts[3]
             else:
                 return
@@ -159,7 +161,7 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                                                    "authorized": authorized, "status": status})
 
 
-def make_media(root, sorting, paging, episodes, people, music_videos, music_artists):
+def make_media(root, sorting, paging, episodes, people, music_videos, music_artists, music_albums):
     STUDIOS["make_media"](root, selection=False)
     anchor, = root.glob("media/manual/Paging Resume Movie 00 (2025)/*.nfo")
     anchor.write_text(anchor.read_text().replace("</movie>", f"<genre>{ANCHOR_GENRE}</genre></movie>"))
@@ -207,8 +209,8 @@ def make_media(root, sorting, paging, episodes, people, music_videos, music_arti
             )
     if music_videos:
         make_silent_music_videos(root)
-    if music_artists:
-        make_silent_artist_tracks(root)
+    if music_artists or music_albums:
+        make_silent_artist_tracks(root, ALBUM_ARTISTS if music_albums else ARTIST_NAMES)
     movie_dates = MOVIE_DATES if sorting else reverse_dates(PAGING_MOVIES) if paging else {}
     series_dates = SERIES_DATES if sorting else reverse_dates(PAGING_SERIES) if paging else {}
     for title, added in movie_dates.items():
@@ -248,13 +250,13 @@ def make_silent_music_videos(root):
             )
 
 
-def make_silent_artist_tracks(root):
+def make_silent_artist_tracks(root, primary_artists):
     silence = root / "silence.m4a"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=stereo",
         "-t", "90", "-c:a", "aac", "-movflags", "+faststart", str(silence),
     ], check=True)
-    for directory, artists in (("music", (*ARTIST_NAMES, NON_FAVORITE_ARTIST)), ("private_music", (PEER_ARTIST,))):
+    for directory, artists in (("music", (*primary_artists, NON_FAVORITE_ARTIST)), ("private_music", (PEER_ARTIST,))):
         for artist in artists:
             album = SHARED_ALBUM if artist in {ACTOR_ARTIST, PEER_ARTIST} else f"{artist} Reference"
             track = SHARED_TRACK if artist in {ACTOR_ARTIST, PEER_ARTIST} else f"{artist} Silence"
@@ -272,9 +274,9 @@ def reverse_dates(titles):
     return {name: (date(2020, 6, 1) - timedelta(days=index)).isoformat() for index, name in enumerate(titles)}
 
 
-def seed(address, sorting, paging, hold, episodes, people, music_videos, music_artists):
+def seed(address, sorting, paging, hold, episodes, people, music_videos, music_artists, music_albums):
     stock, password, peer_password, read_bookmark = STUDIOS["seed"](
-        address, selection=False, music_videos=music_videos, music_artists=music_artists,
+        address, selection=False, music_videos=music_videos, music_artists=music_artists or music_albums,
     )
 
     def sign_in(name, password, viewer, role):
@@ -393,11 +395,13 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
             "peer": peer_person, "peerName": PEER_PERSON, "nonFavorite": actors[NON_FAVORITE_PERSON],
         }
 
-    if music_artists:
-        stock["artists"] = seed_artist_favorites(primary, peer, stock)
+    if music_artists or music_albums:
+        music_key = "albums" if music_albums else "artists"
+        seed_audio = seed_album_favorites if music_albums else seed_artist_favorites
+        stock[music_key] = seed_audio(primary, peer, stock)
         for client, user, scope in ((primary, stock["viewer"], "primaryLibrary"),
                                     (peer, stock["peer"], "peerLibrary")):
-            stock["artists"][scope] = [entry["Id"] for entry in query_items(client, user, Filters="IsFavorite", Limit=60)]
+            stock[music_key][scope] = [entry["Id"] for entry in query_items(client, user, Filters="IsFavorite", Limit=60)]
 
     if music_videos:
         stock["musicVideos"] = seed_music_video_favorites(primary, peer, stock)
@@ -445,21 +449,22 @@ def seed(address, sorting, paging, hold, episodes, people, music_videos, music_a
 
     def verify():
         item_types = "Movie,Series,Episode" if episodes else "Movie,Series,MusicVideo" if music_videos else "Movie,Series"
-        if music_artists:
-            artist = stock["artists"]
-            actor_track = primary.request(f"/UserItems/{artist['track']}/UserData")
-            peer_track = peer.request(f"/UserItems/{artist['peerTrack']}/UserData")
+        if music_artists or music_albums:
+            music = stock["albums" if music_albums else "artists"]
+            actor_track = primary.request(f"/UserItems/{music['track']}/UserData")
+            peer_track = peer.request(f"/UserItems/{music['peerTrack']}/UserData")
             prior_movie = primary.request(f"/UserItems/{stock['target']}/UserData")
             # Stock Music records a play on session start and keeps a zero resume position for tracks.
             assert actor_track["Played"] and actor_track["PlayCount"] == 1 and actor_track["PlaybackPositionTicks"] == 0
             assert not peer_track["Played"] and peer_track["PlayCount"] == 0 and peer_track["PlaybackPositionTicks"] == 0
             assert prior_movie["PlaybackPositionTicks"] == stock["ticks"]
-            for client, user, ids in ((primary, stock["viewer"], artist["ids"]), (peer, stock["peer"], [artist["peer"]])):
-                actual = query_items(client, user, Filters="IsFavorite", IncludeItemTypes="MusicArtist", Limit=60)
+            kind = "MusicAlbum" if music_albums else "MusicArtist"
+            for client, user, ids in ((primary, stock["viewer"], music["ids"]), (peer, stock["peer"], [music["peer"]])):
+                actual = query_items(client, user, Filters="IsFavorite", IncludeItemTypes=kind, Limit=60)
                 assert {entry["Id"] for entry in actual} == set(ids)
             check = {"trackPlayCount": actor_track["PlayCount"], "storedTrackTicks": actor_track["PlaybackPositionTicks"],
                      "peerTrackPlayCount": peer_track["PlayCount"], "peerTrackTicks": peer_track["PlaybackPositionTicks"],
-                     "movieUntouched": True, "artistFavoritesUnchanged": True}
+                     "movieUntouched": True, "albumFavoritesUnchanged" if music_albums else "artistFavoritesUnchanged": True}
         elif music_videos:
             videos = stock["musicVideos"]
             own = primary.request(f"/UserItems/{videos['target']}/UserData")
@@ -590,6 +595,45 @@ def seed_artist_favorites(primary, peer, stock):
             "albumName": SHARED_ALBUM, "trackName": SHARED_TRACK, "nonFavorite": actor_artists[NON_FAVORITE_ARTIST]["Id"]}
 
 
+def seed_album_favorites(primary, peer, stock):
+    listing = GENRES["query_items"]
+    actor_user, peer_user = stock["viewer"], stock["peer"]
+    favorite_names = sorted([SHARED_ALBUM, *(f"{artist} Reference" for artist in ALBUM_ARTISTS if artist != ACTOR_ARTIST)],
+                            reverse=True)
+    excluded = f"{NON_FAVORITE_ARTIST} Reference"
+    for _ in range(45):
+        actor_albums = {item["Name"]: item for item in listing(primary, actor_user, IncludeItemTypes="MusicAlbum")}
+        peer_albums = {item["Name"]: item for item in listing(peer, peer_user, IncludeItemTypes="MusicAlbum")}
+        if actor_albums.keys() == {*favorite_names, excluded} and peer_albums.keys() == {SHARED_ALBUM}:
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError(f"Stock typed MusicAlbum results differ: {list(actor_albums)} and {list(peer_albums)}")
+    ids = [actor_albums[name]["Id"] for name in favorite_names]
+    target, other = actor_albums[SHARED_ALBUM]["Id"], peer_albums[SHARED_ALBUM]["Id"]
+    assert ids[-1] == target and other not in {album["Id"] for album in actor_albums.values()}
+    selected = []
+    for client, user, favorites, direction in ((primary, actor_user, ids, "Descending"),
+                                               (peer, peer_user, [other], "Ascending")):
+        for item in favorites:
+            client.request(f"/UserFavoriteItems/{item}", "POST")
+        albums = listing(client, user, IncludeItemTypes="MusicAlbum", Filters="IsFavorite",
+                         SortBy="SortName", SortOrder=direction, Limit=60)
+        assert [entry["Id"] for entry in albums] == favorites
+        entry = client.request(f"/Users/{user}/Items/{favorites[-1]}")
+        assert entry["Type"] == "MusicAlbum" and entry["Name"] == SHARED_ALBUM
+        track, = listing(client, user, IncludeItemTypes="Audio", ParentId=entry["Id"], Fields="MediaSources")
+        source, = track["MediaSources"]
+        assert track["Type"] == "Audio" and track["Name"] == SHARED_TRACK
+        assert [stream["Type"] for stream in source["MediaStreams"]] == ["Audio"]
+        selected.append((track["Id"], source["Id"]))
+    (track, source), (peer_track, peer_source) = selected
+    assert track != peer_track and source != peer_source
+    return {"ids": ids, "target": target, "peer": other, "albumName": SHARED_ALBUM, "trackName": SHARED_TRACK,
+            "name": ACTOR_ARTIST, "peerName": PEER_ARTIST, "track": track, "peerTrack": peer_track,
+            "source": source, "nonFavorite": actor_albums[excluded]["Id"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
@@ -598,6 +642,7 @@ def main():
     modes.add_argument("--paging", action="store_true", help="Verify the focus-triggered typed Favorites continuation.")
     modes.add_argument("--episodes", action="store_true", help="Verify exact Favorite Episodes and same-title viewer isolation.")
     modes.add_argument("--people", action="store_true", help="Verify exact Favorite People and authorized filmography.")
+    modes.add_argument("--albums", action="store_true", help="Verify Favorite Albums continuation and scoped silent audio.")
     modes.add_argument("--artists", action="store_true", help="Verify exact Favorite Artists and authorized silent audio.")
     modes.add_argument("--music-videos", action="store_true", help="Verify exact Favorite Music Videos and silent moving playback.")
     parser.add_argument("--hold", action="store_true", help="Hold the first genuine Movie continuation while changing sort.")
@@ -607,13 +652,13 @@ def main():
     args = parser.parse_args()
     if args.hold and not args.paging:
         parser.error("--hold requires --paging.")
-    test = (ARTISTS_UI if args.artists else MUSIC_VIDEOS_UI if args.music_videos else PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
+    test = (ALBUMS_UI if args.albums else ARTISTS_UI if args.artists else MUSIC_VIDEOS_UI if args.music_videos else PEOPLE_UI if args.people else EPISODES_UI if args.episodes else HELD_UI if args.hold
             else PAGING_UI if args.paging else SORT_UI if args.sort else UI)
     with TemporaryDirectory(prefix="moonfin-stock-jellyfin-favorite-rows-") as temporary:
         root = Path(temporary)
         for part in ("media", "config", "cache"):
             (root / part).mkdir()
-        make_media(root, args.sort, args.paging, args.episodes, args.people, args.music_videos, args.artists)
+        make_media(root, args.sort, args.paging, args.episodes, args.people, args.music_videos, args.artists, args.albums)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-favorite-rows",
@@ -624,7 +669,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password, peer_password, verify = seed(address, args.sort, args.paging, args.hold, args.episodes, args.people, args.music_videos, args.artists)
+            stock, password, peer_password, verify = seed(address, args.sort, args.paging, args.hold, args.episodes, args.people, args.music_videos, args.artists, args.albums)
             with ThreadingHTTPServer(("127.0.0.1", 0), FavoritesRelay) as relay:
                 relay.upstream, relay.fixture_key = urlsplit(address), secrets.token_urlsafe(24)
                 relay.viewer_id, relay.peer_id = stock["viewer"], stock["peer"]
@@ -633,7 +678,7 @@ def main():
                 relay.released = Event()
                 relay.holds_page = args.hold
                 relay.records_people = args.people
-                relay.records_artists = args.artists
+                relay.records_artists = args.artists or args.albums
                 relay.receipt = {key: [] for key in ("catalog", "favorites", "people", "artists", "transport", "edl", "details", "shelves", "writes")}
                 relay.receipt.update(held=False, heldChunks=0, released=False, heldConnectionClosed=False)
                 thread = Thread(target=relay.serve_forever, daemon=True)

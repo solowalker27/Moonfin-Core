@@ -4792,9 +4792,15 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinFavoriteAlbumsContinueToExactAlbumAndTrack() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, checksAlbums: true)
+    }
+
+    @MainActor
     private func stockJellyfinFavoriteRows(sortsRows: Bool, pagesRows: Bool = false, holdsPage: Bool = false,
                                           checksEpisodes: Bool = false, checksPeople: Bool = false,
-                                          checksMusicVideos: Bool = false, checksArtists: Bool = false) async throws {
+                                          checksMusicVideos: Bool = false, checksArtists: Bool = false,
+                                          checksAlbums: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_FAVORITE_ROWS_"
         guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -4818,6 +4824,20 @@ final class NativeMediaBarUITests: XCTestCase {
             let peer: String
             let peerName: String
             let nonFavorite: String
+        }
+        struct FavoriteAlbums: Decodable {
+            let ids: [String]
+            let target: String
+            let peer: String
+            let albumName: String
+            let trackName: String
+            let name: String
+            let track: String
+            let peerTrack: String
+            let source: String
+            let nonFavorite: String
+            let primaryLibrary: [String]
+            let peerLibrary: [String]
         }
         struct FavoriteArtists: Decodable {
             let ids: [String]
@@ -4868,6 +4888,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let people: FavoritePeople?
             let musicVideos: FavoriteMusicVideos?
             let artists: FavoriteArtists?
+            let albums: FavoriteAlbums?
         }
         struct Receipt: Decodable {
             struct Query: Decodable {
@@ -5120,6 +5141,139 @@ final class NativeMediaBarUITests: XCTestCase {
             reach(peer, .down, moves: 9)
             remote.press(.select)
             XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        }
+
+        if checksAlbums {
+            let albums = try XCTUnwrap(stock.albums)
+            XCTAssertEqual(albums.ids.count, 21)
+            XCTAssertEqual(albums.ids.last, albums.target)
+            XCTAssertNotEqual(albums.target, albums.peer)
+            XCTAssertNotEqual(albums.track, albums.peerTrack)
+            let heading = app.staticTexts["catalog.shelf.heading.supplement:favoriteAlbums"].firstMatch
+            let tracks = app.staticTexts["Tracks"].firstMatch
+            func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+            func reads(_ state: Receipt, role: String = "primary") -> [Receipt.Query] {
+                shelfReads(state, role: role).filter { $0.types == "MusicAlbum" }
+            }
+            func exactPages(_ requests: [Receipt.Query], offsets: [Int], ids: [String], direction: String) {
+                XCTAssertEqual(requests.map(\.limit), offsets.map { _ in 15 },
+                               "Favorite Albums must use 15-item cursor requests through the existing shelf.")
+                XCTAssertEqual(requests.map(\.offset), offsets)
+                for query in requests {
+                    XCTAssertTrue(query.authorized && query.status == 200 && query.total == ids.count
+                                  && query.sort == "SortName" && query.direction == direction && query.recursive == "true")
+                    XCTAssertEqual(query.ids, Array(ids.dropFirst(query.offset).prefix(15)))
+                }
+            }
+            func sawAlbum(_ state: Receipt, role: String, id: String, track: String) -> Bool {
+                state.artists.contains {
+                    $0.event == "details" && $0.item == id && $0.ids == [id]
+                        && $0.role == role && $0.authorized && $0.status == 200
+                } && state.artists.contains {
+                    $0.event == "tracks" && $0.item == id && $0.ids == [track]
+                        && $0.role == role && $0.authorized && $0.status == 200
+                }
+            }
+            func reachSavedAlbumRow(_ firstAlbum: XCUIElement) {
+                focusHomeOptions()
+                reach(firstAlbum, .up, moves: 5)
+                XCTAssertTrue(heading.exists)
+            }
+
+            let first = try await received("The saved Favorite Albums row must load for the ordinary viewer.") {
+                !reads($0).isEmpty
+            }
+            exactPages(reads(first), offsets: [0], ids: albums.ids, direction: "Descending")
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+            let actor = card(albums.target)
+            XCTAssertFalse(actor.exists)
+            reachSavedAlbumRow(card(albums.ids[0]))
+            reach(card(albums.ids[6]), .right, moves: 8)
+            exactPages(reads(try await receipt()), offsets: [0], ids: albums.ids, direction: "Descending")
+            remote.press(.right)
+            let second = try await received("Focus at the Album page tail must request the same authorized typed order at offset 15.") {
+                reads($0).contains { $0.offset == 15 }
+            }
+            exactPages(reads(second), offsets: [0, 15], ids: albums.ids, direction: "Descending")
+            reach(actor, .right, moves: 15)
+            XCTAssertFalse(card(albums.peer).exists || card(albums.nonFavorite).exists)
+
+            remote.press(.select)
+            XCTAssertTrue(tracks.waitForExistence(timeout: 8), app.debugDescription)
+            let track = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", albums.trackName)).firstMatch
+            XCTAssertTrue(track.waitForExistence(timeout: 8), app.debugDescription)
+            let browsed = try await received("The page-two album must use its exact authorized Album and Track requests.") {
+                sawAlbum($0, role: "primary", id: albums.target, track: albums.track)
+            }
+            XCTAssertTrue(browsed.transport.isEmpty)
+            reach(track, .down, moves: 8)
+            remote.press(.select)
+            XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+            let artistLabel = app.staticTexts["playback.music.artist"].firstMatch
+            let albumLabel = app.staticTexts["playback.music.album"].firstMatch
+            XCTAssertTrue(artistLabel.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(artistLabel.label, albums.name)
+            XCTAssertEqual(albumLabel.label, albums.albumName)
+            let playing = try await received("The exact authorized track must direct-play and advance.") {
+                $0.transport.contains { $0.item == albums.track && $0.event == "progress" && ($0.position ?? 0) > 5_000_000 }
+                    && $0.artists.contains { $0.event == "audio" && $0.item == albums.track && $0.role == "primary"
+                        && $0.authorized && (200..<300).contains($0.status) }
+            }
+            let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+            XCTAssertEqual(start.item, albums.track)
+            XCTAssertEqual(start.source, albums.source)
+            XCTAssertEqual(start.method, "DirectPlay")
+            let session = try XCTUnwrap(start.session)
+            remote.press(.menu)
+            XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(tracks.exists)
+            remote.press(.menu)
+            XCTAssertTrue(tracks.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitUntilFocused(actor)
+            let stopped = try await received("Back must send one accepted Stop for the same exact track.") {
+                $0.transport.contains { $0.event == "stop" && $0.session == session }
+            }
+            XCTAssertTrue(stopped.transport.allSatisfy { $0.item == albums.track && $0.authorized && (200..<300).contains($0.status) })
+            XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                           ["negotiate", "start", "stop"])
+            exactPages(reads(stopped), offsets: [0, 15], ids: albums.ids, direction: "Descending")
+
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+            let relaunched = try await received("Relaunch must restore the enabled Album shelf and saved order.") {
+                reads($0).count > reads(stopped).count
+            }
+            exactPages(reads(relaunched), offsets: [0, 15, 0], ids: albums.ids, direction: "Descending")
+            reachSavedAlbumRow(card(albums.ids[0]))
+            try await checkLibrary(albums.primaryLibrary, role: "primary", visibleIDs: [stock.target])
+
+            switchToPeer()
+            let peer = try await received("The peer must see only the peer's own ascending Album page.") {
+                !reads($0, role: "peer").isEmpty
+            }
+            exactPages(reads(peer, role: "peer"), offsets: [0], ids: [albums.peer], direction: "Ascending")
+            let peerCard = card(albums.peer)
+            reachSavedAlbumRow(peerCard)
+            XCTAssertFalse(actor.exists)
+            remote.press(.select)
+            XCTAssertTrue(tracks.waitForExistence(timeout: 8), app.debugDescription)
+            let scoped = try await received("The peer's same-named Album must contain only the peer's exact Track.") {
+                sawAlbum($0, role: "peer", id: albums.peer, track: albums.peerTrack)
+            }
+            XCTAssertEqual(scoped.artists.filter { $0.role == "primary" }.count,
+                           relaunched.artists.filter { $0.role == "primary" }.count)
+            remote.press(.menu)
+            XCTAssertTrue(tracks.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitUntilFocused(peerCard)
+            try await checkLibrary(albums.peerLibrary, role: "peer", visibleIDs: [stock.deniedItem])
+            let final = try await receipt()
+            exactPages(reads(final), offsets: [0, 15, 0], ids: albums.ids, direction: "Descending")
+            exactPages(reads(final, role: "peer"), offsets: [0], ids: [albums.peer], direction: "Ascending")
+            XCTAssertFalse(final.favorites.contains { $0.event == "shelf" && $0.types == "Audio" })
+            XCTAssertTrue(final.writes.isEmpty)
+            XCTAssertEqual(final.transport.filter { $0.event == "start" }.map(\.item), [albums.track])
+            return
         }
 
         if checksArtists {

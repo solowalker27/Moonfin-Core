@@ -394,7 +394,8 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         let options = HomeFavoriteRowOptions(sort: .dateAdded, descending: true)
         for (section, type) in [(HomeSupplement.favoriteMovies, "Movie"), (.favoriteShows, "Series"),
                                 (.favoriteEpisodes, "Episode"), (.favoritePeople, "Person"),
-                                (.favoriteArtists, "MusicArtist"), (.favoriteMusicVideos, "MusicVideo")] {
+                                (.favoriteArtists, "MusicArtist"), (.favoriteMusicVideos, "MusicVideo"),
+                                (.favoriteAlbums, "MusicAlbum")] {
             let request = try section.favoriteRequest(server: server, favoriteOptions: options, pageOffset: 15)
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(url.path, "/Users/viewer/Items")
@@ -407,7 +408,8 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
                 "Fields": "Overview,Genres",
             ])
         }
-        XCTAssertThrowsError(try HomeSupplement.favoriteAlbums.favoriteRequest(server: server, pageOffset: 15))
+        XCTAssertFalse(HomeSupplement.favoriteAlbums.isJellyfinTVOnly)
+        XCTAssertThrowsError(try HomeSupplement.favoriteSongs.favoriteRequest(server: server, pageOffset: 15))
         XCTAssertThrowsError(try HomeSupplement.favoriteMovies.favoriteRequest(server: server, pageOffset: -1))
     }
 
@@ -1466,6 +1468,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let people: FavoriteSeedItem?
             let musicVideos: FavoriteSeedItem?
             let artists: FavoriteSeedItem?
+            let albums: FavoriteSeedItem?
 
             struct FavoriteSeedItem: Decodable { let target: String }
         }
@@ -1497,15 +1500,21 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             layout.setDiscoversGenreRows(true, accountID: session.accountID)
             layout.setEnabled(true, row: "home-discovered-genre:\(genre.lowercased())", accountID: session.accountID)
             layout.setGenreOptions(.init(scope: .movies), accountID: session.accountID)
-            if stock.episodes != nil || stock.people != nil || stock.musicVideos != nil || stock.artists != nil || stock.orders != nil || stock.pages != nil {
+            if stock.episodes != nil || stock.people != nil || stock.musicVideos != nil || stock.artists != nil || stock.albums != nil || stock.orders != nil || stock.pages != nil {
                 layout.setDisplaysFavoriteRows(true, accountID: session.accountID)
                 layout.setEnabled(true, row: HomeSupplement.favoriteMovies.id, accountID: session.accountID)
                 layout.setEnabled(true, row: HomeSupplement.favoriteShows.id, accountID: session.accountID)
                 let anchor = "home-discovered-genre:\(genre.lowercased())"
                 let rowOrder = [anchor, HomeSupplement.favoriteMovies.id, HomeSupplement.favoriteShows.id]
                 layout.move(row: anchor, aheadOf: HomeSupplement.favoriteMovies.id, defaults: rowOrder, accountID: session.accountID)
-                if stock.episodes != nil || stock.people != nil || stock.musicVideos != nil || stock.artists != nil {
-                    let isActor = session.accountID == viewer.accountID
+                let isActor = session.accountID == viewer.accountID
+                if stock.albums != nil {
+                    let row = HomeSupplement.favoriteAlbums.id
+                    layout.setEnabled(true, row: row, accountID: session.accountID)
+                    layout.move(row: row, after: HomeSupplement.favoriteShows.id, defaults: rowOrder + [row],
+                                accountID: session.accountID)
+                    if isActor { layout.setFavoriteRowOptions(.init(descending: true), accountID: session.accountID) }
+                } else if stock.episodes != nil || stock.people != nil || stock.musicVideos != nil || stock.artists != nil {
                     layout.setDisplaysFavoriteRows(!isActor, accountID: session.accountID)
                     if isActor && stock.artists != nil {
                         layout.setFavoriteRowOptions(.init(descending: true), accountID: session.accountID)
