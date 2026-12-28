@@ -24,6 +24,7 @@ struct NativePlayerView: View {
     @State private var showsTVPrimaryCaptionPositionPreview = false
     @State private var showsTVStreamingQuality = false
     @State private var showsTVLiveTimeShift = false
+    @State private var showsAudiobookSleepReplacement = false
     @State private var isApplyingTVStreamingQuality = false
     @State private var tvStreamingQualityError: String?
     #endif
@@ -901,7 +902,8 @@ struct NativePlayerView: View {
                 content
             }
         }.onExitCommand {
-            if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
+            if showsAudiobookSleepReplacement { cancelTVAudiobookSleepReplacement() }
+            else if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
             else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
             else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
             else if let marker = visibleTVMarker { dismissTVMarker(marker) }
@@ -1002,6 +1004,18 @@ struct NativePlayerView: View {
         .sheet(isPresented: $showsAudiobookControls) {
             AudiobookTransportView(session: session, changeSpeed: changeAudiobookSpeed) { showsAudiobookControls = false }
         }
+        #if os(tvOS)
+        .sheet(isPresented: Binding(get: { showsAudiobookSleepReplacement }, set: { shown in
+            if !shown { cancelTVAudiobookSleepReplacement() }
+        })) {
+            AudiobookSleepReplacementView(canSleepAtChapterEnd: session.canSleepAtChapterEnd, choose: { setting in
+                guard canChooseTVAudiobookSleepReplacement,
+                      session.replaceExpiredAudiobookSleep(with: setting) else { return false }
+                showsAudiobookSleepReplacement = false
+                return true
+            }, cancel: cancelTVAudiobookSleepReplacement)
+        }
+        #endif
         .onChange(of: canUseAudiobookControls, initial: true) { _, enabled in
             if enabled { session.setAudiobookSpeed(audiobookDefaultSpeed) }
         }
@@ -1009,9 +1023,14 @@ struct NativePlayerView: View {
             if expired != nil { showsAudiobookControls = false }
         }
         .alert("Sleep Timer Finished", isPresented: Binding(
-            get: { session.expiredAudiobookSleep != nil }, set: { _ in }
+            get: { showsAudiobookSleepExpiry }, set: { _ in }
         )) {
             Button("Restart Sleep Timer") { session.resolveExpiredAudiobookSleep(resume: true, restart: true) }
+            #if os(tvOS)
+            if canChooseTVAudiobookSleepReplacement {
+                Button("Add Custom Value to Timer") { showsAudiobookSleepReplacement = true }
+            }
+            #endif
             Button("Resume Playback") { session.resolveExpiredAudiobookSleep(resume: true, restart: false) }
             Button("Done", role: .cancel) { session.resolveExpiredAudiobookSleep(resume: false, restart: false) }
         }
@@ -1126,6 +1145,26 @@ struct NativePlayerView: View {
             }
         }
     }
+
+    private var showsAudiobookSleepExpiry: Bool {
+        #if os(tvOS)
+        if showsAudiobookSleepReplacement { return false }
+        #endif
+        return session.expiredAudiobookSleep != nil
+    }
+
+    #if os(tvOS)
+    private var canChooseTVAudiobookSleepReplacement: Bool {
+        guard usesNativeAudiobookChapterList, let viewer = accounts?.active, !viewer.token.isEmpty else { return false }
+        return session.request.matchesServerSession(viewer) && session.canReplaceExpiredAudiobookSleep
+    }
+
+    private func cancelTVAudiobookSleepReplacement() {
+        guard showsAudiobookSleepReplacement else { return }
+        session.resolveExpiredAudiobookSleep(resume: false, restart: false)
+        showsAudiobookSleepReplacement = false
+    }
+    #endif
 
     private var failedLiveChannelName: String? {
         #if os(tvOS)

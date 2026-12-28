@@ -1009,6 +1009,22 @@ final class NativePlayerSession {
         publishAudiobookSleepStatus()
     }
 
+    #if os(tvOS)
+    var canReplaceExpiredAudiobookSleep: Bool {
+        guard case .duration? = expiredAudiobookSleep else { return false }
+        return offersAudiobookControls && !isLoading && !isFinished && audiobookSleepFinishedAt == nil
+            && player.currentItem != nil && player.timeControlStatus == .paused
+    }
+
+    func replaceExpiredAudiobookSleep(with setting: AudiobookSleepTimer.Setting) -> Bool {
+        guard canReplaceExpiredAudiobookSleep else { return false }
+        beginAudiobookSleep(setting)
+        guard audiobookSleepStatus != nil else { return false }
+        resolveExpiredAudiobookSleep(resume: true, restart: false)
+        return true
+    }
+    #endif
+
     func resolveExpiredAudiobookSleep(resume: Bool, restart: Bool) {
         guard let setting = expiredAudiobookSleep else { return }
         expiredAudiobookSleep = nil

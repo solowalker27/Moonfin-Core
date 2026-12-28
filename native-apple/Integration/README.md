@@ -1130,6 +1130,8 @@ The fixture scans a synthetic EPUB and an M4B in the ordinary viewer’s Books l
 
 Run `python3 native-apple/Integration/run-audiobook-chapters-fixture.py jellyfin --chaptered-music` and set `TEST_RUNNER_MOONFIN_CHAPTERED_MUSIC_URL` to the printed address. Run `AudiobookNowPlayingUITests/testChapteredTrackFromAnExplicitMusicLibraryKeepsTheMusicTransport` to verify a chaptered recording with a Music library ancestor keeps its Music time display and normal speed. Run with `emby` and set `TEST_RUNNER_MOONFIN_CHAPTERED_MUSIC_PROVIDER=emby` for the Emby route.
 
+For Apple TV elapsed audiobook Sleep Timer, run `python3 native-apple/Integration/run-tvos-audiobook-siblings-stock.py --inline-chapters --elapsed-sleep`. Set `TEST_RUNNER_MOONFIN_TV_JELLYFIN_AUDIOBOOK_CONTROLS_FIXTURE` to the printed loopback address. Run the hosted `LiveTVChannelPickerTests/testSeedAppleTVJellyfinAudiobookControlsViewer` and `MoonfinUITests/testAppleTVJellyfinAudiobookElapsedSleepCanChooseAnotherTimer` in the `MoonfinNativeTV` scheme on the same dedicated simulator. The test waits for the real first five minutes of active playback, verifies the paused source and chooses a new 15-minute timer from the expiry prompt. It verifies that the exact original session resumes only after the preset is selected and ends once on Back.
+
 The existing audiobook Now Playing test can run with `--saved-places` for an explicit book and with `--legacy-audio --saved-places` for chaptered audio with album tags and no Music library ancestor. Both use the printed `TEST_RUNNER_MOONFIN_AUDIOBOOK_FIXTURE_URL`.
 
 ## Native audio and subtitle tracks

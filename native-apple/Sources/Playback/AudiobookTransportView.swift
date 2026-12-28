@@ -8,7 +8,7 @@ struct AudiobookTransportView: View {
     let changeSpeed: (Double) -> Void
     let close: () -> Void
 
-    private let durationPresets = [5, 15, 30, 45, 60, 90, 120]
+    static let durationPresets = [5, 15, 30, 45, 60, 90, 120]
 
     var body: some View {
         NavigationStack {
@@ -102,13 +102,13 @@ struct AudiobookTransportView: View {
             .accessibilityIdentifier("playback.audio.sleep.chapter")
 
             Picker("Duration", selection: $presetMinutes) {
-                ForEach(durationPresets, id: \.self) { minutes in
+                ForEach(Self.durationPresets, id: \.self) { minutes in
                     Text(Duration.seconds(minutes * 60), format: .units(allowed: [.minutes], width: .abbreviated))
                         .tag(minutes)
                 }
             }
             Button("Start Timer", systemImage: "timer") {
-                let minutes = durationPresets.contains(presetMinutes) ? presetMinutes : 15
+                let minutes = Self.durationPresets.contains(presetMinutes) ? presetMinutes : 15
                 session.beginAudiobookSleep(.duration(.seconds(minutes * 60)))
             }
         }
@@ -118,3 +118,34 @@ struct AudiobookTransportView: View {
         Text(verbatim: "\(speed.formatted(.number.precision(.fractionLength(0...2))))×")
     }
 }
+
+#if os(tvOS)
+struct AudiobookSleepReplacementView: View {
+    @AppStorage("audiobookSleepPresetMinutes") private var presetMinutes = 15
+
+    let canSleepAtChapterEnd: Bool
+    let choose: (AudiobookSleepTimer.Setting) -> Bool
+    let cancel: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button("End of chapter", systemImage: "moon") { _ = choose(.endOfChapter) }
+                        .disabled(!canSleepAtChapterEnd)
+                    ForEach(AudiobookTransportView.durationPresets, id: \.self) { minutes in
+                        Button {
+                            if choose(.duration(.seconds(minutes * 60))) { presetMinutes = minutes }
+                        } label: {
+                            Text(Duration.seconds(minutes * 60), format: .units(allowed: [.minutes], width: .abbreviated))
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel, action: cancel)
+            }
+            .navigationTitle("Sleep timer")
+        }
+        .onExitCommand(perform: cancel)
+    }
+}
+#endif

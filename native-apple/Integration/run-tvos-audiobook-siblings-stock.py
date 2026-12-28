@@ -36,9 +36,9 @@ TRACKS = [
 ]
 
 
-def make_media(root, tracks, inline_chapters=False, chapterless=False, short_final_chapter=False):
+def make_media(root, tracks, inline_chapters=False, chapterless=False, short_final_chapter=False, elapsed_sleep=False):
     chapter_metadata = root.parent / "chapter-metadata.txt"
-    book_duration = 40 if short_final_chapter else 75
+    book_duration = 420 if elapsed_sleep else 40 if short_final_chapter else 75
     chapter_sections = ([(0, 12000, "Opening File"), (12000, 26000, "The Chosen Chapter"),
                  (26000, book_duration * 1000, "The Final Chapter")] if inline_chapters else
                 [(0, 1250, "Opening File"), (1250, 7500, "The Chosen Chapter")])
@@ -318,9 +318,12 @@ def main():
     parser.add_argument("--chapterless", action="store_true", help="Seed one long audiobook with no chapters and ordinary music.")
     parser.add_argument("--chapterless-siblings", action="store_true", help="Seed chapterless files with authorized siblings.")
     parser.add_argument("--short-final-chapter", action="store_true", help="Use a 40-second chaptered audiobook for natural timer expiry.")
+    parser.add_argument("--elapsed-sleep", action="store_true", help="Use a seven-minute source for the native five-minute sleep timer.")
     args = parser.parse_args()
     if args.short_final_chapter and not args.inline_chapters:
         parser.error("--short-final-chapter requires --inline-chapters")
+    if args.elapsed_sleep and (not args.inline_chapters or args.short_final_chapter or args.lone_file):
+        parser.error("--elapsed-sleep requires the ordinary multi-file --inline-chapters fixture")
     if args.chapterless_siblings and (args.chapterless or args.inline_chapters or args.lone_file):
         parser.error("--chapterless-siblings uses its own multi-file fixture mode")
     if args.chapterless and (args.inline_chapters or args.lone_file or args.hold_inline_stop or args.reject_stop):
@@ -337,7 +340,7 @@ def main():
     name = f"moonfin-audiobook-siblings-{uuid4().hex[:10]}"
     with tempfile.TemporaryDirectory(prefix="moonfin-book-stock-") as directory, ExitStack() as cleanup:
         media = Path(directory) / "media"
-        make_media(media, tracks, args.inline_chapters, chapterless, args.short_final_chapter)
+        make_media(media, tracks, args.inline_chapters, chapterless, args.short_final_chapter, args.elapsed_sleep)
         live.run("docker", "run", "--rm", "--pull", "never", "-d", "--name", name, "-p", "127.0.0.1::8096",
                  "-v", f"{media}:/media:ro", args.image, capture=True)
         cleanup.callback(live.run, "docker", "stop", name, capture=True)

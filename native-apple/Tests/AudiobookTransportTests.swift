@@ -145,4 +145,45 @@ final class AudiobookTransportTests: XCTestCase {
         XCTAssertNotEqual(session.player.timeControlStatus, .paused)
         XCTAssertEqual(session.player.defaultRate, 2)
     }
+
+    @MainActor
+    func testElapsedExpiryCanResumeUntimedRestartItsDurationOrRemainPaused() async throws {
+        let media = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))
+        let request = PlaybackRequest(title: "Book", itemID: "fixture", serverURL: nil, userID: "viewer", authorization: "",
+            accessToken: "", usesJellyfinEDL: false, runtimeTicks: 180_000_000, localURL: media, isAudio: true,
+            isAudiobook: true)
+        let session = NativePlayerSession(request: request, startsPaused: true)
+        await session.start()
+        defer { session.stop() }
+        let originalItem = try XCTUnwrap(session.player.currentItem)
+        let selected: AudiobookSleepTimer.Setting = .duration(.seconds(1))
+        func waitForExpiry() async throws {
+            for _ in 0..<125 where session.expiredAudiobookSleep == nil { try await Task.sleep(for: .milliseconds(40)) }
+            XCTAssertEqual(session.expiredAudiobookSleep, selected)
+            XCTAssertEqual(session.player.timeControlStatus, .paused)
+            XCTAssertTrue(session.player.currentItem === originalItem)
+        }
+
+        session.beginAudiobookSleep(selected)
+        session.player.play()
+        try await waitForExpiry()
+        session.resolveExpiredAudiobookSleep(resume: true, restart: false)
+        XCTAssertNil(session.audiobookSleepStatus)
+        XCTAssertNil(session.expiredAudiobookSleep)
+        XCTAssertNotEqual(session.player.timeControlStatus, .paused)
+
+        session.beginAudiobookSleep(selected)
+        try await waitForExpiry()
+        let originalPause = session.navigationPosition
+        session.resolveExpiredAudiobookSleep(resume: true, restart: true)
+        XCTAssertEqual(session.audiobookSleepStatus?.setting, selected)
+        try await waitForExpiry()
+        XCTAssertGreaterThan(session.navigationPosition, originalPause + 0.5)
+        let finalPause = session.navigationPosition
+        session.resolveExpiredAudiobookSleep(resume: false, restart: false)
+        XCTAssertNil(session.audiobookSleepStatus)
+        XCTAssertNil(session.expiredAudiobookSleep)
+        XCTAssertEqual(session.player.timeControlStatus, .paused)
+        XCTAssertEqual(session.navigationPosition, finalPause)
+    }
 }

@@ -2869,6 +2869,134 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    // The pinned audiobook expiry dialog lets the viewer choose a new timer before resuming the same book.
+    func testAppleTVJellyfinAudiobookElapsedSleepCanChooseAnotherTimer() async throws {
+        let fixture = try AppleTVAudiobookControlsFixture()
+        let book = try await fixture.receipt().book
+        guard book.runtimeTicks >= 4_000_000_000 else {
+            throw XCTSkip("Run the ordinary multi-file stock fixture with --inline-chapters --elapsed-sleep.")
+        }
+        continueAfterFailure = false
+        let item = try XCTUnwrap(book.ordered.first)
+        XCTAssertGreaterThan(book.ordered.count, 1)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        startAppleTVFixtureAudio("Larkspur Part Two", item: item, in: app, remote: remote)
+        let opened = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "start" } }
+        let start = try XCTUnwrap(opened.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.viewer, book.viewer)
+        XCTAssertEqual(start.position, 0)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertNotNil(start.source)
+        XCTAssertNotNil(start.session)
+
+        func selectSetting(_ title: String, in scope: XCUIElement) {
+            let matches = NSPredicate(format: "label == %@ OR label BEGINSWITH %@", title, title + ",")
+            let candidates = scope.cells.matching(matches).allElementsBoundByIndex + scope.buttons.matching(matches).allElementsBoundByIndex
+            XCTAssertFalse(candidates.isEmpty, "The Siri Remote setting \(title) must be reachable. \(app.debugDescription)")
+            for direction in Array(repeating: XCUIRemote.Button.down, count: 16) + Array(repeating: .up, count: 16)
+                where !candidates.contains(where: \.hasFocus) { remote.press(direction) }
+            XCTAssertTrue(candidates.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+        }
+        let play = app.buttons["playback.audio.transport.toggle"].firstMatch
+        remote.press(.down)
+        remote.press(.playPause)
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 8), app.debugDescription)
+        let paused = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "progress" && $0.paused == true } }
+        let beforeTimer = try XCTUnwrap(paused.transport.last { $0.event == "progress" && $0.paused == true })
+        XCTAssertEqual(beforeTimer.session, start.session)
+
+        focusAppleTVAudiobookButton("playback.audio.controls", in: app, remote: remote)
+        remote.press(.select)
+        XCTAssertTrue(app.buttons["playback.audio.sleep.chapter"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        let duration = app.segmentedControls.firstMatch
+        let fiveMinutes = duration.buttons["5 min"].firstMatch
+        XCTAssertTrue(fiveMinutes.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<14 where !duration.buttons.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+        for _ in 0..<7 where !fiveMinutes.hasFocus { remote.press(.left) }
+        XCTAssertTrue(fiveMinutes.hasFocus, app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(fiveMinutes.isSelected, app.debugDescription)
+        XCTAssertTrue(app.buttons["Start Timer"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        selectSetting("Start Timer", in: app)
+        XCTAssertTrue(app.buttons["Pause Timer"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(app.buttons["Pause Timer"].firstMatch.waitForNonExistence(timeout: 6), app.debugDescription)
+        let badge = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sleep timer")).firstMatch
+        XCTAssertTrue(badge.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(badge.value as? String, "0:05:00")
+        try await Task.sleep(for: .seconds(3))
+        XCTAssertEqual(badge.value as? String, "0:05:00", "An elapsed sleep timer must wait while the audiobook is paused.")
+        XCTAssertEqual(play.label, "Play")
+
+        remote.press(.down)
+        remote.press(.playPause)
+        let resumed = try await fixture.waitForReceipt {
+            $0.transport.dropFirst(paused.transport.count).contains { $0.event == "progress" && $0.paused == false }
+        }
+        let moving = try XCTUnwrap(resumed.transport.dropFirst(paused.transport.count).first { $0.event == "progress" && $0.paused == false })
+        XCTAssertEqual(moving.session, start.session)
+        let expired = app.alerts["Sleep Timer Finished"].firstMatch
+        XCTAssertTrue(expired.waitForExistence(timeout: 323), "The actual five-minute preset should pause the exact book. \(app.debugDescription)")
+        let held = try await fixture.waitForReceipt {
+            $0.transport.dropFirst(resumed.transport.count).contains { $0.event == "progress" && $0.paused == true }
+        }
+        let atExpiry = try XCTUnwrap(held.transport.last { $0.event == "progress" && $0.paused == true })
+        XCTAssertEqual(atExpiry.session, start.session)
+        XCTAssertEqual(atExpiry.source, start.source)
+        let elapsed = try XCTUnwrap(atExpiry.position) - (try XCTUnwrap(beforeTimer.position))
+        XCTAssertTrue((2_950_000_000...3_080_000_000).contains(elapsed), "Expiry follows five minutes of the actual audio clock.")
+        XCTAssertLessThan(try XCTUnwrap(atExpiry.position), book.runtimeTicks - 120_000_000)
+        XCTAssertTrue(held.transport.allSatisfy { $0.item == item && $0.viewer == book.viewer })
+        XCTAssertFalse(held.transport.contains { $0.event == "stopRequested" })
+
+        let custom = expired.buttons.matching(identifier: "Add Custom Value to Timer")
+        XCTAssertTrue(custom.firstMatch.exists, "The elapsed expiry must offer the pinned replacement timer action. \(app.debugDescription)")
+        func customFocused() -> Bool { custom.allElementsBoundByIndex.contains { $0.exists && $0.hasFocus } }
+        for _ in 0..<5 where !customFocused() { remote.press(.down) }
+        for _ in 0..<5 where !customFocused() { remote.press(.up) }
+        XCTAssertTrue(customFocused(), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(expired.waitForNonExistence(timeout: 8), app.debugDescription)
+        let replacement = app.navigationBars["Sleep timer"].firstMatch
+        XCTAssertTrue(replacement.waitForExistence(timeout: 8), app.debugDescription)
+        try await Task.sleep(for: .seconds(3))
+        let deciding = try await fixture.receipt()
+        XCTAssertEqual(deciding.transport.last { $0.event == "progress" }?.position, atExpiry.position)
+        XCTAssertFalse(deciding.transport.dropFirst(held.transport.count).contains { $0.event == "progress" && $0.paused == false })
+        selectSetting("15 min", in: app)
+        XCTAssertTrue(replacement.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.wait(for: \.label, toEqual: "Pause", timeout: 8), app.debugDescription)
+        XCTAssertTrue(badge.waitForExistence(timeout: 8), app.debugDescription)
+        let remaining = try XCTUnwrap(badge.value as? String)
+        XCTAssertTrue(remaining == "0:15:00" || remaining.hasPrefix("0:14:"), "The explicit choice should start the new preset: \(remaining)")
+        let advancing = try await fixture.waitForReceipt(seconds: 16) {
+            $0.transport.dropFirst(deciding.transport.count).contains {
+                $0.event == "progress" && $0.paused == false && ($0.position ?? 0) > (atExpiry.position ?? 0) + 5_000_000
+            }
+        }
+        let later = try XCTUnwrap(advancing.transport.last { $0.event == "progress" && $0.paused == false })
+        XCTAssertEqual(later.session, start.session)
+        XCTAssertEqual(later.source, start.source)
+        XCTAssertGreaterThan(try XCTUnwrap(later.position), (try XCTUnwrap(atExpiry.position)) + 5_000_000)
+        XCTAssertEqual(advancing.transport.filter { $0.event == "negotiate" || $0.event == "start" }.map(\.item), [item, item])
+        XCTAssertFalse(advancing.transport.contains { $0.event == "stopRequested" })
+
+        remote.press(.menu)
+        XCTAssertTrue(element("playback-screen", in: app).waitForNonExistence(timeout: 8), app.debugDescription)
+        let exited = try await fixture.waitForReceipt { $0.transport.contains { $0.event == "stop" } }
+        let stopped = try XCTUnwrap(exited.transport.first { $0.event == "stop" })
+        XCTAssertEqual(stopped.session, start.session)
+        XCTAssertEqual(stopped.source, start.source)
+        XCTAssertEqual(stopped.status, 204)
+        XCTAssertEqual(exited.transport.filter { $0.event == "start" }.map(\.item), [item])
+        XCTAssertEqual(exited.transport.filter { $0.event == "stop" }.map(\.item), [item])
+        XCTAssertTrue(exited.transport.allSatisfy { $0.item == item && $0.viewer == book.viewer })
+    }
+
+    @MainActor
     private func focusAppleTVAudiobookButton(_ id: String, in app: XCUIApplication, remote: XCUIRemote) {
         func focused(_ id: String) -> Bool {
             let button = app.buttons[id].firstMatch
