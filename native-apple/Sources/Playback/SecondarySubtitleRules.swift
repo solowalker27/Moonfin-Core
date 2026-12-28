@@ -181,10 +181,10 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
     }
 
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
-    var renderedSeparation: Double { JellyfinTVSecondaryCaptionSpacing.rendered(separation) }
+    var renderedSeparation: Double { JellyfinSecondaryCaptionSpacing.rendered(separation) }
 
     func spacing(forHeight height: Double, adjustment: Double? = nil) -> Double {
-        8 + max(0, height) * JellyfinTVSecondaryCaptionSpacing.rendered(adjustment ?? separation)
+        8 + max(0, height) * JellyfinSecondaryCaptionSpacing.rendered(adjustment ?? separation)
     }
 
     func style(basedOn primary: CaptionAppearance, color: JellyfinSecondaryCaptionColors.Choice? = nil,
@@ -205,8 +205,9 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
     }
 }
 
-struct JellyfinTVSecondaryCaptionSpacing {
-    static let storageKey = "nativeTVJellyfinSecondaryCaptionSpacing"
+struct JellyfinSecondaryCaptionSpacing {
+    static let tvStorageKey = "nativeTVJellyfinSecondaryCaptionSpacing"
+    static let iPhoneStorageKey = "nativeIPhoneJellyfinSecondaryCaptionSpacing"
     static let maximumOffset = 0.06
     private var saved: [String: Double]
 

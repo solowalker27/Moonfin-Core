@@ -316,7 +316,7 @@ final class DualSubtitleTests: XCTestCase {
     }
 
     func testAppleTVJellyfinSecondarySpacingNormalizesLegacyValuesInThePressedDirection() {
-        let spacing = JellyfinTVSecondaryCaptionSpacing.self
+        let spacing = JellyfinSecondaryCaptionSpacing.self
         XCTAssertEqual(spacing.steppedOffset(from: 0.05, raising: false), 0.04)
         XCTAssertEqual(spacing.steppedOffset(from: 0.05, raising: true), 0.06)
         XCTAssertEqual(spacing.steppedOffset(from: 0.03, raising: false), 0.02)
@@ -336,7 +336,7 @@ final class DualSubtitleTests: XCTestCase {
     }
 
     func testAppleTVJellyfinSecondarySpacingPersistsPerViewerAndKeepsLegacyFallback() {
-        let spacing = JellyfinTVSecondaryCaptionSpacing.self
+        let spacing = JellyfinSecondaryCaptionSpacing.self
         var preferences = spacing.init()
         let legacy = 0.05
         XCTAssertEqual(preferences.offset(for: "first", legacy: legacy), legacy)
@@ -363,6 +363,29 @@ final class DualSubtitleTests: XCTestCase {
         XCTAssertEqual(appearance.separation, legacy)
         XCTAssertEqual(appearance.foreground, .cyan)
         XCTAssertEqual(appearance.textSize, 26)
+    }
+
+    func testIPhoneJellyfinSecondarySpacingPreservesLegacyAcrossViewerEdits() {
+        var legacy = SecondarySubtitleAppearance()
+        legacy.separation = 0.05
+        legacy.foreground = .cyan
+        legacy.textSize = 23
+        let legacyData = legacy.data
+        XCTAssertNotEqual(JellyfinSecondaryCaptionSpacing.iPhoneStorageKey, JellyfinSecondaryCaptionSpacing.tvStorageKey)
+
+        var spacing = JellyfinSecondaryCaptionSpacing()
+        let original = spacing.offset(for: "first", legacy: legacy.separation)
+        XCTAssertEqual(original, 0.05)
+        XCTAssertEqual(legacy.spacing(forHeight: 800, adjustment: original), 48, accuracy: 0.0001)
+        spacing.setOffset(JellyfinSecondaryCaptionSpacing.steppedOffset(from: original, raising: false), for: "first")
+        var reopened = JellyfinSecondaryCaptionSpacing(data: spacing.data)
+        XCTAssertEqual(reopened.offset(for: "first", legacy: legacy.separation), 0.04)
+        XCTAssertEqual(reopened.offset(for: "peer", legacy: legacy.separation), 0.05)
+        reopened.setOffset(0, for: "first")
+        let restored = JellyfinSecondaryCaptionSpacing(data: reopened.data)
+        XCTAssertEqual(restored.offset(for: "first", legacy: legacy.separation), 0)
+        XCTAssertEqual(restored.offset(for: "peer", legacy: legacy.separation), 0.05)
+        XCTAssertEqual(SecondarySubtitleAppearance(data: legacyData), legacy)
     }
 
     @MainActor

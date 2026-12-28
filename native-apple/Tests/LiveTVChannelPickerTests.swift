@@ -173,9 +173,9 @@ final class LiveTVChannelPickerTests: XCTestCase {
             legacy.separation = 0.05
             defaults.set(legacy.data, forKey: SecondarySubtitleAppearance.storageKey)
             if sheet == "subtitles-secondary-timing-paused" {
-                var spacing = JellyfinTVSecondaryCaptionSpacing()
+                var spacing = JellyfinSecondaryCaptionSpacing()
                 spacing.setOffset(0.04, for: viewer.accountID)
-                defaults.set(spacing.data, forKey: JellyfinTVSecondaryCaptionSpacing.storageKey)
+                defaults.set(spacing.data, forKey: JellyfinSecondaryCaptionSpacing.tvStorageKey)
             }
             var colors = JellyfinSecondaryCaptionColors()
             colors.set(.green, for: viewer.accountID)

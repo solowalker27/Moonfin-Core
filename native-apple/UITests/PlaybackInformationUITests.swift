@@ -832,7 +832,7 @@ final class PlaybackInformationUITests: XCTestCase {
     private func measureIPhoneCaptionFill(_ cue: XCUIElement, in app: XCUIApplication,
                                           as expected: IPhoneCaptionFillColor,
                                           background: IPhoneCaptionBackground?) throws
-        -> (matching: Int, other: Int, glyphHeight: CGFloat) {
+        -> (matching: Int, other: Int, glyphHeight: CGFloat, glyphCenterY: CGFloat) {
         let screenshot = XCUIScreen.main.screenshot()
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let frame = cue.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
@@ -892,7 +892,9 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertLessThan(other, matching / 3, "The other viewers' previous fill must not be visible in this glyph crop.")
         let glyphHeight = CGFloat(max(0, lastGlyphRow - firstGlyphRow + 1)) / y
-        return (matching, other, glyphHeight)
+        let inkMidpoint = matching > 0 ? CGFloat(firstGlyphRow + lastGlyphRow) / 2 : area.height / 2
+        let glyphCenterY = app.frame.minY + (area.minY + inkMidpoint) / y
+        return (matching, other, glyphHeight, glyphCenterY)
     }
 
     @MainActor
@@ -1120,12 +1122,36 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinIPhoneSecondaryAppearance(.fill)
     }
 
-    private enum IPhoneSecondaryAppearanceCheck: String {
-        case size = "SIZE", fill = "FILL"
+    @MainActor
+    func testStockJellyfinIPhoneSecondarySpacingMovesOnlyTheAuthorizedFrenchCue() async throws {
+        try await verifyStockJellyfinIPhoneSecondaryAppearance(.spacing)
+    }
 
-        var title: String { self == .size ? "Subtitle Size" : "Text Fill Color" }
+    private enum IPhoneSecondaryAppearanceCheck: String {
+        case size = "SIZE", fill = "FILL", spacing = "SPACING"
+
+        var title: String {
+            switch self {
+            case .size: "Subtitle Size"
+            case .fill: "Text Fill Color"
+            case .spacing: "Vertical Offset"
+            }
+        }
+
         var rowID: String {
-            self == .size ? "playback.captions.secondary.size.open" : "playback.captions.secondary.foreground"
+            switch self {
+            case .size: "playback.captions.secondary.size.open"
+            case .fill: "playback.captions.secondary.foreground"
+            case .spacing: "playback.captions.secondary.offset"
+            }
+        }
+
+        var savedSelection: String {
+            switch self {
+            case .size: "+30%"
+            case .fill: "Magenta"
+            case .spacing: "+4%"
+            }
         }
     }
 
@@ -1153,7 +1179,10 @@ final class PlaybackInformationUITests: XCTestCase {
             let primaryFrame: CGRect
             let secondaryHeight: CGFloat
             let secondaryFrame: CGRect
+            let primaryGlyphCenterY: CGFloat
+            let secondaryGlyphCenterY: CGFloat
             var gap: CGFloat { primaryFrame.minY - secondaryFrame.maxY }
+            var opticalSeparation: CGFloat { primaryGlyphCenterY - secondaryGlyphCenterY }
         }
         let tracks = try JSONDecoder().decode(Tracks.self, from: Data(textTracks.utf8))
         continueAfterFailure = false
@@ -1195,6 +1224,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let appearanceSettings = app.navigationBars[check.title]
         let appearance = app.buttons[check.rowID].firstMatch
         let sizeValue = app.staticTexts["playback.captions.secondary.size.value"].firstMatch
+        let offsetValue = app.staticTexts["playback.captions.secondary.offset.value"].firstMatch
         func openSecondaryAppearance(_ expected: String) {
             openCaptions(secondary: true)
             tap(app.buttons["Secondary Subtitle Settings"].firstMatch)
@@ -1206,6 +1236,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(appearanceSettings.waitForExistence(timeout: 6), app.debugDescription)
             if check == .size {
                 XCTAssertTrue(sizeValue.wait(for: \.label, toEqual: expected, timeout: 5), app.debugDescription)
+            } else if check == .spacing {
+                XCTAssertTrue(offsetValue.wait(for: \.label, toEqual: expected, timeout: 5), app.debugDescription)
             }
         }
         func closeSecondaryAppearance(_ expected: String) {
@@ -1238,7 +1270,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         func play(viewer expectedViewer: String, preference expected: String, primaryFill: IPhoneCaptionFillColor = .white,
-                  editing: Bool = false) async throws -> Picture {
+                  editing: Bool = false) async throws -> (initial: Picture, final: Picture) {
             let title = "Playback Diagnostics Fixture"
             openStockResultFromSearch(title, item: item, in: app)
             let version = app.buttons["detail.version"].firstMatch
@@ -1294,9 +1326,12 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertGreaterThan(primary.matching, 100)
                 XCTAssertGreaterThan(secondary.matching, 100)
                 let result = Picture(primaryHeight: primary.glyphHeight, primaryFrame: english.frame,
-                                     secondaryHeight: secondary.glyphHeight, secondaryFrame: french.frame)
+                                     secondaryHeight: secondary.glyphHeight, secondaryFrame: french.frame,
+                                     primaryGlyphCenterY: primary.glyphCenterY, secondaryGlyphCenterY: secondary.glyphCenterY)
                 XCTAssertGreaterThan(result.gap, 0)
-                attach(XCUIScreen.main.screenshot(), named: "\(name) English \(primary.glyphHeight)pt French \(secondary.glyphHeight)pt")
+                let measurement = check == .spacing ? " Optical primary Y \(primary.glyphCenterY) French Y \(secondary.glyphCenterY)" : ""
+                attach(XCUIScreen.main.screenshot(),
+                       named: "\(name) English \(primary.glyphHeight)pt French \(secondary.glyphHeight)pt\(measurement)")
                 return result
             }
             let secondaryFill = IPhoneCaptionFillColor(rawValue: expected.lowercased()) ?? primaryFill
@@ -1326,6 +1361,36 @@ final class PlaybackInformationUITests: XCTestCase {
                     XCTAssertEqual(sample.primaryFrame.maxY, original.primaryFrame.maxY, accuracy: 1)
                     XCTAssertEqual(sample.secondaryFrame.midX, original.secondaryFrame.midX, accuracy: 1)
                     XCTAssertEqual(sample.gap, original.gap, accuracy: 1)
+                }
+            } else if editing && check == .spacing {
+                let decrease = app.buttons["playback.captions.secondary.offset.decrease"].firstMatch
+                let increase = app.buttons["playback.captions.secondary.offset.increase"].firstMatch
+                XCTAssertTrue(decrease.waitForExistence(timeout: 5), app.debugDescription)
+                XCTAssertFalse(decrease.isEnabled, "Default is the lower spacing boundary.")
+                for step in [2, 4, 6] {
+                    tap(increase)
+                    XCTAssertTrue(offsetValue.wait(for: \.label, toEqual: "+\(step)%", timeout: 5), app.debugDescription)
+                }
+                XCTAssertFalse(increase.isEnabled, "+6% is the upper spacing boundary.")
+                closeSecondaryAppearance("+6%")
+                let widest = try picture("First viewer plus 6% gap", secondaryFill: .white)
+                openSecondaryAppearance("+6%")
+                tap(decrease)
+                XCTAssertTrue(offsetValue.wait(for: \.label, toEqual: "+4%", timeout: 5), app.debugDescription)
+                closeSecondaryAppearance("+4%")
+                output = try picture("First viewer plus 4% gap", secondaryFill: .white)
+                let widestShift = widest.opticalSeparation - original.opticalSeparation
+                let savedShift = output.opticalSeparation - original.opticalSeparation
+                // The text overlay uses the safe-area viewport while AVKit's picture fills the screen.
+                XCTAssertGreaterThan(widestShift, app.frame.height * 0.045)
+                XCTAssertLessThan(widestShift, app.frame.height * 0.065)
+                XCTAssertEqual(savedShift, widestShift * 2 / 3, accuracy: 1)
+                for sample in [widest, output] {
+                    let measuredShift = sample.opticalSeparation - original.opticalSeparation
+                    XCTAssertEqual(sample.primaryGlyphCenterY, original.primaryGlyphCenterY, accuracy: 1)
+                    XCTAssertEqual(sample.secondaryHeight, original.secondaryHeight, accuracy: 1)
+                    XCTAssertEqual(sample.secondaryFrame.midX, original.secondaryFrame.midX, accuracy: 1)
+                    XCTAssertEqual(sample.gap - original.gap, measuredShift, accuracy: 1)
                 }
             } else if editing {
                 for title in ["Default", "White", "Yellow", "Green", "Cyan", "Blue", "Magenta", "Red"] {
@@ -1367,7 +1432,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(reads.allSatisfy { $0.status == 200 })
             XCTAssertTrue(events.filter { ["start", "progress", "stop", "edl", "subtitle"].contains($0.event) }.allSatisfy(isExact))
             XCTAssertFalse(events.contains { $0.event == "hls" || $0.event == "encoderRelease" })
-            return output
+            return (original, output)
         }
 
         let firstPrimary: IPhoneCaptionFillColor = check == .fill ? .yellow : .white
@@ -1376,18 +1441,26 @@ final class PlaybackInformationUITests: XCTestCase {
         openStockTab("Settings", in: app)
         tap(app.buttons["Switch or Add Account"].firstMatch)
         signInToStockJellyfin(in: app, address: address, username: peer, password: peerPassword)
-        let second = try await play(viewer: peerID, preference: "Default")
-        XCTAssertEqual(second.primaryHeight, first.primaryHeight, accuracy: 1)
-        if check == .size { XCTAssertLessThan(second.secondaryHeight, first.secondaryHeight) }
+        let second = try await play(viewer: peerID, preference: "Default").final
+        XCTAssertEqual(second.primaryHeight, first.final.primaryHeight, accuracy: 1)
+        if check == .size { XCTAssertLessThan(second.secondaryHeight, first.final.secondaryHeight) }
+        if check == .spacing {
+            XCTAssertEqual(second.primaryGlyphCenterY, first.initial.primaryGlyphCenterY, accuracy: 1)
+            XCTAssertEqual(second.secondaryGlyphCenterY, first.initial.secondaryGlyphCenterY, accuracy: 1)
+        }
 
         app.terminate()
         app.launch()
         tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", username)).firstMatch)
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 10), app.debugDescription)
-        let reopened = try await play(viewer: viewer, preference: check == .size ? "+30%" : "Magenta", primaryFill: firstPrimary)
-        XCTAssertEqual(reopened.primaryHeight, first.primaryHeight, accuracy: 1)
-        XCTAssertEqual(reopened.secondaryHeight, first.secondaryHeight, accuracy: 1)
-        XCTAssertEqual(reopened.gap, first.gap, accuracy: 1)
+        let reopened = try await play(viewer: viewer, preference: check.savedSelection, primaryFill: firstPrimary).final
+        XCTAssertEqual(reopened.primaryHeight, first.final.primaryHeight, accuracy: 1)
+        XCTAssertEqual(reopened.secondaryHeight, first.final.secondaryHeight, accuracy: 1)
+        XCTAssertEqual(reopened.gap, first.final.gap, accuracy: 1)
+        if check == .spacing {
+            XCTAssertEqual(reopened.primaryGlyphCenterY, first.final.primaryGlyphCenterY, accuracy: 1)
+            XCTAssertEqual(reopened.secondaryGlyphCenterY, first.final.secondaryGlyphCenterY, accuracy: 1)
+        }
     }
 
     private struct SubtitleReport: Decodable {

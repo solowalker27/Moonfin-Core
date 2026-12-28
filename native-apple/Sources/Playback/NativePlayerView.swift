@@ -15,6 +15,7 @@ struct NativePlayerView: View {
     @AppStorage(JellyfinIPhoneCaptionProfiles.storageKey) private var jellyfinIPhoneCaptionProfiles = Data()
     @AppStorage(JellyfinSecondaryCaptionColors.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionColors = Data()
     @AppStorage(JellyfinSecondaryCaptionSizes.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionSizes = Data()
+    @AppStorage(JellyfinSecondaryCaptionSpacing.iPhoneStorageKey) private var jellyfinIPhoneSecondaryCaptionSpacing = Data()
     #endif
     @AppStorage("audiobookDefaultSpeed") private var audiobookDefaultSpeed = 1.0
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
@@ -29,7 +30,7 @@ struct NativePlayerView: View {
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @AppStorage(JellyfinSecondaryCaptionColors.tvStorageKey) private var jellyfinTVSecondaryCaptionColors = Data()
     @AppStorage(JellyfinSecondaryCaptionSizes.tvStorageKey) private var jellyfinTVSecondaryCaptionSizes = Data()
-    @AppStorage(JellyfinTVSecondaryCaptionSpacing.storageKey) private var jellyfinTVSecondaryCaptionSpacing = Data()
+    @AppStorage(JellyfinSecondaryCaptionSpacing.tvStorageKey) private var jellyfinTVSecondaryCaptionSpacing = Data()
     @State private var fullTVTimelinePreview: CGImage?
     @State private var tvVideoFitOverride: PlaybackVideoFit?
     @State private var showsTVPrimaryCaptionPositionPreview = false
@@ -393,6 +394,13 @@ struct NativePlayerView: View {
         guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
         return JellyfinSecondaryCaptionSizes(data: jellyfinIPhoneSecondaryCaptionSizes).adjustment(for: accountID)
     }
+
+    private var iPhoneSecondaryCaptionSpacing: Double? {
+        guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
+        return JellyfinSecondaryCaptionSpacing(data: jellyfinIPhoneSecondaryCaptionSpacing).offset(
+            for: accountID, legacy: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).separation
+        )
+    }
     #endif
 
     private var iPhoneSecondaryCaptionColorBinding: Binding<JellyfinSecondaryCaptionColors.Choice>? {
@@ -426,6 +434,20 @@ struct NativePlayerView: View {
             var sizes = JellyfinSecondaryCaptionSizes(data: jellyfinIPhoneSecondaryCaptionSizes)
             sizes.setAdjustment(adjustment, for: accountID)
             jellyfinIPhoneSecondaryCaptionSizes = sizes.data
+        })
+        #else
+        return nil
+        #endif
+    }
+
+    private var iPhoneSecondaryCaptionSpacingBinding: Binding<Double>? {
+        #if os(iOS)
+        guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
+        return Binding(get: { iPhoneSecondaryCaptionSpacing ?? 0 }, set: { offset in
+            guard jellyfinIPhoneCaptionAccountID == accountID else { return }
+            var spacing = JellyfinSecondaryCaptionSpacing(data: jellyfinIPhoneSecondaryCaptionSpacing)
+            spacing.setOffset(offset, for: accountID)
+            jellyfinIPhoneSecondaryCaptionSpacing = spacing.data
         })
         #else
         return nil
@@ -752,6 +774,7 @@ struct NativePlayerView: View {
                         adjustSecondaryDelay: secondarySubtitleTimingTarget != nil ? { activeSubtitleDelayTrack = .secondary } : nil,
                         secondaryColor: iPhoneSecondaryCaptionColorBinding,
                         secondarySize: iPhoneSecondaryCaptionSizeBinding,
+                        secondarySpacing: iPhoneSecondaryCaptionSpacingBinding,
                         onInteraction: revealPlayerActions,
                         onPrimarySeriesChoice: standalonePhoneSubtitleMemory
                     )
@@ -987,6 +1010,7 @@ struct NativePlayerView: View {
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
                                   secondaryColor: iPhoneSecondaryCaptionColor,
                                   secondarySizeAdjustment: iPhoneSecondaryCaptionSizeAdjustment,
+                                  secondarySpacing: iPhoneSecondaryCaptionSpacing,
                                   usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil)
             #endif
         }
@@ -1977,14 +2001,14 @@ struct NativePlayerView: View {
 
     private var tvSecondaryCaptionSpacing: Double? {
         guard let accountID = jellyfinTVCaptionAccountID else { return nil }
-        return JellyfinTVSecondaryCaptionSpacing(data: jellyfinTVSecondaryCaptionSpacing).offset(
+        return JellyfinSecondaryCaptionSpacing(data: jellyfinTVSecondaryCaptionSpacing).offset(
             for: accountID, legacy: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).separation
         )
     }
 
     private var tvSecondaryCaptionSpacingBinding: Binding<Double>? {
         tvSecondaryCaptionBinding(read: { tvSecondaryCaptionSpacing ?? 0 }) { accountID, offset in
-            var preferences = JellyfinTVSecondaryCaptionSpacing(data: jellyfinTVSecondaryCaptionSpacing)
+            var preferences = JellyfinSecondaryCaptionSpacing(data: jellyfinTVSecondaryCaptionSpacing)
             preferences.setOffset(offset, for: accountID)
             jellyfinTVSecondaryCaptionSpacing = preferences.data
         }

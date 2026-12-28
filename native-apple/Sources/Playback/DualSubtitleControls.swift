@@ -58,6 +58,7 @@ struct NativeSubtitleMenu: View {
     var adjustSecondaryDelay: (() -> Void)? = nil
     var secondaryColor: Binding<JellyfinSecondaryCaptionColors.Choice>? = nil
     var secondarySize: Binding<Double>? = nil
+    var secondarySpacing: Binding<Double>? = nil
     var onInteraction: () -> Void = {}
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
     @State private var showsSecondarySettings = false
@@ -100,7 +101,7 @@ struct NativeSubtitleMenu: View {
         .disabled(session.isSwitchingBurnedSubtitle)
         .sheet(isPresented: $showsSecondarySettings, onDismiss: onInteraction) {
             SecondarySubtitleSettingsPresentation(session: session, adjustDelay: adjustSecondaryDelay,
-                                                  color: secondaryColor, size: secondarySize)
+                                                  color: secondaryColor, size: secondarySize, spacing: secondarySpacing)
         }
     }
 
@@ -536,33 +537,6 @@ private struct TVPrimarySubtitleSize: View {
     }
 }
 
-private struct TVSecondarySubtitleOffset: View {
-    @Binding var offset: Double
-
-    var body: some View {
-        Form {
-            Text(Self.title(for: offset))
-                .accessibilityIdentifier("playback.captions.secondary.offset.value")
-            Button("Decrease", systemImage: "minus") { step(raising: false) }
-                .disabled(offset == 0)
-                .accessibilityIdentifier("playback.captions.secondary.offset.decrease")
-            Button("Increase", systemImage: "plus") { step(raising: true) }
-                .disabled(offset == JellyfinTVSecondaryCaptionSpacing.maximumOffset)
-                .accessibilityIdentifier("playback.captions.secondary.offset.increase")
-        }
-        .navigationTitle("Vertical Offset")
-    }
-
-    static func title(for offset: Double) -> String {
-        let shown = JellyfinTVSecondaryCaptionSpacing.rendered(offset)
-        return shown == 0 ? String(localized: "Default") : "+" + shown.formatted(.percent)
-    }
-
-    private func step(raising: Bool) {
-        offset = JellyfinTVSecondaryCaptionSpacing.steppedOffset(from: offset, raising: raising)
-    }
-}
-
 private struct TVPrimarySubtitleTiming: View {
     let session: NativePlayerSession
     let trackID: Int
@@ -622,6 +596,33 @@ private struct SecondarySubtitleSize: View {
     }
 }
 
+private struct SecondarySubtitleOffset: View {
+    @Binding var offset: Double
+
+    var body: some View {
+        Form {
+            Text(Self.title(for: offset))
+                .accessibilityIdentifier("playback.captions.secondary.offset.value")
+            Button("Decrease", systemImage: "minus") { step(raising: false) }
+                .disabled(offset == 0)
+                .accessibilityIdentifier("playback.captions.secondary.offset.decrease")
+            Button("Increase", systemImage: "plus") { step(raising: true) }
+                .disabled(offset == JellyfinSecondaryCaptionSpacing.maximumOffset)
+                .accessibilityIdentifier("playback.captions.secondary.offset.increase")
+        }
+        .navigationTitle("Vertical Offset")
+    }
+
+    static func title(for offset: Double) -> String {
+        let shown = JellyfinSecondaryCaptionSpacing.rendered(offset)
+        return shown == 0 ? String(localized: "Default") : "+" + shown.formatted(.percent)
+    }
+
+    private func step(raising: Bool) {
+        offset = JellyfinSecondaryCaptionSpacing.steppedOffset(from: offset, raising: raising)
+    }
+}
+
 struct NativeSubtitleOverlay: View {
     let session: NativePlayerSession
     let primaryAppearance: CaptionAppearance
@@ -645,7 +646,7 @@ struct NativeSubtitleOverlay: View {
                        session.selectedExternalSubtitle == nil || session.subtitleBitmap != nil {
                         // Native and image captions have their own positioning.
                         secondaryText(secondary, appearance: appearance, scale: scale)
-                            .padding(.top, 68 + geometry.size.height * JellyfinTVSecondaryCaptionSpacing.rendered(
+                            .padding(.top, 68 + geometry.size.height * JellyfinSecondaryCaptionSpacing.rendered(
                                 secondarySpacing ?? appearance.separation
                             ))
                             .padding(.horizontal)
@@ -744,6 +745,7 @@ private struct SecondarySubtitleSettingsPresentation: View {
     var adjustDelay: (() -> Void)?
     var color: Binding<JellyfinSecondaryCaptionColors.Choice>?
     var size: Binding<Double>?
+    var spacing: Binding<Double>?
     @Environment(\.dismiss) private var dismiss
 
     private var openDelay: (() -> Void)? {
@@ -756,7 +758,8 @@ private struct SecondarySubtitleSettingsPresentation: View {
 
     var body: some View {
         NavigationStack {
-            SecondarySubtitleSettingsView(session: session, scopedColor: color, scopedSize: size, adjustDelay: openDelay)
+            SecondarySubtitleSettingsView(session: session, scopedColor: color, scopedSize: size,
+                                          scopedSpacing: spacing, adjustDelay: openDelay)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
@@ -916,20 +919,16 @@ private struct SecondarySubtitleSettingsView: View {
     }
 
     @ViewBuilder private var spacingPicker: some View {
-        #if os(tvOS)
         if let scopedSpacing {
             NavigationLink {
-                TVSecondarySubtitleOffset(offset: scopedSpacing)
+                SecondarySubtitleOffset(offset: scopedSpacing)
             } label: {
-                LabeledContent("Vertical Offset", value: TVSecondarySubtitleOffset.title(for: scopedSpacing.wrappedValue))
+                LabeledContent("Vertical Offset", value: SecondarySubtitleOffset.title(for: scopedSpacing.wrappedValue))
             }
             .accessibilityIdentifier("playback.captions.secondary.offset")
         } else if !showsEnableSwitch {
             legacySpacingPicker
         }
-        #else
-        legacySpacingPicker
-        #endif
     }
 
     private var legacySpacingPicker: some View {
