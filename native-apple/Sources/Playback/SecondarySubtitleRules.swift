@@ -186,7 +186,10 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
 
     func style(basedOn primary: CaptionAppearance) -> CaptionAppearance {
         var style = primary
-        if let foreground { style.foreground = foreground }
+        if let foreground {
+            style.foreground = foreground
+            style.paletteForeground = nil
+        }
         if let textSize, textSize.isFinite { style.textSize = textSize }
         return style
     }

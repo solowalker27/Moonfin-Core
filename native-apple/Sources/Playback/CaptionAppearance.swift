@@ -1,6 +1,66 @@
 import Foundation
 import SwiftUI
 
+enum CaptionPaletteColor: String, Codable, CaseIterable, Identifiable {
+    case white, lightGray, gray, darkGray, black, yellow, green, cyan, blue, magenta, red, navy
+    case transparent, semiTransparentBlack, semiTransparentWhite
+
+    var id: Self { self }
+
+    var argb: UInt32 {
+        switch self {
+        case .white: 0xFFFFFFFF
+        case .lightGray: 0xFFCCCCCC
+        case .gray: 0xFF808080
+        case .darkGray: 0xFF404040
+        case .black: 0xFF000000
+        case .yellow: 0xFFFFFF00
+        case .green: 0xFF00FF00
+        case .cyan: 0xFF00FFFF
+        case .blue: 0xFF0000FF
+        case .magenta: 0xFFFF00FF
+        case .red: 0xFFFF0000
+        case .navy: 0xFF000080
+        case .transparent: 0x00000000
+        case .semiTransparentBlack: 0x80000000
+        case .semiTransparentWhite: 0x80FFFFFF
+        }
+    }
+
+    var color: Color {
+        Color(.sRGB, red: Double((argb >> 16) & 255) / 255, green: Double((argb >> 8) & 255) / 255,
+              blue: Double(argb & 255) / 255, opacity: Double(argb >> 24) / 255)
+    }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .white: LocalizedStringResource("White")
+        case .lightGray: LocalizedStringResource("Light Gray")
+        case .gray: LocalizedStringResource("Gray")
+        case .darkGray: LocalizedStringResource("Dark Gray")
+        case .black: LocalizedStringResource("Black")
+        case .yellow: LocalizedStringResource("Yellow")
+        case .green: LocalizedStringResource("Green")
+        case .cyan: LocalizedStringResource("Cyan")
+        case .blue: LocalizedStringResource("Blue")
+        case .magenta: LocalizedStringResource("Magenta")
+        case .red: LocalizedStringResource("Red")
+        case .navy: LocalizedStringResource("Navy")
+        case .transparent: LocalizedStringResource("Transparent")
+        case .semiTransparentBlack: LocalizedStringResource("Semi-transparent Black")
+        case .semiTransparentWhite: LocalizedStringResource("Semi-transparent White")
+        }
+    }
+
+    static func legacyBackground(opacity: Double) -> Self? {
+        switch opacity {
+        case 0: .transparent
+        case 1: .black
+        default: nil
+        }
+    }
+}
+
 struct CaptionAppearance: Codable, Equatable {
     enum Foreground: String, Codable, CaseIterable, Identifiable {
         case white, yellow, cyan
@@ -25,6 +85,8 @@ struct CaptionAppearance: Codable, Equatable {
     var emphasis = false
     var backgroundOpacity = 0.78
     var verticalOffset = 0.0
+    var paletteForeground: CaptionPaletteColor?
+    var paletteBackground: CaptionPaletteColor?
 
     init() {}
 
@@ -44,6 +106,8 @@ struct CaptionAppearance: Codable, Equatable {
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
     var renderedTextSize: Double { min(Self.maximumTextSize, max(Self.minimumTextSize, textSize)) }
     var renderedOpacity: Double { min(1, max(0, backgroundOpacity)) }
+    var renderedForeground: Color { paletteForeground?.color ?? foreground.color }
+    var renderedBackground: Color { paletteBackground?.color ?? .black.opacity(renderedOpacity) }
     var renderedOffset: Double { min(Self.maximumVerticalOffset, max(0, verticalOffset)) }
 
     private enum CodingKeys: String, CodingKey { case textSize, foreground, emphasis, backgroundOpacity, verticalOffset }
@@ -56,23 +120,44 @@ struct CaptionProfiles {
     var standard: CaptionAppearance
     var highDynamicRange: CaptionAppearance
     var separateHDR: Bool
-    private let storedStandardOffset: Double?
-    private let storedHDROffset: Double?
+    private let storedStandard: LegacyAppearance?
+    private let storedHDR: LegacyAppearance?
 
-    private struct LegacyOffset: Decodable { let verticalOffset: Double? }
+    private struct LegacyAppearance: Decodable {
+        let verticalOffset: Double?
+        let foreground: CaptionAppearance.Foreground?
+        let backgroundOpacity: Double?
+
+        private enum CodingKeys: String, CodingKey { case verticalOffset, foreground, backgroundOpacity }
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            verticalOffset = try? values.decode(Double.self, forKey: .verticalOffset)
+            foreground = try? values.decode(CaptionAppearance.Foreground.self, forKey: .foreground)
+            backgroundOpacity = try? values.decode(Double.self, forKey: .backgroundOpacity)
+        }
+    }
 
     init(standard: Data = Data(), alternate: Data = Data(), separateHDR: Bool = false) {
         self.standard = CaptionAppearance(data: standard)
         highDynamicRange = alternate.isEmpty ? self.standard : CaptionAppearance(data: alternate)
         self.separateHDR = separateHDR
         let decoder = JSONDecoder()
-        storedStandardOffset = (try? decoder.decode(LegacyOffset.self, from: standard))?.verticalOffset
-        storedHDROffset = alternate.isEmpty ? storedStandardOffset
-            : (try? decoder.decode(LegacyOffset.self, from: alternate))?.verticalOffset
+        storedStandard = try? decoder.decode(LegacyAppearance.self, from: standard)
+        storedHDR = alternate.isEmpty ? storedStandard : try? decoder.decode(LegacyAppearance.self, from: alternate)
     }
 
     func savedVerticalOffset(isHDR: Bool) -> Double? {
-        separateHDR && isHDR ? storedHDROffset : storedStandardOffset
+        (separateHDR && isHDR ? storedHDR : storedStandard)?.verticalOffset
+    }
+
+    func savedForeground(isHDR: Bool) -> CaptionPaletteColor? {
+        let foreground = (separateHDR && isHDR ? storedHDR : storedStandard)?.foreground
+        return foreground.flatMap { CaptionPaletteColor(rawValue: $0.rawValue) }
+    }
+
+    func savedBackgroundOpacity(isHDR: Bool) -> Double? {
+        (separateHDR && isHDR ? storedHDR : storedStandard)?.backgroundOpacity
     }
 
     func appearance(isHDR: Bool) -> CaptionAppearance {
@@ -88,7 +173,7 @@ struct CaptionProfiles {
 }
 
 struct JellyfinTVCaptionPreferences {
-    // Existing size records use this key and can be decoded without the optional offsets.
+    // Existing size and offset records use this key and can omit palette choices.
     static let storageKey = "nativeTVJellyfinCaptionSizes"
     static let defaultOffset = 0.04
     private static let offsetStepsPerScreen = 50.0
@@ -98,6 +183,10 @@ struct JellyfinTVCaptionPreferences {
         var hdr: Double?
         var standardOffset: Double?
         var hdrOffset: Double?
+        var standardForeground: CaptionPaletteColor?
+        var hdrForeground: CaptionPaletteColor?
+        var standardBackground: CaptionPaletteColor?
+        var hdrBackground: CaptionPaletteColor?
     }
 
     private var persisted: [String: Preferences]
@@ -116,6 +205,15 @@ struct JellyfinTVCaptionPreferences {
         if let size = useHDR ? saved?.hdr : saved?.standard { appearance.textSize = size }
         appearance.verticalOffset = (useHDR ? saved?.hdrOffset : saved?.standardOffset)
             ?? profiles.savedVerticalOffset(isHDR: isHDR) ?? Self.defaultOffset
+        let foreground = useHDR ? saved?.hdrForeground : saved?.standardForeground
+        appearance.paletteForeground = foreground ?? profiles.savedForeground(isHDR: isHDR) ?? Self.defaultForeground(isHDR: useHDR)
+        if let background = useHDR ? saved?.hdrBackground : saved?.standardBackground {
+            appearance.paletteBackground = background
+        } else if profiles.savedBackgroundOpacity(isHDR: isHDR) != nil {
+            appearance.paletteBackground = CaptionPaletteColor.legacyBackground(opacity: appearance.renderedOpacity)
+        } else {
+            appearance.paletteBackground = .transparent
+        }
         return appearance
     }
 
@@ -139,6 +237,27 @@ struct JellyfinTVCaptionPreferences {
         }
     }
 
+    mutating func setForeground(_ foreground: CaptionPaletteColor, for accountID: String,
+                                isHDR: Bool, separatesHDR: Bool) {
+        guard foreground != .transparent else { return }
+        if separatesHDR && isHDR {
+            persisted[accountID, default: Preferences()].hdrForeground = foreground
+        } else {
+            persisted[accountID, default: Preferences()].standardForeground = foreground
+        }
+    }
+
+    mutating func setBackground(_ background: CaptionPaletteColor, for accountID: String,
+                                isHDR: Bool, separatesHDR: Bool) {
+        if separatesHDR && isHDR {
+            persisted[accountID, default: Preferences()].hdrBackground = background
+        } else {
+            persisted[accountID, default: Preferences()].standardBackground = background
+        }
+    }
+
+    static func defaultForeground(isHDR: Bool) -> CaptionPaletteColor { isHDR ? .gray : .white }
+
     static func steppedOffset(from stored: Double, raising: Bool) -> Double {
         guard stored.isFinite else { return defaultOffset }
         let maximum = CaptionAppearance.maximumVerticalOffset
@@ -161,9 +280,9 @@ struct NativeCaptionText: View {
             .font(.system(size: baseSize * appearance.renderedTextSize / 20,
                           weight: appearance.emphasis ? .semibold : .regular))
             .multilineTextAlignment(.center)
-            .foregroundStyle(appearance.foreground.color)
+            .foregroundStyle(appearance.renderedForeground)
             .padding(8)
-            .background(.black.opacity(appearance.renderedOpacity), in: .rect(cornerRadius: 8))
+            .background(appearance.renderedBackground, in: .rect(cornerRadius: 8))
             .shadow(color: .black.opacity(0.8), radius: 1, x: 1, y: 1)
     }
 }
@@ -228,15 +347,12 @@ struct CaptionSettingsView: View {
                 }
             }
             Section("Appearance") {
-                Picker("Text Color", selection: value(\.foreground)) {
-                    ForEach(CaptionAppearance.Foreground.allCases) { color in
-                        Label(color.rawValue.capitalized, systemImage: "circle.fill").tag(color)
-                    }
-                }
+                foregroundSetting
                 Toggle("Bold Text", isOn: value(\.emphasis))
                 numberPicker("Text Size", values: textSizes, number: textSize, label: { $0.formatted() })
-                numberPicker("Background", values: [0, 0.25, 0.5, 0.78, 1],
-                             number: value(\.backgroundOpacity), label: { $0.formatted(.percent) })
+                    .accessibilityIdentifier("settings.captions.textSize")
+                    .accessibilityValue(Text(style.renderedTextSize.formatted()))
+                backgroundSetting
                 numberPicker("Raise from Bottom", values: verticalOffsets, number: verticalOffset,
                              label: { $0.formatted(.percent) })
                     .accessibilityIdentifier("settings.captions.verticalOffset")
@@ -248,6 +364,106 @@ struct CaptionSettingsView: View {
         }
         .navigationTitle("Subtitle Appearance")
     }
+
+    @ViewBuilder private var foregroundSetting: some View {
+        #if os(tvOS)
+        if let accountID = jellyfinTVAccountID {
+            let selection = Binding(get: { style.paletteForeground ?? .white }, set: { updated in
+                guard jellyfinTVAccountID == accountID else { return }
+                var preferences = JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences)
+                preferences.setForeground(updated, for: accountID, isHDR: editsHDR, separatesHDR: separateHDR)
+                jellyfinTVCaptionPreferences = preferences.data
+            })
+            NavigationLink {
+                List {
+                    Picker("Text Fill Color", selection: selection) {
+                        ForEach(CaptionPaletteColor.allCases.filter { $0 != .transparent }) { color in
+                            swatch(color).tag(color)
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+                .navigationTitle("Text Fill Color")
+            } label: {
+                LabeledContent {
+                    Text((style.paletteForeground ?? .white).title)
+                } label: {
+                    Label("Text Fill Color", systemImage: "textformat")
+                }
+            }
+        } else {
+            legacyForegroundPicker
+        }
+        #else
+        legacyForegroundPicker
+        #endif
+    }
+
+    private var legacyForegroundPicker: some View {
+        Picker("Text Color", selection: value(\.foreground)) {
+            ForEach(CaptionAppearance.Foreground.allCases) { color in
+                Label(color.rawValue.capitalized, systemImage: "circle.fill").tag(color)
+            }
+        }
+    }
+
+    @ViewBuilder private var backgroundSetting: some View {
+        #if os(tvOS)
+        if let accountID = jellyfinTVAccountID {
+            let selection = Binding(get: { style.paletteBackground }, set: { updated in
+                guard jellyfinTVAccountID == accountID, let updated else { return }
+                var preferences = JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences)
+                preferences.setBackground(updated, for: accountID, isHDR: editsHDR, separatesHDR: separateHDR)
+                jellyfinTVCaptionPreferences = preferences.data
+            })
+            NavigationLink {
+                List {
+                    Picker("Background Color", selection: selection) {
+                        if style.paletteBackground == nil {
+                            LabeledContent("Black", value: style.renderedOpacity.formatted(.percent)).tag(nil as CaptionPaletteColor?)
+                        }
+                        ForEach(CaptionPaletteColor.allCases) { color in
+                            swatch(color).tag(Optional(color))
+                        }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
+                }
+                .navigationTitle("Background Color")
+            } label: {
+                LabeledContent {
+                    if let color = style.paletteBackground { Text(color.title) }
+                    else { Text(style.renderedOpacity.formatted(.percent)) }
+                } label: {
+                    Label("Background Color", systemImage: "rectangle")
+                }
+            }
+        } else {
+            legacyBackgroundPicker
+        }
+        #else
+        legacyBackgroundPicker
+        #endif
+    }
+
+    private var legacyBackgroundPicker: some View {
+        numberPicker("Background", values: [0, 0.25, 0.5, 0.78, 1],
+                     number: value(\.backgroundOpacity), label: { $0.formatted(.percent) })
+    }
+
+    #if os(tvOS)
+    private func swatch(_ preset: CaptionPaletteColor) -> some View {
+        Label {
+            Text(preset.title)
+        } icon: {
+            Circle()
+                .fill(preset.color)
+                .overlay { Circle().strokeBorder(.secondary.opacity(0.7), lineWidth: 1) }
+                .frame(width: 24, height: 24)
+        }
+    }
+    #endif
 
     private var textSizes: [Double] {
         let presets: [Double] = [14, 17, 20, 23, 26, 32, 40, 48]
@@ -305,10 +521,15 @@ struct CaptionSettingsView: View {
             preferences.setSize(defaults.textSize, for: accountID, isHDR: editsHDR, separatesHDR: separateHDR)
             preferences.setOffset(JellyfinTVCaptionPreferences.defaultOffset, for: accountID,
                                   isHDR: editsHDR, separatesHDR: separateHDR)
+            preferences.setForeground(JellyfinTVCaptionPreferences.defaultForeground(isHDR: separateHDR && editsHDR),
+                                      for: accountID, isHDR: editsHDR, separatesHDR: separateHDR)
+            preferences.setBackground(.transparent, for: accountID, isHDR: editsHDR, separatesHDR: separateHDR)
             jellyfinTVCaptionPreferences = preferences.data
             let legacy = profiles.appearance(isHDR: editsHDR)
             defaults.textSize = legacy.textSize
             defaults.verticalOffset = legacy.verticalOffset
+            defaults.foreground = legacy.foreground
+            defaults.backgroundOpacity = legacy.backgroundOpacity
         }
         #endif
         save(defaults)

@@ -1946,7 +1946,7 @@ final class PlaybackInformationUITests: XCTestCase {
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty,
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
               ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "subtitles-pgs-paused",
-               "subtitles-size-paused", "subtitles-offset-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
+               "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
         continueAfterFailure = false
@@ -1954,7 +1954,8 @@ final class PlaybackInformationUITests: XCTestCase {
         let testsPrimaryDelay = scenario == "subtitles-delay-paused"
         let testsPrimarySize = scenario == "subtitles-size-paused"
         let testsPrimaryOffset = scenario == "subtitles-offset-paused"
-        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset
+        let testsPrimaryColors = scenario == "subtitles-colors-paused"
+        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset || testsPrimaryColors
         let testsExternalPGS = scenario == "subtitles-pgs-paused"
         var exactBitmapIndex: Int?
         var exactSecondaryIndex: Int?
@@ -2026,6 +2027,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         app.launch()
         defer { app.terminate() }
+        if testsPrimaryColors { try prepareCaptionColorsForStockViewer(in: app, remote: remote, address: address, environment: environment) }
         let featured = element("catalog.featured")
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
         let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
@@ -2103,13 +2105,15 @@ final class PlaybackInformationUITests: XCTestCase {
             } else {
                 XCTAssertTrue((155_000_000..<235_000_000).contains(originalTicks),
                               "Pause at the authored text cue on the original clock after the eight-second opening cut.")
-                let edit = element(testsPrimaryOffset ? "playback.primarySubtitleOffset.open" : "playback.primarySubtitleSize.open")
-                XCTAssertFalse(edit.exists, "Off must not offer appearance controls for the app’s text renderer.")
+                if !testsPrimaryColors {
+                    let edit = element(testsPrimaryOffset ? "playback.primarySubtitleOffset.open" : "playback.primarySubtitleSize.open")
+                    XCTAssertFalse(edit.exists, "Off must not offer appearance controls for the app’s text renderer.")
+                }
                 try await selectPrimaryCaptionPair(in: app, remote: remote, primaryIndex: primary,
                                                    secondaryIndex: secondary, requireSubtitle: requireSubtitle)
                 if testsPrimaryOffset {
                     raisedVideoPosition = try await verifyPrimarySubtitleOffset(in: app, remote: remote)
-                } else {
+                } else if testsPrimarySize {
                     try verifyPrimarySubtitleSize(in: app, remote: remote)
                 }
                 exactTextIndexes = [primary, secondary]
@@ -2146,6 +2150,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
         }
 
+        if testsPrimaryColors { try verifyStockCaptionColors(in: app) }
         if testsPrimarySize || testsPrimaryOffset {
             XCTAssertEqual(app.staticTexts["playback.subtitleText"].label, "Original primary glyphs")
             XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
@@ -3473,12 +3478,10 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifySavedPrimaryOffsetInSettings(in app: XCUIApplication, remote: XCUIRemote) {
+    private func openStockCaptionSettings(in app: XCUIApplication, remote: XCUIRemote, signedInAs: String? = nil) {
         func element(_ identifier: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: identifier).firstMatch
         }
-        XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
-        remote.press(.menu)
         let home = element("Home")
         XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
         for _ in 0..<6 where !home.hasFocus { remote.press(.up) }
@@ -3486,6 +3489,11 @@ final class PlaybackInformationUITests: XCTestCase {
         for _ in 0..<6 where !settings.hasFocus { remote.press(.right) }
         XCTAssertTrue(settings.hasFocus, app.debugDescription)
         if !app.navigationBars["Settings"].exists { remote.press(.select) }
+        if let signedInAs {
+            let exact = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label == %@ OR value == %@ OR label == %@", signedInAs, signedInAs, "Signed In As, " + signedInAs)).firstMatch
+            XCTAssertTrue(exact.waitForExistence(timeout: 8), "Stock viewer mismatch for \(signedInAs). \(app.debugDescription)")
+        }
         let search = app.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
         remote.press(.down)
@@ -3493,11 +3501,140 @@ final class PlaybackInformationUITests: XCTestCase {
         search.typeText("Subtitle Appearance")
         let result = element("settings.search.result.subtitles")
         selectCaptionPaneControl(result, in: app, remote: remote, moving: Array(repeating: .down, count: 8))
-        let offset = element("settings.captions.verticalOffset")
+    }
+
+    @MainActor
+    private func verifySavedPrimaryOffsetInSettings(in app: XCUIApplication, remote: XCUIRemote) {
+        XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        openStockCaptionSettings(in: app, remote: remote)
+        let offset = app.descendants(matching: .any)["settings.captions.verticalOffset"].firstMatch
         for _ in 0..<12 where !offset.exists { remote.press(.down) }
         XCTAssertTrue(offset.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(offset.value as? String == "2%" || offset.label.contains("2%"),
                       "The authorized viewer’s Subtitle Appearance must show the exact player-edited 2%. \(app.debugDescription)")
+    }
+
+    @MainActor
+    private func prepareCaptionColorsForStockViewer(in app: XCUIApplication, remote: XCUIRemote,
+                                                    address: URL, environment: [String: String]) throws {
+        let firstName = try XCTUnwrap(environment["MOONFIN_TV_CAPTION_PRIMARY_NAME"])
+        let peerName = try XCTUnwrap(environment["MOONFIN_TV_CAPTION_PEER_NAME"])
+        let peerID = try XCTUnwrap(environment["MOONFIN_TV_CAPTION_PEER_ID"])
+        let originalArguments = app.launchArguments
+        let down = Array(repeating: XCUIRemote.Button.down, count: 16)
+        let up = Array(repeating: XCUIRemote.Button.up, count: 18)
+        func open(for name: String) {
+            XCTAssertTrue(app.descendants(matching: .any)["catalog.featured"].firstMatch.waitForExistence(timeout: 12),
+                          app.debugDescription)
+            openStockCaptionSettings(in: app, remote: remote, signedInAs: name)
+        }
+        func row(_ titles: [String]) -> XCUIElement {
+            let labels = titles.map { title in
+                NSPredicate(format: "label == %@ OR label BEGINSWITH %@", title, title + ",")
+            }
+            return app.cells.matching(NSCompoundPredicate(orPredicateWithSubpredicates: labels)).firstMatch
+        }
+        func assertValue(_ item: XCUIElement, _ expected: String, _ message: String) {
+            XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription)
+            if item.value as? String == expected || item.label.hasSuffix(", " + expected) { return }
+            selectCaptionPaneControl(item, in: app, remote: remote, moving: down + up)
+            let button = app.buttons[expected].firstMatch
+            let cell = app.cells[expected].firstMatch
+            XCTAssertTrue(cell.waitForExistence(timeout: 5) || button.exists, app.debugDescription)
+            XCTAssertTrue((button.exists && button.isSelected) || (cell.exists && cell.isSelected), message + "\n" + app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func choose(_ item: XCUIElement, option: String) {
+            selectCaptionPaneControl(item, in: app, remote: remote, moving: down + up)
+            let entry = app.cells[option].firstMatch
+            let target = entry.waitForExistence(timeout: 2) ? entry : app.buttons[option].firstMatch
+            selectCaptionPaneControl(target, in: app, remote: remote, moving: down + up)
+            if !item.waitForExistence(timeout: 2) { remote.press(.menu) }
+            XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        let fill = row(["Text Fill Color", "Text Color"])
+        let background = row(["Background Color", "Background"])
+        let size = app.descendants(matching: .any)["settings.captions.textSize"].firstMatch
+        let offset = app.descendants(matching: .any)["settings.captions.verticalOffset"].firstMatch
+
+        open(for: firstName)
+        assertValue(fill, "White", "A fresh SDR viewer starts with white foreground.")
+        choose(fill, option: "Yellow")
+        assertValue(fill, "Yellow", "The initial viewer should retain the deliberate yellow selection.")
+        let namedBackground = background.label.hasPrefix("Background Color")
+        choose(background, option: namedBackground ? "Black" : "100%")
+        assertValue(background, namedBackground ? "Black" : "100%", "The initial viewer should retain an opaque black background.")
+
+        app.terminate()
+        app.launchArguments = originalArguments + ["-preferredStartupAccount", "jellyfin|\(address.absoluteString)|\(peerID)"]
+        app.launch()
+        open(for: peerName)
+        assertValue(fill, "White", "The separately authenticated Jellyfin viewer should retain white after the first viewer chooses yellow.")
+        assertValue(background, "Transparent", "The peer should keep its own default transparent background.")
+        assertValue(size, "20", "The peer keeps its fresh size.")
+        assertValue(offset, "4%", "The peer keeps its fresh position.")
+
+        app.terminate()
+        app.launchArguments = originalArguments
+        app.launch()
+        open(for: firstName)
+        assertValue(fill, "Yellow", "Relaunching the first authenticated viewer should restore its own color.")
+        assertValue(background, "Black", "The first viewer should restore its independent background choice.")
+        choose(background, option: "Red")
+        assertValue(background, "Red", "The native Settings should expose and retain the pinned red background.")
+        assertValue(fill, "Yellow", "A background change must preserve the viewer’s yellow fill.")
+        assertValue(size, "26", "Palette changes must preserve the viewer’s saved size.")
+        assertValue(offset, "12%", "Palette changes must preserve the viewer’s saved vertical offset.")
+        app.terminate()
+        app.launch()
+    }
+
+    @MainActor
+    private func verifyStockCaptionColors(in app: XCUIApplication) throws {
+        let first = app.staticTexts["playback.subtitleText"].firstMatch
+        let second = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        XCTAssertEqual(first.label, "Original primary glyphs")
+        XCTAssertEqual(second.label, "Independent secondary cue")
+        let screenshot = XCUIScreen.main.screenshot()
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        func region(_ cue: XCUIElement) throws -> (yellow: Int, cyan: Int, red: Int) {
+            let frame = cue.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+            let x = CGFloat(image.width) / app.frame.width
+            let y = CGFloat(image.height) / app.frame.height
+            let area = CGRect(x: frame.minX*x, y: frame.minY*y, width: frame.width*x, height: frame.height*y).integral
+            let crop = try XCTUnwrap(image.cropping(to: area), "The original-clock glyphs must be visible in the video.")
+            let width = crop.width
+            let height = crop.height
+            var bytes = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = bytes.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            var colors = (yellow: 0, cyan: 0, red: 0)
+            for i in stride(from: 0, to: bytes.count, by: 4) {
+                let r = bytes[i], g = bytes[i + 1], b = bytes[i + 2]
+                if r > 180 && g > 155 && b < 90 { colors.yellow += 1 }
+                if r < 90 && g > 155 && b > 170 { colors.cyan += 1 }
+                if r > 180 && g < 70 && b < 70 { colors.red += 1 }
+            }
+            return colors
+        }
+        let primary = try region(first)
+        let secondary = try region(second)
+        XCTAssertGreaterThan(primary.yellow, 150, "The rendered English glyphs should use the saved yellow fill.")
+        XCTAssertGreaterThan(primary.red, 200, "A painted red caption box should be visible on the real stock frame.")
+        XCTAssertGreaterThan(secondary.cyan, 100, "The separately selected French cue must keep its explicit cyan override.")
+        XCTAssertLessThan(secondary.yellow, 20)
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "Stock caption colors primary yellow \(primary.yellow) red \(primary.red) secondary cyan \(secondary.cyan)"
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor

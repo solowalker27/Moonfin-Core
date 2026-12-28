@@ -118,6 +118,30 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let accounts = Accounts(demo: false, defaults: defaults)
         let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
                                                   password: password, deviceID: accounts.deviceID)
+        if fixture["MOONFIN_TV_PLAYER_SHEET"] == "subtitles-colors-paused" {
+            let peerName = try XCTUnwrap(fixture["MOONFIN_TV_CAPTION_PEER_NAME"])
+            let peerPassword = try XCTUnwrap(fixture["MOONFIN_TV_CAPTION_PEER_PASSWORD"])
+            let peer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: peerName,
+                                                    password: peerPassword, deviceID: accounts.deviceID)
+            XCTAssertEqual(peer.userID, fixture["MOONFIN_TV_CAPTION_PEER_ID"])
+            XCTAssertNotEqual(peer.userID, viewer.userID)
+            try accounts.add(peer)
+            var captions = JellyfinTVCaptionPreferences(data: Data())
+            captions.setSize(26, for: viewer.accountID, isHDR: false, separatesHDR: false)
+            captions.setOffset(0.12, for: viewer.accountID, isHDR: false, separatesHDR: false)
+            defaults.set(captions.data, forKey: JellyfinTVCaptionPreferences.storageKey)
+            var secondary = SecondarySubtitleAppearance()
+            secondary.foreground = .cyan
+            defaults.set(secondary.data, forKey: SecondarySubtitleAppearance.storageKey)
+            defaults.removeObject(forKey: CaptionAppearance.storageKey)
+            defaults.removeObject(forKey: CaptionProfiles.alternateKey)
+            defaults.set(false, forKey: CaptionProfiles.separateHDRKey)
+        } else if fixture["MOONFIN_TV_PLAYER_SHEET"] == "subtitles-pgs-paused" {
+            var captions = JellyfinTVCaptionPreferences(data: Data())
+            captions.setForeground(.red, for: viewer.accountID, isHDR: false, separatesHDR: false)
+            captions.setBackground(.magenta, for: viewer.accountID, isHDR: false, separatesHDR: false)
+            defaults.set(captions.data, forKey: JellyfinTVCaptionPreferences.storageKey)
+        }
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)

@@ -120,6 +120,73 @@ final class CaptionProfilesTests: XCTestCase {
         XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0, raising: false), 0)
     }
 
+    func testAppleTVJellyfinPrimaryPaletteUsesPinnedDefaultsAndNativeLegacyFallback() {
+        let fresh = CaptionProfiles(separateHDR: true)
+        let preferences = JellyfinTVCaptionPreferences(data: Data())
+        let standard = preferences.appearance(from: fresh, isHDR: false, accountID: "viewer")
+        let hdr = preferences.appearance(from: fresh, isHDR: true, accountID: "viewer")
+        XCTAssertEqual(standard.paletteForeground, .white)
+        XCTAssertEqual(hdr.paletteForeground, .gray)
+        XCTAssertEqual(standard.paletteBackground, .transparent)
+        XCTAssertEqual(hdr.paletteBackground, .transparent)
+        XCTAssertNil(preferences.appearance(from: fresh, isHDR: false, accountID: nil).paletteBackground)
+
+        let legacy = Data(#"{"foreground":"cyan","backgroundOpacity":0.78,"textSize":26,"verticalOffset":0.12}"#.utf8)
+        let legacyHDR = Data(#"{"foreground":"yellow","backgroundOpacity":0.5}"#.utf8)
+        let profiles = CaptionProfiles(standard: legacy, alternate: legacyHDR, separateHDR: true)
+        let old = preferences.appearance(from: profiles, isHDR: false, accountID: "viewer")
+        let oldHDR = preferences.appearance(from: profiles, isHDR: true, accountID: "viewer")
+        XCTAssertEqual(old.paletteForeground, .cyan)
+        XCTAssertNil(old.paletteBackground)
+        XCTAssertEqual(old.renderedOpacity, 0.78)
+        XCTAssertEqual(old.textSize, 26)
+        XCTAssertEqual(old.verticalOffset, 0.12)
+        XCTAssertEqual(oldHDR.paletteForeground, .yellow)
+        XCTAssertNil(oldHDR.paletteBackground)
+        XCTAssertEqual(oldHDR.renderedOpacity, 0.5)
+
+        let partial = CaptionProfiles(standard: Data(#"{"foreground":"unknown","backgroundOpacity":1,"verticalOffset":0.20}"#.utf8))
+        let recovered = preferences.appearance(from: partial, isHDR: false, accountID: "viewer")
+        XCTAssertEqual(recovered.paletteForeground, .white)
+        XCTAssertEqual(recovered.paletteBackground, .black)
+        XCTAssertEqual(recovered.verticalOffset, 0.20)
+    }
+
+    func testAppleTVJellyfinPrimaryPalettesPreserveViewerOutputAndIndependentSecondaryFill() {
+        let profiles = CaptionProfiles(separateHDR: true)
+        var preferences = JellyfinTVCaptionPreferences(data: Data(#"{"first":{"standard":26,"standardOffset":0.12}}"#.utf8))
+        preferences.setForeground(.yellow, for: "first", isHDR: false, separatesHDR: true)
+        preferences.setBackground(.red, for: "first", isHDR: false, separatesHDR: true)
+        preferences.setForeground(.transparent, for: "first", isHDR: false, separatesHDR: true)
+        preferences.setForeground(.navy, for: "first", isHDR: true, separatesHDR: true)
+        preferences.setBackground(.semiTransparentWhite, for: "first", isHDR: true, separatesHDR: true)
+        preferences.setBackground(.magenta, for: "peer", isHDR: true, separatesHDR: false)
+        let restored = JellyfinTVCaptionPreferences(data: preferences.data)
+        let standard = restored.appearance(from: profiles, isHDR: false, accountID: "first")
+        let hdr = restored.appearance(from: profiles, isHDR: true, accountID: "first")
+        XCTAssertEqual(standard.paletteForeground, .yellow)
+        XCTAssertEqual(standard.paletteBackground, .red)
+        XCTAssertEqual(standard.textSize, 26)
+        XCTAssertEqual(standard.verticalOffset, 0.12)
+        XCTAssertEqual(hdr.paletteForeground, .navy)
+        XCTAssertEqual(hdr.paletteBackground, .semiTransparentWhite)
+        let transcoding = CaptionProfiles.isHDR(range: "HDR10", isTranscoding: true)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: transcoding, accountID: "first").paletteBackground, .red)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: false, accountID: "peer").paletteBackground, .magenta)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: true, accountID: "peer").paletteBackground, .transparent)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: false, accountID: "other").paletteForeground, .white)
+
+        var secondary = SecondarySubtitleAppearance()
+        secondary.foreground = .cyan
+        let ownFill = secondary.style(basedOn: standard)
+        XCTAssertEqual(ownFill.foreground, .cyan)
+        XCTAssertNil(ownFill.paletteForeground)
+        XCTAssertEqual(ownFill.paletteBackground, .red)
+        XCTAssertEqual(CaptionPaletteColor.allCases.count, 15)
+        XCTAssertEqual(CaptionPaletteColor.gray.argb, 0xFF808080)
+        XCTAssertEqual(CaptionPaletteColor.semiTransparentWhite.argb, 0x80FFFFFF)
+    }
+
     func testServerVideoRangeUsesTheCurrentResolvedStream() throws {
         let source = try JSONDecoder().decode(PlaybackInformation.Source.self, from: Data("""
         {"MediaStreams":[{"Type":"Video","Index":0,"VideoRange":"HDR","VideoRangeType":"HLG"}]}
