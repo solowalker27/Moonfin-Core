@@ -524,7 +524,20 @@ struct NativePlayerView: View {
             #endif
         }
         .overlay(alignment: .top) {
-            let leadingActions = HStack {
+            #if os(iOS)
+            let usesLiveActionLayout = UIDevice.current.userInterfaceIdiom == .phone && usesPictureInPictureSurface
+                && session.request.isLive && session.request.serverKind == .jellyfin
+            let airPlayAction = Group {
+                if !usesAVKitVideoActions && !hasCompatibilityPlayback && !session.isLoading && !session.isFinished
+                    && session.prompt == nil {
+                    AirPlayRoutePicker(prioritizesVideo: !session.request.isAudio)
+                        .frame(width: 44, height: 44)
+                        .glassEffect(.regular.interactive(), in: .circle)
+                        .accessibilityIdentifier("playback.airPlay")
+                }
+            }
+            #endif
+            let leadingControls = Group {
                 #if os(iOS)
                 if canBrowseEpisodes {
                     Button("Episodes", systemImage: "rectangle.stack.badge.play", action: openEpisodeBrowser)
@@ -608,13 +621,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.information.open")
                 }
                 #if os(iOS)
-                if !usesAVKitVideoActions && !hasCompatibilityPlayback && !session.isLoading && !session.isFinished
-                    && session.prompt == nil {
-                    AirPlayRoutePicker(prioritizesVideo: !session.request.isAudio)
-                        .frame(width: 44, height: 44)
-                        .glassEffect(.regular.interactive(), in: .circle)
-                        .accessibilityIdentifier("playback.airPlay")
-                }
+                if !usesLiveActionLayout { airPlayAction }
                 if offersGoogleCast {
                     Button("Chromecast", systemImage: "tv", action: chooseGoogleCastReceiver)
                         .labelStyle(.iconOnly)
@@ -632,6 +639,26 @@ struct NativePlayerView: View {
                             .lineLimit(1)
                     }
                 }
+            }
+            let leadingActions = Group {
+                #if os(iOS)
+                if usesLiveActionLayout {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { leadingControls }
+                            .fixedSize(horizontal: true, vertical: false)
+                        // Large glass icon buttons keep their intrinsic width in the grid.
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 64), spacing: 8, alignment: .leading)],
+                                  alignment: .leading, spacing: 8) {
+                            leadingControls
+                        }
+                    }
+                    .controlSize(.large)
+                } else {
+                    HStack { leadingControls }
+                }
+                #else
+                HStack { leadingControls }
+                #endif
             }
             #if os(iOS)
             .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsPrimarySubtitleDelay,
@@ -675,6 +702,7 @@ struct NativePlayerView: View {
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.controlsLock.lock")
                 }
+                if usesLiveActionLayout { airPlayAction }
                 #endif
                 if !usesAVKitVideoActions {
                     Button(action: dismissPlaybackPromptOrClose) {

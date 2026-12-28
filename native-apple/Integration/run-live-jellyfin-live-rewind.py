@@ -45,6 +45,8 @@ IPHONE_RECOVERY_TESTS = {
     "retry-after-retune": ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
                           "testStockJellyfinIPhoneLiveRetriesOnlyTheRetunedNamedChannel"),
 }
+IPHONE_PORTRAIT_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                        "testStockJellyfinIPhoneLivePortraitControlsStayReachable")
 TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
 TV_INFO_RETUNE_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
@@ -459,13 +461,17 @@ def main():
                           help="Verify Apple TV live quality with a stock manifest and controlled request outcomes.")
     scenario.add_argument("--live-recovery", choices=("transient", "retry", "retry-after-retune"),
                           help="Verify playback through a scoped stock Jellyfin live interruption.")
+    scenario.add_argument("--portrait-controls", action="store_true",
+                          help="Verify iPhone Live TV accessory layout once the stock rewind buffer grows.")
     options = parser.parse_args()
     info_context = options.playback_info or options.live_info_retune
     iphone_recovery = options.iphone and options.live_recovery is not None
-    guided_fixture = info_context or iphone_recovery
+    guided_fixture = info_context or iphone_recovery or options.portrait_controls
     recovery_retune = options.live_recovery == "retry-after-retune"
-    if options.iphone and not (options.live_info_retune or iphone_recovery):
-        parser.error("--iphone requires --live-info-retune or --live-recovery.")
+    if options.portrait_controls and not options.iphone:
+        parser.error("--portrait-controls requires --iphone.")
+    if options.iphone and not (options.live_info_retune or iphone_recovery or options.portrait_controls):
+        parser.error("--iphone requires --live-info-retune, --live-recovery, or --portrait-controls.")
     if (options.playback_info or options.live_quality) and not options.appletv:
         parser.error("This playback information or quality scenario requires --appletv.")
     if options.live_recovery and not (options.appletv or options.iphone):
@@ -518,7 +524,7 @@ def main():
                 "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
             })
         viewer, user, password, _ = FIXTURE["authorize_viewer"](administrator, address, can_manage=options.playback_info)
-        if options.live_info_retune or options.live_recovery:
+        if options.live_info_retune or options.live_recovery or options.portrait_controls:
             policy = viewer.request("/Users/Me")["Policy"]
             if policy.get("IsAdministrator") or policy.get("EnableLiveTvManagement"):
                 raise RuntimeError("The fixture requires an ordinary playback viewer without recording management.")
@@ -576,7 +582,9 @@ def main():
         login = native.request("/Users/AuthenticateByName", "POST", {"Username": "dvr-viewer", "Pw": password})
         if login["User"]["Id"] != user:
             raise RuntimeError("The native playback credentials did not belong to the exact viewer.")
-        if iphone_recovery:
+        if options.portrait_controls:
+            tests = [IPHONE_PORTRAIT_TEST]
+        elif iphone_recovery:
             tests = [IPHONE_RECOVERY_TESTS[options.live_recovery]]
         elif options.iphone:
             tests = [IPHONE_INFO_TEST]
@@ -599,10 +607,13 @@ def main():
             relay.released = Event()
             relay.tokens = {login["AccessToken"]}
             relay.viewer_id = user
-            relay.playback_info = info_context or options.live_quality is not None or options.live_recovery is not None
+            relay.playback_info = (info_context or options.live_quality is not None
+                                   or options.live_recovery is not None or options.portrait_controls)
             relay.receipt = {"windowSeconds": 0, "sawShortWindow": False, "events": []}
             if relay.playback_info:
                 relay.receipt.update(sources=[], requests=[], recordingWrites=0, contextReads=[])
+            if options.live_recovery or options.portrait_controls:
+                relay.receipt["recovery"] = []
             if options.live_recovery:
                 relay.channel_id = recovery_channel["Id"]
                 relay.live_recovery = options.live_recovery
@@ -610,7 +621,6 @@ def main():
                 relay.live_interruption = None
                 relay.live_media = {}
                 relay.refused_playlist = False
-                relay.receipt["recovery"] = []
             if options.live_info_retune:
                 relay.refuse_context = False
                 relay.hold_context = False
@@ -637,6 +647,7 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_RETUNE": json.dumps(retune_context) if retune_context else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_RECOVERY": options.live_recovery or "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_PORTRAIT": "1" if options.portrait_controls else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_FAILURE_ITEM": recovery_channel["Id"] if options.live_recovery else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_FAILURE_NAME": recovery_channel["Name"] if options.live_recovery else "",
         })
@@ -678,7 +689,7 @@ def main():
                     options.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
                 print(json.dumps({"tunerOpens": tuner_opens}), flush=True)
     feature = ("live Playback Info" if info_context else "live Quality" if options.live_quality
-               else "live recovery" if options.live_recovery else "rewind")
+               else "live recovery" if options.live_recovery else "portrait controls" if options.portrait_controls else "rewind")
     print(f"Stock Jellyfin {feature} test result: {result}")
 
 

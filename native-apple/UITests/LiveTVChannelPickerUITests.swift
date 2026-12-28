@@ -44,39 +44,48 @@ private struct MovieGuideReceipt: Decodable {
 
 #if os(iOS)
 final class LiveTVChannelPickerUITests: XCTestCase {
-    private enum PhoneLiveRecoveryScenario: String {
+    private enum PhoneLiveScenario: String {
         case transient, retry
+        case portraitControls = "portrait-controls"
         case retryAfterRetune = "retry-after-retune"
     }
 
     @MainActor
     func testStockJellyfinIPhoneLiveKeepsRewindAfterOnePlaylistFailure() async throws {
-        try await verifyStockPhoneLiveRecovery(.transient)
+        try await verifyStockPhoneLive(.transient)
     }
 
     @MainActor
     func testStockJellyfinIPhoneLiveRetriesOnlyTheNamedChannel() async throws {
-        try await verifyStockPhoneLiveRecovery(.retry)
+        try await verifyStockPhoneLive(.retry)
     }
 
     @MainActor
     func testStockJellyfinIPhoneLiveRetriesOnlyTheRetunedNamedChannel() async throws {
-        try await verifyStockPhoneLiveRecovery(.retryAfterRetune)
+        try await verifyStockPhoneLive(.retryAfterRetune)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneLivePortraitControlsStayReachable() async throws {
+        try await verifyStockPhoneLive(.portraitControls)
     }
 
     // playback_manager_live_completion_test.dart covers bounded reconnect and a failed channel held behind Retry.
     @MainActor
-    private func verifyStockPhoneLiveRecovery(_ scenario: PhoneLiveRecoveryScenario) async throws {
+    private func verifyStockPhoneLive(_ scenario: PhoneLiveScenario) async throws {
         let fixture = ProcessInfo.processInfo.environment
-        guard fixture["MOONFIN_STOCK_LIVE_RECOVERY"] == scenario.rawValue,
+        let portraitControls = scenario == .portraitControls
+        let selectedScenario = portraitControls ? fixture["MOONFIN_STOCK_LIVE_PORTRAIT"] == "1"
+            : fixture["MOONFIN_STOCK_LIVE_RECOVERY"] == scenario.rawValue
+        guard selectedScenario,
               let address = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"], let url = URL(string: address), url.host == "127.0.0.1",
               let firstItem = fixture["MOONFIN_STOCK_LIVE_REWIND_ITEM"],
               let firstLabel = fixture["MOONFIN_STOCK_LIVE_INFO_CHANNEL"],
-              let failedItem = fixture["MOONFIN_STOCK_LIVE_FAILURE_ITEM"],
-              let failedName = fixture["MOONFIN_STOCK_LIVE_FAILURE_NAME"],
+              let failedItem = portraitControls ? firstItem : fixture["MOONFIN_STOCK_LIVE_FAILURE_ITEM"],
+              let failedName = portraitControls ? firstLabel : fixture["MOONFIN_STOCK_LIVE_FAILURE_NAME"],
               let password = fixture["MOONFIN_STOCK_LIVE_INFO_PASSWORD"],
               let key = fixture["MOONFIN_STOCK_LIVE_REWIND_KEY"], !key.isEmpty else {
-            throw XCTSkip("Run the matching disposable stock Jellyfin iPhone Live TV recovery fixture.")
+            throw XCTSkip("Run the matching disposable stock Jellyfin iPhone Live TV fixture.")
         }
         continueAfterFailure = false
 
@@ -168,6 +177,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             return value
         }
 
+        if portraitControls { XCUIDevice.shared.orientation = .portrait }
         let app = launchHome(provider: "Jellyfin", address: address, extraArguments: ["-playback.skipBackSeconds", "30"],
                              username: "dvr-viewer", password: password)
         defer { app.terminate() }
@@ -205,7 +215,16 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
 
         func finish(_ tunes: [Tune]) async throws {
-            tap(app.revealPlayerCloseControl())
+            if portraitControls {
+                let close = app.buttons["playback-close"]
+                if !close.isHittable {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41)).tap()
+                }
+                XCTAssertTrue(close.wait(for: \.isHittable, toEqual: true, timeout: 4), app.debugDescription)
+                close.tap()
+            } else {
+                tap(app.revealPlayerCloseControl())
+            }
             XCTAssertTrue(app.navigationBars[firstName].waitForExistence(timeout: 8), app.debugDescription)
             let ended = try await until("Closing must release every exact logical tuner once.") {
                 $0.events.filter { $0.phase == "close" }.count >= tunes.count
@@ -246,14 +265,15 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             XCTAssertEqual(returned.events.filter { $0.phase == "close" }.map(\.tuner), previous.map(\.tuner))
         }
 
-        if scenario == .transient {
-            XCTAssertEqual(failedItem, firstItem)
+        if scenario == .transient || portraitControls {
+            if !portraitControls { XCTAssertEqual(failedItem, firstItem) }
             XCTAssertFalse(app.buttons["playback.liveTVTimeline"].exists, "The short stock live buffer must omit rewind.")
             _ = try await until("Stock must grow enough seekable live HLS for Timeline.", timeout: .seconds(105)) {
                 $0.windowSeconds >= 62 && $0.events.contains { initial.matches($0) && $0.canSeek == true }
             }
             let pause = app.buttons["Pause"].firstMatch
             let play = app.buttons["Play"].firstMatch
+            if portraitControls { try verifyStockPhonePortraitActions(in: app, nativePause: pause) }
             let beforePause = try await receipt().events.count
             PlaybackChromeUITests.tapNativeTransport(pause, until: play, in: app)
             let paused = try await until("Native Pause must hold the exact original channel.") {
@@ -276,7 +296,14 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 XCTFail("Live TV Timeline did not open after revealing playback controls. " + app.debugDescription)
             }
             func dismissTimeline() {
-                app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.42)).tap()
+                if portraitControls {
+                    let bounds = app.frame
+                    let belowPopover = (timeline.frame.maxY + bounds.maxY) / 2 - bounds.minY
+                    app.coordinate(withNormalizedOffset: .zero)
+                        .withOffset(CGVector(dx: bounds.width / 4, dy: belowPopover)).tap()
+                } else {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.42)).tap()
+                }
                 XCTAssertTrue(timeline.waitForNonExistence(timeout: 8), app.debugDescription)
             }
             func delay() throws -> Int {
@@ -286,6 +313,18 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 let clock = try XCTUnwrap(status.label.split(whereSeparator: { !$0.isNumber && $0 != ":" })
                     .first { $0.contains(":") })
                 return clock.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+            }
+
+            func goLive() async throws {
+                let beforeGoLive = try await receipt().events.count
+                tap(timeline.buttons["playback.liveTVGoLive"])
+                _ = try await until("Go Live must catch up on the exact original tuner.") {
+                    $0.events.dropFirst(beforeGoLive).contains {
+                        initial.matches($0) && $0.phase == "progress" && $0.paused == false && ($0.ticks ?? 0) >= liveTicks - 30_000_000
+                    }
+                }
+                XCTAssertTrue(status.wait(for: \.label, toEqual: "Live", timeout: 8), timeline.debugDescription)
+                dismissTimeline()
             }
 
             openTimeline()
@@ -298,6 +337,13 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let rewoundTicks = try XCTUnwrap(rewound.events.last { initial.matches($0) && $0.paused == true }?.ticks)
             let originalDelay = try delay()
             XCTAssertGreaterThan(originalDelay, 20)
+            if portraitControls {
+                XCTAssertEqual(Double(liveTicks - rewoundTicks) / 10_000_000, 30, accuracy: 0.5)
+                try await goLive()
+                try await verifyGuide(initial, previous: [])
+                try await finish([initial])
+                return
+            }
             try await control("interrupt-live")
             dismissTimeline()
             PlaybackChromeUITests.tapNativeTransport(play, until: pause, in: app)
@@ -325,15 +371,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             recoveryPicture.name = "iPhone behind live after one stock playlist retry"
             recoveryPicture.lifetime = .keepAlways
             add(recoveryPicture)
-            let beforeGoLive = try await receipt().events.count
-            tap(app.buttons["playback.liveTVGoLive"])
-            _ = try await until("Go Live must catch up on the exact tuner that recovered behind live.") {
-                $0.events.dropFirst(beforeGoLive).contains {
-                    initial.matches($0) && $0.phase == "progress" && $0.paused == false && ($0.ticks ?? 0) >= liveTicks - 30_000_000
-                }
-            }
-            XCTAssertTrue(status.wait(for: \.label, toEqual: "Live", timeout: 8), timeline.debugDescription)
-            dismissTimeline()
+            try await goLive()
             try await verifyGuide(initial, previous: [])
             try await finish([initial])
             return
@@ -410,6 +448,118 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(replacement.matches(restored))
         try await verifyGuide(replacement, previous: prior + [interrupted])
         try await finish(prior + [interrupted, replacement])
+    }
+
+    @MainActor
+    private func verifyStockPhonePortraitActions(in app: XCUIApplication, nativePause: XCUIElement) throws {
+        let airPlay = "playback.airPlay"
+        let identifiers = [
+            "playback.liveTVTimeline", "playback.liveGuide", "playback.liveChannels", "playback.liveRecording",
+            "playback.externalSubtitles", "playback.streamingQuality", "playback.information.open",
+            airPlay, "playback-close",
+        ]
+        let expected = Set(identifiers)
+        let controls = identifiers.map { id in
+            id == airPlay ? app.descendants(matching: .any)[id].firstMatch : app.buttons[id]
+        }
+        let bounds = app.frame
+        XCTAssertLessThan(bounds.width, bounds.height, "The playback window must stay in actual portrait.")
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.42))
+        let close = app.buttons["playback-close"]
+        func capture(_ name: String, screenshot: XCUIScreenshot? = nil) {
+            let attachment = XCTAttachment(screenshot: screenshot ?? app.screenshot())
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        func showsClose() -> Bool {
+            close.exists && app.showsPlaybackControl(in: close.frame)
+        }
+
+        func waitForIdle(over sampleFrames: [CGRect]) {
+            let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                // The live AVKit surface may retain hit reports for optically hidden accessory elements.
+                guard !nativePause.exists, let pixels = app.screenshot().image.cgImage else { return false }
+                return sampleFrames.allSatisfy { !app.showsPlaybackControl(in: $0, screenshot: pixels, appBounds: bounds) }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [hidden], timeout: 10), .completed, app.debugDescription)
+        }
+
+        func revealFromIdle() {
+            picture.tap()
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                nativePause.exists && controls.allSatisfy(\.isHittable) && showsClose()
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 4), .completed,
+                           "One picture tap must reveal native transport and the live actions. " + app.debugDescription)
+        }
+
+        if showsClose() {
+            let presented = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in controls.allSatisfy(\.isHittable) },
+                                                     object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [presented], timeout: 4), .completed, app.debugDescription)
+        } else {
+            revealFromIdle()
+        }
+        func measuredActions() throws -> [any XCUIElementSnapshot] {
+            // Read the whole tree at once so the system bars cannot move between individual frame queries.
+            var unvisited = [try app.snapshot()]
+            var actions: [String: any XCUIElementSnapshot] = [:]
+            while let node = unvisited.popLast() {
+                let id = node.identifier
+                if expected.contains(id), node.elementType == .button || (id == airPlay && node.elementType == .other) {
+                    actions[id] = actions[id] ?? node
+                }
+                unvisited.append(contentsOf: node.children.reversed())
+            }
+            return identifiers.compactMap { actions[$0] }
+        }
+
+        func framesAreSeparate(_ frames: [CGRect]) -> Bool {
+            !frames.enumerated().contains { index, frame in
+                frames.dropFirst(index + 1).contains { frame.intersects($0) }
+            }
+        }
+
+        var samples = try measuredActions()
+        if samples.count != identifiers.count || !framesAreSeparate(samples.map(\.frame)) {
+            let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard let layout = try? measuredActions(), layout.count == identifiers.count,
+                      framesAreSeparate(layout.map(\.frame)) else { return false }
+                samples = layout
+                return true
+            }, object: nil)
+            _ = XCTWaiter.wait(for: [settled], timeout: 3)
+        }
+        let screenshot = app.screenshot()
+        capture("Stock Jellyfin live portrait before validating accessory bounds", screenshot: screenshot)
+        XCTAssertEqual(samples.count, identifiers.count, app.debugDescription)
+        let frames = samples.map(\.frame)
+        print("Signed stock live portrait \(bounds) actions: \(samples.map { "\($0.identifier)=\($0.frame)" })")
+        for (index, control) in samples.enumerated() {
+            let frame = control.frame
+            let id = control.identifier
+            XCTAssertTrue(bounds.contains(frame), "\(id) extends outside the portrait viewport: \(frame).")
+            XCTAssertGreaterThanOrEqual(frame.width, 44, id)
+            XCTAssertGreaterThanOrEqual(frame.height, 44, id)
+            XCTAssertTrue(control.isEnabled, id)
+            XCTAssertFalse(control.label.isEmpty && id != airPlay, id)
+            for later in frames.dropFirst(index + 1) {
+                XCTAssertFalse(frame.intersects(later), "Portrait controls overlap at \(frame) and \(later).")
+            }
+        }
+        // The synthetic station is 4:3. Sample action cells over its stationary black letterbox.
+        let pictureTop = bounds.midY - bounds.width * 3 / 8
+        let letterboxed = frames.filter { $0.maxY < pictureTop }
+        XCTAssertGreaterThanOrEqual(letterboxed.count, 3, "The top controls must have stable optical samples above the picture.")
+        let shown = try XCTUnwrap(screenshot.image.cgImage)
+        XCTAssertTrue(letterboxed.allSatisfy { app.showsPlaybackControl(in: $0, screenshot: shown, appBounds: bounds) })
+
+        waitForIdle(over: letterboxed)
+        capture("Stock Jellyfin live portrait after native chrome idles")
+        revealFromIdle()
+        capture("Stock Jellyfin live portrait after one picture tap")
     }
 
     @MainActor

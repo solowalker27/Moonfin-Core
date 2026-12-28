@@ -305,6 +305,8 @@ Pass `--iphone --live-recovery transient` to grow the real stock rewind buffer, 
 
 The iPhone `--live-recovery retry` and `retry-after-retune` cases interrupt the exact selected tuner and refuse automatic retries before stock Jellyfin can allocate another tuner. The native alert names the failed channel and offers Retry and Close. One deliberate Retry of that channel creates a fresh session only after the previous Stop and tuner close. Guide shows moving video on the replacement. The receipt verifies one accepted Stop and one tuner close for each session and zero recording writes.
 
+Pass `--iphone --portrait-controls` to check the signed iPhone Live TV layout on a dedicated portrait simulator. The stock rewind window grows until Timeline joins Guide, Channels, Record, Subtitles, Bitrate, Playback Info, AirPlay and Close. The test measures their accessible touch targets, verifies visible chrome hides at idle and returns on one picture tap, and uses Rewind, Go Live, Guide and Close on the original tuner. Run the same case on a narrower iPhone to check the wrapped layout.
+
 ## Episodes during playback
 
 Run `python3 native-apple/Integration/run-episode-browser-fixture.py` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_FIXTURE_URL` to its printed loopback address. Start a second instance with `--deny-seasons` and set `TEST_RUNNER_MOONFIN_EPISODE_BROWSER_DENIED_INDEX_FIXTURE_URL` to the second address. Run `PlaybackEpisodeBrowserUITests` on an iPhone simulator to exercise authorization, season switching, real playback, exact resume, provider denial and Stop ordering.
