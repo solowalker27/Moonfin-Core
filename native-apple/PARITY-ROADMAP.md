@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV linked Favorite Series | Reuse the verified authorized linked paging and owner route for the Series row | Verify exact linked Series, Season and Episode playback, independent source identity and Back with local and merge-off regressions. |
+| Jellyfin Apple TV linked Favorite Episodes | Reuse the verified typed linked paging and exact owner route for Episode cards | Verify exact linked Episode Details and bookmark playback, separate typed rows and Back with local and merge-off regressions. |
 | Jellyfin iPhone Playback Speed visibility | Audit the pinned mobile Player Buttons viewer scope and current optional accessory | Verify hide and restore for the selected viewer, peer isolation, and exact native playback and transport. |
 | Jellyfin Apple TV Zoom Mode visibility | Extend Player Buttons to the pinned optional zoom action | Verify hiding preserves the saved framing, restoring reveals the native control and Fit/Zoom to Fill/Stretch still work on the exact source. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV linked Favorite Series, `a556dfe9e`. Fifty-five signed checks verified separate Movie and Series pagination, matching source IDs, native linked Series, Season and Episode navigation, exact Direct Play from 48 seconds and Back to owner Home. Merge Off and local paging passed, including one rerun of the local focus checkpoint. Dedicated resources were retired.
 
 - Jellyfin iPhone secondary subtitle spacing, `4e68cbd37`. Signed stock measured 31.0 and 46.67 points of secondary movement at 4% and 6%, with fixed primary placement and glyph sizes. The peer kept Default and the first viewer’s 4% survived relaunch. Eighteen models, stock PGS and color, and the signed Apple TV build passed. Dedicated resources were retired.
 
