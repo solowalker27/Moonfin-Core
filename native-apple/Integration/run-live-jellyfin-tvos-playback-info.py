@@ -556,7 +556,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
                                                           "subtitles-pgs-paused", "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused",
-                                                          "subtitles-secondary-colors-paused",
+                                                          "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused",
                                    "framing-paused", "framing-relaunch-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
@@ -609,8 +609,8 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_colors = arguments.tv_player_sheet == "subtitles-colors-paused"
-    secondary_colors = arguments.tv_player_sheet == "subtitles-secondary-colors-paused"
-    caption_peer = primary_colors or secondary_colors
+    secondary_appearance = arguments.tv_player_sheet in {"subtitles-secondary-colors-paused", "subtitles-secondary-size-paused"}
+    caption_peer = primary_colors or secondary_appearance
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch
     stable_primary_text = framing or caption_peer or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
@@ -681,7 +681,7 @@ def main():
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = viewer
-                relay.caption_viewers = {viewer, second_viewer_id} if secondary_colors else set()
+                relay.caption_viewers = {viewer, second_viewer_id} if secondary_appearance else set()
                 relay.caption_tokens = {}
                 relay.fixture_item = item
                 relay.recognizes_subtitle_reads = primary_text or external_pgs
@@ -712,7 +712,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_colors else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_appearance else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if caption_peer else "",

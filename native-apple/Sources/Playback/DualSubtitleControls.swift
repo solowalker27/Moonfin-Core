@@ -346,6 +346,7 @@ struct TVExternalSubtitleControls: View {
     let primarySize: Binding<Double>?
     let primaryOffset: Binding<Double>?
     let secondaryColor: Binding<JellyfinTVSecondaryCaptionColors.Choice>?
+    let secondarySize: Binding<Double>?
     let onPositionPreview: (Bool) -> Void
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
@@ -415,7 +416,8 @@ struct TVExternalSubtitleControls: View {
                     }
                     .accessibilityIdentifier("playback.captions.secondary")
                     NavigationLink {
-                        SecondarySubtitleSettingsView(session: session, showsEnableSwitch: true, scopedColor: secondaryColor)
+                        SecondarySubtitleSettingsView(session: session, showsEnableSwitch: true,
+                                                      scopedColor: secondaryColor, scopedSize: secondarySize)
                     } label: {
                         Label("Secondary Subtitle Settings", systemImage: "slider.horizontal.3")
                     }
@@ -521,6 +523,32 @@ private struct TVPrimarySubtitleSize: View {
     }
 }
 
+private struct TVSecondarySubtitleSize: View {
+    @Binding var adjustment: Double
+
+    var body: some View {
+        Form {
+            Text(Self.title(for: adjustment))
+                .accessibilityIdentifier("playback.captions.secondary.size.value")
+            Button("Decrease", systemImage: "minus") { step(increasing: false) }
+                .disabled(adjustment <= JellyfinTVSecondaryCaptionSizes.minimumAdjustment)
+                .accessibilityIdentifier("playback.captions.secondary.size.decrease")
+            Button("Increase", systemImage: "plus") { step(increasing: true) }
+                .disabled(adjustment >= JellyfinTVSecondaryCaptionSizes.maximumAdjustment)
+                .accessibilityIdentifier("playback.captions.secondary.size.increase")
+        }
+        .navigationTitle("Subtitle Size")
+    }
+
+    static func title(for adjustment: Double) -> String {
+        adjustment == 0 ? String(localized: "Default") : String(format: "%+.0f%%", adjustment)
+    }
+
+    private func step(increasing: Bool) {
+        adjustment = JellyfinTVSecondaryCaptionSizes.steppedAdjustment(adjustment, increasing: increasing)
+    }
+}
+
 private struct TVPrimarySubtitleTiming: View {
     let session: NativePlayerSession
     let trackID: Int
@@ -548,6 +576,7 @@ struct NativeSubtitleOverlay: View {
     var previewsTextAboveControls = false
     var previewsPrimaryPosition = false
     var secondaryColor: JellyfinTVSecondaryCaptionColors.Choice? = nil
+    var secondarySizeAdjustment: Double? = nil
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -625,7 +654,8 @@ struct NativeSubtitleOverlay: View {
     }
 
     private func secondaryText(_ cue: String, appearance: SecondarySubtitleAppearance) -> some View {
-        NativeCaptionText(text: cue, appearance: appearance.style(basedOn: primaryAppearance, color: secondaryColor))
+        NativeCaptionText(text: cue, appearance: appearance.style(basedOn: primaryAppearance, color: secondaryColor,
+                                                                 sizeAdjustment: secondarySizeAdjustment))
             .accessibilityIdentifier("playback.secondarySubtitleText")
     }
 }
@@ -648,6 +678,7 @@ private struct SecondarySubtitleSettingsView: View {
     let session: NativePlayerSession
     var showsEnableSwitch = false
     var scopedColor: Binding<JellyfinTVSecondaryCaptionColors.Choice>? = nil
+    var scopedSize: Binding<Double>? = nil
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
     #if os(tvOS)
     @AppStorage(SecondarySubtitleRules.enabledPreferenceKey) private var isEnabled = false
@@ -679,12 +710,7 @@ private struct SecondarySubtitleSettingsView: View {
             }
             Section("Appearance") {
                 foregroundPicker
-                Picker("Text Size", selection: setting(\.textSize)) {
-                    Text("Match Primary").tag(nil as Double?)
-                    ForEach([14.0, 17, 20, 23, 26, 32, 40, 48], id: \.self) { size in
-                        Text(size.formatted()).tag(Optional(size))
-                    }
-                }
+                sizePicker
                 #if os(tvOS)
                 NavigationLink {
                     List { verticalOffsetPicker.pickerStyle(.inline) }
@@ -699,7 +725,7 @@ private struct SecondarySubtitleSettingsView: View {
                 #endif
                 Button("Restore Appearance Defaults", action: restoreAppearanceDefaults)
                     #if os(tvOS)
-                    .disabled(showsEnableSwitch && scopedColor == nil)
+                    .disabled(showsEnableSwitch && (scopedColor == nil || scopedSize == nil))
                     .accessibilityIdentifier("playback.captions.secondary.appearance.reset")
                     #endif
             }
@@ -748,11 +774,42 @@ private struct SecondarySubtitleSettingsView: View {
         }
     }
 
+    @ViewBuilder private var sizePicker: some View {
+        #if os(tvOS)
+        if let scopedSize {
+            NavigationLink {
+                TVSecondarySubtitleSize(adjustment: scopedSize)
+            } label: {
+                LabeledContent("Subtitle Size", value: TVSecondarySubtitleSize.title(for: scopedSize.wrappedValue))
+            }
+            .accessibilityIdentifier("playback.captions.secondary.size.open")
+        } else if !showsEnableSwitch {
+            legacySizePicker
+        }
+        #else
+        legacySizePicker
+        #endif
+    }
+
+    private var legacySizePicker: some View {
+        Picker("Text Size", selection: setting(\.textSize)) {
+            Text("Match Primary").tag(nil as Double?)
+            ForEach([14.0, 17, 20, 23, 26, 32, 40, 48], id: \.self) { size in
+                Text(size.formatted()).tag(Optional(size))
+            }
+        }
+    }
+
     private func restoreAppearanceDefaults() {
+        let legacy = SecondarySubtitleAppearance(data: stored)
         var appearance = SecondarySubtitleAppearance()
         if let scopedColor {
-            appearance.foreground = SecondarySubtitleAppearance(data: stored).foreground
+            appearance.foreground = legacy.foreground
             scopedColor.wrappedValue = .matchPrimary
+        }
+        if let scopedSize {
+            appearance.textSize = legacy.textSize
+            scopedSize.wrappedValue = 0
         }
         stored = appearance.data
     }

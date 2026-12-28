@@ -20,6 +20,7 @@ struct NativePlayerView: View {
     #if os(tvOS)
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @AppStorage(JellyfinTVSecondaryCaptionColors.storageKey) private var jellyfinTVSecondaryCaptionColors = Data()
+    @AppStorage(JellyfinTVSecondaryCaptionSizes.storageKey) private var jellyfinTVSecondaryCaptionSizes = Data()
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var legacySecondarySubtitleAppearance = Data()
     @State private var fullTVTimelinePreview: CGImage?
     @State private var tvVideoFitOverride: PlaybackVideoFit?
@@ -803,7 +804,7 @@ struct NativePlayerView: View {
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
                                   previewsTextAboveControls: isTVExternalSubtitlesFocused,
                                   previewsPrimaryPosition: showsTVPrimaryCaptionPositionPreview,
-                                  secondaryColor: tvSecondaryCaptionColor)
+                                  secondaryColor: tvSecondaryCaptionColor, secondarySizeAdjustment: tvSecondaryCaptionSizeAdjustment)
             #else
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity)
             #endif
@@ -1472,6 +1473,7 @@ struct NativePlayerView: View {
                                           primarySize: tvJellyfinPrimaryCaptionSize,
                                           primaryOffset: tvJellyfinPrimaryCaptionOffset,
                                           secondaryColor: tvSecondaryCaptionColorBinding,
+                                          secondarySize: tvSecondaryCaptionSizeBinding,
                                           onPositionPreview: { showsTVPrimaryCaptionPositionPreview = $0 && canOpenTVExternalSubtitles },
                                           isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
                                           onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle,
@@ -1697,14 +1699,39 @@ struct NativePlayerView: View {
     }
 
     private var tvSecondaryCaptionColorBinding: Binding<JellyfinTVSecondaryCaptionColors.Choice>? {
-        guard let accountID = jellyfinTVCaptionAccountID, let accounts, let viewer = accounts.active,
-              session.request.matchesServerSession(viewer) else { return nil }
-        let revision = accounts.activeProfileRevision
-        return Binding(get: { tvSecondaryCaptionColor ?? .matchPrimary }, set: { choice in
-            guard accounts.active == viewer, accounts.activeProfileRevision == revision, canOpenTVExternalSubtitles else { return }
+        tvSecondaryCaptionBinding(read: { tvSecondaryCaptionColor ?? .matchPrimary }) { accountID, choice in
             var preferences = JellyfinTVSecondaryCaptionColors(data: jellyfinTVSecondaryCaptionColors)
             preferences.set(choice, for: accountID)
             jellyfinTVSecondaryCaptionColors = preferences.data
+        }
+    }
+
+    private var tvSecondaryCaptionSizeAdjustment: Double? {
+        guard let accountID = jellyfinTVCaptionAccountID else { return nil }
+        return JellyfinTVSecondaryCaptionSizes(data: jellyfinTVSecondaryCaptionSizes).adjustment(for: accountID)
+    }
+
+    private var tvSecondaryCaptionSizeBinding: Binding<Double>? {
+        tvSecondaryCaptionBinding(read: {
+            tvSecondaryCaptionSizeAdjustment ?? JellyfinTVSecondaryCaptionSizes.legacyAdjustment(
+                absolute: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).textSize,
+                primary: primaryCaptionAppearance.renderedTextSize
+            )
+        }) { accountID, adjustment in
+            var preferences = JellyfinTVSecondaryCaptionSizes(data: jellyfinTVSecondaryCaptionSizes)
+            preferences.setAdjustment(adjustment, for: accountID)
+            jellyfinTVSecondaryCaptionSizes = preferences.data
+        }
+    }
+
+    private func tvSecondaryCaptionBinding<Value>(read: @escaping () -> Value,
+                                                  write: @escaping (String, Value) -> Void) -> Binding<Value>? {
+        guard let accountID = jellyfinTVCaptionAccountID, let accounts, let viewer = accounts.active,
+              session.request.matchesServerSession(viewer) else { return nil }
+        let revision = accounts.activeProfileRevision
+        return Binding(get: read, set: { value in
+            guard accounts.active == viewer, accounts.activeProfileRevision == revision, canOpenTVExternalSubtitles else { return }
+            write(accountID, value)
         })
     }
 

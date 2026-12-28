@@ -184,6 +184,67 @@ final class DualSubtitleTests: XCTestCase {
         XCTAssertEqual(primary.paletteForeground, .gray)
     }
 
+    func testAppleTVJellyfinRelativeSecondarySizeResolvesAgainstTheActivePrimaryAndCapsTheRenderedPoints() {
+        let sizes = JellyfinTVSecondaryCaptionSizes.self
+        XCTAssertEqual(sizes.steppedAdjustment(0, increasing: true), 10)
+        XCTAssertEqual(sizes.steppedAdjustment(0, increasing: false), -10)
+        XCTAssertEqual(sizes.steppedAdjustment(-42.25, increasing: false), -50)
+        XCTAssertEqual(sizes.steppedAdjustment(44, increasing: true), 50)
+        XCTAssertEqual(sizes.steppedAdjustment(33.33, increasing: true), 43.33)
+        XCTAssertEqual(sizes.resolvedSize(primary: 20, adjustment: -50), 12)
+        XCTAssertEqual(sizes.resolvedSize(primary: 20, adjustment: 50), 30)
+        XCTAssertEqual(sizes.resolvedSize(primary: 32, adjustment: 50), 48)
+        XCTAssertEqual(sizes.resolvedSize(primary: 36, adjustment: 50), 48)
+        XCTAssertEqual(sizes.resolvedSize(primary: 40, adjustment: 0), 40)
+        XCTAssertEqual(sizes.resolvedSize(primary: .nan, adjustment: .infinity), 20)
+
+        var primary = CaptionAppearance()
+        primary.textSize = 20
+        primary.paletteForeground = .white
+        var alternate = CaptionAppearance()
+        alternate.textSize = 30
+        alternate.paletteForeground = .gray
+        let profiles = CaptionProfiles(standard: primary.data, alternate: alternate.data, separateHDR: true)
+        let secondary = SecondarySubtitleAppearance()
+        let sdr = secondary.style(basedOn: profiles.appearance(isHDR: false), color: .green, sizeAdjustment: 40)
+        let hdr = secondary.style(basedOn: profiles.appearance(isHDR: true), color: .green, sizeAdjustment: 40)
+        XCTAssertEqual(sdr.renderedTextSize, 28, accuracy: 0.0001)
+        XCTAssertEqual(hdr.renderedTextSize, 42, accuracy: 0.0001)
+        XCTAssertEqual(sdr.paletteForeground, .green)
+        XCTAssertEqual(hdr.paletteForeground, .green)
+        XCTAssertEqual(primary.renderedTextSize, 20)
+    }
+
+    func testAppleTVJellyfinRelativeSecondarySizePreservesLegacyAbsoluteUntilTheFirstScopedEdit() {
+        let sizes = JellyfinTVSecondaryCaptionSizes.self
+        var preferences = sizes.init(data: Data(#"{"malformed":100}"#.utf8))
+        var legacy = SecondarySubtitleAppearance()
+        legacy.textSize = 26
+        legacy.separation = 0.04
+        legacy.foreground = .cyan
+        let primary = CaptionAppearance()
+        XCTAssertNil(preferences.adjustment(for: "first"))
+        XCTAssertEqual(legacy.style(basedOn: primary, sizeAdjustment: preferences.adjustment(for: "first")).renderedTextSize, 26)
+        XCTAssertEqual(sizes.legacyAdjustment(absolute: 26, primary: 20), 30, accuracy: 0.0001)
+        XCTAssertEqual(sizes.legacyAdjustment(absolute: 14, primary: 48), -50)
+        XCTAssertEqual(sizes.legacyAdjustment(absolute: .nan, primary: 20), 0)
+
+        let firstEdit = sizes.steppedAdjustment(sizes.legacyAdjustment(absolute: legacy.textSize, primary: 20), increasing: true)
+        preferences.setAdjustment(firstEdit, for: "first")
+        preferences.setAdjustment(.infinity, for: "peer")
+        let restored = sizes.init(data: preferences.data)
+        XCTAssertEqual(restored.adjustment(for: "first"), 40)
+        XCTAssertEqual(restored.adjustment(for: "malformed"), 50)
+        XCTAssertNil(restored.adjustment(for: "peer"))
+        XCTAssertEqual(legacy.style(basedOn: primary, color: .green, sizeAdjustment: restored.adjustment(for: "first")).renderedTextSize,
+                       28, accuracy: 0.0001)
+        XCTAssertEqual(legacy.style(basedOn: primary, sizeAdjustment: restored.adjustment(for: "peer")).renderedTextSize, 26)
+        XCTAssertEqual(legacy.foreground, .cyan)
+        XCTAssertEqual(legacy.renderedSeparation, 0.04)
+        preferences.setAdjustment(0, for: "first")
+        XCTAssertEqual(legacy.style(basedOn: primary, sizeAdjustment: preferences.adjustment(for: "first")).renderedTextSize, 20)
+    }
+
     @MainActor
     func testOfflineTracksStayIndependentAndShareTheEditedMediaTimeline() async throws {
         let media = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))

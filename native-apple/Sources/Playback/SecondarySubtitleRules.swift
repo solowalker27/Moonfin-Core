@@ -184,7 +184,8 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
         8 + max(0, height) * renderedSeparation
     }
 
-    func style(basedOn primary: CaptionAppearance, color: JellyfinTVSecondaryCaptionColors.Choice? = nil) -> CaptionAppearance {
+    func style(basedOn primary: CaptionAppearance, color: JellyfinTVSecondaryCaptionColors.Choice? = nil,
+               sizeAdjustment: Double? = nil) -> CaptionAppearance {
         var style = primary
         if let color {
             style.paletteForeground = color.paletteColor ?? primary.paletteForeground
@@ -192,8 +193,59 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
             style.foreground = foreground
             style.paletteForeground = nil
         }
-        if let textSize, textSize.isFinite { style.textSize = textSize }
+        if let sizeAdjustment {
+            style.textSize = JellyfinTVSecondaryCaptionSizes.resolvedSize(primary: primary.renderedTextSize, adjustment: sizeAdjustment)
+        } else if let textSize, textSize.isFinite {
+            style.textSize = textSize
+        }
         return style
+    }
+}
+
+struct JellyfinTVSecondaryCaptionSizes {
+    static let storageKey = "nativeTVJellyfinSecondaryCaptionSizes"
+    static let minimumAdjustment = -50.0
+    static let maximumAdjustment = 50.0
+    private static let step = 10.0
+    private var saved: [String: Double]
+
+    init(data: Data = Data()) {
+        saved = (try? JSONDecoder().decode([String: Double].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
+
+    func adjustment(for accountID: String) -> Double? {
+        guard let value = saved[accountID], value.isFinite else { return nil }
+        return Self.boundedAdjustment(value)
+    }
+
+    mutating func setAdjustment(_ value: Double, for accountID: String) {
+        guard !accountID.isEmpty, value.isFinite else { return }
+        saved[accountID] = Self.boundedAdjustment(value)
+    }
+
+    static func steppedAdjustment(_ value: Double, increasing: Bool) -> Double {
+        let proposed = boundedAdjustment(value) + (increasing ? step : -step)
+        return (boundedAdjustment(proposed) * 100).rounded() / 100
+    }
+
+    static func legacyAdjustment(absolute: Double?, primary: Double) -> Double {
+        guard let absolute, absolute.isFinite else { return 0 }
+        return boundedAdjustment((boundedFontSize(absolute) / boundedFontSize(primary) - 1) * 100)
+    }
+
+    static func resolvedSize(primary: Double, adjustment: Double) -> Double {
+        boundedFontSize(boundedFontSize(primary) * (1 + boundedAdjustment(adjustment) / 100))
+    }
+
+    private static func boundedAdjustment(_ value: Double) -> Double {
+        value.isFinite ? min(maximumAdjustment, max(minimumAdjustment, value)) : 0
+    }
+
+    private static func boundedFontSize(_ value: Double) -> Double {
+        guard value.isFinite else { return CaptionAppearance().renderedTextSize }
+        return min(CaptionAppearance.maximumTextSize, max(CaptionAppearance.minimumTextSize, value))
     }
 }
 

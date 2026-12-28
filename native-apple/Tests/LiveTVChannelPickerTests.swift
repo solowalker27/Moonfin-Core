@@ -119,7 +119,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
                                                   password: password, deviceID: accounts.deviceID)
         let sheet = fixture["MOONFIN_TV_PLAYER_SHEET"]
-        if sheet == "subtitles-colors-paused" || sheet == "subtitles-secondary-colors-paused" || sheet == "framing-relaunch-paused" {
+        if ["subtitles-colors-paused", "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused", "framing-relaunch-paused"]
+            .contains(sheet ?? "") {
             let peerPrefix = sheet == "framing-relaunch-paused" ? "MOONFIN_TV_PLAYBACK_INFO_PEER" : "MOONFIN_TV_CAPTION_PEER"
             let peerName = try XCTUnwrap(fixture[peerPrefix + "_NAME"])
             let peerPassword = try XCTUnwrap(fixture[peerPrefix + "_PASSWORD"])
@@ -148,6 +149,17 @@ final class LiveTVChannelPickerTests: XCTestCase {
             defaults.removeObject(forKey: CaptionAppearance.storageKey)
             defaults.removeObject(forKey: CaptionProfiles.alternateKey)
             defaults.set(false, forKey: CaptionProfiles.separateHDRKey)
+        } else if sheet == "subtitles-secondary-size-paused" {
+            defaults.removeObject(forKey: JellyfinTVCaptionPreferences.storageKey)
+            defaults.removeObject(forKey: CaptionAppearance.storageKey)
+            defaults.removeObject(forKey: CaptionProfiles.alternateKey)
+            defaults.set(false, forKey: CaptionProfiles.separateHDRKey)
+            var secondary = SecondarySubtitleAppearance()
+            secondary.separation = 0.04
+            defaults.set(secondary.data, forKey: SecondarySubtitleAppearance.storageKey)
+            var colors = JellyfinTVSecondaryCaptionColors()
+            colors.set(.green, for: viewer.accountID)
+            defaults.set(colors.data, forKey: JellyfinTVSecondaryCaptionColors.storageKey)
         } else if sheet == "subtitles-pgs-paused" {
             var captions = JellyfinTVCaptionPreferences(data: Data())
             captions.setForeground(.red, for: viewer.accountID, isHDR: false, separatesHDR: false)
