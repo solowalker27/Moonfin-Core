@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Movies contextual Play and Resume | Audit the pinned playback action on the local typed Favorite shelf | Verify exact later-page bookmark, native Back through Details to the same card, standard Select and existing Remove. |
-| Jellyfin iPhone audio changes during HLS playback | Audit the native single-rendition path and share the verified exact Apple TV audio handoff | Verify the provider’s alternate audio on the exact edition with native controls, original clock and authorized session cleanup. |
+| Jellyfin iPhone Episode audio changes during HLS playback | Audit exact Episode and series identity on the verified single-rendition Off path | Verify authorized alternate audio at the original source clock, native controls, refusal and exact session cleanup. |
 | Jellyfin Apple TV HLS Audio with external text captions | Audit the exact external text choice and the verified audio handoff | Verify same-session caption intent and rendered cue across an authorized alternate audio adoption, with original source time and native controls. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone HLS Movie Audio with subtitles Off, `feba150ba`. Signed stock verified the 439 Hz original and 880 Hz alternate on the same exact edition and EDL position after accepted old Stop and encoder release. Refusal kept the original. Native Play and Close, Direct Play audio and PGS, and signed Apple TV passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV HLS Audio with subtitles Off, `4ddb7610c`. Seven signed checks verified the genuine 439 Hz to 880 Hz rendition switch on one original edition and source clock, accepted old Stop and encoder release, immediate native Play/Pause and final Stop. Refusal kept the original and Chapters and signed iPhone passed. Active captions remain open. Dedicated resources were retired.
 
