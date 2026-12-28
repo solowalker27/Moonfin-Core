@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV automatic playlist shelves | Audit the pinned separate Display Playlists Rows preference | Verify opt-in discovery of exact authorized playlists, independent manual and aggregate shelves, native focus, per-viewer persistence and bookmark playback. |
+| Jellyfin Apple TV discovered playlist member ordering | Audit pinned Playlist Row Options and the exact playlist member contract | Verify per-viewer order, exact duplicate occurrences and bookmark playback, and existing independent collection and playlist shelves. |
 | Jellyfin iPhone embedded PGS in early Next Up | Audit the opt-in Credits continuation with embedded caption and audio carry | Verify deliberate and timed advance, authorized Stop and encoder release, same-session Back and default Skip Credits, and matching successor tracks. |
 | Jellyfin Apple TV primary caption colors | Audit pinned per-viewer foreground and background settings and fallback | Verify actual rendered text on stock Jellyfin and independent viewer and output profiles, with the existing Subtitle Appearance and native playback paths. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV automatic playlist shelves, `15e65add3`. Nineteen signed checks verified separate viewer opt-in and authorized own, public and shared results with private exclusions, same-name identity, manual precedence, exact focus and bookmark playback, and stock collection regressions. A signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV primary text subtitle vertical offset, `9aff8d07c`. Signed stock verified both bounds, measured position changes in the preview and original paused video, independent secondary spacing and persisted Settings. Original native transport, Stop, and Size, Delay and PGS passed. Separate signed iPhone model tests covered legacy, viewer, HDR and Standard values. Dedicated resources were retired.
 
