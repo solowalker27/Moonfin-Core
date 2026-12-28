@@ -316,16 +316,18 @@ def prepare_playlists(address, admin, viewer, viewer_id, stock, resume, bookmark
     return peer_password, verify_after
 
 
-def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
+def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first, *, username=USERNAME, server_name=None):
     resume_series = layout in {"standalone-resume", "standalone-both"}
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
     if not version.startswith("12.4"):
         raise RuntimeError(f"Expected stock Jellyfin 12.4, got {version}.")
-    viewer, viewer_id, password = HIDE["ordinary_viewer"](admin, address, USERNAME)
+    viewer, viewer_id, password = HIDE["ordinary_viewer"](admin, address, username)
     config = admin.request("/System/Configuration")
     config["MinResumeDurationSeconds"] = 0
+    if server_name:
+        config["ServerName"] = server_name
     admin.request("/System/Configuration", "POST", config)
     admin.add_library("Paging Movies", "movies", "/media/movies")
     admin.add_library("Paging Shows", "tvshows", "/media/shows")

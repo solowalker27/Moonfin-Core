@@ -4752,6 +4752,274 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinLinkedCollectionsKeepTheirAuthorizedOwner() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_LINKED_COLLECTIONS_"
+        guard let fixture = environment[prefix + "STOCK"], let scenario = environment[prefix + "CASE"],
+              let key = environment[prefix + "KEY"],
+              let ownerURL = environment[prefix + "OWNER_URL"].flatMap(URL.init(string:)),
+              let originURL = environment[prefix + "ORIGIN_URL"].flatMap(URL.init(string:)),
+              ownerURL.host == "127.0.0.1", originURL.host == "127.0.0.1", ownerURL.port != originURL.port else {
+            throw XCTSkip("Run with two disposable stock Jellyfin linked Collection viewers.")
+        }
+        struct Profile: Decodable {
+            let server: String
+            let viewer: String
+            let username: String
+            let collection: String
+            let manual: String
+            let anchor: String
+            let item: String
+            let title: String
+            let synopsis: String
+            let source: String
+            let ticks: Int64
+        }
+        struct Receipt: Decodable {
+            struct Collection: Decodable {
+                let parent: String?
+                let authorized: Bool
+                let status: Int
+                let limit: Int
+                let start: Int
+                let sort: String?
+                let direction: String?
+                let recursive: String?
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let session: String?
+                let source: String?
+                let position: Int64?
+            }
+            let collections: [Collection]
+            let transport: [Event]
+            let details: [Event]
+            let writes: [Event]
+        }
+        func receipt(_ address: URL) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ address: URL, _ satisfies: (Receipt) -> Bool) async throws -> Receipt {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(15)
+            var read = try await receipt(address)
+            while !satisfies(read), clock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                read = try await receipt(address)
+            }
+            XCTAssertTrue(satisfies(read), "The exact stock server should acknowledge its ordinary viewer.")
+            return read
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode([String: Profile].self, from: Data(fixture.utf8))
+        let owner = try XCTUnwrap(stock["owner"])
+        let origin = try XCTUnwrap(stock["origin"])
+        XCTAssertEqual(owner.item, origin.item)
+        XCTAssertEqual(owner.collection, origin.collection)
+        XCTAssertNotEqual(owner.ticks, origin.ticks)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let discovery = app.switches["home.collections.discovery"].firstMatch
+        let group = app.buttons["home.rows.group.collections"].firstMatch
+        let ownerAccount = ["jellyfin", ownerURL.absoluteString, owner.viewer].joined(separator: "|")
+        let foreignID = "home-linked-discovered-collection:\(ownerAccount.utf8.count):\(ownerAccount):\(owner.collection.lowercased())"
+        let localID = "home-discovered-collection:\(origin.collection.lowercased())"
+        let manualID = "home-custom:10:collection\(origin.manual.utf8.count):\(origin.manual)"
+        let foreign = app.switches.matching(NSPredicate(format: "identifier == %@", "home.row.\(foreignID)")).firstMatch
+        let local = app.switches["home.row.\(localID)"].firstMatch
+        let manual = app.switches["home.row.\(manualID)"].firstMatch
+        let manualShelf = app.staticTexts["catalog.shelf.heading.\(manualID)"].firstMatch
+        let shelf = app.staticTexts.matching(NSPredicate(format: "identifier == %@", "catalog.shelf.heading.\(foreignID)")).firstMatch
+        let anchor = app.buttons["catalog.item.\(origin.anchor)"].firstMatch
+        let member = app.buttons["catalog.item.\(owner.item)"].firstMatch
+        let details = app.staticTexts.matching(NSPredicate(format: "label == %@", owner.synopsis)).firstMatch
+        let player = app.playerCloseControl
+        let confirmsOwner = app.buttons["Open on \(owner.server)"].firstMatch
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let identifier = element.identifier
+            let cell = identifier.isEmpty ? app.cells[element.label].firstMatch :
+                app.cells.containing(NSPredicate(format: "identifier == %@", identifier)).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ element: XCUIElement, _ direction: XCUIRemote.Button, _ moves: Int = 16) {
+            for _ in 0..<moves where !focused(element) { remote.press(direction) }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func openEditor() {
+            for _ in 0..<12 where !focused(home) && !focused(anchor) { remote.press(.up) }
+            reach(anchor, .down, 6)
+            reach(options, .down)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any)["Edit Home"].firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func leaveEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func switchToOrigin() {
+            for _ in 0..<12 where !focused(home) && !focused(settings) { remote.press(.up) }
+            reach(settings, .right, 6)
+            let profileButton = app.buttons["Switch or Add Account"].firstMatch
+            if !profileButton.waitForExistence(timeout: 2) { remote.press(.select) }
+            reach(profileButton, .down)
+            remote.press(.select)
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", origin.username)).firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            reach(row, .down, 6)
+            remote.press(.select)
+            XCTAssertTrue(manualShelf.waitForExistence(timeout: 12), app.debugDescription)
+        }
+        func isDiscovery(_ read: Receipt.Collection) -> Bool { read.parent == nil && read.limit == 250 }
+        func expectDiscovery(_ read: Receipt) {
+            let queries = read.collections.filter(isDiscovery)
+            XCTAssertFalse(queries.isEmpty)
+            XCTAssertTrue(queries.allSatisfy {
+                $0.authorized && $0.status == 200 && $0.start == 0 && $0.recursive == "true" &&
+                    $0.sort == "SortName" && $0.direction == "Ascending"
+            })
+        }
+
+        XCTAssertTrue(manualShelf.waitForExistence(timeout: 12), app.debugDescription)
+        openEditor()
+        XCTAssertEqual(discovery.value as? String, "0")
+        let ownerBeforeDiscovery = try await receipt(ownerURL)
+        let originBeforeDiscovery = try await receipt(originURL)
+        XCTAssertFalse(ownerBeforeDiscovery.collections.contains(where: isDiscovery))
+        XCTAssertTrue(originBeforeDiscovery.collections.isEmpty)
+        reach(discovery, .down)
+        remote.press(.select)
+        let onlyOwner = try await received(ownerURL) { $0.collections.contains(where: isDiscovery) }
+        expectDiscovery(onlyOwner)
+        let unavailableOrigin = try await receipt(originURL)
+        XCTAssertTrue(unavailableOrigin.collections.isEmpty, "A saved profile still needs its ordinary authorization.")
+        leaveEditor()
+
+        switchToOrigin()
+        openEditor()
+        XCTAssertEqual(discovery.value as? String, "0")
+        let before = try await receipt(ownerURL)
+        reach(discovery, .down)
+        remote.press(.select)
+        let active = try await received(originURL) { $0.collections.contains(where: isDiscovery) }
+        expectDiscovery(active)
+        XCTAssertFalse(active.collections.contains { $0.parent == origin.collection })
+        reach(group, .up)
+        remote.press(.select)
+        XCTAssertTrue(local.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(local.value as? String, "0")
+        XCTAssertEqual(manual.value as? String, "1")
+        if scenario == "merge-off" {
+            XCTAssertFalse(foreign.exists)
+            let off = try await receipt(ownerURL)
+            XCTAssertEqual(off.collections.count, before.collections.count)
+            XCTAssertTrue(off.transport.isEmpty && off.writes.isEmpty)
+            leaveEditor()
+            XCTAssertTrue(manualShelf.exists)
+            XCTAssertFalse(shelf.exists)
+            return
+        }
+
+        XCTAssertTrue(foreign.waitForExistence(timeout: 8),
+                      "Edit Home should offer the authorized linked server’s collection separately from the same local ID.\n" + app.debugDescription)
+        XCTAssertTrue(foreign.label.contains(owner.server), app.debugDescription)
+        XCTAssertEqual(foreign.value as? String, "0")
+        let linked = try await received(ownerURL) { $0.collections.filter(isDiscovery).count > before.collections.filter(isDiscovery).count }
+        expectDiscovery(linked)
+        XCTAssertFalse(linked.collections.contains { $0.parent == owner.collection })
+        reach(foreign, .down, 8)
+        remote.press(.select)
+        XCTAssertEqual(foreign.value as? String, "1")
+        XCTAssertEqual(local.value as? String, "0")
+        let members = try await received(ownerURL) { $0.collections.contains { $0.parent == owner.collection } }
+        XCTAssertTrue(members.collections.filter { $0.parent == owner.collection }.allSatisfy { $0.authorized && $0.status == 200 })
+        leaveEditor()
+        for _ in 0..<12 where !focused(home) { remote.press(.up) }
+        XCTAssertTrue(manualShelf.exists, app.debugDescription)
+        reach(member, .down, 12)
+        XCTAssertTrue(shelf.exists, app.debugDescription)
+        let beforeCancel = try await receipt(ownerURL)
+        remote.press(.select)
+        XCTAssertTrue(confirmsOwner.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(confirmsOwner.hasFocus, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(confirmsOwner.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(member.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let cancelled = try await receipt(ownerURL)
+        XCTAssertEqual(cancelled.collections.count, beforeCancel.collections.count)
+        XCTAssertEqual(cancelled.details.filter { $0.item == owner.item }.count, beforeCancel.details.filter { $0.item == owner.item }.count)
+        XCTAssertTrue(cancelled.transport.isEmpty && cancelled.writes.isEmpty)
+        remote.press(.select)
+        XCTAssertTrue(confirmsOwner.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label == %@", origin.synopsis)).firstMatch.exists)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertEqual(play.label, "Resume")
+        let detailActions = [play, app.buttons["detail.favorite"].firstMatch,
+                             app.buttons["detail.personal-rating"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<6 where !detailActions.contains(where: focused) { remote.press(.down) }
+        reach(play, .left, 6)
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received(ownerURL) { proof in
+            proof.transport.contains { $0.event == "stream" && (200..<300).contains($0.status) }
+                && proof.transport.contains { $0.event == "progress" && ($0.position ?? 0) > owner.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, owner.source)
+        XCTAssertEqual(start.position, owner.ticks)
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let stopped = try await received(ownerURL) { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.authorized && $0.item == owner.item && (200..<300).contains($0.status) })
+        XCTAssertTrue(stopped.details.contains { $0.item == owner.item && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(stopped.writes.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(manualShelf.exists)
+        let unchangedOrigin = try await receipt(originURL)
+        XCTAssertTrue(unchangedOrigin.transport.isEmpty && unchangedOrigin.writes.isEmpty)
+        XCTAssertFalse(unchangedOrigin.collections.contains { $0.parent == origin.collection })
+        XCTAssertFalse(unchangedOrigin.details.contains { $0.item == origin.item })
+
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(manualShelf.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(shelf.exists, "The owning profile retains its own Home layout.")
+        switchToOrigin()
+        for _ in 0..<12 where !focused(home) { remote.press(.up) }
+        reach(member, .down, 12)
+        XCTAssertTrue(shelf.exists, "The linked row reappears after reopening its authorized scope.")
+    }
+
+    @MainActor
     func testStockJellyfinMergedHomeUsesTheOwnerOfTheSelectedEpisode() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let ownerURL = environment["MOONFIN_TV_MERGED_HOME_OWNER_URL"].flatMap(URL.init(string:)),

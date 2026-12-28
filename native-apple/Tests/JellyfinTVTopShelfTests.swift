@@ -262,6 +262,27 @@ final class AppleTVCollectionDiscoveryTests: XCTestCase {
         } catch is CancellationError {}
     }
 
+    func testLinkedIdentityPreservesOwnerAndLocalRowsInTheViewersLayout() {
+        let local = HomeCustomRow(source: .discoveredCollection("shared"), title: "Same Name")
+        let owner = HomeCustomRow(source: .linkedDiscoveredCollection(accountID: "owner", id: "Shared"), title: "Same Name")
+        let peer = HomeCustomRow(source: .linkedDiscoveredCollection(accountID: "peer", id: "shared"), title: "Same Name")
+        let renamed = HomeCustomRow(source: .linkedDiscoveredCollection(accountID: "owner", id: "shared"), title: "New Name")
+        let manual = HomeCustomRow(source: .collection("shared"), title: "Manual")
+        XCTAssertEqual(Set([local.id, manual.id, owner.id, peer.id]).count, 4)
+        XCTAssertEqual(owner.id, renamed.id)
+        XCTAssertNil(owner.libraryListSource)
+        var layout = HomeLayout()
+        layout.saveCustomRow(manual, accountID: "active")
+        XCTAssertFalse(layout.isEnabled(row: owner.id, accountID: "active"))
+        layout.setEnabled(true, row: owner.id, accountID: "active")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertTrue(restored.isEnabled(row: renamed.id, accountID: "active"))
+        XCTAssertFalse(restored.isEnabled(row: peer.id, accountID: "active"))
+        XCTAssertFalse(restored.isEnabled(row: local.id, accountID: "active"))
+        XCTAssertFalse(restored.isEnabled(row: owner.id, accountID: "peer"))
+        XCTAssertEqual(restored.customRows(accountID: "active"), [manual])
+    }
+
     func testDiscoveryAndRowVisibilityRoundTripPerAccountWithOlderManualRows() {
         let manual = HomeCustomRow(source: .collection("shared"), title: "Shared")
         let discovered = HomeCustomRow(source: .discoveredCollection("shared"), title: "Shared")
@@ -826,6 +847,70 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)
+    }
+
+    func testSeedStockJellyfinLinkedCollectionViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let scenario = environment["MOONFIN_TV_LINKED_COLLECTIONS_CASE"],
+              let data = environment["MOONFIN_TV_LINKED_COLLECTIONS_STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Seed only the disposable stock linked Collection viewers.")
+        }
+        struct Profile: Decodable {
+            let server: String
+            let viewer: String
+            let username: String
+            let manual: String
+            let hidden: [String]
+            let hiddenLibraries: [String]
+        }
+        let profiles = try JSONDecoder().decode([String: Profile].self, from: data)
+        func signIn(_ role: String) async throws -> ServerSession {
+            let profile = try XCTUnwrap(profiles[role])
+            let prefix = "MOONFIN_TV_LINKED_COLLECTIONS_\(role.uppercased())_"
+            let address = try XCTUnwrap(environment[prefix + "URL"].flatMap(URL.init(string:)))
+            XCTAssertEqual(address.host, "127.0.0.1")
+            let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: profile.username,
+                                                      password: try XCTUnwrap(environment[prefix + "PASSWORD"]),
+                                                      deviceID: "moonfin-stock-linked-collections-tv")
+            XCTAssertEqual(viewer.userID, profile.viewer)
+            XCTAssertEqual(viewer.serverName, profile.server)
+            return viewer
+        }
+        let owner = try await signIn("owner")
+        let origin = try await signIn("origin")
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(scenario == "linked", forKey: "mergeOpenServerLibraries")
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+        var bar = NativeMediaBarPreferences(data: Data())
+        var layout = HomeLayout()
+        var hidden: [String: [String]] = [:]
+        for (role, viewer) in [("owner", owner), ("origin", origin)] {
+            let profile = try XCTUnwrap(profiles[role])
+            bar.set(.off, for: viewer.accountID)
+            for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest,
+                        HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.resume, HomeLayout.nextUp]
+                + profile.hiddenLibraries.map(HomeLayout.latestInLibrary) {
+                layout.setEnabled(false, row: row, accountID: viewer.accountID)
+            }
+            layout.saveCustomRow(.init(source: .collection(profile.manual), title: "Local Manual Collection"),
+                                 accountID: viewer.accountID)
+            hidden[viewer.accountID] = profile.hidden
+        }
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        defaults.set(try JSONEncoder().encode(hidden), forKey: "hiddenHomeTitles")
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let names = Set([owner, origin].map(\.serverName))
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && names.contains(saved.serverName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(origin)
+        try accounts.add(owner)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, owner)
     }
 
     func testSeedStockJellyfinMergedHomeViewers() async throws {

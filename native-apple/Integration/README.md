@@ -1566,6 +1566,17 @@ Use `--layout edit-playlist-episodes --case later-visible` to verify Show Indivi
 
 To verify Back after the deliberate parent denial alone, run the same fixture with `TEST_RUNNER_MOONFIN_TV_PLAYLIST_DENIED_BACK_ONLY=1`. This uses the signed test’s native focus check after dismissing Media Details, then sends one Menu press to return to the original Series card.
 
+## Linked collection shelves on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-linked-collections.py SIMULATOR_ID \
+  --case linked --derived-data /private/tmp/MoonfinLinkedCollectionsDerived \
+  --result-bundle /private/tmp/MoonfinLinkedCollections.xcresult \
+  --receipt /private/tmp/MoonfinLinkedCollections.json
+```
+
+Repeat with `--case merge-off` and fresh result and receipt paths. Two independent stock Jellyfin servers have the same collection and movie IDs, different ordinary viewers, and different saved positions. The signed Siri Remote test enables Display Collections Rows and checks that a saved profile becomes eligible only after it is opened and Merge Movie and TV Libraries is enabled. The linked shelf starts off and identifies its server in Edit Home. Back from the existing owner prompt returns to the selected card. Confirming the owner opens its exact Details, resumes the stock movie at its bookmark, and sends one accepted Stop. Relaunching and reopening the authorized scope restores the user’s enabled shelf. Direct readback checks that the other viewer’s bookmark and both servers’ collections and unrelated items are intact.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

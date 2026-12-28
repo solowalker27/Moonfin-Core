@@ -2,12 +2,14 @@ import Foundation
 
 struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
     static let discoveredCollectionPrefix = "home-discovered-collection:"
+    static let linkedDiscoveredCollectionPrefix = "home-linked-discovered-collection:"
     static let discoveredPlaylistPrefix = "home-discovered-playlist:"
 
     enum Source: Codable, Hashable, Sendable {
         case playlist(String)
         case collection(String)
         case discoveredCollection(String)
+        case linkedDiscoveredCollection(accountID: String, id: String)
         case discoveredPlaylist(String)
         case genre(libraryID: String, genreID: String, scope: GenreScope)
     }
@@ -21,6 +23,8 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         case .playlist(let id): parts = ["playlist", id]
         case .collection(let id): parts = ["collection", id]
         case .discoveredCollection(let id): return Self.discoveredCollectionPrefix + id.lowercased()
+        case .linkedDiscoveredCollection(let accountID, let id):
+            return Self.linkedDiscoveredCollectionPrefix + "\(accountID.utf8.count):\(accountID):\(id.lowercased())"
         case .discoveredPlaylist(let id): return Self.discoveredPlaylistPrefix + id.lowercased()
         case .genre(let libraryID, let genreID, let scope): parts = ["genre", libraryID, genreID, scope.rawValue]
         }
@@ -31,8 +35,17 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         switch source {
         case .collection(let id), .discoveredCollection(let id): .collection(id.lowercased())
         case .playlist(let id), .discoveredPlaylist(let id): .playlist(id.lowercased())
-        case .genre: nil
+        case .linkedDiscoveredCollection, .genre: nil
         }
+    }
+
+    var linkedCollectionAccountID: String? {
+        guard case .linkedDiscoveredCollection(let accountID, _) = source else { return nil }
+        return accountID
+    }
+
+    static func isDiscoveredCollection(_ rowID: String) -> Bool {
+        rowID.hasPrefix(discoveredCollectionPrefix) || rowID.hasPrefix(linkedDiscoveredCollectionPrefix)
     }
 
     func items(on server: MediaServer, discoveredCollectionOptions: HomeLibraryListRowOptions = .init(),
@@ -48,7 +61,9 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
             )
         case .collection(let id):
             return try await listEntries(.collection, id: id, server: server)
-        case .discoveredCollection(let id):
+        case .linkedDiscoveredCollection(let accountID, _) where accountID != server.session.accountID:
+            throw ConnectionError.accountUnavailable
+        case .discoveredCollection(let id), .linkedDiscoveredCollection(_, let id):
             return try await LibraryListsClient(server: server).discoveredJellyfinCollectionMembers(
                 id, options: discoveredCollectionOptions, showsEpisodes: showsDiscoveredCollectionEpisodes
             )

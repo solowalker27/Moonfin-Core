@@ -18,12 +18,18 @@ struct HomeView: View {
     private struct CustomLoad: Equatable {
         let session: ServerSession?
         let rows: [HomeCustomRow]
+        let linkedCollectionOwners: [ServerSession]
         let revision: Int
         let discoveredCollectionOptions: HomeLibraryListRowOptions?
         let discoveredPlaylistOptions: HomeLibraryListRowOptions?
         let discoveredProfileRevision: UUID?
         let showsDiscoveredCollectionEpisodes: Bool
         let showsDiscoveredPlaylistEpisodes: Bool
+
+        func owner(for row: HomeCustomRow) -> ServerSession? {
+            guard let owner = row.linkedCollectionAccountID else { return session }
+            return linkedCollectionOwners.first { $0.accountID == owner }
+        }
     }
 
     private struct LibraryListDiscoveryLoad: Equatable {
@@ -31,6 +37,11 @@ struct HomeView: View {
         let session: ServerSession
         let profileRevision: UUID
         let revision: Int
+    }
+
+    private struct LinkedCollectionLoad: Equatable {
+        let origin: LibraryListDiscoveryLoad
+        let owners: [ServerSession]
     }
 
     private struct LibraryListShelfLoad: Equatable {
@@ -208,10 +219,12 @@ struct HomeView: View {
     @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
-    @State private var customItems: [String: [MediaItem]] = [:]
+    @State private var customItems: [String: (owner: ServerSession, items: [MediaItem])] = [:]
     @State private var customItemsOwner: ServerSession?
     @State private var completedCustomLoad: CustomLoad?
     @State private var discoveredLibraryLists: [LibraryListKind: (load: LibraryListDiscoveryLoad, rows: [HomeCustomRow])] = [:]
+    @State private var linkedCollections: (origin: LibraryListDiscoveryLoad,
+                                           rows: [String: (owner: ServerSession, rows: [HomeCustomRow])])?
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
     @State private var externalCharts = ExternalChartHome()
@@ -869,6 +882,33 @@ struct HomeView: View {
         return .init(kind: kind, session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision)
     }
 
+    private var linkedCollectionLoad: LinkedCollectionLoad? {
+        guard let origin = libraryListDiscoveryLoad(.collection) else { return nil }
+        let owners = federatedActivitySources.filter { $0 != origin.session && $0.kind == .jellyfin }
+        guard !owners.isEmpty else { return nil }
+        return .init(origin: origin, owners: owners)
+    }
+
+    private func linkedCollectionOwner(for row: HomeCustomRow) -> ServerSession? {
+        guard let accountID = row.linkedCollectionAccountID else { return nil }
+        return linkedCollectionLoad?.owners.first { $0.accountID == accountID }
+    }
+
+    private var linkedCollectionRows: [HomeCustomRow] {
+        guard let load = linkedCollectionLoad, let linkedCollections,
+              linkedCollections.origin.session == load.origin.session,
+              linkedCollections.origin.profileRevision == load.origin.profileRevision else { return [] }
+        return load.owners.flatMap { owner -> [HomeCustomRow] in
+            guard let snapshot = linkedCollections.rows[owner.accountID], snapshot.owner == owner else { return [] }
+            return snapshot.rows
+        }
+    }
+
+    private func customRowTitle(_ row: HomeCustomRow) -> String {
+        guard let owner = linkedCollectionOwner(for: row) else { return row.title }
+        return "\(row.title) · \(owner.serverName)"
+    }
+
     private var customRows: [HomeCustomRow] {
         guard !kidsModePolicy.enabled, catalog.server != nil else { return [] }
         let manual = layout.customRows(accountID: accountID)
@@ -882,14 +922,17 @@ struct HomeView: View {
                 return !manualLists.contains(source)
             }
         }
-        return manual + discovered
+        return manual + discovered + linkedCollectionRows
     }
 
     private var customLoad: CustomLoad {
         let rows = customRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
-        let hasDiscoveredCollections = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
+        let linkedAccounts = Set(rows.compactMap(\.linkedCollectionAccountID))
+        let linkedOwners = linkedCollectionLoad?.owners.filter { linkedAccounts.contains($0.accountID) } ?? []
+        let hasDiscoveredCollections = rows.contains { HomeCustomRow.isDiscoveredCollection($0.id) }
         let hasDiscoveredPlaylists = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) }
-        return CustomLoad(session: catalog.server?.session, rows: rows, revision: catalog.homeRevision,
+        return CustomLoad(session: catalog.server?.session, rows: rows, linkedCollectionOwners: linkedOwners,
+                          revision: catalog.homeRevision,
                           discoveredCollectionOptions: hasDiscoveredCollections ? layout.collectionRowOptions(accountID: accountID) : nil,
                           discoveredPlaylistOptions: hasDiscoveredPlaylists ? layout.playlistRowOptions(accountID: accountID) : nil,
                           discoveredProfileRevision: hasDiscoveredCollections || hasDiscoveredPlaylists ? accounts.activeProfileRevision : nil,
@@ -938,7 +981,7 @@ struct HomeView: View {
         } else {
             [HomeLayoutEditor.Row]()
         }
-        let custom = customRows.map { HomeLayoutEditor.Row(id: $0.id, title: $0.title) }
+        let custom = customRows.map { HomeLayoutEditor.Row(id: $0.id, title: customRowTitle($0)) }
         let seerrRows = currentSeerrShelves.map { HomeLayoutEditor.Row(id: $0.homeRowID, title: $0.title) }
         let calendarRows = calendarAvailability != nil ? HomeReleaseSection.allCases.map {
             HomeLayoutEditor.Row(id: $0.id, title: $0.title)
@@ -1063,9 +1106,9 @@ struct HomeView: View {
         }
         let custom = customLoad
         for row in custom.rows where custom.session == customItemsOwner {
-            if let items = customItems[row.id], !items.isEmpty {
-                shelves[row.id] = CatalogModel.Shelf(title: row.title, items: items.map(catalog.resolved), stableID: row.id)
-            }
+            guard let cached = customItems[row.id], cached.owner == custom.owner(for: row), !cached.items.isEmpty else { continue }
+            let items = row.linkedCollectionAccountID == nil ? cached.items.map(catalog.resolved) : cached.items
+            shelves[row.id] = CatalogModel.Shelf(title: customRowTitle(row), items: items, stableID: row.id)
         }
         if mergesActivity {
             let combined = combinedLocalItems
@@ -1370,6 +1413,7 @@ struct HomeView: View {
         .task(id: libraryListShelfLoad(.playlist)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.playlist)) }
         .task(id: libraryListDiscoveryLoad(.collection)) { await discoverLibraryLists(libraryListDiscoveryLoad(.collection)) }
         .task(id: libraryListDiscoveryLoad(.playlist)) { await discoverLibraryLists(libraryListDiscoveryLoad(.playlist)) }
+        .task(id: linkedCollectionLoad) { await discoverLinkedCollections(linkedCollectionLoad) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {
             let load = rewatchLoad
@@ -1423,6 +1467,8 @@ struct HomeView: View {
                 open(MediaItem(id: id, name: row.title, type: LibraryListKind.playlist.itemType))
             case .collection(let id), .discoveredCollection(let id):
                 open(MediaItem(id: id, name: row.title, type: LibraryListKind.collection.itemType))
+            case .linkedDiscoveredCollection(_, let id):
+                openLinkedCollectionItem(MediaItem(id: id, name: row.title, type: LibraryListKind.collection.itemType), row: row)
             case .genre: customGenre = row
             }
         }
@@ -1642,6 +1688,33 @@ struct HomeView: View {
         discoveredLibraryLists[load.kind] = (load, rows)
     }
 
+    private func discoverLinkedCollections(_ load: LinkedCollectionLoad?) async {
+        guard !Task.isCancelled, load == linkedCollectionLoad else { return }
+        guard let load else { linkedCollections = nil; return }
+        let previous = linkedCollections
+        let retainsOrigin = previous?.origin.session == load.origin.session &&
+            previous?.origin.profileRevision == load.origin.profileRevision
+        let rows = retainsOrigin ? previous?.rows.filter { load.owners.contains($0.value.owner) } ?? [:] : [:]
+        linkedCollections = (load.origin, rows)
+        await withTaskGroup(of: (ServerSession, [HomeCustomRow]?).self) { group in
+            for owner in load.owners {
+                group.addTask {
+                    let rows = try? await LibraryListsClient(server: MediaServer(session: owner))
+                        .discoveredJellyfinHomeLists(.collection)
+                    return (owner, rows?.compactMap { row in
+                        guard case .discoveredCollection(let id) = row.source else { return nil }
+                        return HomeCustomRow(source: .linkedDiscoveredCollection(accountID: owner.accountID, id: id),
+                                             title: row.title)
+                    })
+                }
+            }
+            for await (owner, rows) in group {
+                guard !Task.isCancelled, load == linkedCollectionLoad else { return }
+                if let rows { linkedCollections?.rows[owner.accountID] = (owner, rows) }
+            }
+        }
+    }
+
     private func loadCustomRows(_ load: CustomLoad) async {
         guard !Task.isCancelled, load == customLoad, let server = catalog.server else { return }
         if customItemsOwner != server.session {
@@ -1654,36 +1727,38 @@ struct HomeView: View {
         guard load.revision > 0 else { return }
         var rows = load.rows
         if let previous = completedCustomLoad, previous.session == load.session, previous.revision == load.revision,
-           previous.rows == load.rows, previous.discoveredProfileRevision == load.discoveredProfileRevision {
+           previous.rows == load.rows, previous.discoveredProfileRevision == load.discoveredProfileRevision,
+           previous.linkedCollectionOwners == load.linkedCollectionOwners {
             let collectionsChanged = previous.discoveredCollectionOptions != load.discoveredCollectionOptions
                 || previous.showsDiscoveredCollectionEpisodes != load.showsDiscoveredCollectionEpisodes
             let playlistsChanged = previous.discoveredPlaylistOptions != load.discoveredPlaylistOptions
                 || previous.showsDiscoveredPlaylistEpisodes != load.showsDiscoveredPlaylistEpisodes
             if collectionsChanged || playlistsChanged {
                 rows = load.rows.filter { row in
-                    (collectionsChanged && row.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix))
+                    (collectionsChanged && HomeCustomRow.isDiscoveredCollection(row.id))
                         || (playlistsChanged && row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix))
                 }
             }
         }
-        await withTaskGroup(of: (String, [MediaItem]?).self) { group in
+        await withTaskGroup(of: (String, ServerSession, [MediaItem]?).self) { group in
             var pending = rows.makeIterator()
             func enqueue() {
-                guard let row = pending.next() else { return }
+                guard let row = pending.next(), let owner = load.owner(for: row) else { return }
+                let rowServer = owner == server.session ? server : MediaServer(session: owner)
                 group.addTask {
-                    let items = try? await row.items(on: server,
+                    let items = try? await row.items(on: rowServer,
                                                      discoveredCollectionOptions: load.discoveredCollectionOptions ?? .init(),
                                                      discoveredPlaylistOptions: load.discoveredPlaylistOptions ?? .init(),
                                                      showsDiscoveredCollectionEpisodes: load.showsDiscoveredCollectionEpisodes,
                                                      showsDiscoveredPlaylistEpisodes: load.showsDiscoveredPlaylistEpisodes)
                     let preservesOccurrences = row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix)
-                    return (row.id, items.map { HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences) })
+                    return (row.id, owner, items.map { HomeCustomRow.preview($0, preservesOccurrences: preservesOccurrences) })
                 }
             }
             for _ in 0..<4 { enqueue() }
-            for await (id, items) in group {
+            for await (id, owner, items) in group {
                 guard !Task.isCancelled, load == customLoad else { return }
-                if let items { customItems[id] = items }
+                if let items { customItems[id] = (owner, items) }
                 enqueue()
             }
         }
@@ -1837,7 +1912,19 @@ struct HomeView: View {
         if isResume { federatedResume = (request.sources, snapshot) } else { federatedNextUp = (request.sources, snapshot) }
     }
 
-    private func catalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> some View {
+    @ViewBuilder private func catalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> some View {
+        if row.hasPrefix(HomeCustomRow.linkedDiscoveredCollectionPrefix) {
+            if let custom = customRows.first(where: { $0.id == row }), let owner = linkedCollectionOwner(for: custom) {
+                MediaShelf(catalog: CatalogModel(session: owner), shelf: shelf,
+                           open: { openLinkedCollectionItem($0, row: custom) }, seeAll: customRowAction(custom),
+                           rowStyle: rowStyle, imageType: rowImageType(row))
+            }
+        } else {
+            localCatalogShelf(shelf, row: row)
+        }
+    }
+
+    private func localCatalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> MediaShelf {
         if row == HomeLayout.resumeAudio {
             return MediaShelf(
                 catalog: catalog, shelf: shelf, open: openListeningItem, hideFromContinueWatching: hide,
@@ -1948,6 +2035,11 @@ struct HomeView: View {
         let library = source.library.type == "CollectionFolder" ? source.library
             : MediaItem(id: source.library.id, name: source.library.name, type: "CollectionFolder", collectionType: source.library.collectionType)
         openFederatedHomeHit(.init(session: source.session, item: library))
+    }
+
+    private func openLinkedCollectionItem(_ item: MediaItem, row: HomeCustomRow) {
+        guard let owner = linkedCollectionOwner(for: row) else { return }
+        openFederatedHomeHit(.init(session: owner, item: item))
     }
 
     private func openFederatedHomeHit(_ hit: FederatedSearch.Hit) {
@@ -2243,12 +2335,12 @@ struct HomeLayoutEditor: View {
             }
         }
         if id == HomeLayout.genres || id == HomeLayout.studios { return .genresAndStudios }
-        if id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) { return .collections }
+        if HomeCustomRow.isDiscoveredCollection(id) { return .collections }
         if id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) { return .playlists }
         if id.hasPrefix(SeerrManagedShelf.homeRowPrefix) || HomeReleaseSection(rawValue: id) != nil { return .seerr }
         if let custom = layout.customRows(accountID: accountID).first(where: { $0.id == id }) {
             switch custom.source {
-            case .collection, .discoveredCollection: return .collections
+            case .collection, .discoveredCollection, .linkedDiscoveredCollection: return .collections
             case .playlist, .discoveredPlaylist: return .playlists
             case .genre: return .genresAndStudios
             }

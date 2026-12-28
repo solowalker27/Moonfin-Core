@@ -560,7 +560,7 @@ struct HomeLayout {
     private func requiresOptIn(_ row: String) -> Bool {
         row == Self.resumeAudio || row == Self.genres || row == Self.studios || row == Self.recentlyReleased ||
             row == Self.seasonal || row == Self.onNow || row == Self.liveTV || row == SiloHomeRows.collectionsRowID || row.hasPrefix(SiloHomeRows.curatedPrefix) ||
-            row.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) || row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) ||
+            HomeCustomRow.isDiscoveredCollection(row) || row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) ||
             row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }
