@@ -106,9 +106,7 @@ private struct PrimarySubtitlePicker: View {
         case localBitmap(Int)
         case external(Int)
         case rendered(Int)
-        #if os(tvOS)
         case streamedBitmap(Int)
-        #endif
     }
 
     let title: LocalizedStringKey
@@ -129,13 +127,11 @@ private struct PrimarySubtitlePicker: View {
                     Text(track.title).tag(Primary.localBitmap(track.id))
                         .accessibilityIdentifier("playback.captions.primary.aether.\(track.id)")
                 }
-                #if os(tvOS)
-                ForEach(session.tvEmbeddedPGSTracks) { track in
+                ForEach(session.streamedJellyfinEmbeddedPGSTracks) { track in
                     Text(track.title).tag(Primary.streamedBitmap(track.id))
                 }
-                #endif
             }
-            if !session.burnedSubtitleTracks.isEmpty {
+            if !session.burnedSubtitleTracks.isEmpty, session.streamedJellyfinEmbeddedPGSTracks.isEmpty {
                 Section("Server-Rendered Subtitles") {
                     ForEach(session.burnedSubtitleTracks) { track in
                         Text(track.title).tag(Primary.rendered(track.id))
@@ -157,18 +153,14 @@ private struct PrimarySubtitlePicker: View {
     private var primary: Primary {
         if let id = session.selectedBurnedSubtitleID { return .rendered(id) }
         if let id = session.selectedLocalEmbeddedPGS { return .localBitmap(id) }
-        #if os(tvOS)
-        if let id = session.selectedTVEmbeddedPGS { return .streamedBitmap(id) }
-        #endif
+        if let id = session.selectedStreamedJellyfinEmbeddedPGS { return .streamedBitmap(id) }
         if let id = session.selectedExternalSubtitle { return .external(id) }
         if let id = session.selectedEmbeddedSubtitle { return .embedded(id) }
         return .off
     }
 
     private var offersOff: Bool {
-        #if os(tvOS)
-        if session.selectedTVEmbeddedPGS != nil, session.canClearTVExternalSubtitle { return true }
-        #endif
+        if session.selectedStreamedJellyfinEmbeddedPGS != nil { return true }
         return session.canTurnSubtitlesOff || session.selectedBurnedSubtitleID != nil || session.offersDownloadedSubtitleOff
     }
 
@@ -179,9 +171,7 @@ private struct PrimarySubtitlePicker: View {
         case .localBitmap(let id): session.localEmbeddedPGSTracks.first { $0.id == id }?.title ?? ""
         case .external(let id): session.externalSubtitleTracks.first { $0.id == id }?.title ?? ""
         case .rendered(let id): session.burnedSubtitleTracks.first { $0.id == id }?.title ?? ""
-        #if os(tvOS)
-        case .streamedBitmap(let id): session.tvEmbeddedPGSTracks.first { $0.id == id }?.title ?? ""
-        #endif
+        case .streamedBitmap(let id): session.streamedJellyfinEmbeddedPGSTracks.first { $0.id == id }?.title ?? ""
         }
     }
 
@@ -189,8 +179,10 @@ private struct PrimarySubtitlePicker: View {
         onInteraction()
         switch choice {
         case .off:
-            #if os(tvOS)
-            if session.selectedTVEmbeddedPGS != nil, session.clearTVExternalSubtitle() {
+            #if os(iOS)
+            if session.clearIPhoneStreamedJellyfinEmbeddedPGS() { return }
+            #elseif os(tvOS)
+            if session.selectedStreamedJellyfinEmbeddedPGS != nil, session.clearTVExternalSubtitle() {
                 onPrimarySeriesChoice?(.off)
                 return
             }
@@ -219,9 +211,7 @@ private struct PrimarySubtitlePicker: View {
                 #endif
             }
         case .rendered(let id): switchRenderedSubtitle(id)
-        #if os(tvOS)
-        case .streamedBitmap(let id): session.selectTVEmbeddedPGS(id)
-        #endif
+        case .streamedBitmap(let id): session.selectStreamedJellyfinEmbeddedPGS(id)
         }
     }
 
@@ -365,7 +355,7 @@ struct TVExternalSubtitleControls: View {
         let secondaryTracks = preferences.tracks(for: session)
         NavigationStack {
             Form {
-                if session.tvEmbeddedPGSTracks.isEmpty {
+                if session.streamedJellyfinEmbeddedPGSTracks.isEmpty {
                     primaryPicker.pickerStyle(.navigationLink)
                 } else {
                     NavigationLink {

@@ -1589,7 +1589,7 @@ struct NativePlayerView: View {
     private var canOpenTVExternalSubtitles: Bool {
         isStandaloneJellyfinVideo && !session.request.accessToken.isEmpty && !session.isLoading && !session.isFinished
             && !isPresentingNextUp && session.prompt == nil && !session.isSwitchingBurnedSubtitle
-            && (!session.externalSubtitleTracks.isEmpty || !session.tvEmbeddedPGSTracks.isEmpty || canDownloadSubtitles)
+            && (!session.externalSubtitleTracks.isEmpty || !session.streamedJellyfinEmbeddedPGSTracks.isEmpty || canDownloadSubtitles)
     }
 
     private func rememberTVPrimarySeriesSubtitle(_ action: PrimarySeriesSubtitleAction) {

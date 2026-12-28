@@ -207,26 +207,44 @@ final class NativePlayerSession {
         return externalSubtitleTracks.filter { !embedded.contains($0.id) }
     }
 
-    #if os(tvOS)
-    var tvEmbeddedPGSTracks: [PlaybackSubtitleTrack] {
+    var streamedJellyfinEmbeddedPGSTracks: [PlaybackSubtitleTrack] {
         guard !startsPaused, !isFinished, !isLoading, request.cinemaPreroll == nil,
               let stream, !stream.hasEncodedJellyfinSubtitle, jellyfinPGSClient(for: stream) != nil else { return [] }
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, player.currentItem != nil,
+              stream.sessionID?.isEmpty == false, stream.url.pathExtension.lowercased() == "m3u8" else { return [] }
+        #endif
         return stream.jellyfinBitmapTracks.map {
             PlaybackSubtitleTrack(id: $0.id, title: $0.title, supportsSecondary: false, savedFormat: .pgs)
         }
     }
 
-    var selectedTVEmbeddedPGS: Int? {
-        tvEmbeddedPGSTracks.first { $0.id == selectedExternalSubtitle }?.id
+    var selectedStreamedJellyfinEmbeddedPGS: Int? {
+        streamedJellyfinEmbeddedPGSTracks.first { $0.id == selectedExternalSubtitle }?.id
     }
 
-    func selectTVEmbeddedPGS(_ id: Int) {
-        guard tvEmbeddedPGSTracks.contains(where: { $0.id == id }) else { return }
+    func selectStreamedJellyfinEmbeddedPGS(_ id: Int) {
+        guard streamedJellyfinEmbeddedPGSTracks.contains(where: { $0.id == id }) else { return }
+        #if os(iOS)
+        selectExternalSubtitle(id, mode: .streamedJellyfinBitmap)
+        #else
         selectExternalSubtitle(id)
+        #endif
     }
 
+    #if os(iOS)
+    func clearIPhoneStreamedJellyfinEmbeddedPGS() -> Bool {
+        guard selectedStreamedJellyfinEmbeddedPGS != nil else { return false }
+        selectExternalSubtitle(nil)
+        if mediaTracks.canSelectEmbeddedSubtitle(nil) { mediaTracks.selectEmbeddedSubtitle(nil) }
+        onActivity?()
+        return true
+    }
+    #endif
+
+    #if os(tvOS)
     var canClearTVExternalSubtitle: Bool {
-        if selectedTVEmbeddedPGS != nil { return true }
+        if selectedStreamedJellyfinEmbeddedPGS != nil { return true }
         guard request.serverKind == .jellyfin, let selectedExternalSubtitle,
               selectedEmbeddedSubtitle == nil, nativeSubtitleSelection?.1 == nil else { return false }
         guard let track = primarySubtitleTrack(selectedExternalSubtitle) else { return false }
@@ -237,7 +255,7 @@ final class NativePlayerSession {
 
     func clearTVExternalSubtitle() -> Bool {
         guard canClearTVExternalSubtitle else { return false }
-        if selectedTVEmbeddedPGS != nil, mediaTracks.canSelectEmbeddedSubtitle(nil) {
+        if selectedStreamedJellyfinEmbeddedPGS != nil, mediaTracks.canSelectEmbeddedSubtitle(nil) {
             selectEmbeddedSubtitle(nil)
             return true
         }
@@ -1242,7 +1260,7 @@ final class NativePlayerSession {
     }
 
     private enum ExternalSubtitleSelection {
-        case automatic, explicit, plexEpisode(fallback: Int?)
+        case automatic, explicit, streamedJellyfinBitmap, plexEpisode(fallback: Int?)
     }
 
     private enum PrimaryExternalSubtitle {
@@ -1282,7 +1300,7 @@ final class NativePlayerSession {
         }
         let plexEpisodeIdentity: PlaybackEpisodeTrackIdentity?
         switch mode {
-        case .automatic: plexEpisodeIdentity = nil
+        case .automatic, .streamedJellyfinBitmap: plexEpisodeIdentity = nil
         case .explicit, .plexEpisode: plexEpisodeIdentity = self.plexEpisodeIdentity(of: track)
         }
         let keepsNativeSubtitlesOff = plexEpisodeIdentity != nil && permitsCappedPlexSubtitleSelection(for: stream)
@@ -1291,6 +1309,7 @@ final class NativePlayerSession {
         let attempt = generation
         subtitleLoad = Task {
             do {
+                guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
                 let isCarriedPlexSRT = if case .plexEpisode = mode { true } else { false }
                 let content: PrimaryExternalSubtitle
                 if request.localURL != nil, let file = track.localFile,
@@ -1330,6 +1349,19 @@ final class NativePlayerSession {
             } catch {
                 guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
                 selectedExternalSubtitle = nil
+                if case .streamedJellyfinBitmap = mode, case .http(404)? = error as? MediaServerError {
+                    // A missing extract can use the established burn-in path for this exact source.
+                    subtitleLoad = nil
+                    do {
+                        try await switchBurnedSubtitle(trackID)
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
+                        subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The selected subtitle could not be loaded."
+                    }
+                    return
+                }
                 if case let .plexEpisode(fallback) = mode {
                     if let fallback, fallback != trackID { selectExternalSubtitle(fallback) }
                 } else {
@@ -1579,9 +1611,7 @@ final class NativePlayerSession {
     }
 
     private func primarySubtitleTrack(_ id: Int) -> PlaybackSubtitleTrack? {
-        #if os(tvOS)
-        if let track = tvEmbeddedPGSTracks.first(where: { $0.id == id }) { return track }
-        #endif
+        if let track = streamedJellyfinEmbeddedPGSTracks.first(where: { $0.id == id }) { return track }
         return externalSubtitleTracks.first { $0.id == id }
     }
 
@@ -1590,9 +1620,7 @@ final class NativePlayerSession {
         if track.isExternalPGSSidecar, stream.method == "DirectPlay", stream.externalSubtitles.contains(track) {
             return jellyfinPGSClient(for: stream)
         }
-        #if os(tvOS)
-        if tvEmbeddedPGSTracks.contains(track) { return jellyfinPGSClient(for: stream) }
-        #endif
+        if streamedJellyfinEmbeddedPGSTracks.contains(track) { return jellyfinPGSClient(for: stream) }
         return nil
     }
 
@@ -4130,9 +4158,9 @@ final class NativePlayerSession {
     #if os(tvOS)
     private func activeJellyfinEmbeddedPGSTracks() -> PlaybackEpisodeTrackSelection? {
         guard startedReporting, permitsEpisodeTracks, request.isEpisode, request.serverKind == .jellyfin,
-              !tvEmbeddedPGSTracks.isEmpty, let stream, let item = player.currentItem else { return nil }
+              !streamedJellyfinEmbeddedPGSTracks.isEmpty, let stream, let item = player.currentItem else { return nil }
         let identity: PlaybackEpisodeTrackIdentity?
-        if let id = selectedTVEmbeddedPGS, bitmapSubtitleCues != nil,
+        if let id = selectedStreamedJellyfinEmbeddedPGS, bitmapSubtitleCues != nil,
            let track = stream.information?.subtitles.first(where: { $0.id == id }) {
             let title = track.title ?? track.displayTitle
             let forced = track.isForced || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title)

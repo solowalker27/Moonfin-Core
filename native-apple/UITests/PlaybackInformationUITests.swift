@@ -917,13 +917,188 @@ final class PlaybackInformationUITests: XCTestCase {
         }
     }
 
+    // The pinned track picker exposes the current edition's bitmap and an explicit Off choice.
+    @MainActor
+    func testStockJellyfinIPhoneSelectsEmbeddedPGSOnItsActiveSource() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"], let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let key = environment["MOONFIN_IPHONE_EMBEDDED_PGS_KEY"], let encoded = environment["MOONFIN_IPHONE_EMBEDDED_PGS_STOCK"],
+              let expectedStatus = environment["MOONFIN_IPHONE_EMBEDDED_PGS_STATUS"].flatMap(Int.init) else {
+            throw XCTSkip("Run the disposable stock Jellyfin embedded PGS fixture for iPhone.")
+        }
+        struct Stock: Decodable {
+            let item: String
+            let source: String
+            let alternate: String
+            let title: String
+            let cut: String
+            let bitmap: Int
+            let bitmapName: String
+            let decoyName: String
+            let audio: Int
+            let audioName: String
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        func reports() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func wait(_ message: String, after count: Int = 0, matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(25)
+            repeat {
+                if let event = try await reports().dropFirst(count).first(where: predicate) { return event }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, message)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockResultFromSearch(stock.title, item: stock.item, in: app)
+        func chooseDetails(_ identifier: String, _ title: String) {
+            let target = app.buttons[identifier].firstMatch
+            for _ in 0..<5 where !target.isHittable { app.swipeUp() }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+            let choice = app.buttons[title].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+            choice.tap()
+            let applied = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", title, title), object: target)
+            XCTAssertEqual(XCTWaiter.wait(for: [applied], timeout: 6), .completed, app.debugDescription)
+        }
+        chooseDetails("detail.version", stock.cut)
+        chooseDetails("detail.audio", stock.audioName)
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<6 where !play.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+        let nativePause = nativeTransport(in: app, paused: false).firstMatch
+        let nativePlay = nativeTransport(in: app, paused: true).firstMatch
+        let start = try await wait("The selected exact MKV and audio must start at original EDL second eight.") {
+            $0.event == "start" && $0.item == stock.item && $0.source == stock.source && $0.ticks == 80_000_000
+        }
+        XCTAssertEqual(start.method, "Transcode")
+        let firstSession = try XCTUnwrap(start.session)
+        let beforePause = try await reports()
+        XCTAssertEqual(beforePause.filter { $0.event == "negotiate" }.map(\.requestedAudioIndex), [stock.audio])
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        let paused = try await wait("Pause before the second EDL cut.", after: beforePause.count) {
+            $0.event == "progress" && $0.session == firstSession && $0.paused == true
+        }
+        XCTAssertTrue((80_000_000..<180_000_000).contains(try XCTUnwrap(paused.ticks)))
+        try await assertExternalPGSPixels(nil, in: app)
+
+        let menu = app.buttons["playback.externalSubtitles"].firstMatch
+        func chooseCaption(_ name: String) {
+            if !menu.isHittable { tapPicture(in: app) }
+            XCTAssertTrue(menu.isHittable, app.debugDescription)
+            menu.tap()
+            let candidate = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+            XCTAssertTrue(candidate.waitForExistence(timeout: 6), app.debugDescription)
+            if name == stock.bitmapName {
+                XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", name)).count, 1,
+                               "The verified bitmap should have one in-player choice.")
+                XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", stock.decoyName)).firstMatch.exists)
+            }
+            candidate.tap()
+        }
+        let beforeSelection = try await reports()
+        XCTAssertFalse(beforeSelection.contains { $0.event == "subtitle" || $0.source == stock.alternate })
+        chooseCaption(stock.bitmapName)
+        let delivery = try await wait("The native picker should request the active edition's SUP.", after: beforeSelection.count) {
+            ($0.event == "subtitle" && $0.item == stock.item && $0.source == stock.source && $0.subtitleIndex == stock.bitmap)
+                || ($0.event == "negotiate" && $0.requestedSubtitleIndex == stock.bitmap)
+        }
+        XCTAssertTrue(delivery.authorized)
+        var activeSession = firstSession
+        if expectedStatus == 403 {
+            XCTAssertEqual(delivery.event, "subtitle")
+            XCTAssertEqual(delivery.status, 403)
+            let alert = app.alerts["Subtitles Unavailable"].firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 6), app.debugDescription)
+            alert.buttons["OK"].tap()
+            try await assertExternalPGSPixels(nil, in: app)
+        } else if delivery.event == "negotiate" || expectedStatus == 404 {
+            let replacement = try await wait("The legacy fallback renders the exact bitmap in Jellyfin's replacement video.", after: beforeSelection.count) {
+                $0.event == "start" && $0.item == stock.item && $0.source == stock.source && $0.session != firstSession
+            }
+            activeSession = try XCTUnwrap(replacement.session)
+            XCTAssertEqual(Double(try XCTUnwrap(replacement.ticks)), Double(try XCTUnwrap(paused.ticks)), accuracy: 2_000_000)
+            try await assertExternalPGSPixels(.yellow, in: app, appRendered: false, timeout: .seconds(12))
+            XCTAssertEqual(delivery.event, "subtitle", "The exact embedded bitmap should try same-stream extraction before replacing playback.")
+            XCTAssertEqual(delivery.status, 404)
+        } else {
+            XCTAssertEqual(delivery.status, 200)
+            try await assertExternalPGSPixels(.yellow, in: app)
+        }
+
+        let selected = try await reports()
+        if expectedStatus != 404 {
+            XCTAssertEqual(selected.filter { $0.event == "negotiate" }.count, 1)
+            XCTAssertEqual(selected.last { $0.event == "progress" && $0.session == firstSession }?.ticks, paused.ticks)
+            XCTAssertFalse(selected.contains { $0.event == "stop" || $0.event == "encoderRelease" })
+            PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+            _ = try await wait("The same native item should move to the second original cue across the EDL cut.", after: selected.count) {
+                $0.event == "progress" && $0.session == firstSession && $0.paused == false && ($0.ticks ?? 0) >= 260_000_000
+            }
+            if expectedStatus == 200 { try await assertExternalPGSPixels(.green, in: app) }
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            _ = try await wait("Pause the same exact source on its second cue before Off.", after: selected.count) {
+                $0.event == "progress" && $0.session == firstSession && $0.paused == true && ($0.ticks ?? 0) >= 260_000_000
+            }
+        }
+        let beforeOff = try await reports()
+        let currentPause = beforeOff.last { $0.event == "progress" && $0.session == activeSession && $0.paused == true }
+        let finalPause = try XCTUnwrap(currentPause?.ticks ?? (expectedStatus == 404 ? paused.ticks : nil))
+        chooseCaption("Off")
+        if expectedStatus == 404 {
+            let restarted = try await wait("After the exceptional burn fallback, Off should restore the exact clean paused video.", after: beforeOff.count) {
+                $0.event == "start" && $0.item == stock.item && $0.source == stock.source && $0.session != activeSession
+            }
+            activeSession = try XCTUnwrap(restarted.session)
+            XCTAssertEqual(Double(try XCTUnwrap(restarted.ticks)), Double(finalPause), accuracy: 2_000_000)
+        }
+        try await assertExternalPGSPixels(nil, in: app, timeout: .seconds(12))
+        let cleared = try await reports()
+        if expectedStatus != 404 {
+            XCTAssertEqual(cleared.last { $0.event == "progress" && $0.session == firstSession }?.ticks, finalPause)
+            XCTAssertFalse(cleared.contains { $0.event == "stop" || $0.event == "encoderRelease" })
+        }
+        await closeNativePlayer(in: app, returningTo: stock.title, checksClosePixels: true)
+        let stopped = try await wait("Only the real native Close can end the active exact stream.", after: cleared.count) {
+            $0.event == "stop" && $0.session == activeSession && $0.source == stock.source && $0.status == 204
+        }
+        XCTAssertEqual(Double(try XCTUnwrap(stopped.ticks)), Double(finalPause), accuracy: 2_000_000)
+        _ = try await wait("Close should release the same active encoder.", after: cleared.count) {
+            $0.event == "encoderRelease" && $0.session == activeSession && $0.status == 204
+        }
+        let final = try await reports()
+        let planCount = expectedStatus == 404 ? 3 : 1
+        XCTAssertEqual(final.filter { $0.event == "negotiate" }.map(\.requestedAudioIndex), Array(repeating: stock.audio, count: planCount))
+        let started = final.filter { $0.event == "start" }.map(\.session)
+        XCTAssertEqual(Set(started).count, planCount)
+        XCTAssertEqual(final.filter { $0.event == "stop" }.map(\.session), started)
+        XCTAssertEqual(final.filter { $0.event == "encoderRelease" }.map(\.session), started)
+        let reads = final.filter { $0.event == "subtitle" }
+        XCTAssertEqual(reads.map(\.subtitleIndex), [stock.bitmap])
+        XCTAssertEqual(reads.map(\.status), [expectedStatus])
+        XCTAssertTrue(reads.allSatisfy { $0.item == stock.item && $0.source == stock.source })
+        XCTAssertFalse(final.contains { $0.source == stock.alternate || !$0.authorized })
+    }
+
     private enum IPhoneBitmapCueColor: String {
         case yellow, green
     }
 
     @MainActor
     private func assertExternalPGSPixels(_ expected: IPhoneBitmapCueColor?, in app: XCUIApplication,
-                                         timeout: Duration = .seconds(6)) async throws {
+                                         appRendered: Bool = true, timeout: Duration = .seconds(6)) async throws {
         let deadline = ContinuousClock.now + timeout
         let bitmap = app.images["playback.subtitleBitmap"].firstMatch
         repeat {
@@ -944,15 +1119,17 @@ final class PlaybackInformationUITests: XCTestCase {
                 for x in 25..<135 {
                     let index = (y * width + x) * 4
                     let r = pixels[index], g = pixels[index + 1], b = pixels[index + 2]
-                    if r > 185 && g > 145 && b < 95 { yellow += 1 }
+                    let mixedIntoVideo = !appRendered && r > 100 && g > 100
+                        && min(Int(r), Int(g)) > Int(b) + 60 && abs(Int(r) - Int(g)) < 45
+                    if (r > 185 && g > 145 && b < 95) || mixedIntoVideo { yellow += 1 }
                     if g > 165 && r < 105 && b < 115 { green += 1 }
                     if r > 160 && b > 160 && g < 100 { magenta += 1 }
                 }
             }
             let matches: Bool
             switch expected {
-            case .yellow: matches = bitmap.exists && yellow > 15 && green < 8 && magenta < 8
-            case .green: matches = bitmap.exists && green > 15 && yellow < 8 && magenta < 8
+            case .yellow: matches = bitmap.exists == appRendered && yellow > 15 && green < 8 && magenta < 8
+            case .green: matches = bitmap.exists == appRendered && green > 15 && yellow < 8 && magenta < 8
             case nil: matches = !bitmap.exists && yellow < 8 && green < 8 && magenta < 8
             }
             if matches {

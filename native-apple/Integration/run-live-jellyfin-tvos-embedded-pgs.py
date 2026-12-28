@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact authenticated embedded bitmap playback on a stock Jellyfin Apple TV stream."""
+"""Verify exact authenticated embedded bitmap playback on a stock Jellyfin stream."""
 
 import argparse
 from hashlib import sha256
@@ -78,17 +78,19 @@ def prepare(address):
     configuration["SubtitleMode"] = "None"
     viewer.request("/Users/Configuration", "POST", configuration)
     admin.request("/Library/Refresh", "POST")
-    listing = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
+    listing = urlencode({"UserId": user, "Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources",
+                         "SearchTerm": TITLE})
     for _ in range(45):
-        films = viewer.request(f"/Users/{user}/Items?{listing}")["Items"]
-        if any(len(movie.get("MediaSources", [])) == 2 for movie in films):
-            film, = [movie for movie in films if len(movie.get("MediaSources", [])) == 2]
-            break
+        hits = viewer.request(f"/Items?{listing}")["Items"]
+        versions = [movie for movie in hits if movie["Name"] == TITLE and len(movie.get("MediaSources", [])) == 2]
+        if len(versions) == 1:
+            item = versions[0]["Id"]
+            detail = viewer.request(f"/Users/{user}/Items/{item}?Fields=MediaSources")
+            if detail["Name"] == TITLE and len(detail.get("MediaSources", [])) == 2:
+                break
         sleep(1)
     else:
-        raise RuntimeError("Stock did not index the selected and alternate Matroska versions.")
-    item = film["Id"]
-    detail = viewer.request(f"/Users/{user}/Items/{item}?Fields=MediaSources")
+        raise RuntimeError("Stock Search did not expose the finalized movie with both exact Matroska editions.")
     source, = [row for row in detail["MediaSources"] if CUT in row["Name"]]
     alternate, = [row for row in detail["MediaSources"] if "Other MKV" in row["Name"]]
     assert source["Container"] == alternate["Container"] == "mkv"
@@ -134,8 +136,8 @@ def prepare(address):
 class EmbeddedPGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
     def request_rejection(self, path, query, body):
         if self.server.denied_extract and self.command == "GET" and path == self.server.denied_extract:
-            self.observe_response(path, query, body, 404)
-            return 404
+            self.observe_response(path, query, body, self.server.extraction_status)
+            return self.server.extraction_status
         return None
 
     def observe_response(self, path, query, body, status):
@@ -153,18 +155,26 @@ class EmbeddedPGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", nargs="?", help="Dedicated Apple TV simulator UDID")
+    parser.add_argument("device", nargs="?", help="Dedicated Apple simulator UDID")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
     parser.add_argument("--plugin-build", required=True, type=Path)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--entry", choices=TESTS, default="in-player")
-    parser.add_argument("--deny-extraction", action="store_true", help="Refuse the one exact selected SUP extraction")
+    parser.add_argument("--deny-extraction", action="store_true", help="Return 404 for the one exact selected SUP extraction")
+    parser.add_argument("--forbid-extraction", action="store_true", help="Return 403 for the one exact selected iPhone SUP extraction")
     parser.add_argument("--probe-only", action="store_true", help="Check authenticated stock extraction without running Xcode")
     arguments = parser.parse_args()
     if not arguments.probe_only and not all((arguments.device, arguments.derived_data, arguments.result_bundle)):
         parser.error("Provide a simulator, DerivedData and result bundle, or use --probe-only.")
-    if arguments.deny_extraction and arguments.entry != "details":
-        parser.error("--deny-extraction is available for the Details workflow.")
+    iphone = arguments.platform == "iphone"
+    if iphone and arguments.entry != "in-player":
+        parser.error("The iPhone test uses the in-player workflow.")
+    if not iphone and arguments.deny_extraction and arguments.entry != "details":
+        parser.error("Apple TV uses --deny-extraction with its Details workflow.")
+    if arguments.forbid_extraction and (not iphone or arguments.deny_extraction):
+        parser.error("Use --forbid-extraction by itself for the iPhone workflow.")
+    status = 403 if arguments.forbid_extraction else 404 if arguments.deny_extraction else None
     with TemporaryDirectory(prefix="moonfin-stock-embedded-pgs-") as temporary:
         root = Path(temporary)
         make_media(root, arguments.entry)
@@ -172,7 +182,7 @@ def main():
         (root / "cache").mkdir()
         container = subprocess.check_output([
             "docker", "run", "--rm", "--detach", "--publish", "127.0.0.1::8096",
-            "--label", "org.moonfin.fixture=stock-tvos-embedded-pgs",
+            "--label", f"org.moonfin.fixture=stock-{arguments.platform}-embedded-pgs",
             "--mount", f"type=bind,source={root / 'config'},target=/config",
             "--mount", f"type=bind,source={root / 'cache'},target=/cache",
             "--mount", f"type=bind,source={root / 'media'},target=/media,readonly", "ghcr.io/jellyfin/jellyfin:12.4",
@@ -189,7 +199,8 @@ def main():
                 relay.viewer_id = stock["viewer"]
                 relay.fixture_item = stock["item"]
                 relay.denied_extract = (f"/Videos/{stock['item']}/{stock['source']}/Subtitles/{stock['bitmap']}/0/Stream.pgssub"
-                                        if arguments.deny_extraction else None)
+                                        if status is not None else None)
+                relay.extraction_status = status
                 relay.quality_stop = None
                 relay.recognizes_subtitle_reads = True
                 relay.inline_capture = None
@@ -209,18 +220,31 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_EMBEDDED_PGS_DETAILS": (
                         "fallback" if arguments.deny_extraction else "local") if arguments.entry == "details" else "",
                 })
+                if iphone:
+                    environment.update({
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_KEY": relay.fixture_key,
+                        "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_STOCK": json.dumps(stock),
+                        "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_STATUS": str(status or 200),
+                    })
+                    scheme = "MoonfinNative"
+                    tests = ["MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsEmbeddedPGSOnItsActiveSource"]
+                else:
+                    scheme = "MoonfinNativeTV"
+                    tests = [SEED, "MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[arguments.entry]]
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-destination", f"id={arguments.device}", "-jobs", "3", "-parallel-testing-enabled", "NO",
                         "-derivedDataPath", str(arguments.derived_data), "-resultBundlePath", str(arguments.result_bundle),
-                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + SEED,
-                        "-only-testing:MoonfinNativeTVUITests/PlaybackInformationUITests/" + TESTS[arguments.entry],
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", *["-only-testing:" + case for case in tests],
                     ], env=environment, check=True)
                     result = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(arguments.result_bundle),
                     ]))
-                    assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (2, 0, 0)
+                    assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(tests), 0, 0)
                     with relay.lock:
                         events = relay.receipt["events"]
                         started = [event for event in events if event["event"] == "start"]
@@ -231,6 +255,11 @@ def main():
                             {"source": stock["source"], "audio": str(stock["audio"]), "session": event["session"]}
                             for event in started
                         ], relay.receipt["audioRoutes"]
+                        if iphone:
+                            encoded = [{"session": route["session"], "index": route["subtitle"]}
+                                       for route in relay.receipt["captionRoutes"] if (route["method"] or "").lower() == "encode"]
+                            assert encoded == ([{"session": started[1]["session"], "index": str(stock["bitmap"])}]
+                                               if status == 404 else []), relay.receipt["captionRoutes"]
                 finally:
                     relay.shutdown()
                     thread.join()
