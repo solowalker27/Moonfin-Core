@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV aggregate Playlists shelf sorting | Audit the pinned shared playlist sort fields for the aggregate shelf | Verify actual stock order and native remote focus with an independent viewer and continued exact discovered and manual shelf behavior. |
 | Jellyfin iPhone DVR Details | Compare recording status, artwork and actions to the pinned Flutter flows | Verify the first source-backed gap on stock ordinary-viewer recording Details while retaining exact playback and Back behavior. |
-| Jellyfin Apple TV video aspect control | Audit the pinned Apple TV Fit, Fill and Stretch workflow and existing AVKit behavior | Verify the reference actions against the measured picture on one authorized EDL session with native Back and transport. |
+| Jellyfin Apple TV saved Zoom Mode default | Verify actual picture layout on a fresh video after Settings, Back and relaunch | Check the saved default per viewer without changing session-local cycling, source or audio and subtitle selection. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV in-player Zoom Mode, `16a3d63bd`. Signed stock measured Fit, Zoom to Fill and Stretch on the same authorized EDL session and verified the local cycle, independent saved preference, exact transport and Stop. PGS and Playback Info regressions and six signed iPhone model checks passed. Actual framing on a fresh launch remains the next verification. Dedicated resources were retired.
 
 - Jellyfin Apple TV discovered playlist member ordering, `2fc5a8512`. Twenty-two signed checks verified exact authorized saved order with repeat occurrences, directed sort, peer and manual isolation, precise Back focus and bookmark playback, and playlist discovery and Collection regressions. The signed iPhone build passed. Dedicated resources were retired.
 
