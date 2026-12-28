@@ -8141,8 +8141,13 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
-    private func stockJellyfinLatestMovieCards(addsFavorite: Bool = false, checksMerged: Bool = false,
-                                              playsFromContext: Bool = false) async throws {
+    func testStockJellyfinLatestMovieRemovesOnlyTheExactFavorite() async throws {
+        try await stockJellyfinLatestMovieCards(removesFavorite: true)
+    }
+
+    @MainActor
+    private func stockJellyfinLatestMovieCards(addsFavorite: Bool = false, removesFavorite: Bool = false,
+                                              checksMerged: Bool = false, playsFromContext: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_LATEST_SEE_ALL_"
         guard let stockData = environment[prefix + "STOCK"]?.data(using: .utf8),
@@ -8204,6 +8209,8 @@ final class NativeMediaBarUITests: XCTestCase {
                 let status: Int
                 let authorized: Bool
                 let favorite: Bool?
+                let position: Int64?
+                let played: Bool?
             }
             struct FavoriteList: Decodable {
                 let authorized: Bool
@@ -8357,6 +8364,8 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertFalse(add.waitForExistence(timeout: 3), "A linked Latest card must keep the local Add action unavailable.")
             XCTAssertFalse(app.descendants(matching: .any)["home.latest.play"].firstMatch.exists,
                            "A linked Latest card must keep the local playback action unavailable.")
+            XCTAssertFalse(app.descendants(matching: .any)["home.latest.remove-favorite"].firstMatch.exists,
+                           "A linked Latest card must keep the local Remove action unavailable.")
             expectFocus(card(favorite.peerItem))
             let primaryState = try await receipt()
             let peerState = try await receipt(peer: true)
@@ -8384,9 +8393,84 @@ final class NativeMediaBarUITests: XCTestCase {
         focusHomeOptions()
         reach(firstShow, direction: .up)
         reach(firstMovie, direction: .up)
-        if playsFromContext {
+        var expectedPlaybackWrites = 0
+        if removesFavorite {
             let favorite = try XCTUnwrap(stock.favorite)
-            let mode = try XCTUnwrap(stock.contextPlay)
+            XCTAssertNotEqual(favorite.peerItem, stock.target)
+            XCTAssertFalse(card(favorite.peerItem).exists || card(favorite.deniedItem).exists)
+            let selected = card(stock.target)
+            let neighbor = card(try XCTUnwrap(stock.movieIDs.first { $0 != stock.target }))
+            reach(selected, direction: .right, limit: 2)
+            let remove = app.descendants(matching: .any)["Remove from Favorites"].firstMatch
+            func openRemoveMenu() {
+                expectFocus(selected)
+                XCTAssertFalse(neighbor.hasFocus, app.debugDescription)
+                remote.press(.select, forDuration: 1)
+                XCTAssertTrue(remove.waitForExistence(timeout: 8),
+                              "The Apple TV local Latest favorite Movie card must offer Remove from Favorites.")
+                let heading = NSPredicate(format: "elementType == %d AND label == %@",
+                                          XCUIElement.ElementType.staticText.rawValue, selected.label)
+                let menu = app.collectionViews.containing(heading).firstMatch
+                XCTAssertTrue(menu.exists, "The context menu must identify the exact focused Movie.\n\(app.debugDescription)")
+                let resume = menu.cells.containing(NSPredicate(format: "label == %@", "Resume")).firstMatch
+                expectFocus(resume)
+                let removeAction = menu.cells.containing(NSPredicate(format: "label == %@", "Remove from Favorites")).firstMatch
+                reach(removeAction, direction: .down, limit: 4)
+                XCTAssertFalse(add.exists)
+            }
+            func checkNoRequests(_ report: Receipt) {
+                XCTAssertTrue(report.favoriteFlow.isEmpty && report.contextDetails.isEmpty)
+                XCTAssertTrue(report.writes.isEmpty && report.transport.isEmpty)
+            }
+            checkNoRequests(try await receipt())
+            openRemoveMenu()
+            checkNoRequests(try await receipt())
+            remote.press(.menu)
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(selected)
+            checkNoRequests(try await receipt())
+
+            if favorite.mode == "remove-refused" {
+                openRemoveMenu()
+                remote.press(.select)
+                let alert = app.alerts["Could Not Update Favorites"].firstMatch
+                XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+                let refused = try await receipt()
+                XCTAssertEqual(refused.favoriteFlow.map(\.method), ["GET", "DELETE"])
+                XCTAssertEqual(refused.favoriteFlow.map(\.status), [200, 403])
+                XCTAssertEqual(refused.favoriteFlow.compactMap(\.favorite), [true])
+                XCTAssertEqual(refused.favoriteFlow.compactMap(\.position), [stock.ticks])
+                XCTAssertEqual(refused.favoriteFlow.compactMap(\.played), [false])
+                XCTAssertTrue(refused.favoriteFlow.allSatisfy { $0.authorized && $0.item == stock.target })
+                XCTAssertTrue(refused.transport.isEmpty)
+                XCTAssertTrue(alert.buttons["OK"].firstMatch.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+                remote.press(.select)
+                XCTAssertTrue(alert.waitForNonExistence(timeout: 8), app.debugDescription)
+                expectFocus(selected)
+            }
+
+            openRemoveMenu()
+            remote.press(.select)
+            let accepted = try await received("The exact Movie must be removed through an authorized fresh read and stock readback.") {
+                $0.favoriteFlow.last?.favorite == false
+            }
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(selected)
+            let attempts = favorite.mode == "remove-refused" ? ["GET", "DELETE"] : []
+            XCTAssertEqual(accepted.favoriteFlow.map(\.method), attempts + ["GET", "DELETE", "GET"])
+            XCTAssertEqual(accepted.favoriteFlow.suffix(3).map(\.favorite), [true, nil, false])
+            XCTAssertEqual(accepted.favoriteFlow.suffix(3).compactMap(\.position), [stock.ticks, stock.ticks])
+            XCTAssertEqual(accepted.favoriteFlow.suffix(3).compactMap(\.played), [false, false])
+            XCTAssertTrue(accepted.favoriteFlow.allSatisfy { $0.authorized && $0.item == stock.target })
+            XCTAssertEqual(accepted.writes.filter { (200..<300).contains($0.status) }.map(\.method), ["DELETE"])
+            XCTAssertTrue(accepted.writes.allSatisfy { $0.authorized && $0.item == stock.target })
+            XCTAssertTrue(accepted.transport.isEmpty)
+            expectedPlaybackWrites = accepted.writes.count
+        }
+
+        if playsFromContext || removesFavorite {
+            let favorite = try XCTUnwrap(stock.favorite)
+            let mode = removesFavorite ? "resume" : try XCTUnwrap(stock.contextPlay)
             let verb = mode == "resume" ? "Resume" : "Play"
             XCTAssertEqual(stock.ticks > 0, mode == "resume")
             XCTAssertNotEqual(favorite.peerItem, stock.target)
@@ -8409,11 +8493,15 @@ final class NativeMediaBarUITests: XCTestCase {
                 expectFocus(primaryAction)
                 XCTAssertTrue(add.exists, app.debugDescription)
             }
+            let beforePlayback = try await receipt()
             func assertIdle(_ report: Receipt) {
-                XCTAssertTrue(report.contextDetails.isEmpty && report.transport.isEmpty && report.writes.isEmpty)
+                XCTAssertEqual(report.contextDetails.count, beforePlayback.contextDetails.count)
+                XCTAssertEqual(report.writes.count, expectedPlaybackWrites)
+                XCTAssertTrue(report.transport.isEmpty)
                 XCTAssertFalse(report.catalog.contains { $0.library == hidden.id || $0.event == "browse" })
             }
-            assertIdle(try await receipt())
+            if !removesFavorite { XCTAssertTrue(beforePlayback.contextDetails.isEmpty) }
+            assertIdle(beforePlayback)
             openPlaybackMenu()
             assertIdle(try await receipt())
             remote.press(.menu)
@@ -8446,7 +8534,7 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertEqual(lifecycle.suffix(2).map(\.source), [stock.source, stock.source])
             XCTAssertEqual(lifecycle.last?.status, 204)
             XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.target && $0.authorized })
-            XCTAssertTrue(stopped.writes.isEmpty)
+            XCTAssertEqual(stopped.writes.count, expectedPlaybackWrites)
             remote.press(.menu)
             XCTAssertTrue(title.waitForNonExistence(timeout: 8), app.debugDescription)
             expectFocus(selected)
@@ -8474,7 +8562,7 @@ final class NativeMediaBarUITests: XCTestCase {
             expectFocus(seeAll(movies))
             let final = try await receipt()
             XCTAssertEqual(final.transport.filter { $0.event == "stop" }.map(\.status), [204])
-            XCTAssertTrue(final.writes.isEmpty)
+            XCTAssertEqual(final.writes.count, expectedPlaybackWrites)
             XCTAssertTrue(final.contextDetails.allSatisfy { $0.item == stock.target && $0.authorized && $0.status == 200 })
             let peer = try await receipt(peer: true)
             XCTAssertTrue(peer.contextDetails.isEmpty && peer.transport.isEmpty && peer.writes.isEmpty)
