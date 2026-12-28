@@ -1053,7 +1053,8 @@ struct MoonfinLibraryShell: View {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
            request.localURL == nil, !synchronized, item.type == "Movie" || request.isEpisode {
-            request.iPhoneCastPeople = (item.people ?? []).filter { !$0.id.isEmpty }
+            let people = item.people?.filter { !$0.id.isEmpty }
+            request.iPhoneCastPeople = request.isEpisode ? people : (people ?? [])
         }
         #endif
         #if os(tvOS)

@@ -21,11 +21,11 @@ struct PlaybackCast {
 struct IPhonePlaybackCast {
     enum Title {
         case movie(MediaItem)
-        case episode(PlaybackEpisodeContext?)
+        case episode(PlaybackEpisodeBrowserRequest?)
     }
 
     let title: Title
-    let credits: [MediaItem.Person]
+    let credits: [MediaItem.Person]?
     let catalog: CatalogModel
     let owner: ServerSession
     let isCurrent: () -> Bool
@@ -2325,7 +2325,7 @@ struct NativePlayerView: View {
 
     private var currentPhoneCastCredits: [MediaItem.Person] {
         guard let scope = iPhonePlaybackCast else { return [] }
-        if case .movie = scope.title, !scope.credits.isEmpty { return scope.credits }
+        if case .movie = scope.title, let credits = scope.credits, !credits.isEmpty { return credits }
         return resolvedPhoneCastCredits
     }
 
@@ -2342,15 +2342,15 @@ struct NativePlayerView: View {
         let credits: [MediaItem.Person]?
         switch scope.title {
         case .movie(let movie):
-            guard scope.credits.isEmpty, let loaded = try? await scope.catalog.details(for: movie),
+            guard scope.credits?.isEmpty != false, let loaded = try? await scope.catalog.details(for: movie),
                   loaded.type == "Movie" else { return }
             credits = (loaded.people ?? []).filter { !$0.id.isEmpty }
-        case .episode(let context):
-            if let context, let server = scope.catalog.server {
-                credits = await JellyfinEpisodeCast.load(for: context, episodePeople: scope.credits,
+        case .episode(let episode):
+            if let episode, let server = scope.catalog.server {
+                credits = await JellyfinEpisodeCast.load(for: episode, episodePeople: scope.credits,
                                                          using: server, isCurrent: isCurrent)
             } else {
-                credits = JellyfinEpisodeCast.merge(episodePeople: scope.credits, parentActors: [])
+                credits = JellyfinEpisodeCast.merge(episodePeople: scope.credits ?? [], parentActors: [])
             }
         }
         if isCurrent(), let credits { resolvedPhoneCastCredits = credits }

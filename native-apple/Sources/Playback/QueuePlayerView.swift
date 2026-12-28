@@ -267,12 +267,17 @@ struct QueuePlayerView: View {
 
     private func iPhonePlaybackCast(for request: PlaybackRequest, playbackID: UUID) -> IPhonePlaybackCast? {
         #if os(iOS)
-        guard let people = request.iPhoneCastPeople, let catalog, let owner = catalog.server?.session,
-              owner.kind == .jellyfin, !owner.token.isEmpty, request.matchesServerSession(owner) else { return nil }
-        let title: IPhonePlaybackCast.Title = request.isEpisode ? .episode(request.episodeContext)
-            : .movie(MediaItem(id: request.itemID, name: request.title, type: "Movie"))
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.isEpisode || request.iPhoneCastPeople != nil,
+              let catalog, let owner = catalog.server?.session, owner.kind == .jellyfin,
+              !owner.token.isEmpty, request.matchesServerSession(owner) else { return nil }
+        let title: IPhonePlaybackCast.Title
+        if request.isEpisode {
+            title = .episode(PlaybackEpisodeBrowserRequest(playback: request, session: owner))
+        } else {
+            title = .movie(MediaItem(id: request.itemID, name: request.title, type: "Movie"))
+        }
         return IPhonePlaybackCast(
-            title: title, credits: people, catalog: catalog, owner: owner,
+            title: title, credits: request.iPhoneCastPeople, catalog: catalog, owner: owner,
             isCurrent: {
                 queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing && !kidsModePolicy.enabled
                     && episodeTransition == nil && nextUpTransition == nil && authorizesAutomation()
