@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV discovered genre shelf paging | Audit the pinned continuation after 15 items and preserve the active sort and media scope | Verify the next authorized page, stable exact card focus and playback, and clean exhaustion and cancellation. |
+| Jellyfin Apple TV Studio row visibility and native edit access | Audit the pinned Display Studio Row and its retained configuration | Verify conditional native Studio options, exact authorized stock shelf, save and restore with per-viewer settings, and independent genre rows. |
 | Jellyfin iPhone Live TV portrait player controls | Fix the measured overflow when the rolling window and live actions become available | Verify touch-reachable Timeline, Guide, AirPlay and Close at compact widths, normal hide and reveal, and exact stock tuner lifecycle. |
 | Jellyfin Apple TV secondary subtitle timing | Audit pinned secondary delay, reset and track scope | Verify exact stock cues across an EDL edit at the same source clock, independent primary delay and native Remote Back and playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV discovered genre shelf paging, `96e2f5672`. Thirty-seven signed checks verified stock 0, 15 and 30 offsets, exact page-two bookmark playback and focus after Back, held former-sort isolation, and stock denial after access changed. Media-scope transition and Series continuation were checked in signed models. Relevant Home regressions and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Live TV recovery and named Retry, `c1686187d`. Six signed stock and hosted checks verified the exact failed channel, deliberate Retry before and after retune, same-tuner recovery behind live after one HLS interruption, Go Live, moving Guide and one Stop and tuner Close per logical session. Both dedicated devices were retired. The stock replay exposed separate portrait control overflow, tracked above.
 
