@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV discovered playlist member ordering | Audit pinned Playlist Row Options and the exact playlist member contract | Verify per-viewer order, exact duplicate occurrences and bookmark playback, and existing independent collection and playlist shelves. |
-| Jellyfin iPhone embedded PGS in early Next Up | Audit the opt-in Credits continuation with embedded caption and audio carry | Verify deliberate and timed advance, authorized Stop and encoder release, same-session Back and default Skip Credits, and matching successor tracks. |
+| Jellyfin iPhone DVR Details | Compare recording status, artwork and actions to the pinned Flutter flows | Verify the first source-backed gap on stock ordinary-viewer recording Details while retaining exact playback and Back behavior. |
 | Jellyfin Apple TV video aspect control | Audit the pinned Apple TV Fit, Fill and Stretch workflow and existing AVKit behavior | Verify the reference actions against the measured picture on one authorized EDL session with native Back and transport. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone early Next Up embedded PGS, `1ba86f77c`. Ten new signed stock workflows verified deliberate and timed succession from authentic Credits, exact original Stop and encoder release, reordered bitmap and Japanese at original successor second nine, same-session Back, default Skip Credits and safe refusals or caption matching outcomes. Three iPhone and four signed Apple TV regression checks passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV primary subtitle colors, `346fa1bea`. Stock signed verified actionable native presets, isolated viewer defaults, exact yellow text and red backing with an independent cyan secondary cue, and native transport and Stop. Offset and PGS regressions and separate signed HDR and legacy profile models passed. Dedicated resources were retired.
 
