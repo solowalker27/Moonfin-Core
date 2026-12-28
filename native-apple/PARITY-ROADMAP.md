@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Latest-in-library See All | Audit the pinned tail card on a default single-source library row | Verify exact authorized library routing, native focus and Back, and playback from the reached library. |
-| Jellyfin iPhone Playback Speed visibility | Audit the pinned mobile Player Buttons viewer scope and current optional accessory | Verify hide and restore for the selected viewer, peer isolation, and exact native playback and transport. |
+| Jellyfin iPhone Playback Info visibility | Audit the pinned optional mobile diagnostics action and reuse viewer-scoped Player Buttons settings | Verify hide and restore per viewer, exact stock Direct Play and remux diagnostics, and native playback and Close. |
 | Jellyfin Apple TV in-player Favorite | Audit the pinned optional VOD action for the exact playing Jellyfin title | Verify explicit authorized Favorite and Unfavorite with the same native player clock and scoped readback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Playback Speed visibility, `fc4bd1c59`. Signed stock at largest Dynamic Type verified the per-viewer hide choice, the same ten-second native seek, second-viewer default, relaunch and measured restored 2.0019× and 1.0024× rates. Thirty-six models, authored PGS and signed Apple TV passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Quality visibility, `5176a2354`. Ten signed stock checks verified hidden Quality with the saved 8 Mbps limit and protected the original transport. Restored Quality completed an ordered Direct Play to genuine 2 Mbps encode to Automatic handoff with one accepted Stop per session on the same source clock. Speed, Zoom and signed iPhone passed. Dedicated resources were retired.
 
