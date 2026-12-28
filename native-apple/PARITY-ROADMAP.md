@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Episodes Home shelf | Audit exact typed Episode availability in the pinned Favorites layout | Verify authorized episode-only stock paging and settings, exact episode Details and Back, and absent access for other viewers. |
-| Jellyfin iPhone Controls Lock accessibility | Audit the existing SwiftUI unlock action with VoiceOver and large text | Verify the reachable deliberate unlock, accessible target geometry and exact stock playback through idle, one-tap reveal and Close. |
+| Jellyfin iPhone caption appearance profiles | Audit pinned viewer and output scope for existing iPhone Subtitle Appearance | Verify the first settings or rendering gap with authorized stock text and same-session playback, preserving system caption settings. |
 | Jellyfin Apple TV recent server entry | Audit the pinned remembered-server and user suggestions in the sign-in flow | Verify exact server selection, authorized playback entry and native keyboard focus or Back with isolated stock servers. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Controls Lock accessibility, `503c282e7`. Signed stock verified the named unlock action, minimum target, hidden locked controls, largest Dynamic Type, deliberate touch unlock and one exact accepted Close. Existing idle and paused cases and signed Apple TV passed. Spoken VoiceOver and direct assistive navigation still need supported physical hardware. Dedicated resources were retired.
 
 - Jellyfin Apple TV Favorites continuation, `32fc71d3e`. Fifty signed checks verified real Movie and Series pages, exact third-page bookmark and Back after Home refresh, stale sort response isolation and prior visibility, sorting and Genre regressions. Separate models covered viewer/master changes and the cap. The signed iPhone build passed. Dedicated resources were retired.
 
