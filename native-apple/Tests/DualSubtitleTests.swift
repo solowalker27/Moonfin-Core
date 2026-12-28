@@ -148,6 +148,42 @@ final class DualSubtitleTests: XCTestCase {
         XCTAssertEqual(style.foreground, .yellow)
     }
 
+    func testAppleTVJellyfinSecondaryPalettePersistsPerViewerAndDefaultFollowsOutput() throws {
+        let choices = JellyfinTVSecondaryCaptionColors.Choice.allCases
+        XCTAssertEqual(choices.map(\.rawValue), ["matchPrimary", "white", "yellow", "green", "cyan", "blue", "magenta", "red"])
+        var preferences = JellyfinTVSecondaryCaptionColors(data: Data(#"{"unrecognized":"future-color"}"#.utf8))
+        XCTAssertEqual(preferences.choice(for: "unrecognized", legacy: .cyan), .cyan)
+        XCTAssertEqual(preferences.choice(for: "first", legacy: .cyan), .cyan)
+        preferences.set(.green, for: "first")
+        preferences.set(.blue, for: "peer")
+        let reopened = JellyfinTVSecondaryCaptionColors(data: preferences.data)
+        XCTAssertEqual(reopened.choice(for: "first", legacy: .cyan), .green)
+        XCTAssertEqual(reopened.choice(for: "peer", legacy: .cyan), .blue)
+        XCTAssertEqual(reopened.choice(for: "third", legacy: nil), .matchPrimary)
+
+        preferences.set(.matchPrimary, for: "first")
+        let restored = JellyfinTVSecondaryCaptionColors(data: preferences.data)
+        let selection = restored.choice(for: "first", legacy: .cyan)
+        XCTAssertEqual(selection, .matchPrimary)
+        XCTAssertEqual(restored.choice(for: "peer", legacy: .cyan), .blue)
+
+        var legacy = SecondarySubtitleAppearance()
+        legacy.foreground = .cyan
+        legacy.textSize = 23
+        legacy.separation = 0.04
+        var primary = CaptionAppearance()
+        primary.paletteForeground = .gray
+        primary.paletteBackground = .black
+        let matched = legacy.style(basedOn: primary, color: selection)
+        XCTAssertEqual(matched.paletteForeground, .gray)
+        XCTAssertEqual(matched.paletteBackground, .black)
+        XCTAssertEqual(matched.textSize, 23)
+        XCTAssertEqual(legacy.renderedSeparation, 0.04)
+        let chosen = legacy.style(basedOn: primary, color: reopened.choice(for: "first", legacy: .cyan))
+        XCTAssertEqual(chosen.paletteForeground, .green)
+        XCTAssertEqual(primary.paletteForeground, .gray)
+    }
+
     @MainActor
     func testOfflineTracksStayIndependentAndShareTheEditedMediaTimeline() async throws {
         let media = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))

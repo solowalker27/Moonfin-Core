@@ -119,8 +119,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
                                                   password: password, deviceID: accounts.deviceID)
         let sheet = fixture["MOONFIN_TV_PLAYER_SHEET"]
-        if sheet == "subtitles-colors-paused" || sheet == "framing-relaunch-paused" {
-            let peerPrefix = sheet == "subtitles-colors-paused" ? "MOONFIN_TV_CAPTION_PEER" : "MOONFIN_TV_PLAYBACK_INFO_PEER"
+        if sheet == "subtitles-colors-paused" || sheet == "subtitles-secondary-colors-paused" || sheet == "framing-relaunch-paused" {
+            let peerPrefix = sheet == "framing-relaunch-paused" ? "MOONFIN_TV_PLAYBACK_INFO_PEER" : "MOONFIN_TV_CAPTION_PEER"
             let peerName = try XCTUnwrap(fixture[peerPrefix + "_NAME"])
             let peerPassword = try XCTUnwrap(fixture[peerPrefix + "_PASSWORD"])
             let peer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: peerName,
@@ -137,6 +137,14 @@ final class LiveTVChannelPickerTests: XCTestCase {
             var secondary = SecondarySubtitleAppearance()
             secondary.foreground = .cyan
             defaults.set(secondary.data, forKey: SecondarySubtitleAppearance.storageKey)
+            defaults.removeObject(forKey: CaptionAppearance.storageKey)
+            defaults.removeObject(forKey: CaptionProfiles.alternateKey)
+            defaults.set(false, forKey: CaptionProfiles.separateHDRKey)
+        } else if sheet == "subtitles-secondary-colors-paused" {
+            var captions = JellyfinTVCaptionPreferences(data: Data())
+            captions.setForeground(.yellow, for: viewer.accountID, isHDR: false, separatesHDR: false)
+            defaults.set(captions.data, forKey: JellyfinTVCaptionPreferences.storageKey)
+            defaults.removeObject(forKey: SecondarySubtitleAppearance.storageKey)
             defaults.removeObject(forKey: CaptionAppearance.storageKey)
             defaults.removeObject(forKey: CaptionProfiles.alternateKey)
             defaults.set(false, forKey: CaptionProfiles.separateHDRKey)

@@ -345,6 +345,7 @@ struct TVExternalSubtitleControls: View {
     let initialDownloadLanguage: String
     let primarySize: Binding<Double>?
     let primaryOffset: Binding<Double>?
+    let secondaryColor: Binding<JellyfinTVSecondaryCaptionColors.Choice>?
     let onPositionPreview: (Bool) -> Void
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
@@ -414,7 +415,7 @@ struct TVExternalSubtitleControls: View {
                     }
                     .accessibilityIdentifier("playback.captions.secondary")
                     NavigationLink {
-                        SecondarySubtitleSettingsView(session: session, showsEnableSwitch: true)
+                        SecondarySubtitleSettingsView(session: session, showsEnableSwitch: true, scopedColor: secondaryColor)
                     } label: {
                         Label("Secondary Subtitle Settings", systemImage: "slider.horizontal.3")
                     }
@@ -546,6 +547,7 @@ struct NativeSubtitleOverlay: View {
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var previewsTextAboveControls = false
     var previewsPrimaryPosition = false
+    var secondaryColor: JellyfinTVSecondaryCaptionColors.Choice? = nil
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -623,7 +625,7 @@ struct NativeSubtitleOverlay: View {
     }
 
     private func secondaryText(_ cue: String, appearance: SecondarySubtitleAppearance) -> some View {
-        NativeCaptionText(text: cue, appearance: appearance.style(basedOn: primaryAppearance))
+        NativeCaptionText(text: cue, appearance: appearance.style(basedOn: primaryAppearance, color: secondaryColor))
             .accessibilityIdentifier("playback.secondarySubtitleText")
     }
 }
@@ -645,6 +647,7 @@ private struct SecondarySubtitleSettingsPresentation: View {
 private struct SecondarySubtitleSettingsView: View {
     let session: NativePlayerSession
     var showsEnableSwitch = false
+    var scopedColor: Binding<JellyfinTVSecondaryCaptionColors.Choice>? = nil
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
     #if os(tvOS)
     @AppStorage(SecondarySubtitleRules.enabledPreferenceKey) private var isEnabled = false
@@ -675,12 +678,7 @@ private struct SecondarySubtitleSettingsView: View {
                 }
             }
             Section("Appearance") {
-                Picker("Text Color", selection: setting(\.foreground)) {
-                    Text("Match Primary").tag(nil as CaptionAppearance.Foreground?)
-                    ForEach(CaptionAppearance.Foreground.allCases) { foreground in
-                        Label(foreground.rawValue.capitalized, systemImage: "circle.fill").tag(Optional(foreground))
-                    }
-                }
+                foregroundPicker
                 Picker("Text Size", selection: setting(\.textSize)) {
                     Text("Match Primary").tag(nil as Double?)
                     ForEach([14.0, 17, 20, 23, 26, 32, 40, 48], id: \.self) { size in
@@ -699,8 +697,9 @@ private struct SecondarySubtitleSettingsView: View {
                 #else
                 verticalOffsetPicker
                 #endif
-                Button("Restore Appearance Defaults") { stored = SecondarySubtitleAppearance().data }
+                Button("Restore Appearance Defaults", action: restoreAppearanceDefaults)
                     #if os(tvOS)
+                    .disabled(showsEnableSwitch && scopedColor == nil)
                     .accessibilityIdentifier("playback.captions.secondary.appearance.reset")
                     #endif
             }
@@ -709,6 +708,54 @@ private struct SecondarySubtitleSettingsView: View {
     }
 
     private var delayMilliseconds: Int { Int((session.secondarySubtitleDelay * 1_000).rounded()) }
+
+    @ViewBuilder private var foregroundPicker: some View {
+        #if os(tvOS)
+        if let scopedColor {
+            NavigationLink {
+                List {
+                    Picker("Text Fill Color", selection: scopedColor) {
+                        ForEach(JellyfinTVSecondaryCaptionColors.Choice.allCases) { choice in
+                            Text(choice.title).tag(choice)
+                                .accessibilityIdentifier("playback.captions.secondary.foreground.\(choice == .matchPrimary ? "default" : choice.rawValue)")
+                        }
+                    }
+                    .pickerStyle(.inline)
+                }
+                .navigationTitle("Text Fill Color")
+            } label: {
+                LabeledContent {
+                    Text(scopedColor.wrappedValue.title)
+                } label: {
+                    Text("Text Fill Color")
+                }
+            }
+            .accessibilityIdentifier("playback.captions.secondary.foreground")
+        } else if !showsEnableSwitch {
+            legacyForegroundPicker
+        }
+        #else
+        legacyForegroundPicker
+        #endif
+    }
+
+    private var legacyForegroundPicker: some View {
+        Picker("Text Color", selection: setting(\.foreground)) {
+            Text("Match Primary").tag(nil as CaptionAppearance.Foreground?)
+            ForEach(CaptionAppearance.Foreground.allCases) { foreground in
+                Label(foreground.rawValue.capitalized, systemImage: "circle.fill").tag(Optional(foreground))
+            }
+        }
+    }
+
+    private func restoreAppearanceDefaults() {
+        var appearance = SecondarySubtitleAppearance()
+        if let scopedColor {
+            appearance.foreground = SecondarySubtitleAppearance(data: stored).foreground
+            scopedColor.wrappedValue = .matchPrimary
+        }
+        stored = appearance.data
+    }
 
     private var verticalOffsetPicker: some View {
         Picker("Vertical Offset", selection: setting(\.separation)) {

@@ -19,6 +19,8 @@ struct NativePlayerView: View {
     @State private var showsPlaybackInformation = false
     #if os(tvOS)
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
+    @AppStorage(JellyfinTVSecondaryCaptionColors.storageKey) private var jellyfinTVSecondaryCaptionColors = Data()
+    @AppStorage(SecondarySubtitleAppearance.storageKey) private var legacySecondarySubtitleAppearance = Data()
     @State private var fullTVTimelinePreview: CGImage?
     @State private var tvVideoFitOverride: PlaybackVideoFit?
     @State private var showsTVPrimaryCaptionPositionPreview = false
@@ -800,7 +802,8 @@ struct NativePlayerView: View {
             // AVKit's native content tabs cover the lower part of the video.
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
                                   previewsTextAboveControls: isTVExternalSubtitlesFocused,
-                                  previewsPrimaryPosition: showsTVPrimaryCaptionPositionPreview)
+                                  previewsPrimaryPosition: showsTVPrimaryCaptionPositionPreview,
+                                  secondaryColor: tvSecondaryCaptionColor)
             #else
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity)
             #endif
@@ -1468,6 +1471,7 @@ struct NativePlayerView: View {
                                           initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
                                           primarySize: tvJellyfinPrimaryCaptionSize,
                                           primaryOffset: tvJellyfinPrimaryCaptionOffset,
+                                          secondaryColor: tvSecondaryCaptionColorBinding,
                                           onPositionPreview: { showsTVPrimaryCaptionPositionPreview = $0 && canOpenTVExternalSubtitles },
                                           isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
                                           onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle,
@@ -1682,6 +1686,25 @@ struct NativePlayerView: View {
             preferences.setOffset(updated, for: accountID, isHDR: session.playbackInformation?.usesHDRCaptionProfile == true,
                                   separatesHDR: separatesHDRCaptionAppearance)
             jellyfinTVCaptionPreferences = preferences.data
+        })
+    }
+
+    private var tvSecondaryCaptionColor: JellyfinTVSecondaryCaptionColors.Choice? {
+        guard let accountID = jellyfinTVCaptionAccountID else { return nil }
+        return JellyfinTVSecondaryCaptionColors(data: jellyfinTVSecondaryCaptionColors).choice(
+            for: accountID, legacy: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).foreground
+        )
+    }
+
+    private var tvSecondaryCaptionColorBinding: Binding<JellyfinTVSecondaryCaptionColors.Choice>? {
+        guard let accountID = jellyfinTVCaptionAccountID, let accounts, let viewer = accounts.active,
+              session.request.matchesServerSession(viewer) else { return nil }
+        let revision = accounts.activeProfileRevision
+        return Binding(get: { tvSecondaryCaptionColor ?? .matchPrimary }, set: { choice in
+            guard accounts.active == viewer, accounts.activeProfileRevision == revision, canOpenTVExternalSubtitles else { return }
+            var preferences = JellyfinTVSecondaryCaptionColors(data: jellyfinTVSecondaryCaptionColors)
+            preferences.set(choice, for: accountID)
+            jellyfinTVSecondaryCaptionColors = preferences.data
         })
     }
 

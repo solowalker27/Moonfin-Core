@@ -184,13 +184,45 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
         8 + max(0, height) * renderedSeparation
     }
 
-    func style(basedOn primary: CaptionAppearance) -> CaptionAppearance {
+    func style(basedOn primary: CaptionAppearance, color: JellyfinTVSecondaryCaptionColors.Choice? = nil) -> CaptionAppearance {
         var style = primary
-        if let foreground {
+        if let color {
+            style.paletteForeground = color.paletteColor ?? primary.paletteForeground
+        } else if let foreground {
             style.foreground = foreground
             style.paletteForeground = nil
         }
         if let textSize, textSize.isFinite { style.textSize = textSize }
         return style
+    }
+}
+
+struct JellyfinTVSecondaryCaptionColors {
+    static let storageKey = "nativeTVJellyfinSecondaryCaptionColors"
+
+    enum Choice: String, CaseIterable, Identifiable {
+        case matchPrimary, white, yellow, green, cyan, blue, magenta, red
+
+        var id: Self { self }
+        var paletteColor: CaptionPaletteColor? { CaptionPaletteColor(rawValue: rawValue) }
+        var title: LocalizedStringResource { paletteColor?.title ?? LocalizedStringResource("Default") }
+    }
+
+    private var saved: [String: String]
+
+    init(data: Data = Data()) {
+        saved = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
+
+    func choice(for accountID: String, legacy: CaptionAppearance.Foreground?) -> Choice {
+        if let value = saved[accountID], let choice = Choice(rawValue: value) { return choice }
+        return legacy.flatMap { Choice(rawValue: $0.rawValue) } ?? .matchPrimary
+    }
+
+    mutating func set(_ choice: Choice, for accountID: String) {
+        guard !accountID.isEmpty else { return }
+        saved[accountID] = choice.rawValue
     }
 }

@@ -95,6 +95,13 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         fields = urlsplit(self.path).path.strip("/").split("/")
+        if status == 200 and getattr(self.server, "caption_viewers", None) and fields == ["Users", "AuthenticateByName"]:
+            login = json.loads(body)
+            viewer = login["User"]["Id"]
+            if viewer in self.server.caption_viewers and not login["User"]["Policy"]["IsAdministrator"]:
+                with self.server.lock:
+                    self.server.tokens.add(login["AccessToken"])
+                    self.server.caption_tokens[login["AccessToken"]] = viewer
         iphone_preplay_pgs = getattr(self.server, "iphone_preplay_pgs", False)
         if (status == 200 and (self.server.quality_stop or iphone_preplay_pgs)
                 and len(fields) == 3 and fields[0] == "Items" and fields[2] == "PlaybackInfo"):
@@ -181,6 +188,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                 "allowsDirectPlay": report.get("EnableDirectPlay") if event == "negotiate" else None,
                 "videoStreamCopy": query.get("allowvideostreamcopy") if event == "hls" else None,
                 "authorized": token_value in self.server.tokens,
+                **({"captionViewer": self.server.caption_tokens.get(token_value)} if getattr(self.server, "caption_viewers", None) else {}),
             })
             if (self.server.inline_capture and event == "preview" and status == 200
                     and token_value in self.server.tokens and self.server.capture_thread is None):
@@ -548,6 +556,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
                                                           "subtitles-pgs-paused", "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused",
+                                                          "subtitles-secondary-colors-paused",
                                    "framing-paused", "framing-relaunch-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
@@ -600,9 +609,11 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_colors = arguments.tv_player_sheet == "subtitles-colors-paused"
+    secondary_colors = arguments.tv_player_sheet == "subtitles-secondary-colors-paused"
+    caption_peer = primary_colors or secondary_colors
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch
-    stable_primary_text = framing or primary_colors or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
+    stable_primary_text = framing or caption_peer or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
     primary_text = stable_primary_text or arguments.tv_player_sheet == "subtitles-delay-paused"
     iphone_preplay_pgs = arguments.iphone_preplay_pgs
     preplay_pgs = arguments.tv_preplay_pgs or iphone_preplay_pgs
@@ -657,7 +668,7 @@ def main():
             address = "http://" + port
             password, viewer, library, item, source, cut, second_password, second_viewer_id, delay_tracks = arrange_viewer(
                 address, arguments.mode, arguments.quality_stop, seek_preview, filmstrip,
-                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or primary_colors or framing_relaunch,
+                fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch,
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing)
             if arguments.preview_size:
@@ -670,6 +681,8 @@ def main():
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = viewer
+                relay.caption_viewers = {viewer, second_viewer_id} if secondary_colors else set()
+                relay.caption_tokens = {}
                 relay.fixture_item = item
                 relay.recognizes_subtitle_reads = primary_text or external_pgs
                 relay.quality_stop = arguments.quality_stop
@@ -698,10 +711,11 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if primary_colors else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if primary_colors else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if primary_colors else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if primary_colors else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_colors else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if caption_peer else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_NAME": SECOND_VIEWER if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_ID": second_viewer_id if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_PASSWORD": second_password if framing_relaunch else "",

@@ -2047,6 +2047,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let requestedSubtitleIndex: Int?
         let requestedAudioIndex: Int?
         let allowsDirectPlay: Bool?
+        let captionViewer: String?
     }
 
     @MainActor
@@ -2059,7 +2060,7 @@ final class PlaybackInformationUITests: XCTestCase {
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty,
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
               ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "subtitles-pgs-paused",
-               "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused", "framing-paused",
+               "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused", "subtitles-secondary-colors-paused", "framing-paused",
                "framing-relaunch-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
@@ -2069,9 +2070,10 @@ final class PlaybackInformationUITests: XCTestCase {
         let testsPrimarySize = scenario == "subtitles-size-paused"
         let testsPrimaryOffset = scenario == "subtitles-offset-paused"
         let testsPrimaryColors = scenario == "subtitles-colors-paused"
+        let testsSecondaryColors = scenario == "subtitles-secondary-colors-paused"
         let testsFramingRelaunch = scenario == "framing-relaunch-paused"
         let testsFraming = scenario == "framing-paused" || testsFramingRelaunch
-        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset || testsPrimaryColors || testsFraming
+        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset || testsPrimaryColors || testsSecondaryColors || testsFraming
         let testsExternalPGS = scenario == "subtitles-pgs-paused"
         var exactBitmapIndex: Int?
         var exactSecondaryIndex: Int?
@@ -2137,7 +2139,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(focused(control), app.debugDescription)
         }
 
-        app.launchArguments = ["-resumePlayback", testsFramingRelaunch ? "NO" : "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launchArguments = ["-resumePlayback", testsFramingRelaunch || testsSecondaryColors ? "NO" : "YES",
+                               "-applyEDL", "YES", "-maximumBitrate", "0"]
         if testsPrimaryText || testsExternalPGS {
             app.launchArguments += ["-tvJellyfinSecondarySubtitlesEnabled", "YES"]
         }
@@ -2226,7 +2229,7 @@ final class PlaybackInformationUITests: XCTestCase {
             } else {
                 XCTAssertTrue((155_000_000..<235_000_000).contains(originalTicks),
                               "Pause at the authored text cue on the original clock after the eight-second opening cut.")
-                if !testsPrimaryColors && !testsFraming {
+                if !testsPrimaryColors && !testsSecondaryColors && !testsFraming {
                     let edit = element(testsPrimaryOffset ? "playback.primarySubtitleOffset.open" : "playback.primarySubtitleSize.open")
                     XCTAssertFalse(edit.exists, "Off must not offer appearance controls for the app’s text renderer.")
                 }
@@ -2240,6 +2243,8 @@ final class PlaybackInformationUITests: XCTestCase {
                     raisedVideoPosition = try await verifyPrimarySubtitleOffset(in: app, remote: remote)
                 } else if testsPrimarySize {
                     try verifyPrimarySubtitleSize(in: app, remote: remote)
+                } else if testsSecondaryColors {
+                    try verifyStockSecondaryCaptionPalette(in: app, remote: remote)
                 }
                 exactTextIndexes = [primary, secondary]
             }
@@ -2376,6 +2381,76 @@ final class PlaybackInformationUITests: XCTestCase {
             && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
         if testsPrimaryOffset { verifySavedPrimaryOffsetInSettings(in: app, remote: remote) }
         if testsFraming { verifyStockVideoFramingDefaultInSettings(in: app, remote: remote) }
+        if testsSecondaryColors {
+            let firstViewer = try XCTUnwrap(environment["MOONFIN_TV_CAPTION_PRIMARY_ID"])
+            let firstName = try XCTUnwrap(environment["MOONFIN_TV_CAPTION_PRIMARY_NAME"])
+            let peerID = try XCTUnwrap(environment["MOONFIN_TV_CAPTION_PEER_ID"])
+            let peerName = try XCTUnwrap(environment["MOONFIN_TV_CAPTION_PEER_NAME"])
+            let textIndexes = try XCTUnwrap(exactTextIndexes)
+            XCTAssertTrue(ended.allSatisfy { $0.captionViewer == firstViewer })
+            let initialArguments = app.launchArguments
+            var checkpoint = ended.count
+            var sessions = [session]
+            for viewer in [(id: peerID, name: peerName, foreground: "white", secondary: "white"),
+                           (id: firstViewer, name: firstName, foreground: "yellow", secondary: "green")] {
+                app.terminate()
+                app.launchArguments = initialArguments + ["-preferredStartupAccount", "jellyfin|\(address.absoluteString)|\(viewer.id)"]
+                app.launch()
+                playSelectedEdition()
+                XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+                let (started, _) = try await waitForEvent(after: checkpoint, message: "Stock Jellyfin should start \(viewer.name)'s exact edition.") {
+                    $0.event == "start" && $0.captionViewer == viewer.id
+                }
+                let playback = try XCTUnwrap(started.session)
+                XCTAssertFalse(sessions.contains(playback))
+                sessions.append(playback)
+                XCTAssertEqual(started.method, "DirectPlay")
+                XCTAssertEqual(started.source, source)
+                XCTAssertEqual(started.status, 204)
+                XCTAssertEqual(Double(try XCTUnwrap(started.ticks)) / 10_000_000, 8, accuracy: 0.7)
+                let (_, atCue) = try await waitForEvent(after: checkpoint, message: "The fresh source must reach the original authored cues.") {
+                    $0.event == "progress" && $0.session == playback && $0.paused == false && ($0.ticks ?? 0) >= 160_000_000
+                }
+                remote.press(.playPause)
+                let (paused, _) = try await waitForEvent(after: atCue.count, message: "Pause the current viewer's exact EDL source.") {
+                    $0.event == "progress" && $0.session == playback && $0.paused == true
+                }
+                XCTAssertTrue((155_000_000..<235_000_000).contains(try XCTUnwrap(paused.ticks)))
+                app.openTVExternalSubtitles(with: remote)
+                try await selectPrimaryCaptionPair(in: app, remote: remote, primaryIndex: textIndexes[0],
+                                                   secondaryIndex: textIndexes[1], restoresSecondary: viewer.id == firstViewer) { index in
+                    _ = try await waitForEvent(after: checkpoint, message: "Read the two exact caption tracks for \(viewer.name).") {
+                        $0.event == "subtitle" && $0.subtitleIndex == index && $0.captionViewer == viewer.id && $0.source == source
+                            && $0.status == 200 && $0.authorized
+                    }
+                }
+                try assertStockCaptionFill(viewer.name, primary: viewer.foreground, secondary: viewer.secondary, in: app)
+                let offset = element("playback.captions.secondary.settings")
+                selectCaptionPaneControl(offset, in: app, remote: remote, moving: Array(repeating: .down, count: 10) + Array(repeating: .up, count: 10))
+                let color = element("playback.captions.secondary.foreground")
+                XCTAssertTrue(color.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(color.label.contains(viewer.id == peerID ? "Default" : "Green") || color.value as? String == (viewer.id == peerID ? "Default" : "Green"),
+                              "The native chooser must display the current authenticated viewer's saved value.")
+                remote.press(.menu)
+                XCTAssertTrue(sheetContent.waitForExistence(timeout: 8), app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(close.exists)
+                remote.press(.menu)
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+                let (finished, all) = try await waitForEvent(after: checkpoint, message: "Back should stop only \(viewer.name)'s current session.") {
+                    $0.event == "stop" && $0.session == playback
+                }
+                XCTAssertEqual(finished.status, 204)
+                XCTAssertEqual(finished.ticks, paused.ticks)
+                let scoped = all.dropFirst(checkpoint)
+                XCTAssertTrue(scoped.allSatisfy { $0.authorized && $0.captionViewer == viewer.id && normalized($0.item) == normalized(item)
+                    && ($0.source == nil || $0.source.map(normalized) == normalized(source)) })
+                XCTAssertEqual(scoped.filter { ["negotiate", "edl", "start", "stop"].contains($0.event) }.map(\.event), ["negotiate", "edl", "start", "stop"])
+                XCTAssertEqual(scoped.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex).sorted(), textIndexes.sorted())
+                checkpoint = all.count
+            }
+        }
         if testsFramingRelaunch {
             let primaryViewer = try XCTUnwrap(environment["MOONFIN_BROWSE_SEARCH_USER"])
             let peerViewer = try XCTUnwrap(environment["MOONFIN_TV_PLAYBACK_INFO_PEER_NAME"])
@@ -3900,6 +3975,81 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(fit.isSelected, "The native session’s Zoom to Fill must leave the saved Fit default in Settings.")
         selectCaptionPaneControl(stretch, in: app, remote: remote, moving: [.down, .down, .down, .up])
         XCTAssertTrue(app.buttons["Stretch"].firstMatch.isSelected, app.debugDescription)
+    }
+
+    @MainActor
+    private func verifyStockSecondaryCaptionPalette(in app: XCUIApplication, remote: XCUIRemote) throws {
+        let root = app.descendants(matching: .any)["playback.captions.primary"].firstMatch
+        let settings = app.descendants(matching: .any)["playback.captions.secondary.settings"].firstMatch
+        let color = app.descendants(matching: .any)["playback.captions.secondary.foreground"].firstMatch
+        let directions = Array(repeating: XCUIRemote.Button.down, count: 10) + Array(repeating: .up, count: 10)
+        func choose(_ value: String, id: String) {
+            selectCaptionPaneControl(settings, in: app, remote: remote, moving: directions)
+            XCTAssertTrue(color.waitForExistence(timeout: 8), "The native secondary Text Fill Color must expose the reference palette. \(app.debugDescription)")
+            selectCaptionPaneControl(color, in: app, remote: remote, moving: directions)
+            let entry = app.descendants(matching: .any)["playback.captions.secondary.foreground.\(id)"].firstMatch
+            XCTAssertTrue(entry.waitForExistence(timeout: 8), app.debugDescription)
+            selectCaptionPaneControl(entry, in: app, remote: remote, moving: directions)
+            remote.press(.menu)
+            XCTAssertTrue(entry.waitForNonExistence(timeout: 8) && color.exists, "One Back restores the same secondary settings.")
+            XCTAssertTrue(color.label.contains(value) || color.value as? String == value, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(root.waitForExistence(timeout: 8) && settings.exists, "One further Back restores the same AVKit subtitles tab.")
+        }
+        try assertStockCaptionFill("Original secondary follows primary", primary: "yellow", secondary: "yellow", in: app)
+        choose("Green", id: "green")
+        try assertStockCaptionFill("Secondary green, primary unchanged", primary: "yellow", secondary: "green", in: app)
+        choose("Default", id: "default")
+        try assertStockCaptionFill("Default follows the active primary", primary: "yellow", secondary: "yellow", in: app)
+        choose("Green", id: "green")
+    }
+
+    @MainActor
+    private func assertStockCaptionFill(_ label: String, primary: String, secondary: String, in app: XCUIApplication) throws {
+        let first = app.staticTexts["playback.subtitleText"].firstMatch
+        let second = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        XCTAssertEqual(first.label, "Original primary glyphs")
+        XCTAssertEqual(second.label, "Independent secondary cue")
+        let screenshot = XCUIScreen.main.screenshot()
+        let image = try XCTUnwrap(screenshot.image.cgImage)
+        func fills(in element: XCUIElement) throws -> [String: Int] {
+            let frame = element.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+            let scaleX = CGFloat(image.width) / app.frame.width
+            let scaleY = CGFloat(image.height) / app.frame.height
+            let bounds = CGRect(x: frame.minX * scaleX, y: frame.minY * scaleY, width: frame.width * scaleX,
+                                height: frame.height * scaleY).integral
+            let crop = try XCTUnwrap(image.cropping(to: bounds))
+            let width = crop.width, height = crop.height
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                context.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drawn)
+            var counts = ["white": 0, "yellow": 0, "green": 0]
+            for index in stride(from: 0, to: pixels.count, by: 4) {
+                let r = pixels[index], g = pixels[index+1], b = pixels[index+2]
+                if r > 170 && g > 160 && b > 170 { counts["white", default: 0] += 1 }
+                if r > 170 && g > 160 && b < 105 { counts["yellow", default: 0] += 1 }
+                if r < 100 && g > 160 && b < 105 { counts["green", default: 0] += 1 }
+            }
+            return counts
+        }
+        let firstFill = try fills(in: first)
+        let secondFill = try fills(in: second)
+        let proof = XCTAttachment(screenshot: screenshot)
+        proof.name = "Secondary fill \(label): primary \(primary) \(firstFill[primary, default: 0]), secondary \(secondary) \(secondFill[secondary, default: 0])"
+        proof.lifetime = .keepAlways
+        add(proof)
+        XCTAssertGreaterThan(firstFill[primary, default: 0], 115, "Primary glyphs must retain their own actual color.")
+        XCTAssertGreaterThan(secondFill[secondary, default: 0], 115, "Only the secondary glyphs must follow the chosen fill.")
+        for color in ["white", "yellow", "green"] {
+            if color != primary { XCTAssertLessThan(firstFill[color, default: 0], 65) }
+            if color != secondary { XCTAssertLessThan(secondFill[color, default: 0], 65) }
+        }
     }
 
     @MainActor
