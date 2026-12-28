@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Favorites shelf visibility | Audit the pinned Display Favorites Rows master and individual selections | Verify exact authorized favorites on stock, master Off without extra reads, independent viewer settings, and native bookmarks and Back. |
+| Jellyfin Apple TV Favorites shelf sorting | Audit pinned Favorites Row Sorting and typed stock requests | Verify rendered movie and series order, exact viewer scope and native focus, while preserving the separate Favorites library. |
 | Jellyfin iPhone Still Watching on stock playback | Audit the pinned continuation prompt after the configured number of episodes | Verify accepted original Stop, no successor before Continue, exact successor EDL clock, and safe Stop and Back. |
 | Jellyfin Apple TV playlist chapter stepping at queue boundaries | Audit the pinned Next action when the last playlist occurrence still has an upcoming chapter | Verify one actual remote action seeks to the remaining chapter on the same session and never requests a successor. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Favorites shelf visibility, `fc562be53`. Forty signed checks verified the separate viewer gate preserving row selection and order, authorized Home and ordinary Favorites Library reads, and exact stock bookmark playback and Back. Genre paging, models and a signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Picture in Picture eligibility, `a5195e446`. Signed controller checks verified AVKit auto-inline for eligible standalone video, and stock foreground return kept one exact Direct Play EDL session and accepted Close. This simulator reports PiP unavailable, so floating start, restore and floating Close require a supported-device run. The one-tap and signed Apple TV regressions passed. Dedicated resources were retired.
 
