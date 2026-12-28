@@ -4752,6 +4752,320 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinFavoriteRowsGateKeepsTheSavedShelvesAndLibrary() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_FAVORITE_ROWS_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let fixture = environment[prefix + "STOCK"], let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Favorites row fixture.")
+        }
+        struct Stock: Decodable {
+            let genre: String
+            let peerGenre: String
+            let target: String
+            let actorSeries: String
+            let peerSeries: String
+            let primaryFavorites: [String]
+            let peerFavorites: [String]
+            let deniedItem: String
+            let anchorID: String
+            let synopsis: String
+            let source: String
+            let ticks: Int64
+            let peerName: String
+        }
+        struct Receipt: Decodable {
+            struct Query: Decodable {
+                let event: String
+                let role: String
+                let authorized: Bool
+                let status: Int
+                let types: String?
+                let sort: String?
+                let recursive: String?
+                let limit: Int
+                let ids: [String]
+            }
+            struct Catalog: Decodable {
+                let event: String
+                let role: String
+                let authorized: Bool
+                let genre: String?
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let method: String?
+            }
+            let favorites: [Query]
+            let catalog: [Catalog]
+            let transport: [Event]
+            let writes: [Event]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ message: String, _ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let timeout = ContinuousClock.now + .seconds(15)
+            var current = try await receipt()
+            while !condition(current), ContinuousClock.now < timeout {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(condition(current), message)
+            return current
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let libraryTab = app.navigationBars["Libraries"].firstMatch
+        let favoriteLibrary = app.buttons["Favorites"].firstMatch
+        let library = app.navigationBars["Favorites"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let master = app.switches["home.favorites.display"].firstMatch
+        let group = app.buttons["home.rows.group.favorites"].firstMatch
+        let favoriteMovies = app.switches["home.row.supplement:favoriteMovies"].firstMatch
+        let favoriteShows = app.switches["home.row.supplement:favoriteShows"].firstMatch
+        let movieHeading = app.staticTexts["catalog.shelf.heading.supplement:favoriteMovies"].firstMatch
+        let seriesHeading = app.staticTexts["catalog.shelf.heading.supplement:favoriteShows"].firstMatch
+        let primaryGenre = app.staticTexts["catalog.shelf.heading.home-discovered-genre:\(stock.genre.lowercased())"].firstMatch
+        let peerGenre = app.staticTexts["catalog.shelf.heading.home-discovered-genre:\(stock.peerGenre.lowercased())"].firstMatch
+        let anchor = app.buttons["catalog.item.\(stock.anchorID)"].firstMatch
+        let movie = app.buttons["catalog.item.\(stock.target)"].firstMatch
+        let series = app.buttons["catalog.item.\(stock.actorSeries)"].firstMatch
+        let details = app.staticTexts.matching(NSPredicate(format: "label == %@", stock.synopsis)).firstMatch
+        let player = app.playerCloseControl
+
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = item.identifier.isEmpty ? app.cells[item.label].firstMatch :
+                app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ item: XCUIElement, _ direction: XCUIRemote.Button, moves: Int = 20, message: String = "") {
+            for _ in 0..<moves where !focused(item) { remote.press(direction) }
+            XCTAssertTrue(focused(item), "\(message)\n\(app.debugDescription)")
+        }
+        func waitUntilFocused(_ item: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(item), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(120)) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusHomeOptions() {
+            for _ in 0..<12 where !focused(options) {
+                remote.press(.left)
+                remote.press(.down)
+            }
+            XCTAssertTrue(focused(options), app.debugDescription)
+        }
+        func openEditor() {
+            focusHomeOptions()
+            remote.press(.select)
+            XCTAssertTrue(app.descendants(matching: .any)["Edit Home"].firstMatch.waitForExistence(timeout: 8))
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func reachMaster() {
+            reach(master, .down, moves: 28, message: "Edit Home must expose the native Display Favorites Rows switch.")
+        }
+        func leaveEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func focusTabs() {
+            for _ in 0..<16 where ![home, libraries, settings].contains(where: focused) { remote.press(.up) }
+        }
+        func checkLibrary(_ expectedIDs: [String], role: String) async throws {
+            focusTabs()
+            reach(libraries, .right, moves: 6)
+            if !libraryTab.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(libraryTab.waitForExistence(timeout: 8), app.debugDescription)
+            reach(favoriteLibrary, .down, moves: 16)
+            remote.press(.select)
+            XCTAssertTrue(library.waitForExistence(timeout: 8), app.debugDescription)
+            for id in expectedIDs {
+                XCTAssertTrue(app.buttons["catalog.item.\(id)"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            }
+            let otherIDs = (role == "primary" ? stock.peerFavorites : stock.primaryFavorites)
+            for id in otherIDs { XCTAssertFalse(app.buttons["catalog.item.\(id)"].firstMatch.exists) }
+            _ = try await received("The ordinary Favorites library must request the exact active viewer’s saved titles.") {
+                $0.favorites.contains { query in
+                    query.event == "library" && query.role == role && query.authorized && query.status == 200
+                        && Set(query.ids) == Set(expectedIDs) && query.limit == 60
+                }
+            }
+            remote.press(.menu)
+            XCTAssertTrue(library.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(libraryTab.exists, app.debugDescription)
+            focusTabs()
+            reach(home, .left, moves: 6)
+            if !anchor.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(anchor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func shelfReads(_ state: Receipt, role: String = "primary") -> [Receipt.Query] {
+            state.favorites.filter { $0.event == "shelf" && $0.role == role }
+        }
+        func sawExactShelves(_ state: Receipt) -> Bool {
+            let reads = shelfReads(state)
+            return reads.contains { $0.types == "Movie" && $0.ids == [stock.target] }
+                && reads.contains { $0.types == "Series" && $0.ids == [stock.actorSeries] }
+        }
+        func assertShelfReads(_ state: Receipt) {
+            XCTAssertTrue(sawExactShelves(state))
+            XCTAssertTrue(shelfReads(state).allSatisfy {
+                $0.authorized && $0.status == 200 && $0.recursive == "true" && $0.limit == 18 && $0.sort == "SortName"
+                    && ($0.types == "Movie" ? $0.ids == [stock.target] : $0.types == "Series" && $0.ids == [stock.actorSeries])
+            })
+        }
+        func focusMovieShelf() {
+            focusHomeOptions()
+            reach(series, .up, moves: 5)
+            reach(movie, .up, moves: 5)
+            XCTAssertTrue(movieHeading.exists && seriesHeading.exists, app.debugDescription)
+            XCTAssertLessThan(movieHeading.frame.minY, seriesHeading.frame.minY)
+            XCTAssertFalse(app.buttons["catalog.item.\(stock.deniedItem)"].firstMatch.exists)
+        }
+
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await received("The independent authorized Genre row should load on the fresh profile.") {
+            $0.catalog.contains { $0.event == "genreMembers" && $0.authorized && $0.role == "primary" && $0.genre == stock.genre }
+        }
+        XCTAssertTrue(initial.favorites.isEmpty)
+        XCTAssertFalse(movieHeading.exists || seriesHeading.exists)
+        openEditor()
+        reachMaster()
+        XCTAssertEqual(master.value as? String, "0")
+        XCTAssertFalse(group.exists)
+        remote.press(.select)
+        try await waitUntilFocused(master)
+        XCTAssertEqual(master.value as? String, "1")
+        reach(group, .up, moves: 15)
+        XCTAssertEqual(group.value as? String, "Collapsed")
+        let masterOnly = try await receipt()
+        XCTAssertTrue(masterOnly.favorites.isEmpty, "The master alone should preserve disabled individual rows.")
+        remote.press(.select)
+        reach(favoriteMovies, .down, moves: 5)
+        XCTAssertEqual(favoriteMovies.value as? String, "0")
+        remote.press(.select)
+        try await waitUntilFocused(favoriteShows)
+        XCTAssertEqual(favoriteShows.value as? String, "0")
+        remote.press(.select)
+        leaveEditor()
+
+        let enabled = try await received("The two saved Home rows should read the viewer’s exact stock Movie and Series favorites.") {
+            sawExactShelves($0)
+        }
+        assertShelfReads(enabled)
+        focusMovieShelf()
+        openEditor()
+        reachMaster()
+        remote.press(.select)
+        try await waitUntilFocused(master)
+        XCTAssertEqual(master.value as? String, "0")
+        XCTAssertFalse(group.waitForExistence(timeout: 2))
+        let disabled = try await receipt()
+        leaveEditor()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        focusHomeOptions()
+        XCTAssertTrue(primaryGenre.exists, app.debugDescription)
+        XCTAssertFalse(movieHeading.exists || seriesHeading.exists)
+        let relaunched = try await receipt()
+        XCTAssertEqual(shelfReads(relaunched).count, shelfReads(disabled).count)
+        try await checkLibrary(stock.primaryFavorites, role: "primary")
+        let afterLibrary = try await receipt()
+        XCTAssertEqual(shelfReads(afterLibrary).count, shelfReads(disabled).count)
+
+        openEditor()
+        reachMaster()
+        XCTAssertEqual(master.value as? String, "0")
+        remote.press(.select)
+        try await waitUntilFocused(master)
+        XCTAssertEqual(master.value as? String, "1")
+        leaveEditor()
+        let restored = try await received("The saved Favorite Movies and Favorite Shows should reload after re-enabling only the master.") {
+            let newReads = Array(shelfReads($0).dropFirst(shelfReads(afterLibrary).count))
+            return Set(newReads.compactMap(\.types)) == ["Movie", "Series"]
+        }
+        assertShelfReads(restored)
+        focusMovieShelf()
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertEqual(play.label, "Resume")
+        let detailActions = [play, app.buttons["detail.favorite"].firstMatch,
+                             app.buttons["detail.personal-rating"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<6 where !detailActions.contains(where: focused) { remote.press(.down) }
+        reach(play, .left, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received("Favorite Movie must start on the saved stock bookmark and advance.") {
+            $0.transport.contains { $0.event == "start" } &&
+                $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        XCTAssertEqual(start.position, stock.ticks)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        let session = try XCTUnwrap(start.session)
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await waitUntilFocused(movie)
+        XCTAssertTrue(movieHeading.exists, app.debugDescription)
+        let stopped = try await received("The exact original Favorite Movie play session must report Stop.") {
+            $0.transport.contains { $0.event == "stop" && $0.session == session }
+        }
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.target && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.writes.isEmpty)
+
+        focusTabs()
+        reach(settings, .right, moves: 6)
+        let accounts = app.buttons["Switch or Add Account"].firstMatch
+        if !accounts.waitForExistence(timeout: 2) { remote.press(.select) }
+        reach(accounts, .down)
+        remote.press(.select)
+        let peer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", stock.peerName)).firstMatch
+        XCTAssertTrue(peer.waitForExistence(timeout: 8), app.debugDescription)
+        reach(peer, .down, moves: 9)
+        remote.press(.select)
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        focusHomeOptions()
+        XCTAssertTrue(peerGenre.exists, app.debugDescription)
+        XCTAssertFalse(movieHeading.exists || seriesHeading.exists)
+        try await checkLibrary(stock.peerFavorites, role: "peer")
+        let final = try await receipt()
+        XCTAssertTrue(shelfReads(final, role: "peer").isEmpty)
+        XCTAssertTrue(final.catalog.contains { $0.event == "genreMembers" && $0.authorized && $0.role == "peer" && $0.genre == stock.peerGenre })
+        XCTAssertTrue(final.writes.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinStudioMasterKeepsTheExactSavedShelf() async throws {
         try await stockJellyfinStudioRow(editsSelection: false)
     }

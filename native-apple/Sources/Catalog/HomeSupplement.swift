@@ -41,6 +41,8 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
 
     var id: String { "supplement:" + rawValue }
 
+    var isFavorite: Bool { self != .playlists && self != .collections }
+
     var title: String {
         switch self {
         case .favoriteMovies: "Favorite Movies"

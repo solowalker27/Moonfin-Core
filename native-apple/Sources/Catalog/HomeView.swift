@@ -1074,7 +1074,10 @@ struct HomeView: View {
 
     private var enabledSupplements: Set<HomeSupplement> {
         guard !kidsModePolicy.enabled else { return [] }
-        return Set(HomeSupplement.allCases.filter { layout.isEnabled(row: $0.id, accountID: accountID) })
+        let displaysFavoriteRows = !allowsLibraryListDiscovery || layout.displaysFavoriteRows(accountID: accountID)
+        return Set(HomeSupplement.allCases.filter {
+            (!$0.isFavorite || displaysFavoriteRows) && layout.isEnabled(row: $0.id, accountID: accountID)
+        })
     }
 
     private var supplementLoadSections: Set<HomeSupplement> {
@@ -1162,7 +1165,7 @@ struct HomeView: View {
             default: supplements[section] ?? []
             }
             let items = loaded.map(catalog.resolved).filter { item in
-                section == .playlists || section == .collections || item.userData?.isFavorite != false
+                !section.isFavorite || item.userData?.isFavorite != false
             }
             if !items.isEmpty {
                 shelves[section.id] = CatalogModel.Shelf(title: section.title, items: items, stableID: section.id)
@@ -2460,7 +2463,7 @@ struct HomeLayoutEditor: View {
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
         case libraryListEpisodes(LibraryListKind), playlistDiscovery, genreDiscovery
-        case studioDisplay, studioSettings
+        case favoriteRowsDisplay, studioDisplay, studioSettings
         case libraryListSort(LibraryListSortRoute)
     }
 
@@ -2602,6 +2605,8 @@ struct HomeLayoutEditor: View {
             }
             if usesTVJellyfinRows, row.id == HomeLayout.studios {
                 layout.setStudioRowEnabledInLayout(enabled, accountID: accountID)
+            } else if usesTVJellyfinRows, disabledRowGroup(row.id) == .favorites {
+                layout.setFavoriteRowEnabledInLayout(enabled, row: row.id, accountID: accountID)
             } else {
                 layout.setEnabled(enabled, row: row.id, accountID: accountID)
             }
@@ -2815,7 +2820,10 @@ struct HomeLayoutEditor: View {
         let order = layout.rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: moonbaseOrderEndpoint)
             .filter { availability.hasLineup || ($0 != HomeLayout.liveTV && $0 != HomeLayout.onNow) }
         let orderedRows = order.compactMap { id in allRows.first { $0.id == id } }.filter { row in
-            !usesTVJellyfinRows || row.id != HomeLayout.studios || layout.displaysStudioRow(accountID: accountID)
+            guard usesTVJellyfinRows else { return true }
+            if row.id == HomeLayout.studios { return layout.displaysStudioRow(accountID: accountID) }
+            if disabledRowGroup(row.id) == .favorites { return layout.displaysFavoriteRows(accountID: accountID) }
+            return true
         }
         let enabled = orderedRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
         let disabled = usesTVJellyfinRows ? Dictionary(grouping: orderedRows.filter {
@@ -2829,6 +2837,20 @@ struct HomeLayoutEditor: View {
                                 customIDs: customIDs, availability: availability)
                     if includesLibraryListDiscovery {
                         Section {
+                            Toggle("Display Favorites Rows", isOn: Binding(
+                                get: { layout.displaysFavoriteRows(accountID: accountID) },
+                                set: { displayed in
+                                    update { $0.setDisplaysFavoriteRows(displayed, accountID: accountID) }
+                                    #if os(tvOS)
+                                    visibilityFocusTarget = .favoriteRowsDisplay
+                                    #endif
+                                }
+                            ))
+                            .accessibilityIdentifier("home.favorites.display")
+                            #if os(tvOS)
+                            .focused($rowFocus, equals: .favoriteRowsDisplay)
+                            .id(RowFocus.favoriteRowsDisplay)
+                            #endif
                             Toggle("Display Collections Rows", isOn: Binding(
                                 get: { layout.discoversCollectionRows(accountID: accountID) },
                                 set: { enabled in

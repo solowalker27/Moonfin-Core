@@ -85,6 +85,7 @@ struct HomeLayout {
         var genreOptions: FederatedHomeGenres.Options?
         var studioOptions: HomeStudioShelf.Options?
         var displaysStudioRow: Bool?
+        var displaysFavoriteRows: Bool?
         var seasonalHomePreferences: SeasonalHomePreferences?
         var syncsSeasonalPreferences: Bool?
         var pendingSeasonalPreferences: MoonbaseSeasonalPreferences?
@@ -178,6 +179,22 @@ struct HomeLayout {
 
     mutating func setGenreOptions(_ options: FederatedHomeGenres.Options, accountID: String) {
         accounts[accountID, default: AccountLayout()].genreOptions = options
+    }
+
+    func displaysFavoriteRows(accountID: String) -> Bool {
+        accounts[accountID]?.displaysFavoriteRows ?? HomeSupplement.allCases.contains {
+            $0.isFavorite && isEnabled(row: $0.id, accountID: accountID)
+        }
+    }
+
+    mutating func setDisplaysFavoriteRows(_ displayed: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].displaysFavoriteRows = displayed
+    }
+
+    mutating func setFavoriteRowEnabledInLayout(_ enabled: Bool, row: String, accountID: String) {
+        let displayed = displaysFavoriteRows(accountID: accountID)
+        setDisplaysFavoriteRows(displayed, accountID: accountID)
+        setEnabled(enabled, row: row, accountID: accountID)
     }
 
     func displaysStudioRow(accountID: String) -> Bool {
