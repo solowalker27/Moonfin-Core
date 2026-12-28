@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Studio selection Save and Cancel | Audit the pinned draft selection, Select All and Clear All behavior | Verify pure Back and Cancel, exact selected stock IDs on Save and native focus, independent of peer and genre settings. |
 | Jellyfin iPhone Live TV quality changes | Audit the pinned mobile quality control and shared live replan | Verify the exact channel, rewind position or live edge, safe failure and one stock tuner lifecycle per logical reference. |
-| Jellyfin Apple TV playlist playback Previous | Audit the pinned chapter grace threshold and exact previous occurrence | Verify restart or previous chapter on the same session and an authorized previous playlist occurrence when appropriate. |
+| Jellyfin Apple TV playlist refusal remote focus | Resolve the observed ignored Play/Pause after dismissing a refused Previous action | Require the original paused session to resume on an ordinary first Play/Pause after one alert dismissal, while keeping the change scoped to that workflow. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV playlist Previous, `262f24170`. Seventeen signed checks verified chapter and restart behavior, exact prior repeated occurrence only after accepted Stop, and refusal retaining the old session and saved playlist. Existing Next and Queue and a signed iPhone build passed. Immediate Play/Pause after the refused alert remained unreliable until focus returned to native transport. Dedicated resources were retired.
 
 - Jellyfin Apple TV Display Studio Row, `2471175c0`. Thirty-five signed checks verified the master gate, reachability of Home Options on sparse Home, the exact persisted selections after re-enable, scoped stock playback and Back to the same Studio card. Peer, Genre paging and signed iPhone regressions passed. Dedicated resources were retired.
 
