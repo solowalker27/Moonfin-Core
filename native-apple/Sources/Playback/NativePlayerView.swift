@@ -18,8 +18,9 @@ struct NativePlayerView: View {
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
     #if os(tvOS)
-    @AppStorage(JellyfinTVCaptionSizes.storageKey) private var jellyfinTVCaptionSizes = Data()
+    @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @State private var fullTVTimelinePreview: CGImage?
+    @State private var showsTVPrimaryCaptionPositionPreview = false
     @State private var showsTVStreamingQuality = false
     @State private var showsTVLiveTimeShift = false
     @State private var isApplyingTVStreamingQuality = false
@@ -326,7 +327,7 @@ struct NativePlayerView: View {
                                        separateHDR: separatesHDRCaptionAppearance)
         let isHDR = session.playbackInformation?.usesHDRCaptionProfile == true
         #if os(tvOS)
-        return JellyfinTVCaptionSizes(data: jellyfinTVCaptionSizes).appearance(from: profiles, isHDR: isHDR,
+        return JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences).appearance(from: profiles, isHDR: isHDR,
                                                                                accountID: jellyfinTVCaptionAccountID)
         #else
         return profiles.appearance(isHDR: isHDR)
@@ -795,12 +796,12 @@ struct NativePlayerView: View {
         .overlay(alignment: .bottom) {
             #if os(tvOS)
             // AVKit's native content tabs cover the lower part of the video.
-            let previewsTextAboveControls = isTVExternalSubtitlesFocused
-            #else
-            let previewsTextAboveControls = false
-            #endif
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
-                                  previewsTextAboveControls: previewsTextAboveControls)
+                                  previewsTextAboveControls: isTVExternalSubtitlesFocused,
+                                  previewsPrimaryPosition: showsTVPrimaryCaptionPositionPreview)
+            #else
+            NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity)
+            #endif
         }
         .overlay(alignment: .top) {
             if showsPrimarySubtitleDelay {
@@ -926,7 +927,10 @@ struct NativePlayerView: View {
             }
         }
         .onChange(of: canOpenTVExternalSubtitles) { _, available in
-            if !available { isTVExternalSubtitlesFocused = false }
+            if !available {
+                isTVExternalSubtitlesFocused = false
+                showsTVPrimaryCaptionPositionPreview = false
+            }
         }
         #endif
         #if os(iOS)
@@ -1421,6 +1425,8 @@ struct NativePlayerView: View {
                                           session: session, downloadTarget: canDownloadSubtitles ? subtitleSource : nil,
                                           initialDownloadLanguage: approvedSubtitleSearch?.initialLanguage ?? "eng",
                                           primarySize: tvJellyfinPrimaryCaptionSize,
+                                          primaryOffset: tvJellyfinPrimaryCaptionOffset,
+                                          onPositionPreview: { showsTVPrimaryCaptionPositionPreview = $0 && canOpenTVExternalSubtitles },
                                           isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
                                           onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle,
                                           onContentFocus: {
@@ -1608,10 +1614,21 @@ struct NativePlayerView: View {
         guard let accountID = jellyfinTVCaptionAccountID else { return nil }
         return Binding(get: { primaryCaptionAppearance.renderedTextSize }, set: { updated in
             guard jellyfinTVCaptionAccountID == accountID, canOpenTVExternalSubtitles else { return }
-            var sizes = JellyfinTVCaptionSizes(data: jellyfinTVCaptionSizes)
+            var sizes = JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences)
             sizes.setSize(updated, for: accountID, isHDR: session.playbackInformation?.usesHDRCaptionProfile == true,
                           separatesHDR: separatesHDRCaptionAppearance)
-            jellyfinTVCaptionSizes = sizes.data
+            jellyfinTVCaptionPreferences = sizes.data
+        })
+    }
+
+    private var tvJellyfinPrimaryCaptionOffset: Binding<Double>? {
+        guard let accountID = jellyfinTVCaptionAccountID else { return nil }
+        return Binding(get: { primaryCaptionAppearance.verticalOffset }, set: { updated in
+            guard jellyfinTVCaptionAccountID == accountID, canOpenTVExternalSubtitles else { return }
+            var preferences = JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences)
+            preferences.setOffset(updated, for: accountID, isHDR: session.playbackInformation?.usesHDRCaptionProfile == true,
+                                  separatesHDR: separatesHDRCaptionAppearance)
+            jellyfinTVCaptionPreferences = preferences.data
         })
     }
 

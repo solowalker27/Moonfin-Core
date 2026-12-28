@@ -46,12 +46,12 @@ final class CaptionProfilesTests: XCTestCase {
         profiles.highDynamicRange.textSize = 44
         profiles.highDynamicRange.foreground = .cyan
 
-        var sizes = JellyfinTVCaptionSizes(data: Data())
+        var sizes = JellyfinTVCaptionPreferences(data: Data())
         sizes.setSize(28, for: "viewer-a", isHDR: true, separatesHDR: profiles.separateHDR)
         profiles.separateHDR = true
         sizes.setSize(46, for: "viewer-a", isHDR: true, separatesHDR: profiles.separateHDR)
         sizes.setSize(23, for: "viewer-b", isHDR: false, separatesHDR: profiles.separateHDR)
-        let restored = JellyfinTVCaptionSizes(data: sizes.data)
+        let restored = JellyfinTVCaptionPreferences(data: sizes.data)
 
         let standard = restored.appearance(from: profiles, isHDR: false, accountID: "viewer-a")
         XCTAssertEqual(standard.textSize, 28)
@@ -69,12 +69,55 @@ final class CaptionProfilesTests: XCTestCase {
 
     func testAppleTVJellyfinSizeRetainsOtherProfileAndAcceptsOnlyBoundedFiniteEdits() {
         let profiles = CaptionProfiles(separateHDR: true)
-        var sizes = JellyfinTVCaptionSizes(data: Data())
+        var sizes = JellyfinTVCaptionPreferences(data: Data())
         sizes.setSize(100, for: "viewer-a", isHDR: false, separatesHDR: profiles.separateHDR)
         sizes.setSize(4, for: "viewer-a", isHDR: true, separatesHDR: profiles.separateHDR)
         sizes.setSize(.infinity, for: "viewer-a", isHDR: true, separatesHDR: profiles.separateHDR)
         XCTAssertEqual(sizes.appearance(from: profiles, isHDR: false, accountID: "viewer-a").textSize, 48)
         XCTAssertEqual(sizes.appearance(from: profiles, isHDR: true, accountID: "viewer-a").textSize, 12)
+    }
+
+    func testAppleTVJellyfinPrimaryPositionUsesItsSavedProfileWithLegacyAndFreshDefaults() {
+        let standard = Data(#"{"textSize":23,"verticalOffset":0.05}"#.utf8)
+        let hdr = Data(#"{"foreground":"cyan","verticalOffset":0.50}"#.utf8)
+        let profiles = CaptionProfiles(standard: standard, alternate: hdr, separateHDR: true)
+        var preferences = JellyfinTVCaptionPreferences(data: Data(#"{"viewer-a":{"standard":24,"hdr":30}}"#.utf8))
+        let fresh = CaptionProfiles()
+        XCTAssertEqual(preferences.appearance(from: fresh, isHDR: false, accountID: "new").verticalOffset, 0.04)
+        XCTAssertEqual(preferences.appearance(from: fresh, isHDR: false, accountID: nil).verticalOffset, 0.00)
+        XCTAssertEqual(preferences.appearance(from: profiles, isHDR: false, accountID: "viewer-a").textSize, 24)
+        XCTAssertEqual(preferences.appearance(from: profiles, isHDR: true, accountID: "viewer-a").textSize, 30)
+        XCTAssertEqual(preferences.appearance(from: profiles, isHDR: false, accountID: "viewer-a").verticalOffset, 0.05)
+        XCTAssertEqual(preferences.appearance(from: profiles, isHDR: true, accountID: "viewer-a").verticalOffset, 0.50)
+        XCTAssertEqual(preferences.appearance(from: profiles, isHDR: true, accountID: "viewer-a").renderedOffset, 0.36)
+        let explicitZero = CaptionProfiles(standard: Data(#"{"verticalOffset":0}"#.utf8))
+        XCTAssertEqual(preferences.appearance(from: explicitZero, isHDR: false, accountID: "new").verticalOffset, 0)
+
+        preferences.setOffset(0.18, for: "viewer-a", isHDR: false, separatesHDR: true)
+        preferences.setOffset(0.32, for: "viewer-a", isHDR: true, separatesHDR: true)
+        preferences.setOffset(0.10, for: "viewer-b", isHDR: true, separatesHDR: false)
+        preferences.setOffset(.infinity, for: "viewer-b", isHDR: false, separatesHDR: false)
+        let restored = JellyfinTVCaptionPreferences(data: preferences.data)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: false, accountID: "viewer-a").verticalOffset, 0.18)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: true, accountID: "viewer-a").verticalOffset, 0.32)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: true, accountID: "viewer-a").foreground, .cyan)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: true, accountID: "viewer-a").textSize, 30)
+        let transcoded = CaptionProfiles.isHDR(range: "HDR10", isTranscoding: true)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: transcoded, accountID: "viewer-a").verticalOffset, 0.18)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: false, accountID: "viewer-b").verticalOffset, 0.10)
+        XCTAssertEqual(restored.appearance(from: profiles, isHDR: true, accountID: "viewer-b").verticalOffset, 0.50)
+    }
+
+    func testAppleTVJellyfinPrimaryPositionNormalizesLegacyOffsetsOnlyOnDeliberateEdits() {
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.05, raising: true), 0.06)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.05, raising: false), 0.04)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.50, raising: false), 0.36)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.50, raising: true), 0.36)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: -0.02, raising: true), 0)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.04, raising: true), 0.06)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.12, raising: false), 0.10)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.36, raising: true), 0.36)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0, raising: false), 0)
     }
 
     func testServerVideoRangeUsesTheCurrentResolvedStream() throws {

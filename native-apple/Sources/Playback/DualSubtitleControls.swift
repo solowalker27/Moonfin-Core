@@ -344,6 +344,8 @@ struct TVExternalSubtitleControls: View {
     let downloadTarget: RemoteSubtitleDownloadTarget?
     let initialDownloadLanguage: String
     let primarySize: Binding<Double>?
+    let primaryOffset: Binding<Double>?
+    let onPositionPreview: (Bool) -> Void
     let isDownloadCurrent: @MainActor (RemoteSubtitleDownloadTarget) -> Bool
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
     let onContentFocus: (Bool) -> Void
@@ -381,6 +383,16 @@ struct TVExternalSubtitleControls: View {
                             Label("Subtitle Size", systemImage: "textformat.size")
                         }
                         .accessibilityIdentifier("playback.primarySubtitleSize.open")
+                    }
+                    if let primaryOffset {
+                        NavigationLink {
+                            TVPrimarySubtitleOffset(session: session, trackID: track.id, offset: primaryOffset)
+                                .onAppear { onPositionPreview(true) }
+                                .onDisappear { onPositionPreview(false) }
+                        } label: {
+                            Label("Vertical Offset", systemImage: "arrow.up.and.down")
+                        }
+                        .accessibilityIdentifier("playback.primarySubtitleOffset.open")
                     }
                 }
                 if session.canClearTVExternalSubtitle {
@@ -447,6 +459,37 @@ struct TVExternalSubtitleControls: View {
     }
 }
 
+private struct TVPrimarySubtitleOffset: View {
+    let session: NativePlayerSession
+    let trackID: Int
+    @Binding var offset: Double
+    @Environment(\.dismiss) private var dismiss
+
+    private var canAdjust: Bool { session.offersPrimarySubtitleDelay && session.selectedExternalSubtitle == trackID }
+    private var shownOffset: Double { min(CaptionAppearance.maximumVerticalOffset, max(0, offset)) }
+
+    var body: some View {
+        Form {
+            Text(shownOffset, format: .percent.precision(.fractionLength(0)))
+                .accessibilityIdentifier("playback.primarySubtitleOffset.value")
+            Button("Decrease", systemImage: "arrow.down") { step(raising: false) }
+                .disabled(offset == 0)
+                .accessibilityIdentifier("playback.primarySubtitleOffset.decrease")
+            Button("Increase", systemImage: "arrow.up") { step(raising: true) }
+                .disabled(offset == CaptionAppearance.maximumVerticalOffset)
+                .accessibilityIdentifier("playback.primarySubtitleOffset.increase")
+        }
+        .navigationTitle("Vertical Offset")
+        .onChange(of: canAdjust) { _, available in
+            if !available { dismiss() }
+        }
+    }
+
+    private func step(raising: Bool) {
+        if canAdjust { offset = JellyfinTVCaptionPreferences.steppedOffset(from: offset, raising: raising) }
+    }
+}
+
 private struct TVPrimarySubtitleSize: View {
     let session: NativePlayerSession
     let trackID: Int
@@ -502,6 +545,7 @@ struct NativeSubtitleOverlay: View {
     let primaryAppearance: CaptionAppearance
     var videoGravity: AVLayerVideoGravity = .resizeAspect
     var previewsTextAboveControls = false
+    var previewsPrimaryPosition = false
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -528,8 +572,7 @@ struct NativeSubtitleOverlay: View {
                             }
                         }
                         .padding(.horizontal)
-                        .padding(previewsTextAboveControls ? .top : .bottom,
-                                 previewsTextAboveControls ? 68 : 44 + geometry.size.height * primaryAppearance.renderedOffset)
+                        .padding(previewsTextAboveControls ? .top : .bottom, textInset(forHeight: geometry.size.height))
                         .frame(maxWidth: .infinity, maxHeight: .infinity,
                                alignment: previewsTextAboveControls ? .top : .bottom)
                     }
@@ -537,6 +580,14 @@ struct NativeSubtitleOverlay: View {
             }
         }
         .allowsHitTesting(false)
+    }
+
+    private func textInset(forHeight height: CGFloat) -> CGFloat {
+        guard previewsTextAboveControls else { return 44 + height * primaryAppearance.renderedOffset }
+        guard previewsPrimaryPosition else { return 68 }
+        // Keep the real cue above AVKit's tab while previewing the same upward movement.
+        let distanceFromHighest = CaptionAppearance.maximumVerticalOffset - primaryAppearance.renderedOffset
+        return 68 + height * 0.75 * distanceFromHighest
     }
 
     private func bitmapOverlay(_ frame: PGSSubtitleFrame) -> some View {

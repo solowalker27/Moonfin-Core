@@ -281,7 +281,7 @@ def write_external_pgs_fixture(folder, selected_stem, other_file, iphone_pgs):
 
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
-                  primary_text=False, primary_size=False, external_pgs=False, preplay_pgs=False, iphone_pgs=False):
+                  primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False, iphone_pgs=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -302,7 +302,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             duration = 100
         size = "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
-                    color="navy" if external_pgs or primary_size else "red" if testing_preview else None,
+                    color="navy" if external_pgs or stable_primary_text else "red" if testing_preview else None,
                     preview_bands=testing_preview, motion_marker=motion_marker,
                     phone_filmstrip=phone_filmstrip, dual_audio=preplay_pgs and name == TITLE)
         metadata = f"<movie><title>{name}</title><year>2025</year></movie>\n"
@@ -318,7 +318,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
                 edl = PRIMARY_DELAY_EDL
             (sidecar / f"{stem}.edl").write_text(edl)
             if primary_text:
-                write_primary_caption_cues(folder, stem, stable_cue=primary_size)
+                write_primary_caption_cues(folder, stem, stable_cue=stable_primary_text)
             elif external_pgs:
                 write_external_pgs_fixture(folder, stem, other_file, iphone_pgs)
             else:
@@ -535,7 +535,8 @@ def main():
     parser.add_argument("--mode", choices=("direct", "remux", "encode"), default="direct")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
-                                                          "subtitles-pgs-paused", "subtitles-size-paused", "timeline-paused", "timeline-moving"),
+                                                          "subtitles-pgs-paused", "subtitles-size-paused", "subtitles-offset-paused",
+                                   "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
                           help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
@@ -586,8 +587,8 @@ def main():
         parser.error("--expect-tv-player-sheet-first-press-loss requires a Timeline player-sheet mode.")
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
-    primary_size = arguments.tv_player_sheet == "subtitles-size-paused"
-    primary_text = primary_size or arguments.tv_player_sheet == "subtitles-delay-paused"
+    stable_primary_text = arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
+    primary_text = stable_primary_text or arguments.tv_player_sheet == "subtitles-delay-paused"
     iphone_preplay_pgs = arguments.iphone_preplay_pgs
     preplay_pgs = arguments.tv_preplay_pgs or iphone_preplay_pgs
     iphone_pgs = arguments.iphone_external_pgs or iphone_preplay_pgs
@@ -621,7 +622,7 @@ def main():
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip, player_sheet=player_sheet,
-                      primary_text=primary_text, primary_size=primary_size, external_pgs=external_pgs,
+                      primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
                       preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs)
         expected_external_pgs = None
         if external_pgs:
