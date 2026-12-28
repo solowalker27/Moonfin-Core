@@ -88,19 +88,28 @@ struct PlaybackControlsLockOverlay: View {
             .accessibilityHidden(true)
             .overlay(alignment: .topTrailing) {
                 if lock.showsUnlockHint(voiceOverEnabled: voiceOverEnabled) {
-                    Label("Long press to unlock", systemImage: "lock.fill")
+                    let prompt = voiceOverEnabled
+                        ? LocalizedStringKey("Unlock playback controls")
+                        : LocalizedStringKey("Long press to unlock")
+                    Label {
+                        Text(prompt).fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "lock.fill")
+                    }
                         .font(.callout.weight(.medium))
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
+                        .frame(minWidth: 44, minHeight: 44)
                         .glassEffect(.regular.interactive(), in: .capsule)
                         .contentShape(.interaction, Capsule())
                         .onLongPressGesture(perform: unlock)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Long press to unlock")
+                        .accessibilityLabel("Unlock playback controls")
+                        .accessibilityHint("Restores the playback controls.")
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { unlock() }
+                        .accessibilityAction(.default, unlock)
                         .accessibilityIdentifier("playback.controlsLock.unlock")
-                        .padding([.top, .trailing], 16)
+                        .padding([.top, .horizontal], 16)
                 }
             }
             .task(id: voiceOverEnabled ? nil : lock.hintID) {

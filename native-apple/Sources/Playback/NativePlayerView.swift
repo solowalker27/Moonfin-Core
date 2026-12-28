@@ -759,7 +759,9 @@ struct NativePlayerView: View {
 
             Group {
                 #if os(iOS)
-                if !session.request.isAudio {
+                if controlsLock.isLocked {
+                    EmptyView()
+                } else if !session.request.isAudio {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
                             leadingActions.fixedSize()

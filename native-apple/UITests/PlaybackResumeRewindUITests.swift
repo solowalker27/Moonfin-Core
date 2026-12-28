@@ -317,7 +317,7 @@ final class PlaybackResumeRewindUITests: XCTestCase {
         XCTAssertFalse(lockedHint.exists)
         picture.tap()
         XCTAssertTrue(lockedHint.waitForExistence(timeout: 4))
-        XCTAssertEqual(lockedHint.label, "Long press to unlock")
+        XCTAssertEqual(lockedHint.label, "Unlock playback controls")
         XCTAssertGreaterThan(lockedHint.frame.midX, app.frame.midX, "The unlock hint sits at the trailing edge.")
         XCTAssertLessThan(lockedHint.frame.minY, app.frame.minY + app.frame.height / 4)
         XCTAssertFalse(app.playerCloseControl.exists)

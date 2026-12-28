@@ -285,6 +285,176 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(isCurrent))
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneControlsLockExposesTheAccessibleUnlockTarget() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let mode = fixture["MOONFIN_IPHONE_CONTROLS_LOCK"], ["standard", "larger"].contains(mode),
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"], let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Controls Lock fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+
+        func reports() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func wait(_ message: String, after count: Int = 0, matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(18)
+            repeat {
+                if let event = try await reports().dropFirst(count).first(where: predicate) { return event }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, message)
+        }
+        func setTextSize(_ size: String, expected: String) async throws {
+            struct ContentSize: Decodable { let size: String }
+            var request = URLRequest(url: address.appending(path: "fixture/controls-lock-text/" + size))
+            request.httpMethod = "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            XCTAssertEqual(try JSONDecoder().decode(ContentSize.self, from: data).size, expected)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Settings", in: app)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+        search.tap()
+        search.typeText("Resume from Last Position")
+        let resume = app.buttons["settings.search.result.resume"].firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 6), app.debugDescription)
+        resume.tap()
+        let setting = app.switches["settings.playback.controlsLock"].firstMatch
+        for _ in 0..<4 where !setting.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(setting.isHittable, app.debugDescription)
+        XCTAssertEqual(setting.value as? String, "0")
+        let switchControl = setting.switches.firstMatch
+        if switchControl.exists { switchControl.tap() }
+        else { setting.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap() }
+        XCTAssertEqual(setting.value as? String, "1")
+
+        let title = "Playback Diagnostics Fixture"
+        openStockResultFromSearch(title, item: item, in: app)
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable, app.debugDescription)
+        version.tap()
+        let selected = app.buttons[edition].firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 8), app.debugDescription)
+        selected.tap()
+        for _ in 0..<6 where !app.buttons["detail.play"].isHittable { app.swipeDown() }
+        openPlayback(in: app)
+        let start = try await wait("The authorized selected original must start.") { $0.event == "start" && $0.status == 204 }
+        let session = try XCTUnwrap(start.session)
+        func current(_ event: SubtitleReport) -> Bool {
+            event.authorized && event.item == item && event.source == source && event.session == session
+        }
+        XCTAssertTrue(current(start))
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, 4, accuracy: 0.4)
+        let chrome = try waitForInitialChrome(in: app)
+        let unlock = app.buttons["playback.controlsLock.unlock"].firstMatch
+        XCTAssertFalse(unlock.exists)
+        let lock = app.buttons["playback.controlsLock.lock"].firstMatch
+        XCTAssertTrue(lock.exists && app.showsPlaybackControl(in: lock.frame), app.debugDescription)
+        lock.tap()
+        XCTAssertTrue(unlock.waitForExistence(timeout: 4), app.debugDescription)
+        let regular = unlock.frame
+        XCTAssertTrue(app.showsPlaybackControl(in: regular), "The unlock instruction must be present in rendered pixels.")
+        continueAfterFailure = true
+        XCTAssertGreaterThanOrEqual(regular.height, 44, "The printed unlock hint needs a 44-point hit region.")
+        XCTAssertGreaterThanOrEqual(regular.width, 44)
+        XCTAssertEqual(unlock.label, "Unlock playback controls", "The accessible action names the result of activation.")
+        continueAfterFailure = false
+        let regularSize = String(format: "%.1f × %.1f pt", regular.width, regular.height)
+        attach(app.screenshot(), named: "Controls Lock at standard system text size, \(regularSize)")
+
+        func assertOnlyUnlockIsAvailable() {
+            XCTAssertEqual(app.buttons.matching(identifier: "playback.controlsLock.unlock").count, 1)
+            for name in ["Play/Pause", "Close Button", "playback-close", "playback.controlsLock.transport",
+                         "playback.information.open", "playback.controlsLock.lock", "playback.airPlay"] {
+                XCTAssertFalse(app.buttons[name].exists, "Locked controls must hide \(name) from the accessibility tree.")
+            }
+            XCTAssertFalse(app.sliders["playback.videoTimeline.slider"].exists)
+        }
+        assertOnlyUnlockIsAvailable()
+        tap(chrome.transport, in: app)
+        tap(chrome.close, in: app)
+        XCTAssertTrue(unlock.exists)
+        assertOnlyUnlockIsAvailable()
+
+        if mode == "larger" {
+            try await setTextSize("larger", expected: "accessibility-extra-extra-extra-large")
+            let enlarged = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                unlock.exists && unlock.frame.height > regular.height + 8 && app.showsPlaybackControl(in: unlock.frame)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [enlarged], timeout: 5), .completed, app.debugDescription)
+            let frame = unlock.frame
+            XCTAssertGreaterThanOrEqual(frame.minX, app.frame.minX + 15)
+            XCTAssertLessThanOrEqual(frame.maxX, app.frame.maxX - 15)
+            XCTAssertLessThan(frame.minY, app.frame.minY + app.frame.height / 4)
+            XCTAssertTrue(app.frame.contains(frame))
+            XCTAssertEqual(unlock.label, "Unlock playback controls")
+            let enlargedSize = String(format: "%.1f × %.1f pt", frame.width, frame.height)
+            attach(app.screenshot(), named: "Fully visible unlock target at the largest system text size, \(enlargedSize)")
+        } else {
+            XCTAssertGreaterThan(regular.midX, app.frame.midX)
+            XCTAssertLessThan(regular.minY, app.frame.minY + app.frame.height / 4)
+        }
+        tapPicture(in: app)
+        XCTAssertTrue(unlock.waitForExistence(timeout: 4), app.debugDescription)
+        try app.performAccessibilityAudit(for: [.hitRegion, .textClipped]) { issue in
+            issue.element?.identifier != "playback.controlsLock.unlock"
+        }
+        tapPicture(in: app)
+        XCTAssertTrue(unlock.waitForExistence(timeout: 4), app.debugDescription)
+        unlock.tap()
+        XCTAssertTrue(unlock.exists, "A touch tap alone must keep the screen locked.")
+        assertOnlyUnlockIsAvailable()
+        let whileLocked = try await reports()
+        XCTAssertFalse(whileLocked.contains { $0.event == "stop" || ($0.event == "progress" && $0.paused == true) })
+        unlock.press(forDuration: 0.9)
+        let transport = app.buttons["playback.controlsLock.transport"].firstMatch
+        XCTAssertTrue(transport.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(transport.label, "Pause")
+        XCTAssertFalse(unlock.exists)
+        XCTAssertFalse(app.buttons["Play/Pause"].exists)
+        if mode == "larger" { try await setTextSize("standard", expected: "large") }
+
+        transport.tap()
+        let paused = try await wait("Only the restored transport may pause the exact original.", after: whileLocked.count) {
+            $0.event == "progress" && current($0) && $0.paused == true
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(paused.ticks), try XCTUnwrap(start.ticks))
+        XCTAssertEqual(transport.label, "Play")
+        transport.tap()
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.showsPlaybackControl(in: close.frame), "The restored Close control must be visible.")
+        close.tap()
+        XCTAssertTrue(app.buttons["detail.play"].wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[title].firstMatch.exists)
+        let stop = try await wait("Native Close must report one accepted Stop for the exact original.") {
+            $0.event == "stop" && $0.status == 204 && current($0)
+        }
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(stop.ticks), try XCTUnwrap(paused.ticks))
+        let ended = try await reports()
+        XCTAssertEqual(ended.filter { $0.event == "negotiate" }.map(\.item), [item])
+        XCTAssertEqual(ended.filter { $0.event == "start" }.compactMap(\.session), [session])
+        XCTAssertEqual(ended.filter { $0.event == "stop" }.compactMap(\.session), [session])
+        XCTAssertTrue(ended.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(current))
+        XCTAssertTrue(ended.contains { $0.event == "edl" && $0.item == item && $0.source == source && $0.status == 200 && $0.authorized })
+    }
+
     private struct SubtitleReport: Decodable {
         let event: String
         let item: String

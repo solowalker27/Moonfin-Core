@@ -40,6 +40,8 @@ IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testS
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
 IPHONE_PIP_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                    "testStockJellyfinIPhonePictureInPictureKeepsTheOriginalEDLSession")
+IPHONE_CONTROLS_LOCK_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                             "testStockJellyfinIPhoneControlsLockExposesTheAccessibleUnlockTarget")
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
 IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
@@ -62,6 +64,18 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def exchange(self):
         route = urlsplit(self.path).path
+        if getattr(self.server, "iphone_controls_lock", False) and route.startswith("/fixture/controls-lock-text/"):
+            sizes = {"standard": "large", "larger": "accessibility-extra-extra-extra-large"}
+            size = sizes.get(route.rsplit("/", 1)[-1])
+            if (self.command != "POST" or size is None
+                    or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key):
+                return self.reply(404)
+            settings = ["xcrun", "simctl", "ui", self.server.inline_device, "content_size"]
+            subprocess.run([*settings, size], check=True, stdout=subprocess.DEVNULL)
+            applied = subprocess.check_output(settings, text=True).strip()
+            with self.server.lock:
+                self.server.receipt["contentSizes"].append(applied)
+            return self.reply(200, json.dumps({"size": applied}).encode())
         if self.server.inline_scrub and route.startswith("/fixture/inline-scrub/"):
             if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
                 return self.reply(404)
@@ -634,6 +648,8 @@ def main():
                           help="Verify iPhone Details PGS, native audio, Cancel, and Off on the selected edition.")
     scenario.add_argument("--iphone-pip", choices=("foreground", "manual", "automatic"),
                           help="Check the exact iPhone Direct Play session through foregrounding or Picture in Picture.")
+    scenario.add_argument("--iphone-controls-lock", choices=("standard", "larger"),
+                          help="Verify the stock iPhone unlock target at the current or larger system text size.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
                           help="Verify a selected edition's native pre-play PGS, independent audio and Off.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
@@ -707,7 +723,9 @@ def main():
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
-    if (arguments.quality_stop or player_sheet or seek_preview or arguments.iphone_pip or arguments.tv_standalone_steps) and arguments.mode != "direct":
+    requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
+                           arguments.iphone_controls_lock, arguments.tv_standalone_steps))
+    if requires_direct and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
         parser.error("--result-bundle must point to a new test result.")
@@ -722,7 +740,7 @@ def main():
         arrange_media(root / "media", arguments.mode, arguments.quality_stop, seek_preview,
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip,
-                      player_sheet=player_sheet or bool(arguments.iphone_pip),
+                      player_sheet=player_sheet or bool(arguments.iphone_pip or arguments.iphone_controls_lock),
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
                       preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing,
                       standalone_steps=arguments.tv_standalone_steps)
@@ -765,6 +783,7 @@ def main():
                 relay.recognizes_subtitle_reads = primary_text or external_pgs
                 relay.quality_stop = arguments.quality_stop
                 relay.iphone_preplay_pgs = iphone_preplay_pgs
+                relay.iphone_controls_lock = arguments.iphone_controls_lock
                 relay.intercepted_stop = False
                 relay.inline_capture = root / "iphone-held-preview.png" if arguments.iphone_inline_preview else None
                 relay.inline_scrub = iphone_scrub
@@ -778,6 +797,8 @@ def main():
                 relay.receipt = {"events": []}
                 if standalone_metadata:
                     relay.receipt["standalone"] = standalone_metadata
+                if arguments.iphone_controls_lock:
+                    relay.receipt["contentSizes"] = []
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 env = dict(os.environ, **{
@@ -804,6 +825,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PIP": arguments.iphone_pip or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_CONTROLS_LOCK": arguments.iphone_controls_lock or "",
                     "TEST_RUNNER_MOONFIN_TV_EXTERNAL_PGS_TRACKS": json.dumps(delay_tracks) if external_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PREPLAY_PGS": "1" if preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET_EXPECT_FIRST_PRESS_LOSS": "1" if arguments.expect_tv_player_sheet_first_press_loss else "",
@@ -825,8 +847,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip else "MoonfinNativeTV"
-                if arguments.iphone_pip:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock else "MoonfinNativeTV"
+                if arguments.iphone_controls_lock:
+                    tests = [IPHONE_CONTROLS_LOCK_TEST]
+                elif arguments.iphone_pip:
                     tests = [IPHONE_PIP_TEST]
                 elif arguments.iphone_scrub_pause == "lifecycle":
                     env.update({
