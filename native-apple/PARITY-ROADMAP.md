@@ -12,14 +12,18 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Favorite Artists Home shelf | Audit pinned Music Artist eligibility and reuse the native Artist detail route | Verify a separate opt-in shelf with exact artist paging, authorized related albums and playback, Back focus and separate viewers. |
+| Jellyfin Apple TV Favorite Albums continuation | Audit the existing typed Album shelf against the reference 15-item pager | Verify a later-page Album and exact playback, retained focus, independent viewer and the existing toggle. |
 | Jellyfin iPhone secondary subtitle timing | Audit the pinned cue timing panel and the existing SwiftUI delay controls | Verify the first actionable difference with two exact source-time cues, independent primary timing and native touch targets. |
-| Jellyfin Apple TV audiobook sleep timer dismissal | Audit the replacement chooser after a real elapsed timer | Verify closing the chooser leaves the exact audiobook paused and preserves native focus and deliberate playback. |
+| Jellyfin Apple TV clickpad seek policy | Audit the three reference choices with public native AVKit controls | Verify that a blocked first direction reveals controls without seeking and that deliberate movement, pause and native playback remain usable on the same stock session. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Favorite Artists, `8bc427746`. Fifty-four signed checks verified an opt-in typed shelf, exact second-page Artist and Album navigation, native Direct Play of the selected authorized track and Back to the same Home card. Viewer isolation, ordinary Favorites, related shelves and signed iPhone passed. Dedicated resources were retired.
+
+- Jellyfin Apple TV audiobook timer dismissal, `1174340bc`. Six signed stock checks verified a real five minutes, one Back from the replacement chooser with Timer Off, original pause and restored Play focus, deliberate resume and one exact Stop. The existing replacement choice and End of Chapter passed. Dedicated resources were retired.
 
 - Jellyfin iPhone text subtitle size, `c0a6095ba`. Signed stock measured 24-point and 31-point glyphs at sizes 20 and 26 with the same saved picture-relative anchor. The 12–48 even grid, separate viewer and HDR values, existing size migration, stock authored PGS and signed Apple TV passed. Dedicated resources were retired.
 
@@ -95,7 +99,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 - Jellyfin iPhone DVR completion during playback, `af7109063`. Signed stock verified exact authorized recording refresh immediately after the growing session’s accepted Stop, completed title, episode context, duration and actions, then finite playback from the same recording without reopening the tuner. Existing growing and completed playback and the signed Apple TV build passed. Dedicated resources were retired.
 
-- Jellyfin Apple TV elapsed audiobook sleep timer, `613122c6a`. Signed stock waited a real five minutes of play, kept the exact source paused while choosing a replacement 15-minute timer, and resumed and stopped the same session. Chapter-end, speed, Playback Info and nine signed iPhone transport checks passed. Closing the replacement chooser without choosing remains unverified on stock. Dedicated resources were retired.
+- Jellyfin Apple TV elapsed audiobook sleep timer, `613122c6a`. Signed stock waited a real five minutes of play, kept the exact source paused while choosing a replacement 15-minute timer, and resumed and stopped the same session. Chapter-end, speed, Playback Info and nine signed iPhone transport checks passed. Closing the replacement chooser has separate signed coverage in `1174340bc`. Dedicated resources were retired.
 
 - Jellyfin Apple TV individual episodes on discovered playlist shelves, `0c4956c19`. Thirty signed checks verified original playlist occurrences, default series folding without extra catalog requests, exact episode playback and Back, and safe native Back after a denied parent. Playlist order, aggregate order, Collection expansion and signed iPhone passed. Dedicated resources were retired.
 
