@@ -64,6 +64,7 @@ struct HomeView: View {
         let session: ServerSession
         let sections: Set<HomeSupplement>
         let favoriteOptions: HomeFavoriteRowOptions?
+        let favoriteScopes: [HomeSupplement: HomeFavoriteShelfScope]
     }
 
     private struct LibraryListShelfLoad: Equatable {
@@ -249,6 +250,8 @@ struct HomeView: View {
     @State private var liveTVWatchUnavailable = false
     @State private var liveTVRefresh = 0
     @State private var supplements: [HomeSupplement: [MediaItem]] = [:]
+    @State private var favoriteShelfPaging: [HomeSupplement: HomeFavoriteShelfPaging] = [:]
+    @State private var favoriteShelfPageTasks: [HomeSupplement: Task<Void, Never>] = [:]
     @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
@@ -1088,11 +1091,19 @@ struct HomeView: View {
 
     private var supplementLoad: SupplementLoad? {
         guard let session = catalog.server?.session else { return nil }
+        guard !allowsLibraryListDiscovery || accounts.active == session else { return nil }
         let enabled = enabledSupplements
         let sections = allowsLibraryListDiscovery ? enabled.subtracting([.collections, .playlists]) : enabled
         let options = allowsLibraryListDiscovery && sections.contains(where: \.isFavorite)
             ? layout.favoriteRowOptions(accountID: accountID) : nil
-        return .init(session: session, sections: sections, favoriteOptions: options)
+        let favoriteScopes: [HomeSupplement: HomeFavoriteShelfScope] = if let options {
+            Dictionary(uniqueKeysWithValues: sections.filter(\.supportsFavoritePaging).map { section in
+                (section, .init(session: session, profileRevision: accounts.activeProfileRevision, section: section, options: options))
+            })
+        } else {
+            [:]
+        }
+        return .init(session: session, sections: sections, favoriteOptions: options, favoriteScopes: favoriteScopes)
     }
 
     private func libraryListShelfLoad(_ kind: LibraryListKind) -> LibraryListShelfLoad? {
@@ -1173,6 +1184,8 @@ struct HomeView: View {
             let loaded = switch section {
             case .collections where allowsLibraryListDiscovery: libraryListShelfItems(.collection)
             case .playlists where allowsLibraryListDiscovery: libraryListShelfItems(.playlist)
+            case let favorite where allowsLibraryListDiscovery && favorite.supportsFavoritePaging:
+                favoriteShelf(for: favorite)?.items ?? []
             default: supplements[section] ?? []
             }
             let items = loaded.map(catalog.resolved).filter { item in
@@ -1475,6 +1488,7 @@ struct HomeView: View {
             if loading {
                 cancelActivityPaging()
                 for rowID in Array(genreShelfPageTasks.keys) { cancelGenreShelfPage(rowID) }
+                for section in Array(favoriteShelfPageTasks.keys) { cancelFavoriteShelfPage(section) }
             }
         }
         .onChange(of: localNextUpWindow) { _, window in
@@ -1512,6 +1526,7 @@ struct HomeView: View {
         .task(id: studioLoad) { await loadStudios(studioLoad) }
         .onDisappear {
             for rowID in Array(genreShelfPageTasks.keys) { cancelGenreShelfPage(rowID) }
+            for section in Array(favoriteShelfPageTasks.keys) { cancelFavoriteShelfPage(section) }
             cancelActivityPaging()
             cancelLatestPages()
             genrePage?.cancel()
@@ -1788,19 +1803,78 @@ struct HomeView: View {
         open(item)
     }
 
+    private enum SupplementContent: Sendable {
+        case preview([MediaItem])
+        case firstPage(HomeFavoriteShelfScope, MediaPage)
+    }
+
     private func loadSupplements(_ load: SupplementLoad?) async {
-        guard !Task.isCancelled, let load, load == supplementLoad, let server = catalog.server else { return }
-        let results = await withTaskGroup(of: (HomeSupplement, [MediaItem]).self) { group in
+        guard !Task.isCancelled, load == supplementLoad else { return }
+        for section in Array(favoriteShelfPaging.keys) where favoriteShelfPaging[section]?.scope != load?.favoriteScopes[section] {
+            cancelFavoriteShelfPage(section)
+            favoriteShelfPaging[section] = nil
+        }
+        guard let load, let server = catalog.server else { return }
+        await withTaskGroup(of: (HomeSupplement, SupplementContent?).self) { group in
             for section in load.sections {
-                group.addTask {
-                    (section, (try? await section.load(server: server, favoriteOptions: load.favoriteOptions)) ?? [])
+                if let scope = load.favoriteScopes[section] {
+                    guard favoriteShelfPaging[section]?.scope != scope else { continue }
+                    group.addTask {
+                        let page = try? await section.favoritePage(server: server, options: scope.options, offset: 0)
+                        return (section, page.map { .firstPage(scope, $0) })
+                    }
+                } else {
+                    group.addTask {
+                        let items = try? await section.load(server: server, favoriteOptions: load.favoriteOptions)
+                        return (section, items.map { .preview($0) })
+                    }
                 }
             }
-            var result: [HomeSupplement: [MediaItem]] = [:]
-            for await (section, items) in group { result[section] = items }
-            return result
+            var previews: [HomeSupplement: [MediaItem]] = [:]
+            for await (section, content) in group {
+                guard !Task.isCancelled, load == supplementLoad else { return }
+                switch content {
+                case .preview(let items):
+                    previews[section] = items
+                case .firstPage(let scope, let page):
+                    favoriteShelfPaging[section] = .init(scope: scope, firstPage: page, pageSize: HomeSupplement.favoritePageSize)
+                case nil:
+                    break
+                }
+            }
+            if !Task.isCancelled, load == supplementLoad { supplements = previews }
         }
-        if !Task.isCancelled, load == supplementLoad { supplements = results }
+    }
+
+    private func favoriteShelf(for section: HomeSupplement) -> HomeFavoriteShelfPaging? {
+        guard let scope = supplementLoad?.favoriteScopes[section],
+              let paging = favoriteShelfPaging[section], paging.scope == scope else { return nil }
+        return paging
+    }
+
+    private func loadMoreFavoriteShelf(_ section: HomeSupplement, focusedID: String? = nil) {
+        guard scenePhase == .active, atCatalogRoot, !editingLayout, !catalog.loadingHome,
+              let paging = favoriteShelf(for: section), let server = catalog.server,
+              focusedID.map(paging.shouldLoad(near:)) ?? paging.hasFailure,
+              let request = favoriteShelfPaging[section]?.start() else { return }
+        let homeRevision = catalog.homeRevision
+        favoriteShelfPageTasks[section] = Task {
+            guard !Task.isCancelled, favoriteShelf(for: section)?.request == request else { return }
+            let page = try? await section.favoritePage(server: server, options: request.scope.options, offset: request.offset)
+            guard !Task.isCancelled, favoriteShelfPaging[section]?.request == request else { return }
+            favoriteShelfPageTasks[section] = nil
+            guard !catalog.loadingHome, catalog.homeRevision == homeRevision,
+                  let scope = favoriteShelf(for: section)?.scope else {
+                favoriteShelfPaging[section]?.cancel()
+                return
+            }
+            favoriteShelfPaging[section]?.finish(request, page: page, currentScope: scope)
+        }
+    }
+
+    private func cancelFavoriteShelfPage(_ section: HomeSupplement) {
+        favoriteShelfPageTasks.removeValue(forKey: section)?.cancel()
+        favoriteShelfPaging[section]?.cancel()
     }
 
     private func loadSortedLibraryListShelf(_ load: LibraryListShelfLoad?) async {
@@ -1919,7 +1993,8 @@ struct HomeView: View {
                 guard !Task.isCancelled, load == customLoad else { return }
                 switch content {
                 case .items(let items): customItems[row.id] = (owner, row.source, items)
-                case .genre(let scope, let page): genreShelfPaging[row.id] = .init(scope: scope, firstPage: page)
+                case .genre(let scope, let page):
+                    genreShelfPaging[row.id] = .init(scope: scope, firstPage: page, pageSize: FederatedHomeGenres.pageSize)
                 case nil: break
                 }
                 enqueue()
@@ -2140,6 +2215,18 @@ struct HomeView: View {
                 loadMore: listeningSnapshot?.nextOffset != nil ? loadMoreListening : nil,
                 loadingMore: listeningPageTask != nil, retryingMore: listeningPageFailed,
                 loadMoreIdentifier: "home.listening.loadMore", hideActionTitle: "Hide from Continue Listening"
+            )
+        }
+
+        if let section = HomeSupplement.allCases.first(where: { $0.id == row }),
+           let paging = favoriteShelf(for: section) {
+            return MediaShelf(
+                catalog: catalog, shelf: shelf, open: open,
+                rowStyle: rowStyle, imageType: rowImageType(row),
+                loadMore: paging.hasFailure ? { loadMoreFavoriteShelf(section) } : nil,
+                loadingMore: paging.request != nil, retryingMore: paging.hasFailure,
+                loadMoreIdentifier: "home.favorites.retryPage",
+                onItemFocused: { loadMoreFavoriteShelf(section, focusedID: $0) }
             )
         }
 

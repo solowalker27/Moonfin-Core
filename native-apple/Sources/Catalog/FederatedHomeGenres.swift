@@ -154,16 +154,20 @@ struct FederatedHomeGenres: Sendable {
     }
 }
 
-struct HomeGenreShelfPaging {
-    private static let focusLookAhead = 8
-    private static let itemLimit = 100
+struct HomeGenreShelfScope: Equatable, Sendable {
+    let session: ServerSession
+    let profileRevision: UUID
+    let genreID: String
+    let options: FederatedHomeGenres.Options
+}
 
-    struct Scope: Equatable, Sendable {
-        let session: ServerSession
-        let profileRevision: UUID
-        let genreID: String
-        let options: FederatedHomeGenres.Options
-    }
+typealias HomeGenreShelfPaging = HomeFocusedShelfPaging<HomeGenreShelfScope>
+
+struct HomeFocusedShelfPaging<Owner: Equatable & Sendable> {
+    typealias Scope = Owner
+
+    private static var focusLookAhead: Int { 8 }
+    private static var itemLimit: Int { 100 }
 
     struct Request: Equatable, Sendable {
         let scope: Scope
@@ -178,9 +182,9 @@ struct HomeGenreShelfPaging {
     private var sawNoNewItems = false
     private var cursor: HomeShelfPageCursor
 
-    init(scope: Scope, firstPage: MediaPage) {
+    init(scope: Scope, firstPage: MediaPage, pageSize: Int) {
         self.scope = scope
-        cursor = HomeShelfPageCursor(pageSize: FederatedHomeGenres.pageSize, firstPage: firstPage)
+        cursor = HomeShelfPageCursor(pageSize: pageSize, firstPage: firstPage)
         append(firstPage.items)
     }
 

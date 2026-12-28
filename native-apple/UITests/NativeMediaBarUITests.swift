@@ -4762,7 +4762,17 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
-    private func stockJellyfinFavoriteRows(sortsRows: Bool) async throws {
+    func testStockJellyfinFavoriteRowsPageAtTheFocusedTail() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, pagesRows: true)
+    }
+
+    @MainActor
+    func testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, pagesRows: true, holdsPage: true)
+    }
+
+    @MainActor
+    private func stockJellyfinFavoriteRows(sortsRows: Bool, pagesRows: Bool = false, holdsPage: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_FAVORITE_ROWS_"
         guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -4784,6 +4794,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let ticks: Int64
             let peerName: String
             let orders: [String: [String: [String]]]?
+            let pages: [String: [String: [String]]]?
         }
         struct Receipt: Decodable {
             struct Query: Decodable {
@@ -4796,6 +4807,8 @@ final class NativeMediaBarUITests: XCTestCase {
                 let direction: String?
                 let recursive: String?
                 let limit: Int
+                let offset: Int
+                let total: Int?
                 let ids: [String]
             }
             struct Catalog: Decodable {
@@ -4818,9 +4831,13 @@ final class NativeMediaBarUITests: XCTestCase {
             let catalog: [Catalog]
             let transport: [Event]
             let writes: [Event]
+            let held: Bool
+            let heldChunks: Int
+            let released: Bool
         }
-        func receipt() async throws -> Receipt {
-            var request = URLRequest(url: address.appending(path: "fixture/state"))
+        func receipt(releasing: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: releasing ? "fixture/release" : "fixture/state"))
+            if releasing { request.httpMethod = "POST" }
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -4945,7 +4962,7 @@ final class NativeMediaBarUITests: XCTestCase {
         func assertShelfReads(_ state: Receipt) {
             XCTAssertTrue(sawExactShelves(state))
             XCTAssertTrue(shelfReads(state).allSatisfy {
-                $0.authorized && $0.status == 200 && $0.recursive == "true" && $0.limit == 18 && $0.sort == "SortName"
+                $0.authorized && $0.status == 200 && $0.recursive == "true" && $0.limit == 15 && $0.sort == "SortName"
                     && ($0.types == "Movie" ? $0.ids == [stock.target] : $0.types == "Series" && $0.ids == [stock.actorSeries])
             })
         }
@@ -5008,6 +5025,139 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
         }
 
+        if pagesRows {
+            let pages = try XCTUnwrap(stock.pages)
+            let movies = try XCTUnwrap(pages["Movie"]?["name"])
+            let shows = try XCTUnwrap(pages["Series"]?["name"])
+            XCTAssertEqual(movies.count, 32)
+            XCTAssertEqual(shows.count, 19)
+            XCTAssertEqual(movies.last, stock.target)
+            func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+            func openMovieRail(movie: String, show: String) {
+                focusHomeOptions()
+                reach(card(show), .up, moves: 5)
+                reach(card(movie), .up, moves: 5)
+            }
+            func requests(_ state: Receipt, _ kind: String, field: String = "SortName",
+                          role: String = "primary") -> [Receipt.Query] {
+                shelfReads(state, role: role).filter { $0.types == kind && $0.sort == field }
+            }
+            func exact(_ queries: [Receipt.Query], _ offsets: [Int], items: [String]) {
+                XCTAssertEqual(queries.map(\.offset), offsets)
+                for query in queries {
+                    XCTAssertTrue(query.authorized && query.status == 200 && query.limit == 15
+                                  && query.recursive == "true" && query.direction == "Ascending")
+                    XCTAssertEqual(query.total, items.count)
+                    XCTAssertEqual(query.ids, Array(items.dropFirst(query.offset).prefix(15)))
+                }
+            }
+
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+            let initial = try await received("The independent Genre and both typed Favorites preview rows must load.") {
+                !requests($0, "Movie").isEmpty && !requests($0, "Series").isEmpty &&
+                    $0.catalog.contains { $0.event == "genreMembers" && $0.role == "primary" && $0.genre == stock.genre && $0.authorized }
+            }
+            let preview = try XCTUnwrap(requests(initial, "Movie").first)
+            XCTAssertTrue([15, 18].contains(preview.limit))
+            XCTAssertEqual(preview.offset, 0)
+            XCTAssertEqual(preview.ids, Array(movies.prefix(preview.limit)))
+            openMovieRail(movie: movies[0], show: shows[0])
+            reach(card(movies[preview.limit - 9]), .right, moves: 13)
+            let beforeTail = try await receipt()
+            XCTAssertEqual(requests(beforeTail, "Movie").map(\.offset), [0])
+            XCTAssertEqual(requests(beforeTail, "Series").map(\.offset), [0])
+            remote.press(.right)
+            let second = try await received("Entering the last eight Favorite Movie cards must request the authorized next stock page.") {
+                requests($0, "Movie").contains { $0.offset == 15 } && (!holdsPage || $0.held)
+            }
+            exact(requests(second, "Movie"), [0, 15], items: movies)
+            exact(requests(second, "Series"), [0], items: shows)
+
+            if holdsPage {
+                for _ in 0..<2 { remote.press(.right) }
+                let stillHeld = try await receipt()
+                XCTAssertEqual(requests(stillHeld, "Movie").map(\.offset), [0, 15])
+                reach(card(movies[0]), .left, moves: 12)
+                openEditor()
+                reachMaster()
+                let sort = app.buttons["home.favorites.sort"].firstMatch
+                reach(sort, .down, moves: 8)
+                remote.press(.select)
+                let picker = app.navigationBars["Favorites Row Sorting"].firstMatch
+                XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+                reach(app.buttons["Date Added"].firstMatch, .down, moves: 7)
+                remote.press(.select)
+                XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+                let newMovies = try XCTUnwrap(pages["Movie"]?["oldest"])
+                let newShows = try XCTUnwrap(pages["Series"]?["oldest"])
+                let changed = try await received("Changing the sort must restart both typed shelves at zero with the exact new scope.") {
+                    requests($0, "Movie", field: "DateCreated,SortName").count == 1
+                        && requests($0, "Series", field: "DateCreated,SortName").count == 1
+                }
+                XCTAssertGreaterThanOrEqual(changed.heldChunks, 2)
+                XCTAssertFalse(changed.released)
+                exact(requests(changed, "Movie", field: "DateCreated,SortName"), [0], items: newMovies)
+                exact(requests(changed, "Series", field: "DateCreated,SortName"), [0], items: newShows)
+                _ = try await receipt(releasing: true)
+                _ = try await received("The fixture must release the outstanding genuine Name page.") { $0.released }
+                leaveEditor()
+                openMovieRail(movie: newMovies[0], show: newShows[0])
+                XCTAssertFalse(card(movies[15]).exists, "The canceled Name page must not append to the Date Added shelf.")
+                reach(card(newMovies[6]), .right, moves: 8)
+                exact(requests(try await receipt(), "Movie", field: "DateCreated,SortName"), [0], items: newMovies)
+                remote.press(.right)
+                let newPage = try await received("Date Added must retain the real next offset after the former page is released.") {
+                    requests($0, "Movie", field: "DateCreated,SortName").contains { $0.offset == 15 }
+                }
+                exact(requests(newPage, "Movie", field: "DateCreated,SortName"), [0, 15], items: newMovies)
+                exact(requests(newPage, "Movie"), [0, 15], items: movies)
+                XCTAssertTrue(newPage.transport.isEmpty && newPage.writes.isEmpty)
+                switchToPeer()
+                let peer = try await received("The peer must load only its own exact default Name favorites.") {
+                    requests($0, "Movie", role: "peer").contains { $0.ids == [stock.peerFavorites[0]] }
+                        && requests($0, "Series", role: "peer").contains { $0.ids == [stock.peerFavorites[1]] }
+                }
+                XCTAssertEqual(shelfReads(peer, role: "peer").map(\.offset), [0, 0])
+                XCTAssertTrue(shelfReads(peer, role: "peer").allSatisfy { $0.authorized && $0.limit == 15 && $0.status == 200 })
+                XCTAssertFalse(card(stock.target).exists)
+                return
+            }
+
+            reach(card(movies[21]), .right, moves: 18)
+            exact(requests(try await receipt(), "Movie"), [0, 15], items: movies)
+            remote.press(.right)
+            let third = try await received("The third Favorite Movie page must start at 30 and preserve the raw total.") {
+                requests($0, "Movie").contains { $0.offset == 30 }
+            }
+            exact(requests(third, "Movie"), [0, 15, 30], items: movies)
+            reach(movie, .right, moves: 12)
+            let atEnd = try await receipt()
+            exact(requests(atEnd, "Movie"), [0, 15, 30], items: movies)
+            exact(requests(atEnd, "Series"), [0], items: shows)
+            XCTAssertFalse(card(stock.deniedItem).exists)
+            XCTAssertTrue(focused(movie), app.debugDescription)
+            try await playExactMovie()
+            exact(requests(try await receipt(), "Movie"), [0, 15, 30], items: movies)
+
+            focusHomeOptions()
+            reach(card(shows[0]), .up, moves: 5)
+            reach(card(shows[6]), .right, moves: 8)
+            exact(requests(try await receipt(), "Series"), [0], items: shows)
+            remote.press(.right)
+            let seriesPage = try await received("Favorite Shows must advance its own authorized cursor independently.") {
+                requests($0, "Series").contains { $0.offset == 15 }
+            }
+            exact(requests(seriesPage, "Series"), [0, 15], items: shows)
+            reach(card(shows[18]), .right, moves: 12)
+            remote.press(.right)
+            let final = try await receipt()
+            exact(requests(final, "Series"), [0, 15], items: shows)
+            exact(requests(final, "Movie"), [0, 15, 30], items: movies)
+            XCTAssertTrue(final.favorites.allSatisfy { $0.event == "shelf" && !$0.ids.contains(stock.anchorID) && !$0.ids.contains(stock.deniedItem) })
+            XCTAssertTrue(final.writes.isEmpty)
+            return
+        }
+
         if sortsRows {
             let orders = try XCTUnwrap(stock.orders)
             let sort = app.buttons["home.favorites.sort"].firstMatch
@@ -5035,7 +5185,7 @@ final class NativeMediaBarUITests: XCTestCase {
                 return ["Movie", "Series"].allSatisfy { kind in
                     latest.contains { query in
                         query.event == "shelf" && query.role == "primary" && query.authorized && query.status == 200
-                            && query.limit == 18 && query.recursive == "true" && query.types == kind
+                            && query.limit == 15 && query.recursive == "true" && query.types == kind
                             && query.sort == field && (query.direction ?? (agreesWithImplicitDefault ? "Ascending" : "")) == direction
                             && query.ids == orders[kind]?[order]
                     }
@@ -5106,7 +5256,7 @@ final class NativeMediaBarUITests: XCTestCase {
                 let queries = shelfReads($0, role: "peer")
                 return ["Movie", "Series"].allSatisfy { kind in
                     queries.contains { query in
-                        query.authorized && query.status == 200 && query.limit == 18 && query.types == kind
+                        query.authorized && query.status == 200 && query.limit == 15 && query.types == kind
                             && query.recursive == "true" && query.sort == "SortName" && query.direction == "Ascending"
                             && query.ids == [stock.peerFavorites[kind == "Movie" ? 0 : 1]]
                     }

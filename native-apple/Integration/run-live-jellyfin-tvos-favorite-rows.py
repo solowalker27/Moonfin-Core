@@ -2,6 +2,7 @@
 """Verify the Apple TV Home Favorites gate with ordinary stock Jellyfin viewers."""
 
 import argparse
+from datetime import date, timedelta
 from http.server import ThreadingHTTPServer
 import json
 import os
@@ -11,7 +12,7 @@ import runpy
 import secrets
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -23,9 +24,13 @@ JELLYFIN = STUDIOS["DVR"]["Jellyfin"]
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinFavoriteRowViewers"
 UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsGateKeepsTheSavedShelvesAndLibrary"
 SORT_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsSortBothTypedShelves"
+PAGING_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsPageAtTheFocusedTail"
+HELD_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange"
 ANCHOR_GENRE = "Quiet Anchor Fiction"
 ACTOR_SERIES = "Paging Next Up Series 00"
 PEER_SERIES = "Peer Shore Series"
+PAGING_MOVIES = tuple(f"Favorite Paging Movie {i:02}" for i in range(31)) + (STUDIOS["TARGET"],)
+PAGING_SERIES = tuple(f"Favorite Paging Series {i:02}" for i in range(18)) + (ACTOR_SERIES,)
 MOVIE_DATES = {
     "Paging Resume Movie 01": "2020-01-01",
     "Paging Resume Movie 03": "2022-01-01",
@@ -40,6 +45,7 @@ SERIES_DATES = {
 
 class FavoritesRelay(STUDIOS["StudioRelay"]):
     def reply(self, status, body=b"", content_type="application/json", headers=None):
+        hold = False
         route = urlsplit(self.path)
         query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
         if self.command == "GET" and route.path.endswith("/Items") and (
@@ -50,24 +56,49 @@ class FavoritesRelay(STUDIOS["StudioRelay"]):
                 user = self.server.viewer_tokens.get(token[1]) if token else None
                 role = "primary" if user == self.server.viewer_id else "peer" if user == self.server.peer_id else "unknown"
                 limit = int(query.get("limit", "0"))
+                offset = int(query.get("startindex", "0"))
+                authorized = user is not None and route.path == f"/Users/{user}/Items"
+                response = json.loads(body) if status == 200 else {}
+                types = query.get("includeitemtypes")
                 self.server.receipt["favorites"].append({
                     "role": role,
-                    "event": "shelf" if limit == 18 else "library",
-                    "authorized": user is not None and route.path == f"/Users/{user}/Items",
-                    "status": status, "types": query.get("includeitemtypes"), "limit": limit,
+                    "event": "shelf" if limit in {15, 18} and types in {"Movie", "Series", "MusicAlbum", "Audio"} else "library",
+                    "authorized": authorized, "status": status, "types": types, "limit": limit, "offset": offset,
                     "sort": query.get("sortby"), "direction": query.get("sortorder"),
-                    "recursive": query.get("recursive"),
-                    "ids": [item["Id"] for item in json.loads(body)["Items"]] if status == 200 else [],
+                    "recursive": query.get("recursive"), "total": response.get("TotalRecordCount"),
+                    "ids": [item["Id"] for item in response.get("Items", [])],
                 })
+                hold = (self.server.holds_page and not self.server.receipt["held"] and role == "primary"
+                        and authorized and status == 200 and limit == offset == 15 and types == "Movie"
+                        and query.get("sortby") == "SortName" and query.get("sortorder") == "Ascending")
+                if hold:
+                    self.server.receipt["held"] = True
+        if hold:
+            try:
+                return GENRES["GenreRelay"].send_held_page(self, body, content_type)
+            except (BrokenPipeError, ConnectionResetError):
+                with self.server.lock:
+                    self.server.receipt["heldConnectionClosed"] = True
+                return
         return super().reply(status, body, content_type, headers)
 
 
-def make_media(root, sorting):
+def make_media(root, sorting, paging):
     STUDIOS["make_media"](root, selection=False)
     anchor, = root.glob("media/manual/Paging Resume Movie 00 (2025)/*.nfo")
     anchor.write_text(anchor.read_text().replace("</movie>", f"<genre>{ANCHOR_GENRE}</genre></movie>"))
     source, = root.glob("media/shows/Paging Next Up Series 00 (2025)/Season 01/*S01E01.mp4")
-    shows = [PEER_SERIES] + ([name for name in SERIES_DATES if name != ACTOR_SERIES] if sorting else [])
+    shows = [PEER_SERIES]
+    if sorting:
+        shows.extend(name for name in SERIES_DATES if name != ACTOR_SERIES)
+    if paging:
+        shows.extend(PAGING_SERIES[:-1])
+        movie_source, = root.glob(f"media/movies/{STUDIOS['TARGET']} (2025)/*.mp4")
+        for name in PAGING_MOVIES[:-1]:
+            folder = root / "media" / "movies" / f"{name} (2025)"
+            folder.mkdir()
+            os.link(movie_source, folder / f"{name}.mp4")
+            (folder / f"{name}.nfo").write_text(f"<movie><title>{name}</title><year>2025</year></movie>\n")
     for name in shows:
         show = root / "media" / "shows" / f"{name} (2025)"
         season = show / "Season 01"
@@ -79,16 +110,21 @@ def make_media(root, sorting):
             f"<episodedetails><title>{name} Premiere</title><season>1</season><episode>1</episode>"
             "<aired>2025-02-01</aired></episodedetails>\n"
         )
-    if sorting:
-        for title, date in MOVIE_DATES.items():
-            nfo, = root.glob(f"media/*/{title} (2025)/*.nfo")
-            nfo.write_text(nfo.read_text().replace("</movie>", f"<dateadded>{date} 12:00:00</dateadded></movie>"))
-        for title, date in SERIES_DATES.items():
-            nfo = root / "media" / "shows" / f"{title} (2025)" / "tvshow.nfo"
-            nfo.write_text(nfo.read_text().replace("</tvshow>", f"<dateadded>{date} 12:00:00</dateadded></tvshow>"))
+    movie_dates = MOVIE_DATES if sorting else reverse_dates(PAGING_MOVIES) if paging else {}
+    series_dates = SERIES_DATES if sorting else reverse_dates(PAGING_SERIES) if paging else {}
+    for title, added in movie_dates.items():
+        nfo, = root.glob(f"media/*/{title} (2025)/*.nfo")
+        nfo.write_text(nfo.read_text().replace("</movie>", f"<dateadded>{added} 12:00:00</dateadded></movie>"))
+    for title, added in series_dates.items():
+        nfo = root / "media" / "shows" / f"{title} (2025)" / "tvshow.nfo"
+        nfo.write_text(nfo.read_text().replace("</tvshow>", f"<dateadded>{added} 12:00:00</dateadded></tvshow>"))
 
 
-def seed(address, sorting):
+def reverse_dates(titles):
+    return {name: (date(2020, 6, 1) - timedelta(days=index)).isoformat() for index, name in enumerate(titles)}
+
+
+def seed(address, sorting, paging, hold):
     stock, password, peer_password, read_bookmark = STUDIOS["seed"](address, selection=False)
 
     def sign_in(name, password, viewer, role):
@@ -109,15 +145,15 @@ def seed(address, sorting):
                        query_items(primary, stock["viewer"], IncludeItemTypes="Movie,Series")}
         peer_items = {item["Name"]: item["Id"] for item in
                       query_items(peer, stock["peer"], IncludeItemTypes="Movie,Series")}
-        actor_shows = set(SERIES_DATES) if sorting else {ACTOR_SERIES}
-        if actor_shows <= actor_items.keys() and PEER_SERIES in peer_items:
+        actor_titles = set(PAGING_MOVIES + PAGING_SERIES) if paging else set(SERIES_DATES) if sorting else {ACTOR_SERIES}
+        if actor_titles <= actor_items.keys() and PEER_SERIES in peer_items:
             break
         time.sleep(1)
     else:
-        raise RuntimeError("The disposable Favorites series did not finish indexing.")
-    primary_favorites = [actor_items[title] for title in (*MOVIE_DATES, *SERIES_DATES)] if sorting else [
-        stock["target"], actor_items[ACTOR_SERIES]
-    ]
+        raise RuntimeError("The disposable Favorites titles did not finish indexing.")
+    actor_favorites = (PAGING_MOVIES + PAGING_SERIES if paging else (*MOVIE_DATES, *SERIES_DATES)
+                       if sorting else (STUDIOS["TARGET"], ACTOR_SERIES))
+    primary_favorites = [actor_items[title] for title in actor_favorites]
     peer_favorites = [stock["deniedItem"], peer_items[PEER_SERIES]]
     assert set(primary_favorites).isdisjoint(peer_favorites)
     assert stock["deniedItem"] not in actor_items.values() and stock["target"] not in peer_items.values()
@@ -154,8 +190,25 @@ def seed(address, sorting):
                 orders[kind][name] = [item["Id"] for item in items]
         stock["orders"] = orders
 
+    if paging:
+        pages = {}
+        for kind, titles in (("Movie", PAGING_MOVIES), ("Series", PAGING_SERIES)):
+            pages[kind] = {}
+            for mode, sort, expected in (("name", "SortName", titles),
+                                          ("oldest", "DateCreated,SortName", tuple(reversed(titles)))):
+                items = query_items(primary, stock["viewer"], Filters="IsFavorite", IncludeItemTypes=kind,
+                                    SortBy=sort, SortOrder="Ascending", Limit=60)
+                assert tuple(item["Name"] for item in items) == expected, (kind, mode, items)
+                pages[kind][mode] = [item["Id"] for item in items]
+        stock["pages"] = pages
+
     def verify():
-        check = read_bookmark()
+        if hold:
+            target = primary.request(f"/UserItems/{stock['target']}/UserData")
+            assert not target["Played"] and target["PlaybackPositionTicks"] == stock["ticks"]
+            check = {"storedTicks": target["PlaybackPositionTicks"]}
+        else:
+            check = read_bookmark()
         for client, viewer_id, ids in ((primary, stock["viewer"], primary_favorites), (peer, stock["peer"], peer_favorites)):
             data = query_items(client, viewer_id, Filters="IsFavorite", IncludeItemTypes="Movie,Series")
             assert {item["Id"] for item in data} == set(ids)
@@ -167,16 +220,22 @@ def seed(address, sorting):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
-    parser.add_argument("--sort", action="store_true", help="Verify native Favorites row field and direction.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--sort", action="store_true", help="Verify native Favorites row field and direction.")
+    modes.add_argument("--paging", action="store_true", help="Verify the focus-triggered typed Favorites continuation.")
+    parser.add_argument("--hold", action="store_true", help="Hold the first genuine Movie continuation while changing sort.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    if args.hold and not args.paging:
+        parser.error("--hold requires --paging.")
+    test = HELD_UI if args.hold else PAGING_UI if args.paging else SORT_UI if args.sort else UI
     with TemporaryDirectory(prefix="moonfin-stock-jellyfin-favorite-rows-") as temporary:
         root = Path(temporary)
         for part in ("media", "config", "cache"):
             (root / part).mkdir()
-        make_media(root, args.sort)
+        make_media(root, args.sort, args.paging)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-favorite-rows",
@@ -187,13 +246,16 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password, peer_password, verify = seed(address, args.sort)
+            stock, password, peer_password, verify = seed(address, args.sort, args.paging, args.hold)
             with ThreadingHTTPServer(("127.0.0.1", 0), FavoritesRelay) as relay:
                 relay.upstream, relay.fixture_key = urlsplit(address), secrets.token_urlsafe(24)
                 relay.viewer_id, relay.peer_id = stock["viewer"], stock["peer"]
                 relay.tokens, relay.viewer_tokens = set(), {}
                 relay.lock = Lock()
+                relay.released = Event()
+                relay.holds_page = args.hold
                 relay.receipt = {key: [] for key in ("catalog", "favorites", "transport", "edl", "details", "shelves", "writes")}
+                relay.receipt.update(held=False, heldChunks=0, released=False, heldConnectionClosed=False)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 values = {
@@ -208,7 +270,7 @@ def main():
                         "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                         "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO",
                         "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + HOST, "-only-testing:" + (SORT_UI if args.sort else UI),
+                        "-only-testing:" + HOST, "-only-testing:" + test,
                     ], env=environment).returncode
                     if status == 0:
                         report = json.loads(subprocess.check_output([
@@ -220,6 +282,7 @@ def main():
                 finally:
                     with relay.lock:
                         args.receipt.write_text(json.dumps({"stock": stock, "readback": readback, **relay.receipt}, indent=2) + "\n")
+                    relay.released.set()
                     relay.shutdown()
                     thread.join()
         finally:

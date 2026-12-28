@@ -43,8 +43,21 @@ struct HomeFavoriteRowOptions: Codable, Equatable, Sendable {
     var sortOrder: String { descending ? "Descending" : "Ascending" }
 }
 
+struct HomeFavoriteShelfScope: Equatable, Sendable {
+    let session: ServerSession
+    let profileRevision: UUID
+    let section: HomeSupplement
+    let options: HomeFavoriteRowOptions
+}
+
+typealias HomeFavoriteShelfPaging = HomeFocusedShelfPaging<HomeFavoriteShelfScope>
+
 enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
     case favoriteMovies, favoriteShows, favoriteAlbums, favoriteSongs, playlists, collections
+
+    static let favoritePageSize = 15
+
+    var supportsFavoritePaging: Bool { self == .favoriteMovies || self == .favoriteShows }
 
     var id: String { "supplement:" + rawValue }
 
@@ -86,8 +99,18 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         return Array(page.items.prefix(18))
     }
 
-    func favoriteRequest(server: MediaServer, favoriteOptions: HomeFavoriteRowOptions? = nil) throws -> URLRequest {
-        guard self != .playlists && self != .collections else { throw MediaServerError.invalidURL }
+    func favoritePage(server: MediaServer, options: HomeFavoriteRowOptions, offset: Int) async throws -> MediaPage {
+        let request = try favoriteRequest(server: server, favoriteOptions: options, pageOffset: offset)
+        let data = try await server.send(request)
+        return try JSONDecoder().decode(MediaPage.self, from: data)
+    }
+
+    func favoriteRequest(server: MediaServer, favoriteOptions: HomeFavoriteRowOptions? = nil,
+                         pageOffset: Int? = nil) throws -> URLRequest {
+        guard isFavorite else { throw MediaServerError.invalidURL }
+        if let pageOffset, server.session.kind != .jellyfin || !supportsFavoritePaging || pageOffset < 0 {
+            throw MediaServerError.invalidURL
+        }
         if server.session.kind == .plex {
             let plexType = switch self {
             case .favoriteMovies: "1"
@@ -110,10 +133,14 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
             URLQueryItem(name: "Recursive", value: "true"),
             URLQueryItem(name: "Filters", value: "IsFavorite"),
             URLQueryItem(name: "SortBy", value: options?.sort.rawValue ?? "SortName"),
-            URLQueryItem(name: "Limit", value: "18"),
+            URLQueryItem(name: "Limit", value: pageOffset == nil ? "18" : String(Self.favoritePageSize)),
             URLQueryItem(name: "Fields", value: "Overview,Genres")
         ]
         if let options { query.append(URLQueryItem(name: "SortOrder", value: options.sortOrder)) }
+        if let pageOffset {
+            query.append(URLQueryItem(name: "StartIndex", value: String(pageOffset)))
+            query.append(URLQueryItem(name: "EnableTotalRecordCount", value: "true"))
+        }
         return try server.request(path: ["Users", server.session.userID, "Items"], query: query)
     }
 }
