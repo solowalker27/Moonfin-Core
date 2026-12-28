@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV active Home recovery | Audit the pinned unreachable-to-reachable event and existing native recovery controller | Verify resumed foreground Home updates after an exact server recovery with preserved rows, focus, and active-viewer scope. |
+| Jellyfin Apple TV Favorite Movies context removal | Audit the pinned held Select action on the local favorite shelf | Verify explicit exact-title removal, Cancel, neighboring focus and separate viewer and ordinary Favorites state. |
 | Jellyfin iPhone Quality visibility | Audit the pinned mobile quality action and reuse viewer-scoped Player Buttons settings | Verify hide retains the saved cap and restore permits a real native quality change with exact source time and viewer scope. |
 | Jellyfin Apple TV in-player Cast & Crew | Audit the pinned cast panel and deliberate Person Details navigation from a playing movie | Verify native browse and Back keep the source, and selecting the exact authorized person waits for the original Stop. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV automatic Home recovery, `ba65b9f4d`. Six signed stock checks verified a real connection drop, inconclusive 503 and 403, silent Details/background/playback, preserved Home focus and one authorized foreground recovery. The recovered title played from 18 seconds and accepted one Stop. Manual Refresh, See All and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Playback Info visibility, `e2397e38f`. Signed stock verified independent viewer hide and restore at largest Dynamic Type, exact Direct Play source diagnostics, and MKV Server Stream with actual FFmpeg video copy. The stock session’s Transcode classification and offered codecs remained distinct. Fifty-one models, authored PGS and signed Apple TV passed. Dedicated resources were retired.
 
