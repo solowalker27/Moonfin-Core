@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Continue Watching Mark Watched | Audit the pinned local Resume Episode action and persisted bookmark behavior | Verify one exact watched write, stock bookmark and Home row updates, neighboring focus and unchanged peer state. |
+| Jellyfin Apple TV Favorite Episodes Go to Series | Extend the verified exact parent route to eligible local Episode favorites | Verify authorized parent Seasons, one Back to the same later-page favorite, and separate playback and viewer state. |
 | Jellyfin iPhone in-player Favorite | Audit the pinned optional action on the exact active content | Verify explicit Add or Remove, native play and seek on the same session, readback and viewer and edition isolation. |
 | Jellyfin Apple TV first Play after HLS chapter selection | Reproduce the old scrubber position replacing the selected chapter on the same authorized stock HLS session | Verify first and repeated Play/Pause retain the chapter clock and preserve native Back, clickpad policy and exact Stop. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Continue Watching Mark Watched, `cc54b5350`. Ten signed stock checks verified the exact 24-second bookmark cleared by Jellyfin, watched state, original successor appearing in Next Up, no implicit playback and focus on the surviving bookmarked Movie. Refusal retained original state and focus. Next Up, Go to Series and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Next Up Mark Watched, `aa1ee0307`. Ten signed stock checks verified one exact watched update and readback, focus on the actual successor, separated peer and sibling state, and deliberate EDL playback from second 11. Controlled refusal, Go to Series, Latest Focus and signed iPhone passed. Dedicated resources were retired.
 
