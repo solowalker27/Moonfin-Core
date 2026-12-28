@@ -6681,6 +6681,17 @@ final class MoonfinUITests: XCTestCase {
     // The reference keeps servers independently of users in AuthenticationStore.removeUser.
     @MainActor
     func testAppleTVKeepsTheKnownJellyfinServerAfterRemovingItsLastAccount() async throws {
+        try await exerciseStockAppleTVKnownServers(removesUnusedServer: false)
+    }
+
+    // The pinned server picker requires deliberate confirmation before deleting a server record.
+    @MainActor
+    func testAppleTVRemovesOnlyTheConfirmedUnusedJellyfinServer() async throws {
+        try await exerciseStockAppleTVKnownServers(removesUnusedServer: true)
+    }
+
+    @MainActor
+    private func exerciseStockAppleTVKnownServers(removesUnusedServer: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_KNOWN_SERVER_FIXTURE"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = environment["MOONFIN_TV_KNOWN_SERVER_KEY"],
@@ -6745,14 +6756,18 @@ final class MoonfinUITests: XCTestCase {
             for _ in 0..<count where !focused(control) { remote.press(direction) }
             XCTAssertTrue(focused(control), app.debugDescription)
         }
-        func openRecent() {
+        func openRecent(expectsWest: Bool = true) {
             XCTAssertTrue(signInForm.waitForExistence(timeout: 12), app.debugDescription)
             focus(recent)
             remote.press(.select)
             XCTAssertTrue(eastChoice.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertTrue(westChoice.waitForExistence(timeout: 8),
-                          "Removing the last account must leave the known stock Jellyfin server in Recent Jellyfin Servers.")
-            XCTAssertEqual(app.otherElements.matching(NSPredicate(format: "label == %@", west)).count, 1)
+            if expectsWest {
+                XCTAssertTrue(westChoice.waitForExistence(timeout: 8),
+                              "Removing the last account must leave the known stock Jellyfin server in Recent Jellyfin Servers.")
+                XCTAssertEqual(app.otherElements.matching(NSPredicate(format: "label == %@", west)).count, 1)
+            } else {
+                XCTAssertFalse(westChoice.exists)
+            }
         }
         func selectWest() {
             let rows = app.cells.containing(.other, identifier: west)
@@ -6783,10 +6798,14 @@ final class MoonfinUITests: XCTestCase {
         let beforeRemoval = try await waitForRequests {
             $0.scope == "west" && $0.event == "library" && $0.exactViewer == true && $0.exactLibrary == true
         }
-        for _ in 0..<6 where !home.hasFocus && !settings.hasFocus { remote.press(.up) }
-        for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
-        XCTAssertTrue(settings.hasFocus, app.debugDescription)
-        if !app.buttons["Switch or Add Account"].waitForExistence(timeout: 2) { remote.press(.select) }
+        let switchAccount = app.buttons["Switch or Add Account"].firstMatch
+        func openSettings() {
+            for _ in 0..<6 where !home.hasFocus && !settings.hasFocus { remote.press(.up) }
+            for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
+            XCTAssertTrue(settings.hasFocus, app.debugDescription)
+            if !switchAccount.waitForExistence(timeout: 2) { remote.press(.select) }
+        }
+        openSettings()
         focus(remove, count: 26)
         remote.press(.select)
         let prompt = app.sheets["Remove this account from Moonfin?"].firstMatch
@@ -6803,14 +6822,70 @@ final class MoonfinUITests: XCTestCase {
         app.terminate()
         app.launch()
         openRecent()
-        remote.press(.menu)
-        XCTAssertTrue(westChoice.waitForNonExistence(timeout: 8) && signInForm.exists, app.debugDescription)
-        XCTAssertTrue(focused(recent), app.debugDescription)
-        XCTAssertNotEqual(serverAddress.value as? String, west)
-        remote.press(.select)
-        XCTAssertTrue(westChoice.waitForExistence(timeout: 8), app.debugDescription)
-        selectWest()
-        enter("/", in: serverAddress, moving: .up)
+        if removesUnusedServer {
+            let beforeManaging = try await receipt()
+            let manage = app.otherElements["Manage Recent Servers"].firstMatch
+            XCTAssertTrue(manage.waitForExistence(timeout: 8),
+                          "An unused Jellyfin address must have a discoverable Manage Recent Servers action.")
+            focus(manage, count: 6)
+            remote.press(.select)
+            let manager = app.navigationBars["Manage Recent Servers"].firstMatch
+            XCTAssertTrue(manager.waitForExistence(timeout: 8), app.debugDescription)
+            let removeWest = element("login.removeRecentJellyfinServer.\(west)", in: app)
+            let removeEast = element("login.removeRecentJellyfinServer.\(east)", in: app)
+            XCTAssertTrue(removeWest.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(removeEast.exists, "A Jellyfin address with a saved account must not be removable here.")
+            focus(removeWest)
+            remote.press(.select)
+
+            let confirmation = app.sheets["Remove Server?"].firstMatch
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", west)).firstMatch.exists)
+            let cancel = confirmation.buttons.matching(identifier: "Cancel")
+            XCTAssertTrue(cancel.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(confirmation.waitForNonExistence(timeout: 8) && manager.exists, app.debugDescription)
+            XCTAssertTrue(removeWest.exists, app.debugDescription)
+            XCTAssertTrue(focused(removeWest), "Cancel must return focus to the same unused server. \(app.debugDescription)")
+            remote.press(.select)
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.right)
+            let confirmRemoval = confirmation.buttons.matching(identifier: "Remove Server")
+            XCTAssertTrue(confirmRemoval.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(manager.waitForNonExistence(timeout: 8) && signInForm.exists, app.debugDescription)
+            XCTAssertTrue(focused(recent), "Removing the last eligible server must return focus to Recents. \(app.debugDescription)")
+            XCTAssertNotEqual(serverAddress.value as? String, west)
+
+            openRecent(expectsWest: false)
+            XCTAssertFalse(manage.exists)
+            remote.press(.menu)
+            XCTAssertTrue(eastChoice.waitForNonExistence(timeout: 8), app.debugDescription)
+            let focusDeadline = ContinuousClock.now + .seconds(5)
+            while !focused(recent) && ContinuousClock.now < focusDeadline {
+                try await Task.sleep(for: .milliseconds(160))
+            }
+            XCTAssertTrue(focused(recent), "One Back must restore Recents focus. \(app.debugDescription)")
+            app.terminate()
+            app.launch()
+            openRecent(expectsWest: false)
+            remote.press(.menu)
+            XCTAssertFalse(app.staticTexts[westUsername].exists)
+            XCTAssertTrue(app.staticTexts[eastUsername].exists, app.debugDescription)
+            let afterManaging = try await receipt()
+            XCTAssertEqual(afterManaging.count, beforeManaging.count,
+                           "Managing local server addresses must make no stock Jellyfin requests.")
+            enter(west + "/", in: serverAddress, moving: .up)
+        } else {
+            remote.press(.menu)
+            XCTAssertTrue(westChoice.waitForNonExistence(timeout: 8) && signInForm.exists, app.debugDescription)
+            XCTAssertTrue(focused(recent), app.debugDescription)
+            XCTAssertNotEqual(serverAddress.value as? String, west)
+            remote.press(.select)
+            XCTAssertTrue(westChoice.waitForExistence(timeout: 8), app.debugDescription)
+            selectWest()
+            enter("/", in: serverAddress, moving: .up)
+        }
         XCTAssertEqual(serverAddress.value as? String, west + "/")
         enter(westUsername, in: username)
         enter("fixture-does-not-match", in: password)
@@ -6829,8 +6904,13 @@ final class MoonfinUITests: XCTestCase {
 
         app.terminate()
         app.launch()
-        openRecent()
-        selectWest()
+        openRecent(expectsWest: !removesUnusedServer)
+        if removesUnusedServer {
+            remote.press(.menu)
+            enter(west, in: serverAddress, moving: .up)
+        } else {
+            selectWest()
+        }
         enter(westUsername, in: username)
         enter(westPassword, in: password)
         focus(signIn)
@@ -6845,6 +6925,24 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(attempts.map(\.status), [401, 200])
         XCTAssertTrue(attempts.allSatisfy { $0.scope == "west" && $0.exactViewer == true })
         XCTAssertTrue(followUp.allSatisfy { $0.scope == "west" }, "Sign-in and Back must keep the exact host and proxy path.")
+        if removesUnusedServer {
+            openSettings()
+            focus(switchAccount)
+            remote.press(.select)
+            openRecent()
+            XCTAssertFalse(app.otherElements["Manage Recent Servers"].exists,
+                           "Both authenticated Jellyfin addresses now have saved profiles.")
+            remote.press(.menu)
+            let eastAccount = app.buttons.containing(.staticText, identifier: eastUsername).firstMatch
+            XCTAssertTrue(eastAccount.exists, app.debugDescription)
+            focus(eastAccount, moving: .up)
+            remote.press(.select)
+            let eastReads = try await waitForRequests(after: accepted.count) {
+                $0.scope == "east" && $0.event == "library" && $0.exactViewer == true && $0.exactLibrary == true
+            }
+            XCTAssertFalse(eastReads.dropFirst(accepted.count).contains { $0.event == "authenticate" },
+                           "The untouched East profile must still use its original credentials.")
+        }
     }
 
     @MainActor

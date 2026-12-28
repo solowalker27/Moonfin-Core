@@ -620,6 +620,21 @@ final class Accounts {
         guard account.kind == .jellyfin, let address = try? ServerAddress.parse(account.baseURL.absoluteString) else { return }
         saveRecentJellyfinAddresses([address.absoluteString] + recentJellyfinAddresses)
     }
+
+    var removableRecentJellyfinAddresses: [String] {
+        guard !kidsMode.isEnabled else { return [] }
+        let signedInAddresses = Set(saved.compactMap { account -> String? in
+            guard account.kind == .jellyfin else { return nil }
+            return try? ServerAddress.parse(account.baseURL.absoluteString).absoluteString
+        })
+        return recentJellyfinAddresses.filter { !signedInAddresses.contains($0) }
+    }
+
+    func removeRecentJellyfinServer(_ address: String) {
+        guard let normalized = try? ServerAddress.parse(address).absoluteString,
+              removableRecentJellyfinAddresses.contains(normalized) else { return }
+        saveRecentJellyfinAddresses(recentJellyfinAddresses.filter { $0 != normalized })
+    }
     #endif
 
     func remove(_ session: ServerSession) {
@@ -726,6 +741,49 @@ struct WelcomeView: View {
     }
 }
 
+#if os(tvOS)
+private struct TVRecentJellyfinServersView: View {
+    let accounts: Accounts
+    @Environment(\.dismiss) private var dismiss
+    @State private var pendingRemoval: String?
+    @State private var confirmsRemoval = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Unused Jellyfin Servers") {
+                    ForEach(accounts.removableRecentJellyfinAddresses, id: \.self) { address in
+                        Button(role: .destructive) {
+                            pendingRemoval = address
+                            confirmsRemoval = true
+                        } label: {
+                            Label(address, systemImage: "trash")
+                        }
+                        .accessibilityLabel(Text("Remove \(address)"))
+                        .accessibilityIdentifier("login.removeRecentJellyfinServer.\(address)")
+                    }
+                }
+            }
+            .navigationTitle("Manage Recent Servers")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .confirmationDialog("Remove Server?", isPresented: $confirmsRemoval, titleVisibility: .visible, presenting: pendingRemoval) { address in
+                Button("Cancel", role: .cancel) {}
+                Button("Remove Server", role: .destructive) {
+                    accounts.removeRecentJellyfinServer(address)
+                    if accounts.removableRecentJellyfinAddresses.isEmpty { dismiss() }
+                }
+            } message: { address in
+                Text("Remove \(address) from Recent Jellyfin Servers?")
+            }
+        }
+    }
+}
+#endif
+
 struct SignInView: View {
     private struct PINRequest: Identifiable {
         let account: ServerSession
@@ -740,8 +798,12 @@ struct SignInView: View {
     @State private var password = ""
     @State private var kind: ServerKind = .jellyfin
     #if os(tvOS)
+    private enum ServerFocus: Hashable { case address, recents }
+
     @State private var tvQuickConnectRequest: TVQuickConnectRequest?
+    @State private var managesRecentJellyfinServers = false
     @FocusState private var quickConnectFocused: Bool
+    @FocusState private var serverFocus: ServerFocus?
     #else
     @State private var challenge: QuickConnectClient.Challenge?
     #endif
@@ -836,6 +898,9 @@ struct SignInView: View {
                     .autocorrectionDisabled()
                     .keyboardType(.URL)
                     .accessibilityIdentifier("login.address")
+                    #if os(tvOS)
+                    .focused($serverFocus, equals: .address)
+                    #endif
                 #if os(tvOS)
                 if kind == .jellyfin, !accounts.recentJellyfinAddresses.isEmpty {
                     Menu("Recent Jellyfin Servers", systemImage: "clock") {
@@ -845,10 +910,16 @@ struct SignInView: View {
                                 error = nil
                             }
                         }
+                        if !accounts.removableRecentJellyfinAddresses.isEmpty {
+                            Button("Manage Recent Servers", systemImage: "gearshape") {
+                                managesRecentJellyfinServers = true
+                            }
+                        }
                     }
                     .disabled(operation != nil)
                     .accessibilityLabel("Recent Jellyfin Servers")
                     .accessibilityIdentifier("login.recentJellyfinServers")
+                    .focused($serverFocus, equals: .recents)
                 }
                 #endif
                 Picker("Type", selection: $kind) {
@@ -1004,6 +1075,13 @@ struct SignInView: View {
             }
         }
         .navigationTitle("Connect to a Server")
+        #if os(tvOS)
+        .sheet(isPresented: $managesRecentJellyfinServers, onDismiss: {
+            serverFocus = accounts.recentJellyfinAddresses.isEmpty ? .address : .recents
+        }) {
+            TVRecentJellyfinServersView(accounts: accounts)
+        }
+        #endif
         .toolbar {
             if let cancel {
                 ToolbarItem(placement: .cancellationAction) {

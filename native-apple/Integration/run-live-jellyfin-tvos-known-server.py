@@ -20,6 +20,7 @@ NATIVE = Path(__file__).resolve().parents[1]
 DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))["DVR"]
 SEED = "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVStockKnownJellyfinServerAccounts"
 TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVKeepsTheKnownJellyfinServerAfterRemovingItsLastAccount"
+REMOVE_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVRemovesOnlyTheConfirmedUnusedJellyfinServer"
 
 
 class Relay(BaseHTTPRequestHandler):
@@ -123,7 +124,9 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--remove-recent", action="store_true", help="Exercise the explicit unused server removal flow.")
     args = parser.parse_args()
+    method = REMOVE_TEST if args.remove_recent else TEST
     if args.result_bundle.exists():
         parser.error("Choose a new result bundle.")
 
@@ -167,7 +170,7 @@ def main():
                         "-scheme", "MoonfinNativeTV", "-destination", f"id={args.device}",
                         "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
-                        "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{SEED}", f"-only-testing:{TEST}",
+                        "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{SEED}", f"-only-testing:{method}",
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
@@ -178,8 +181,8 @@ def main():
                     server.join()
                     args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
         finally:
-            for container in containers.values():
-                subprocess.run(["docker", "stop", container], stdout=subprocess.DEVNULL, check=True)
+            if containers:
+                subprocess.run(["docker", "stop", *containers.values()], stdout=subprocess.DEVNULL, check=True)
 
 
 if __name__ == "__main__":
