@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Music Videos Home shelf | Audit pinned Music Video eligibility and the exact ordinary stock provider route | Verify a separate opt-in shelf, exact authorized video playback and Back, independent viewer and existing Favorites types. |
 | Jellyfin iPhone primary caption size and position | Audit pinned text size and placement for the active viewer and output profile | Verify the first meaningful stock-backed control or default difference with exact rendered cues and preserved legacy settings. |
-| Jellyfin Apple TV native keyboard Back | Translate the pinned keyboard disposal and late-result tests | Verify one Back retains the right page and newer text under a delayed exact stock search or login suggestion. |
+| Jellyfin Apple TV phone-assisted client certificate import | Audit the pinned supported device-link flow and existing native exact-origin certificate handling | Verify first safe stock-backed eligibility or import behavior with an owned synthetic identity and explicit user confirmation. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV keyboard Back and stale remote input, `40e56d97e`. Verification-only signed stock tested one-level Back, newer authorized Search text surviving delayed receiver input, exact Movie Details and Back, and no detached edit reopening Search or stealing the later Add Account Back. Existing signed native keyboard and Search regressions passed. Dedicated resources were retired.
 
 - Jellyfin iPhone subtitle backgrounds, `09a9e95b6`. Signed stock verified Transparent for fresh profiles, actual named Red backing, separate viewer defaults, and an HDR edit preserving the first viewer’s rendered SDR background. Legacy opacity models, PGS and signed Apple TV passed. Physical HDR remains separate. Dedicated resources were retired.
 
