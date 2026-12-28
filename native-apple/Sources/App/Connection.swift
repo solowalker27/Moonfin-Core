@@ -27,6 +27,23 @@ enum QuickConnectCode {
         guard code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
         return code
     }
+
+    #if os(tvOS)
+    static func approvalURL(baseURL: URL, code: String, serverVersion: String?) -> URL? {
+        guard let scheme = baseURL.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              let code = normalized(code.filter { !$0.isWhitespace }),
+              let base = try? ServerAddress.parse(baseURL.absoluteString),
+              var address = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return nil }
+        if let version = serverVersion?.components(separatedBy: "."),
+           version.count >= 2, let major = Int(version[0]), let minor = Int(version[1]),
+           major < 10 || (major == 10 && minor < 9) {
+            return nil
+        }
+        address.percentEncodedPath += "/web/"
+        address.fragment = "/quickconnect?code=\(code)"
+        return address.url
+    }
+    #endif
 }
 
 enum ConnectionError: LocalizedError {
@@ -119,6 +136,18 @@ struct QuickConnectClient {
         let data = try await send(["QuickConnect", "Initiate"], method: "POST")
         return try JSONDecoder().decode(Challenge.self, from: data)
     }
+
+    #if os(tvOS)
+    func webApprovalURL(for code: String) async -> URL? {
+        struct PublicInfo: Decodable {
+            let version: String?
+            enum CodingKeys: String, CodingKey { case version = "Version" }
+        }
+        let data = try? await send(["System", "Info", "Public"])
+        let version = data.flatMap { try? JSONDecoder().decode(PublicInfo.self, from: $0).version }
+        return QuickConnectCode.approvalURL(baseURL: baseURL, code: code, serverVersion: version)
+    }
+    #endif
 
     func wait(for challenge: Challenge) async throws -> ServerSession {
         for _ in 0..<120 {

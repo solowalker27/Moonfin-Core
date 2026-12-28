@@ -411,6 +411,28 @@ final class LiveTVChannelPickerTests: XCTestCase {
         XCTAssertEqual(accounts.active?.userID, "viewer")
     }
 
+    func testAppleTVQuickConnectApprovalLinkMatchesTheExactJellyfinWebOrigin() throws {
+        let base = try XCTUnwrap(URL(string: "https://media.example.test:8443/proxy/jellyfin/"))
+        let expected = "https://media.example.test:8443/proxy/jellyfin/web/#/quickconnect?code=123456"
+        for version in [nil, "", "unknown", "10.9.0", "10.11.8", "12.4.0"] {
+            XCTAssertEqual(QuickConnectCode.approvalURL(baseURL: base, code: "123 456",
+                                                        serverVersion: version)?.absoluteString, expected)
+        }
+        for version in ["9.9.9", "10.8.13"] {
+            XCTAssertNil(QuickConnectCode.approvalURL(baseURL: base, code: "123456", serverVersion: version))
+        }
+        for code in ["", "12345", "1234567", "fake-approval?token=abc"] {
+            XCTAssertNil(QuickConnectCode.approvalURL(baseURL: base, code: code, serverVersion: "12.4.0"))
+        }
+        let root = try XCTUnwrap(URL(string: "http://192.168.1.10:8096"))
+        XCTAssertEqual(QuickConnectCode.approvalURL(baseURL: root, code: "123456", serverVersion: "10.9.0")?.absoluteString,
+                       "http://192.168.1.10:8096/web/#/quickconnect?code=123456")
+        for unsafe in ["https://example.test/path?token=fixture", "https://user@example.test", "file:///tmp/example", "relative.example.test"] {
+            let url = try XCTUnwrap(URL(string: unsafe))
+            XCTAssertNil(QuickConnectCode.approvalURL(baseURL: url, code: "123456", serverVersion: "12.4.0"))
+        }
+    }
+
     @MainActor
     func testSeedAppleTVQuickConnectViewer() async throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_QUICK_CONNECT_FIXTURE"],

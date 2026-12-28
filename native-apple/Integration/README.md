@@ -434,6 +434,14 @@ Use a dedicated simulator and the local stock Jellyfin 12.4 image. The signed te
 
 Add `--remove-recent` and use a fresh result bundle to test explicit removal of an unused address. Open Manage Recent Servers inside Recent Jellyfin Servers. Cancel restores focus to the same address. Confirm removes only that address, and relaunch preserves the result. The signed test keeps the other saved server, verifies zero Jellyfin traffic while managing addresses, and shows that only a successful explicit sign-in restores the removed address. The other saved account subsequently opens its own stock library with its existing credentials.
 
+## Apple TV Jellyfin Quick Connect approval QR
+
+Start the disposable server with `python3 native-apple/Integration/run-tvos-quick-connect-stock.py --image ghcr.io/jellyfin/jellyfin:12.4 --prefixed`. Use its printed address for `TEST_RUNNER_MOONFIN_TV_QUICK_CONNECT_FIXTURE` and set `TEST_RUNNER_MOONFIN_TV_QUICK_CONNECT_QR=yes`. Run the signed Apple TV `LiveTVChannelPickerTests/testSeedAppleTVQuickConnectViewer` and `MoonfinUITests/testAppleTVQuickConnectBackCancelsAndOnlyRetrySignsIn` on a dedicated simulator with parallel testing disabled.
+
+The test decodes the rendered QR and checks the exact server, proxy path, and current visible code. One Back closes the request and stops polling. A new attempt displays its own QR. Approval by the ordinary fixture viewer redeems only that fresh request. The QR opens the Jellyfin web approval page so the person can approve it from their signed-in phone. [Jellyfin's Quick Connect guide](https://jellyfin.org/docs/general/server/quick-connect/)
+
+Use `--advertised-version 10.8.13` and `TEST_RUNNER_MOONFIN_TV_QUICK_CONNECT_QR=no` to exercise the manual-code compatibility path against the same genuine stock APIs. This changes only the version metadata returned by the test relay. The hosted approval link test covers the actual Jellyfin 10.9 cutoff, unknown version fallback, and exact URL validation.
+
 ## Apple TV standalone movie chapter controls
 
 Run `run-live-jellyfin-tvos-playback-info.py` with `--tv-standalone-steps chapters`, a compiled local `--plugin-build`, and a fresh result bundle. The signed test opens the exact stock H.264 MP4 edition from Movie Details. Siri Remote Next and Previous seek its real 24- and 58-second chapters on the original EDL clock. Previous respects the three-second chapter grace and returns through the opening EDL to second four. Next on the last chapter completes normally at 100 seconds. Back restores Play focus to the same selected edition after one accepted Stop.

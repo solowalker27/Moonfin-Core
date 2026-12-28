@@ -134342,6 +134342,77 @@
         }
       }
     },
+    "Or scan this with a phone that's signed in to your server": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O escaneja-ho amb un telèfon que tingui la sessió iniciada al teu servidor"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oder scanne dies mit einem Smartphone, das bei deinem Server angemeldet ist"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O escanea esto con un teléfono que esté identificado en tu servidor"
+          }
+        },
+        "es-AR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "O escanealo con un celular que tenga la sesión iniciada en tu servidor"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tai skannaa tämä puhelimella, joka on kirjautunut palvelimellesi"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ou scannez ce code avec un téléphone connecté à votre serveur"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oppure scansionalo con un telefono che ha effettuato l'accesso al tuo server"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "또는 서버에 로그인된 휴대폰으로 이 코드를 스캔하세요"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ou escaneie este código com um celular que já esteja conectado ao seu servidor"
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Или скенирајте ово телефоном који је пријављен на ваш сервер"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Veya sunucunuzda oturum açmış bir telefonla bunu tarayın"
+          }
+        }
+      }
+    },
     "Original Language": {
       "extractionState": "manual",
       "localizations": {

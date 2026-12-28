@@ -83,7 +83,11 @@ class Handler(BaseHTTPRequestHandler):
         return json.loads(body or b"{}")
 
     def handle_request(self):
-        path = urlsplit(self.path)
+        incoming = urlsplit(self.path)
+        base_path = self.server.base_path
+        if base_path and not incoming.path.startswith(base_path + "/"):
+            return self.respond(404, b"{}")
+        path = incoming._replace(path=incoming.path[len(base_path):])
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
         if path.path == "/fixture/initial" and self.command == "GET":
             return self.respond(200, json.dumps(self.server.initial).encode())
@@ -109,7 +113,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(404, b"{}")
 
         headers = {key: self.headers[key] for key in ("Authorization", "Content-Type", "User-Agent") if key in self.headers}
-        request = Request(self.server.upstream + self.path, data=body or None, headers=headers, method=self.command)
+        target = path.path + ("?" + path.query if path.query else "")
+        request = Request(self.server.upstream + target, data=body or None, headers=headers, method=self.command)
         try:
             with urlopen(request, timeout=10) as response:
                 status, content_type, raw = response.status, response.headers.get("Content-Type"), response.read()
@@ -118,7 +123,11 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             return self.respond(502, b"{}")
         with self.server.lock:
-            if path.path == "/QuickConnect/Initiate" and status == 200:
+            if path.path == "/System/Info/Public" and status == 200:
+                self.server.receipt["versionReads"] += 1
+                if self.server.advertised_version is not None:
+                    raw = json.dumps({**self.payload(raw), "Version": self.server.advertised_version}).encode()
+            elif path.path == "/QuickConnect/Initiate" and status == 200:
                 answer = self.payload(raw)
                 ordinal = len(self.server.receipt["polls"]) + 1
                 self.server.secret_numbers[answer["Secret"]] = ordinal
@@ -146,6 +155,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", default="jellyfin/jellyfin:10.11.8")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--prefixed", action="store_true", help="Expose Jellyfin under /proxy/jellyfin.")
+    parser.add_argument("--advertised-version", help="Override only system metadata for a compatibility case.")
     args = parser.parse_args()
     name = f"moonfin-quick-connect-{uuid4().hex[:10]}"
     with ExitStack() as cleanup:
@@ -158,6 +169,8 @@ def main():
         info, [(_, initial), (approver, approved)] = provision(upstream)
         with ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
             server.upstream = upstream
+            server.base_path = "/proxy/jellyfin" if args.prefixed else ""
+            server.advertised_version = args.advertised_version
             server.initial = {"id": initial["User"]["Id"], "name": initial["User"]["Name"], "token": initial["AccessToken"]}
             server.approver = approver
             server.approved_id = approved["User"]["Id"]
@@ -165,8 +178,10 @@ def main():
             server.secret_numbers = {}
             server.codes = {}
             server.receipt = {"jellyfinVersion": info["Version"], "polls": [], "approvals": [], "redemptions": [],
-                              "passwordRequests": 0, "approvedViewerLoaded": False}
-            print(f"http://127.0.0.1:{server.server_port}", flush=True)
+                              "passwordRequests": 0, "approvedViewerLoaded": False, "versionReads": 0}
+            if args.advertised_version is not None:
+                server.receipt["advertisedVersion"] = args.advertised_version
+            print(f"http://127.0.0.1:{server.server_port}{server.base_path}", flush=True)
             print(f"Disposable stock Jellyfin {info['Version']} in {name}", flush=True)
             server.serve_forever()
 

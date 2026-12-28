@@ -1,5 +1,6 @@
 import ImageIO
 #if os(tvOS)
+import CoreImage
 import Vision
 #endif
 import XCTest
@@ -6719,6 +6720,7 @@ final class MoonfinUITests: XCTestCase {
             let redemptions: [Redemption]
             let passwordRequests: Int
             let approvedViewerLoaded: Bool
+            let versionReads: Int?
         }
         func receipt() async throws -> Receipt {
             let (data, response) = try await URLSession.shared.data(from: baseURL.appending(path: "fixture/state"))
@@ -6745,6 +6747,36 @@ final class MoonfinUITests: XCTestCase {
         let recent = element("login.recentJellyfinServers", in: app)
         let quickConnect = element("login.quickConnect", in: app)
         let challenge = app.staticTexts["login.quickConnectCode"].firstMatch
+        let approval = app.images["login.quickConnectApprovalQR"].firstMatch
+        let approvalExpectation = ProcessInfo.processInfo.environment["MOONFIN_TV_QUICK_CONNECT_QR"]
+
+        func checkApproval(for code: String, afterVersionReads: Int) async throws {
+            guard let approvalExpectation else { return }
+            if approvalExpectation == "yes" {
+                XCTAssertTrue(approval.waitForExistence(timeout: 8),
+                              "Supported stock Jellyfin must show a scannable Quick Connect approval QR.")
+                let pixels = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+                let detector = try XCTUnwrap(CIDetector(ofType: CIDetectorTypeQRCode,
+                                                        context: CIContext(options: [.useSoftwareRenderer: true]),
+                                                        options: [CIDetectorAccuracy: CIDetectorAccuracyHigh]))
+                let decoded = detector.features(in: CIImage(cgImage: pixels))
+                    .compactMap { ($0 as? CIQRCodeFeature)?.messageString }
+                let expected = baseURL.appendingPathComponent("web", isDirectory: true).absoluteString
+                    + "#/quickconnect?code=" + code
+                XCTAssertTrue(decoded == [expected],
+                              "The displayed QR must carry only this challenge code and the exact Jellyfin web base path.")
+            } else {
+                let deadline = ContinuousClock.now + .seconds(8)
+                var state = try await receipt()
+                while (state.versionReads ?? 0) <= afterVersionReads && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(120))
+                    state = try await receipt()
+                }
+                XCTAssertGreaterThan(state.versionReads ?? 0, afterVersionReads)
+                XCTAssertFalse(approval.waitForExistence(timeout: 2),
+                               "Known unsupported Jellyfin versions should use the manual code.")
+            }
+        }
 
         func focused(_ control: XCUIElement) -> Bool {
             guard control.exists else { return false }
@@ -6785,15 +6817,18 @@ final class MoonfinUITests: XCTestCase {
         remote.press(.select)
         XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(address.value as? String, savedURL)
+        let beforeFirst = try await receipt()
         focusDown(quickConnect)
         remote.press(.select)
         let first = shownCode()
+        try await checkApproval(for: first, afterVersionReads: beforeFirst.versionReads ?? 0)
         let pending = try await receipt()
         XCTAssertEqual(pending.polls.count, 1)
         XCTAssertTrue(pending.redemptions.isEmpty)
 
         remote.press(.menu)
         XCTAssertTrue(challenge.waitForNonExistence(timeout: 8), "One Back must close the Quick Connect request.")
+        if approvalExpectation == "yes" { XCTAssertFalse(approval.exists) }
         XCTAssertTrue(signInForm.exists, "One Back must leave the selected server's sign-in form open.")
         XCTAssertEqual(address.value as? String, savedURL)
         XCTAssertTrue(focused(quickConnect), app.debugDescription)
@@ -6808,6 +6843,7 @@ final class MoonfinUITests: XCTestCase {
         remote.press(.select)
         let retry = shownCode()
         XCTAssertTrue(retry != first, "Quick Connect must start a new request on retry.")
+        try await checkApproval(for: retry, afterVersionReads: cancelled.versionReads ?? 0)
         let waiting = try await receipt()
         XCTAssertEqual(waiting.polls.count, 2)
         XCTAssertTrue(waiting.redemptions.isEmpty)

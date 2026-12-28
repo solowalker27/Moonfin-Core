@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(tvOS)
+import CoreImage.CIFilterBuiltins
+#endif
 
 enum AccountStartupBehavior: String, CaseIterable, Identifiable {
     case chooseEveryTime, lastUsed, useThisProfile
@@ -1235,8 +1238,8 @@ struct SignInView: View {
         #if os(tvOS)
         guard tvQuickConnectRequest == nil else { return }
         do {
-            let request = TVQuickConnectRequest()
             let client = QuickConnectClient(baseURL: try ServerAddress.parse(address), deviceID: accounts.deviceID)
+            let request = TVQuickConnectRequest(client: client)
             tvQuickConnectRequest = request
             error = nil
             request.operation = Task {
@@ -1316,25 +1319,50 @@ struct SignInView: View {
 @Observable
 private final class TVQuickConnectRequest: Identifiable {
     let id = UUID()
+    let client: QuickConnectClient
     var challenge: QuickConnectClient.Challenge?
     var error: String?
     @ObservationIgnored var operation: Task<Void, Never>?
+
+    init(client: QuickConnectClient) { self.client = client }
 }
 
 private struct TVQuickConnectSignInView: View {
     @Environment(\.dismiss) private var dismiss
     let request: TVQuickConnectRequest
+    @State private var approvalQR: (code: String, image: CGImage)?
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     if let challenge = request.challenge {
-                        Text(challenge.code)
-                            .font(.largeTitle.monospacedDigit().bold())
-                            .accessibilityIdentifier("login.quickConnectCode")
-                        Text("Authorize this code from another Jellyfin client.")
-                            .foregroundStyle(.secondary)
+                        HStack(alignment: .center, spacing: 40) {
+                            VStack(alignment: .leading, spacing: 12) {
+                                Text(challenge.code)
+                                    .font(.largeTitle.monospacedDigit().bold())
+                                    .accessibilityIdentifier("login.quickConnectCode")
+                                Text("Authorize this code from another Jellyfin client.")
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let approvalQR, approvalQR.code == challenge.code, request.error == nil {
+                                Spacer(minLength: 16)
+                                VStack(spacing: 12) {
+                                    Image(approvalQR.image, scale: 1, label: Text("Quick Connect approval QR code"))
+                                        .resizable()
+                                        .interpolation(.none)
+                                        .frame(width: 192, height: 192)
+                                        .padding(28)
+                                        .background(.white)
+                                        .accessibilityIdentifier("login.quickConnectApprovalQR")
+                                    Text("Or scan this with a phone that's signed in to your server")
+                                        .font(.footnote)
+                                        .foregroundStyle(.secondary)
+                                        .multilineTextAlignment(.center)
+                                        .frame(maxWidth: 280)
+                                }
+                            }
+                        }
                     }
                     if let error = request.error {
                         Label(error, systemImage: "exclamationmark.circle")
@@ -1346,6 +1374,16 @@ private struct TVQuickConnectSignInView: View {
                 Button("Cancel", role: .cancel) { dismiss() }
             }
             .navigationTitle("Quick Connect")
+        }
+        .task(id: request.challenge?.code) {
+            guard let code = request.challenge?.code, let url = await request.client.webApprovalURL(for: code),
+                  !Task.isCancelled else { return }
+            let filter = CIFilter.qrCodeGenerator()
+            filter.message = Data(url.absoluteString.utf8)
+            if let output = filter.outputImage,
+               let image = CIContext().createCGImage(output, from: output.extent) {
+                approvalQR = (code, image)
+            }
         }
         .onDisappear { request.operation?.cancel() }
     }
