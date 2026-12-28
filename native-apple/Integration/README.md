@@ -1627,6 +1627,8 @@ Two ordinary stock viewers have different authorized Studio and Genre results. T
 
 Jellyfin 12.4.0 returns the same Studio order for this fixture’s Name ascending and descending requests. The fixture verifies the saved requested direction and the rendered order that stock actually returns.
 
+Pass `--selection` to the Studio command with fresh result and receipt paths for the signed picker workflow. The stock fixture adds an authorized Series-only Studio. The remote test discards one draft with Back and another with Cancel, selects and deselects the full authorized Studio set while a media filter is active, and confirms the exact final IDs using Save. The saved shelf and its order survive relaunch, and the exact bookmarked Studio title resumes and sends one accepted Stop. The peer’s Studio preference and the independent Genre shelf remain scoped to their viewers.
+
 ## Apple TV channel carousel
 
 Run `python3 native-apple/Integration/run-live-channel-picker-fixture.py jellyfin` and set `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_URL` to its printed address. With `TEST_RUNNER_MOONFIN_LIVE_TV_CAROUSEL_SEED=1`, run `MoonfinNativeTVTests/LiveTVChannelPickerTests` and `MoonfinNativeTVUITests/LiveTVChannelPickerUITests` on the same signed Apple TV simulator with parallel testing disabled. The Siri Remote test uses the current and upcoming programs and authenticated logo artwork, opens the full channel list, and checks that browsing, Back, and selecting the current channel leave the tuner alone. Selecting a different channel must close the old tuner before opening the new one.

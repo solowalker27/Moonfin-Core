@@ -4753,6 +4753,16 @@ final class NativeMediaBarUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinStudioMasterKeepsTheExactSavedShelf() async throws {
+        try await stockJellyfinStudioRow(editsSelection: false)
+    }
+
+    @MainActor
+    func testStockJellyfinStudioSelectionSavesOnlyItsConfirmedDraft() async throws {
+        try await stockJellyfinStudioRow(editsSelection: true)
+    }
+
+    @MainActor
+    private func stockJellyfinStudioRow(editsSelection: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_STUDIO_ROW_"
         guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -4762,6 +4772,8 @@ final class NativeMediaBarUITests: XCTestCase {
         struct Stock: Decodable {
             struct Studio: Decodable { let name: String; let id: String }
             let selected: [Studio]
+            let authorizedStudios: [Studio]?
+            let seriesStudio: String?
             let genre: String
             let peerGenre: String
             let unselected: String
@@ -4825,6 +4837,7 @@ final class NativeMediaBarUITests: XCTestCase {
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         XCTAssertEqual(Set(stock.selected.map(\.name)), ["Willow Studio", "Cedar Studio"])
         let exactStudio = try XCTUnwrap(stock.selected.first { $0.name == "Willow Studio" })
+        var selectedNames = stock.selected.map(\.name)
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         app.launch()
@@ -4887,11 +4900,12 @@ final class NativeMediaBarUITests: XCTestCase {
         func selectedRail() {
             focusHomeOptions()
             remote.press(.up)
-            let cards = stock.selected.map { studioCard($0.name) }
+            let cards = selectedNames.map(studioCard)
             XCTAssertTrue(cards.allSatisfy(\.exists), app.debugDescription)
-            XCTAssertEqual(cards.sorted { $0.frame.minX < $1.frame.minX }.map(\.label), stock.selected.map(\.name))
+            XCTAssertEqual(cards.sorted { $0.frame.minX < $1.frame.minX }.map(\.label), selectedNames)
             XCTAssertTrue(cards.contains(where: focused), app.debugDescription)
-            XCTAssertFalse(studioCard(stock.unselected).exists)
+            let studioNames = (stock.authorizedStudios ?? stock.selected).map(\.name) + [stock.unselected]
+            XCTAssertTrue(studioNames.filter { !selectedNames.contains($0) }.allSatisfy { !studioCard($0).exists })
             XCTAssertFalse(studioCard(stock.denied).exists)
         }
         func studioQueries(_ state: Receipt) -> [Receipt.Query] {
@@ -4911,61 +4925,191 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(genre.exists, app.debugDescription)
         XCTAssertTrue(initial.catalog.contains { $0.event == "genreMembers" && $0.genre == stock.genre && $0.authorized })
 
-        openEditor()
-        reachMaster()
-        XCTAssertEqual(master.value as? String, "1")
-        XCTAssertTrue(configure.exists, app.debugDescription)
-        remote.press(.select)
-        try await waitUntilFocused(master)
-        XCTAssertEqual(master.value as? String, "0")
-        XCTAssertTrue(configure.waitForNonExistence(timeout: 4), app.debugDescription)
-        let disabled = try await receipt()
-        leaveEditor()
-        app.terminate()
-        app.launch()
-        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
-        focusHomeOptions()
-        XCTAssertTrue(genre.exists, app.debugDescription)
-        XCTAssertFalse(studioCard(exactStudio.name).exists)
-        let relaunchedOff = try await receipt()
-        XCTAssertEqual(studioQueries(relaunchedOff).count, studioQueries(disabled).count)
-        XCTAssertTrue(relaunchedOff.catalog.contains { $0.event == "genreMembers" && $0.genre == stock.genre && $0.authorized })
+        if editsSelection {
+            let authorized = try XCTUnwrap(stock.authorizedStudios)
+            let seriesStudio = try XCTUnwrap(authorized.first { $0.name == stock.seriesStudio })
+            let alpine = try XCTUnwrap(authorized.first { $0.name == stock.unselected })
+            let cedar = try XCTUnwrap(authorized.first { $0.name == "Cedar Studio" })
+            let cancel = app.buttons["home.studios.selection.cancel"].firstMatch
+            let save = app.buttons["home.studios.selection.save"].firstMatch
+            let bulk = app.buttons["home.studios.selection.all"].firstMatch
+            let media = app.segmentedControls["home.studios.selection.media"].firstMatch
 
-        openEditor()
-        reachMaster()
-        XCTAssertEqual(master.value as? String, "0")
-        XCTAssertFalse(configure.exists)
-        remote.press(.select)
-        try await waitUntilFocused(master)
-        XCTAssertEqual(master.value as? String, "1")
-        reach(configure, .down, moves: 5)
-        remote.press(.select)
-        XCTAssertTrue(studioSettings.waitForExistence(timeout: 8), app.debugDescription)
-        reach(selectStudios, .down, moves: 5)
-        remote.press(.select)
-        let selectedChoices = stock.selected.map { app.switches["home.studios.choice.\($0.id)"].firstMatch }
-        for choice in selectedChoices {
-            XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertEqual(choice.value as? String, "1")
-        }
-        let deniedChoice = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", stock.denied)).firstMatch
-        XCTAssertFalse(deniedChoice.exists)
-        let visibleChoice = try XCTUnwrap(selectedChoices.first)
-        reach(visibleChoice, .down, moves: 10)
-        remote.press(.menu)
-        XCTAssertTrue(visibleChoice.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(studioSettings.exists)
-        remote.press(.menu)
-        XCTAssertTrue(studioSettings.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(editor.exists)
-        try await waitUntilFocused(configure)
-        leaveEditor()
+            func choice(_ studio: Stock.Studio) -> XCUIElement {
+                app.switches["home.studios.choice.\(studio.id)"].firstMatch
+            }
+            func assertChoice(_ studio: Stock.Studio, _ selected: Bool, message: String = "") {
+                let item = choice(studio)
+                XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(item.value as? String, selected ? "1" : "0", message)
+            }
+            func openPicker() {
+                reach(selectStudios, .down, moves: 6)
+                remote.press(.select)
+                XCTAssertTrue(choice(alpine).waitForExistence(timeout: 8), app.debugDescription)
+            }
+            func toggle(_ studio: Stock.Studio, direction: XCUIRemote.Button = .down) {
+                let item = choice(studio)
+                reach(item, direction, moves: 12)
+                remote.press(.select)
+            }
+            func chooseMedia(_ label: String, direction: XCUIRemote.Button) throws {
+                let item = media.buttons[label].firstMatch
+                let mediaCell = app.cells.containing(.segmentedControl, identifier: "home.studios.selection.media").firstMatch
+                func focusedSegment() -> XCUIElement? {
+                    media.buttons.allElementsBoundByIndex.first(where: \.hasFocus)
+                }
+                func hasMediaFocus() -> Bool {
+                    focusedSegment() != nil || (mediaCell.exists && mediaCell.hasFocus)
+                }
+                for _ in 0..<12 where !hasMediaFocus() { remote.press(direction) }
+                XCTAssertTrue(hasMediaFocus(), app.debugDescription)
+                let ordered = media.buttons.allElementsBoundByIndex.sorted { $0.frame.minX < $1.frame.minX }
+                let current = try XCTUnwrap(focusedSegment() ?? ordered.first(where: \.isSelected))
+                let currentIndex = try XCTUnwrap(ordered.firstIndex { $0.label == current.label })
+                let destination = try XCTUnwrap(ordered.firstIndex { $0.label == label })
+                let move: XCUIRemote.Button = destination > currentIndex ? .right : .left
+                for _ in 0..<abs(destination - currentIndex) { remote.press(move) }
+                XCTAssertTrue(item.wait(for: \.isSelected, toEqual: true, timeout: 5), app.debugDescription)
+            }
+            func openStudioSettings() {
+                openEditor()
+                reachMaster()
+                reach(configure, .down, moves: 5)
+                remote.press(.select)
+                XCTAssertTrue(studioSettings.waitForExistence(timeout: 8), app.debugDescription)
+            }
+            func leavePickerToSettings() async throws {
+                XCTAssertTrue(choice(alpine).waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(studioSettings.exists, app.debugDescription)
+                try await waitUntilFocused(selectStudios)
+            }
 
-        let reenabled = try await received("Re-enabling must reload the original authorized Studio ordering.") {
-            $0.catalog.filter(ownedShelfCatalog).count > relaunchedOff.catalog.filter(ownedShelfCatalog).count
+            openStudioSettings()
+            openPicker()
+            assertChoice(alpine, false)
+            toggle(alpine)
+            assertChoice(alpine, true)
+            remote.press(.menu)
+            try await leavePickerToSettings()
+            openPicker()
+            assertChoice(alpine, false, message: "Back from Studio selection must discard an unconfirmed choice.")
+            let afterBack = try await receipt()
+            XCTAssertEqual(afterBack.catalog.filter(ownedShelfCatalog).count, initial.catalog.filter(ownedShelfCatalog).count)
+
+            try chooseMedia("Movies", direction: .down)
+            XCTAssertFalse(choice(seriesStudio).exists)
+            reach(bulk, .down, moves: 6)
+            XCTAssertTrue(bulk.label.contains("Select All"))
+            remote.press(.select)
+            assertChoice(alpine, true)
+            XCTAssertTrue(bulk.label.contains("Deselect All"))
+            try chooseMedia("All Media", direction: .up)
+            assertChoice(seriesStudio, true, message: "Select All must include authorized Studios outside the visible Movies filter.")
+
+            try chooseMedia("Movies", direction: .up)
+            XCTAssertFalse(choice(seriesStudio).exists)
+            reach(bulk, .down, moves: 6)
+            remote.press(.select)
+            assertChoice(alpine, false)
+            try chooseMedia("All Media", direction: .up)
+            assertChoice(seriesStudio, false, message: "Deselect All must clear the full authorized Studio list.")
+            reach(cancel, .down, moves: 6)
+            remote.press(.select)
+            try await leavePickerToSettings()
+            openPicker()
+            assertChoice(alpine, false)
+            assertChoice(cedar, true)
+            assertChoice(exactStudio, true)
+            assertChoice(seriesStudio, false)
+            let afterCancel = try await receipt()
+            XCTAssertEqual(afterCancel.catalog.filter(ownedShelfCatalog).count, initial.catalog.filter(ownedShelfCatalog).count)
+
+            toggle(alpine)
+            toggle(cedar)
+            assertChoice(alpine, true)
+            assertChoice(cedar, false)
+            assertChoice(exactStudio, true)
+            assertChoice(seriesStudio, false)
+            reach(save, .up, moves: 8)
+            remote.press(.select)
+            try await leavePickerToSettings()
+            remote.press(.menu)
+            XCTAssertTrue(studioSettings.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitUntilFocused(configure)
+            leaveEditor()
+            selectedNames = authorized.filter { $0.id == alpine.id || $0.id == exactStudio.id }.map(\.name)
+            let saved = try await received("Only Save should fetch the newly selected exact Studio shelf.") {
+                $0.catalog.filter(ownedShelfCatalog).count > afterCancel.catalog.filter(ownedShelfCatalog).count
+            }
+            XCTAssertTrue(saved.catalog.contains { $0.event == "studioCatalog" && $0.types == "Movie"
+                && $0.role == "primary" && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(saved.catalog.contains { $0.event == "studioCatalog" && $0.types == "Series"
+                && $0.role == "primary" && $0.authorized && $0.status == 200 })
+            selectedRail()
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        } else {
+            openEditor()
+            reachMaster()
+            XCTAssertEqual(master.value as? String, "1")
+            XCTAssertTrue(configure.exists, app.debugDescription)
+            remote.press(.select)
+            try await waitUntilFocused(master)
+            XCTAssertEqual(master.value as? String, "0")
+            XCTAssertTrue(configure.waitForNonExistence(timeout: 4), app.debugDescription)
+            let disabled = try await receipt()
+            leaveEditor()
+            app.terminate()
+            app.launch()
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+            focusHomeOptions()
+            XCTAssertTrue(genre.exists, app.debugDescription)
+            XCTAssertFalse(studioCard(exactStudio.name).exists)
+            let relaunchedOff = try await receipt()
+            XCTAssertEqual(studioQueries(relaunchedOff).count, studioQueries(disabled).count)
+            XCTAssertTrue(relaunchedOff.catalog.contains { $0.event == "genreMembers" && $0.genre == stock.genre && $0.authorized })
+
+            openEditor()
+            reachMaster()
+            XCTAssertEqual(master.value as? String, "0")
+            XCTAssertFalse(configure.exists)
+            remote.press(.select)
+            try await waitUntilFocused(master)
+            XCTAssertEqual(master.value as? String, "1")
+            reach(configure, .down, moves: 5)
+            remote.press(.select)
+            XCTAssertTrue(studioSettings.waitForExistence(timeout: 8), app.debugDescription)
+            reach(selectStudios, .down, moves: 5)
+            remote.press(.select)
+            let selectedChoices = stock.selected.map { app.switches["home.studios.choice.\($0.id)"].firstMatch }
+            for choice in selectedChoices {
+                XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(choice.value as? String, "1")
+            }
+            let deniedChoice = app.switches.matching(NSPredicate(format: "label BEGINSWITH %@", stock.denied)).firstMatch
+            XCTAssertFalse(deniedChoice.exists)
+            let visibleChoice = try XCTUnwrap(selectedChoices.first)
+            reach(visibleChoice, .down, moves: 10)
+            remote.press(.menu)
+            XCTAssertTrue(visibleChoice.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(studioSettings.exists)
+            remote.press(.menu)
+            XCTAssertTrue(studioSettings.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(editor.exists)
+            try await waitUntilFocused(configure)
+            leaveEditor()
+
+            let reenabled = try await received("Re-enabling must reload the original authorized Studio ordering.") {
+                $0.catalog.filter(ownedShelfCatalog).count > relaunchedOff.catalog.filter(ownedShelfCatalog).count
+            }
+            let pickerQueries = reenabled.catalog.filter {
+                $0.event == "studioCatalog" && $0.authorized && $0.role == "primary"
+            }
+            XCTAssertTrue(Set(pickerQueries.compactMap(\.types)).isSuperset(of: ["Movie", "Series"]))
         }
-        XCTAssertTrue(reenabled.catalog.contains { $0.event == "studioCatalog" && $0.types == "Movie,Series"
-            && $0.authorized && $0.role == "primary" })
+
         selectedRail()
         reach(studioCard(exactStudio.name), .right, moves: 3)
         remote.press(.select)
@@ -5027,11 +5171,16 @@ final class NativeMediaBarUITests: XCTestCase {
         remote.press(.select)
         anchor = app.buttons["catalog.item.\(stock.deniedItem)"].firstMatch
         XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
-        openEditor()
-        reachMaster()
-        XCTAssertEqual(master.value as? String, "0")
-        XCTAssertFalse(configure.exists)
-        leaveEditor()
+        if editsSelection {
+            focusHomeOptions()
+            XCTAssertTrue(selectedNames.allSatisfy { !studioCard($0).exists })
+        } else {
+            openEditor()
+            reachMaster()
+            XCTAssertEqual(master.value as? String, "0")
+            XCTAssertFalse(configure.exists)
+            leaveEditor()
+        }
         let final = try await receipt()
         XCTAssertFalse(studioQueries(final).contains { $0.role != "primary" })
         XCTAssertTrue(final.catalog.contains { $0.event == "genreMembers" && $0.role == "peer"

@@ -6,6 +6,30 @@ struct StudioBrowser: Sendable {
         let nextOffset: Int?
     }
 
+    struct SelectionCatalog: Sendable {
+        let movies: [MediaItem]
+        let series: [MediaItem]
+        let all: [MediaItem]
+
+        init(movies: [MediaItem], series: [MediaItem]) {
+            self.movies = movies
+            self.series = series
+            var seen = Set<String>()
+            all = (movies + series).filter { seen.insert($0.id).inserted }
+                .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        }
+
+        var ids: Set<String> { Set(all.map(\.id)) }
+
+        func studios(in scope: GenreScope) -> [MediaItem] {
+            switch scope {
+            case .movies: movies
+            case .shows: series
+            default: all
+            }
+        }
+    }
+
     let server: MediaServer
 
     func studiosRequest(section: String?, media: GenreScope?, options: HomeStudioShelf.Options, offset: Int, limit: Int,
@@ -61,6 +85,26 @@ struct StudioBrowser: Sendable {
             !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
         return Page(studios: studios, nextOffset: more ? next : nil)
+    }
+
+    func selectionCatalog() async throws -> SelectionCatalog {
+        async let movies = allSelectionStudios(media: .movies)
+        async let series = allSelectionStudios(media: .shows)
+        return try await SelectionCatalog(movies: movies, series: series)
+    }
+
+    private func allSelectionStudios(media: GenreScope) async throws -> [MediaItem] {
+        var all: [MediaItem] = []
+        var seen = Set<String>()
+        var offset = 0
+        while true {
+            try Task.checkCancellation()
+            let page = try await page(options: .init(), offset: offset, limit: 200, media: media)
+            let additions = page.studios.filter { seen.insert($0.id).inserted }
+            all.append(contentsOf: additions)
+            guard !additions.isEmpty, let next = page.nextOffset, next > offset else { return all }
+            offset = next
+        }
     }
 
     func itemsRequest(studio: String, offset: Int, sort: LibrarySort, filters: LibraryBrowseFilters) throws -> URLRequest {

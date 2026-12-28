@@ -223,6 +223,51 @@ final class AppleTVHomeRowOrderTests: XCTestCase {
 }
 
 final class AppleTVStudioRowTests: XCTestCase {
+    func testStudioSelectionDraftBulkUsesTheFullAuthorizedMovieAndSeriesUnion() {
+        let cedar = MediaItem(id: "cedar", name: "Cedar Studio", type: "Studio")
+        let willow = MediaItem(id: "willow", name: "Willow Studio", type: "Studio")
+        let series = MediaItem(id: "summit", name: "Summit Studio", type: "Studio")
+        let catalog = StudioBrowser.SelectionCatalog(movies: [cedar, willow], series: [cedar, series])
+        XCTAssertEqual(catalog.studios(in: .movies).map(\.id), ["cedar", "willow"])
+        XCTAssertEqual(catalog.studios(in: .shows).map(\.id), ["cedar", "summit"])
+        XCTAssertEqual(catalog.all.map(\.id), ["cedar", "summit", "willow"])
+
+        let saved: Set<String> = ["cedar", "former"]
+        var draft = HomeStudioShelf.SelectionDraft(selected: saved)
+        draft.setSelected(true, studioID: "willow")
+        XCTAssertFalse(draft.holdsAll(catalog.ids))
+        draft.toggleAll(catalog.ids)
+        XCTAssertTrue(draft.holdsAll(catalog.ids))
+        XCTAssertEqual(draft.selected, ["cedar", "willow", "summit", "former"])
+        draft.toggleAll(catalog.ids)
+        XCTAssertEqual(draft.selected, ["former"])
+        XCTAssertEqual(saved, ["cedar", "former"])
+    }
+
+    func testSavingStudioSelectionUpdatesOnlyTheViewerChoicesAndKeepsTheOrderPreference() {
+        let viewer = "viewer"
+        let peer = "peer"
+        let retained = HomeStudioShelf.Selection(accountID: peer, studioID: "cedar")
+        let previous = HomeStudioShelf.Selection(accountID: viewer, studioID: "willow")
+        var layout = HomeLayout()
+        layout.setDisplaysStudioRow(true, accountID: viewer)
+        layout.setStudioRowEnabledInLayout(false, accountID: viewer)
+        layout.setStudioOptions(.init(sort: .dateAdded, descending: true, selected: [previous, retained]), accountID: viewer)
+        layout.setStudioOptions(.init(sort: .name, selected: [retained]), accountID: peer)
+
+        XCTAssertFalse(layout.saveStudioSelection(["willow"], accountID: viewer))
+        XCTAssertFalse(layout.isEnabled(row: HomeLayout.studios, accountID: viewer))
+        XCTAssertTrue(layout.saveStudioSelection(["alpine"], accountID: viewer))
+        XCTAssertTrue(layout.isEnabled(row: HomeLayout.studios, accountID: viewer))
+        XCTAssertTrue(layout.displaysStudioRow(accountID: viewer))
+        XCTAssertFalse(layout.displaysStudioRow(accountID: peer))
+        let saved = HomeLayout(data: layout.data).studioOptions(accountID: viewer)
+        XCTAssertEqual(saved.sort, .dateAdded)
+        XCTAssertTrue(saved.descending)
+        XCTAssertEqual(saved.selected, [retained, .init(accountID: viewer, studioID: "alpine")])
+        XCTAssertEqual(layout.studioOptions(accountID: peer).selected, [retained])
+    }
+
     func testStudioMasterInheritsLegacyVisibilityAndKeepsViewerOptionsAndPosition() {
         let owner = "owner"
         let peer = "peer"

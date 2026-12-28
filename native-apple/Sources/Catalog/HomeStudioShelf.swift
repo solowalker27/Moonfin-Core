@@ -71,6 +71,30 @@ struct HomeStudioShelf: Sendable {
         let studioID: String
     }
 
+    struct SelectionDraft {
+        private(set) var selected: Set<String>
+
+        func holdsAll(_ authorizedIDs: Set<String>) -> Bool {
+            !authorizedIDs.isEmpty && authorizedIDs.isSubset(of: selected)
+        }
+
+        mutating func setSelected(_ isSelected: Bool, studioID: String) {
+            if isSelected {
+                selected.insert(studioID)
+            } else {
+                selected.remove(studioID)
+            }
+        }
+
+        mutating func toggleAll(_ authorizedIDs: Set<String>) {
+            if holdsAll(authorizedIDs) {
+                selected.subtract(authorizedIDs)
+            } else {
+                selected.formUnion(authorizedIDs)
+            }
+        }
+    }
+
     struct Options: Codable, Equatable, Sendable {
         var sort: Sort = .name
         var descending = false

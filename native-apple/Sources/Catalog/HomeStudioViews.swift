@@ -96,16 +96,15 @@ struct HomeStudioSettingsView: View {
     let accountID: String
 
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    #if os(tvOS)
+    @FocusState private var selectionFocused: Bool
+    @State private var presentsSelection = false
+    #endif
 
     var body: some View {
         Form {
             Section {
-                NavigationLink {
-                    HomeStudioSelectionView(browser: StudioBrowser(server: server), accountID: accountID)
-                } label: {
-                    Label("Select Studios", systemImage: "checklist")
-                }
-                .accessibilityIdentifier("home.studios.select")
+                selectionLink
                 Picker("Sort By", selection: binding(\.sort)) {
                     ForEach(HomeStudioShelf.Sort.allCases) { Text($0.title).tag($0) }
                 }
@@ -116,6 +115,41 @@ struct HomeStudioSettingsView: View {
             }
         }
         .navigationTitle("Studios")
+        #if os(tvOS)
+        .navigationDestination(isPresented: $presentsSelection) {
+            HomeStudioSelectionView(browser: StudioBrowser(server: server), accountID: accountID, stagesSelection: true)
+        }
+        .task(id: presentsSelection) {
+            guard !presentsSelection, server.session.kind == .jellyfin else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            selectionFocused = true
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var selectionLink: some View {
+        #if os(tvOS)
+        if server.session.kind == .jellyfin {
+            Button("Select Studios", systemImage: "checklist") { presentsSelection = true }
+                .accessibilityIdentifier("home.studios.select")
+                .focused($selectionFocused)
+        } else {
+            immediateSelectionLink
+        }
+        #else
+        immediateSelectionLink
+        #endif
+    }
+
+    private var immediateSelectionLink: some View {
+        NavigationLink {
+            HomeStudioSelectionView(browser: StudioBrowser(server: server), accountID: accountID)
+        } label: {
+            Label("Select Studios", systemImage: "checklist")
+        }
+        .accessibilityIdentifier("home.studios.select")
     }
 
     private func binding<Value>(_ keyPath: WritableKeyPath<HomeStudioShelf.Options, Value>) -> Binding<Value> {
@@ -134,6 +168,13 @@ struct HomeStudioSettingsView: View {
 private struct HomeStudioSelectionView: View {
     let browser: StudioBrowser
     let accountID: String
+    var stagesSelection = false
+
+    private struct DraftLoad: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let attempt: Int
+    }
 
     private enum Media: String, CaseIterable, Identifiable {
         case all = "All Media"
@@ -159,7 +200,12 @@ private struct HomeStudioSelectionView: View {
         var id: Self { self }
     }
 
+    @Environment(Accounts.self) private var accounts: Accounts?
+    @Environment(\.dismiss) private var dismiss
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
+    @State private var draft: HomeStudioShelf.SelectionDraft?
+    @State private var selectionCatalog: (load: DraftLoad, catalog: StudioBrowser.SelectionCatalog)?
+    @State private var attempt = 0
     @State private var studios: [MediaItem] = []
     @State private var media = Media.all
     @State private var loadedMedia: Media?
@@ -172,13 +218,35 @@ private struct HomeStudioSelectionView: View {
 
     private var options: HomeStudioShelf.Options { HomeLayout(data: layoutData).studioOptions(accountID: accountID) }
 
+    private var draftLoad: DraftLoad? {
+        guard stagesSelection, let accounts, let session = accounts.active, session == browser.server.session,
+              session.accountID == accountID else { return nil }
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, attempt: attempt)
+    }
+
+    private var currentCatalog: StudioBrowser.SelectionCatalog? {
+        guard let selectionCatalog, selectionCatalog.load == draftLoad else { return nil }
+        return selectionCatalog.catalog
+    }
+
     private var shown: [MediaItem] {
-        guard loadedMedia == media else { return [] }
-        return studios.filter { studio in
+        let entries: [MediaItem]
+        if stagesSelection {
+            entries = currentCatalog?.studios(in: media.scope) ?? []
+        } else {
+            guard loadedMedia == media else { return [] }
+            entries = studios
+        }
+        return entries.filter { studio in
             guard search.isEmpty || studio.name.localizedCaseInsensitiveContains(search) else { return false }
-            let selected = options.selected.contains(selection(studio))
+            let selected = isSelected(studio)
             return visibility == .all || (visibility == .selected ? selected : !selected)
         }
+    }
+
+    private func isSelected(_ studio: MediaItem) -> Bool {
+        if stagesSelection { return draft?.selected.contains(studio.id) == true }
+        return options.selected.contains(selection(studio))
     }
 
     var body: some View {
@@ -187,13 +255,15 @@ private struct HomeStudioSelectionView: View {
                 Picker("Media", selection: $media) {
                     ForEach(Media.allCases) { Text($0.rawValue).tag($0) }
                 }
+                .accessibilityIdentifier("home.studios.selection.media")
                 Picker("Show", selection: $visibility) {
                     ForEach(Visibility.allCases) { Text($0.rawValue).tag($0) }
                 }
             }
+            if stagesSelection { draftActions }
             ForEach(shown) { studio in
                 Toggle(studio.name, isOn: Binding(
-                    get: { options.selected.contains(selection(studio)) },
+                    get: { isSelected(studio) },
                     set: { setSelected($0, studio: studio) }
                 ))
                 .accessibilityIdentifier("home.studios.choice.\(studio.id)")
@@ -201,7 +271,13 @@ private struct HomeStudioSelectionView: View {
             if loading {
                 ProgressView("Loading Studios")
             } else if failed {
-                Button("Try Again") { loadMore(offset: nextOffset ?? 0) }
+                Button("Try Again") {
+                    if stagesSelection {
+                        attempt += 1
+                    } else {
+                        loadMore(offset: nextOffset ?? 0)
+                    }
+                }
             } else if let nextOffset {
                 Button("Load More", action: { loadMore(offset: nextOffset) })
             } else if shown.isEmpty {
@@ -210,7 +286,11 @@ private struct HomeStudioSelectionView: View {
         }
         .searchable(text: $search)
         .navigationTitle("Select Studios")
+        .task(id: draftLoad) {
+            if let load = draftLoad { await prepareDraft(load) }
+        }
         .task(id: media) {
+            guard !stagesSelection else { return }
             nextPage?.cancel()
             nextPage = nil
             await load(offset: 0, media: media)
@@ -218,11 +298,53 @@ private struct HomeStudioSelectionView: View {
         .onDisappear { nextPage?.cancel() }
     }
 
+    private var draftActions: some View {
+        let ids = currentCatalog?.ids ?? []
+        let allSelected = draft?.holdsAll(ids) == true
+        return Section {
+            Button(allSelected ? "Deselect All" : "Select All") {
+                draft?.toggleAll(ids)
+            }
+            .disabled(ids.isEmpty)
+            .accessibilityIdentifier("home.studios.selection.all")
+            Button("Save", action: saveDraft)
+                .disabled(currentCatalog == nil)
+                .accessibilityIdentifier("home.studios.selection.save")
+            Button("Cancel", role: .cancel) { dismiss() }
+                .accessibilityIdentifier("home.studios.selection.cancel")
+        }
+    }
+
+    private func prepareDraft(_ load: DraftLoad) async {
+        loading = true
+        failed = false
+        defer { if draftLoad == load { loading = false } }
+        do {
+            let catalog = try await browser.selectionCatalog()
+            guard !Task.isCancelled, draftLoad == load else { return }
+            selectionCatalog = (load, catalog)
+            draft = .init(selected: Set(options.selected.filter { $0.accountID == accountID }.map(\.studioID)))
+        } catch where !Task.isCancelled && draftLoad == load {
+            failed = true
+        } catch {}
+    }
+
+    private func saveDraft() {
+        guard currentCatalog != nil, let draft else { return }
+        var layout = HomeLayout(data: layoutData)
+        if layout.saveStudioSelection(draft.selected, accountID: accountID) { layoutData = layout.data }
+        dismiss()
+    }
+
     private func selection(_ studio: MediaItem) -> HomeStudioShelf.Selection {
         .init(accountID: accountID, studioID: studio.id)
     }
 
     private func setSelected(_ selected: Bool, studio: MediaItem) {
+        if stagesSelection {
+            draft?.setSelected(selected, studioID: studio.id)
+            return
+        }
         var layout = HomeLayout(data: layoutData)
         var options = layout.studioOptions(accountID: accountID)
         if selected {

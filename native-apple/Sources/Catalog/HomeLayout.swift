@@ -203,6 +203,18 @@ struct HomeLayout {
         accounts[accountID, default: AccountLayout()].studioOptions = options
     }
 
+    @discardableResult
+    mutating func saveStudioSelection(_ studioIDs: Set<String>, accountID: String) -> Bool {
+        var options = studioOptions(accountID: accountID)
+        var selected = options.selected.filter { $0.accountID != accountID }
+        selected.formUnion(studioIDs.map { .init(accountID: accountID, studioID: $0) })
+        guard selected != options.selected else { return false }
+        options.selected = selected
+        setStudioOptions(options, accountID: accountID)
+        setDisplaysStudioRow(true, accountID: accountID)
+        return true
+    }
+
     func seasonalHomePreferences(accountID: String) -> SeasonalHomePreferences {
         accounts[accountID]?.seasonalHomePreferences ?? .init()
     }

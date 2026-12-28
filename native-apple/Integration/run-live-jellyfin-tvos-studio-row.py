@@ -22,6 +22,7 @@ GENRES = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-discove
 DVR = GENRES["DVR"]
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinStudioRowViewers"
 UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinStudioMasterKeepsTheExactSavedShelf"
+SELECTION_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinStudioSelectionSavesOnlyItsConfirmedDraft"
 PRIMARY = "Studio Row Viewer"
 PEER = "Studio Row Peer"
 STUDIOS = {
@@ -33,6 +34,7 @@ STUDIOS = {
 }
 TARGET = "Paging Resume Movie 01"
 PEER_PRIVATE = "Paging Resume Movie 02"
+SERIES_STUDIO = "Summit Television Studio"
 BOOKMARK = GENRES["BOOKMARK"]
 
 
@@ -68,14 +70,17 @@ class StudioRelay(GENRES["MERGED"]["MergedRelay"]):
             })
 
 
-def make_media(root):
+def make_media(root, selection):
     GENRES["make_media"](root, sorting=True)
     for movie, studio in STUDIOS.items():
         nfo, = root.glob(f"media/*/{movie} (2025)/*.nfo")
         nfo.write_text(nfo.read_text().replace("</movie>", f"<studio>{studio}</studio></movie>"))
+    if selection:
+        nfo, = root.glob("media/shows/*/tvshow.nfo")
+        nfo.write_text(nfo.read_text().replace("</tvshow>", f"<studio>{SERIES_STUDIO}</studio></tvshow>"))
 
 
-def seed(address):
+def seed(address, selection):
     admin = DVR["Jellyfin"](address)
     administrator = DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -113,21 +118,24 @@ def seed(address):
         }))["Items"]
 
     wanted = set(STUDIOS) - {PEER_PRIVATE}
+    series_studios = {SERIES_STUDIO} if selection else set()
+    primary_movie_studios = {"Cedar Studio", "Willow Studio", "Alpine Studio"}
+    peer_movie_studios = {"Cedar Studio", "Quarry Studio", "Alpine Studio"}
     for _ in range(55):
         primary_items = {item["Name"]: item for item in query_items(viewer, user, IncludeItemTypes="Movie,Series,Episode")}
         peer_items = {item["Name"]: item for item in query_items(peer, peer_user, IncludeItemTypes="Movie,Series")}
         primary_studios = {item["Name"]: item["Id"] for item in studio_list(viewer, user)}
         peer_studios = {item["Name"]: item["Id"] for item in studio_list(peer, peer_user)}
         if wanted | {"Paging Next Up Episode 00"} <= primary_items.keys() and PEER_PRIVATE in peer_items \
-                and {"Cedar Studio", "Willow Studio", "Alpine Studio"} <= primary_studios.keys() \
-                and {"Cedar Studio", "Quarry Studio", "Alpine Studio"} <= peer_studios.keys():
+                and primary_movie_studios | series_studios <= primary_studios.keys() \
+                and peer_movie_studios | series_studios <= peer_studios.keys():
             break
         time.sleep(1)
     else:
         raise RuntimeError(f"Stock Studio indexing did not settle for the ordinary viewers: {primary_studios}, {peer_studios}")
     assert PEER_PRIVATE not in primary_items and TARGET not in peer_items
-    assert set(primary_studios) == {"Cedar Studio", "Willow Studio", "Alpine Studio"}, primary_studios
-    assert set(peer_studios) == {"Cedar Studio", "Quarry Studio", "Alpine Studio"}, peer_studios
+    assert set(primary_studios) == primary_movie_studios | series_studios, primary_studios
+    assert set(peer_studios) == peer_movie_studios | series_studios, peer_studios
     assert {item["Name"] for item in studio_list(viewer, user, IncludeItemTypes="Movie,Series")} == set(primary_studios)
     chosen_names = {"Willow Studio", "Cedar Studio"}
     ascending_names = [item["Name"] for item in studio_list(viewer, user)]
@@ -156,6 +164,13 @@ def seed(address):
         "hiddenLibraries": list(libraries.values()),
     }
 
+    if selection:
+        for client, owner, movie_studios in ((viewer, user, primary_movie_studios), (peer, peer_user, peer_movie_studios)):
+            assert {item["Name"] for item in studio_list(client, owner, IncludeItemTypes="Movie")} == movie_studios
+            assert {item["Name"] for item in studio_list(client, owner, IncludeItemTypes="Series")} == series_studios
+        stock["authorizedStudios"] = [{"name": name, "id": primary_studios[name]} for name in descending_names]
+        stock["seriesStudio"] = SERIES_STUDIO
+
     def readback():
         target = viewer.request(f"/UserItems/{target_id}/UserData")
         sibling = viewer.request(f"/UserItems/{primary_items['Paging Resume Movie 00']['Id']}/UserData")
@@ -171,6 +186,7 @@ def seed(address):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
+    parser.add_argument("--selection", action="store_true", help="Verify the Studio picker’s draft actions.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -179,7 +195,7 @@ def main():
         root = Path(temporary)
         for part in ("media", "config", "cache"):
             (root / part).mkdir()
-        make_media(root)
+        make_media(root, args.selection)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-studio-row",
@@ -190,7 +206,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password, peer_password, verify = seed(address)
+            stock, password, peer_password, verify = seed(address, args.selection)
             with ThreadingHTTPServer(("127.0.0.1", 0), StudioRelay) as relay:
                 relay.upstream, relay.fixture_key = urlsplit(address), secrets.token_urlsafe(24)
                 relay.viewer_id, relay.peer_id = stock["viewer"], stock["peer"]
@@ -211,7 +227,7 @@ def main():
                         "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                         "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO",
                         "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + HOST, "-only-testing:" + UI,
+                        "-only-testing:" + HOST, "-only-testing:" + (SELECTION_UI if args.selection else UI),
                     ], env=environment).returncode
                     if status == 0:
                         report = json.loads(subprocess.check_output([
