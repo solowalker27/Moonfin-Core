@@ -18,6 +18,14 @@ struct PlaybackCast {
     let openPerson: (MediaItem.Person) -> Bool
 }
 
+struct IPhoneMovieCast {
+    let movie: MediaItem
+    let credits: [MediaItem.Person]
+    let catalog: CatalogModel
+    let owner: ServerSession
+    let isCurrent: () -> Bool
+}
+
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -42,6 +50,11 @@ struct NativePlayerView: View {
     @State private var session: NativePlayerSession
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
+    #if os(iOS)
+    @State private var movieCastPresentation: MovieCastPresentation?
+    @State private var pausedForMovieCastPerson = false
+    @State private var resolvedMovieCredits: [MediaItem.Person] = []
+    #endif
     #if os(tvOS)
     @AppStorage(TVPlayerButtons.hiddenStorageKey) private var hiddenTVPlayerButtons = ""
     @AppStorage(TVClickpadSeekMode.storageKey) private var clickpadSeekMode = TVClickpadSeekMode.always
@@ -246,6 +259,7 @@ struct NativePlayerView: View {
             && request.localURL == nil && !request.isLive && request.cinemaPreroll == nil
             && nativeVideoReady && !session.isLoading && !session.isFinished && session.prompt == nil
             && !showsPlaybackInformation && !showsNavigation && !showsSubtitleDelay && !isPresentingNextUp
+            && movieCastPresentation == nil
             && castReceiver == nil && !session.player.isExternalPlaybackActive
     }
     #endif
@@ -295,6 +309,7 @@ struct NativePlayerView: View {
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let tvPlaylistSteps: TVVideoSteps?
     let tvTitleFavorite: PlaybackTitleFavorite?
+    let iPhoneMovieCast: IPhoneMovieCast?
     let tvPlaybackCast: PlaybackCast?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
@@ -334,6 +349,7 @@ struct NativePlayerView: View {
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         tvPlaylistSteps: TVVideoSteps? = nil,
         tvTitleFavorite: PlaybackTitleFavorite? = nil,
+        iPhoneMovieCast: IPhoneMovieCast? = nil,
         tvPlaybackCast: PlaybackCast? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
@@ -381,6 +397,7 @@ struct NativePlayerView: View {
         self.onShowQueue = onShowQueue
         self.tvPlaylistSteps = tvPlaylistSteps
         self.tvTitleFavorite = tvTitleFavorite
+        self.iPhoneMovieCast = iPhoneMovieCast
         self.tvPlaybackCast = tvPlaybackCast
         self.onShowEpisodes = onShowEpisodes
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
@@ -579,6 +596,21 @@ struct NativePlayerView: View {
             observedPlayer.simultaneousGesture(TapGesture().onEnded { revealCinemaSkip() },
                                                including: session.request.cinemaPreroll == .skippable ? .all : .none)
         }
+        #elseif os(iOS)
+        observedPlayer
+            .sheet(item: $movieCastPresentation, onDismiss: movieCastDismissed) { presentation in
+                if let scope = iPhoneMovieCast {
+                    IPhoneMovieCastSheet(credits: presentation.credits, catalog: scope.catalog,
+                                         isCurrent: { isCurrentMovieCast(presentation, scope: scope) },
+                                         pauseForPerson: pauseForMovieCastPerson)
+                }
+            }
+            .task(id: iPhoneMovieCast?.movie.id) { await resolveMovieCredits() }
+            .onChange(of: accounts?.activeProfileRevision) {
+                movieCastPresentation = nil
+                resolvedMovieCredits = []
+            }
+            .onChange(of: session.player.currentItem.map(ObjectIdentifier.init)) { movieCastPresentation = nil }
         #else
         observedPlayer
         #endif
@@ -851,6 +883,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.information.open")
                 }
                 #if os(iOS)
+                movieCastButton
                 if !usesLiveActionLayout { airPlayAction }
                 if offersGoogleCast {
                     Button("Chromecast", systemImage: "tv", action: chooseGoogleCastReceiver)
@@ -2274,11 +2307,81 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
+    private struct MovieCastPresentation: Identifiable {
+        let id = UUID()
+        let item: AVPlayerItem
+        let profileRevision: UUID
+        let credits: [MediaItem.Person]
+    }
+
+    private var currentMovieCredits: [MediaItem.Person] {
+        guard let attached = iPhoneMovieCast?.credits, !attached.isEmpty else { return resolvedMovieCredits }
+        return attached
+    }
+
+    private func resolveMovieCredits() async {
+        resolvedMovieCredits = []
+        guard let scope = iPhoneMovieCast, scope.credits.isEmpty, !synchronized, scope.isCurrent(),
+              iPhonePlayerButtonsViewer == scope.owner, let revision = accounts?.activeProfileRevision else { return }
+        let movie = try? await scope.catalog.details(for: scope.movie)
+        guard !Task.isCancelled, movie?.type == "Movie", scope.isCurrent(),
+              accounts?.activeProfileRevision == revision, iPhonePlayerButtonsViewer == scope.owner else { return }
+        resolvedMovieCredits = (movie?.people ?? []).filter { !$0.id.isEmpty }
+    }
+
+    private var canOpenMovieCast: Bool {
+        guard let scope = iPhoneMovieCast, iPhonePlayerButtonsViewer == scope.owner,
+              !currentMovieCredits.isEmpty else { return false }
+        return scope.isCurrent() && !synchronized && !kidsModePolicy.enabled && !hasCompatibilityPlayback
+            && usesPictureInPictureSurface && nativeVideoReady && !session.isLoading && !session.isFinished
+            && !isPresentingNextUp && session.prompt == nil && !showsSubtitleDelay && castReceiver == nil
+            && !session.player.isExternalPlaybackActive
+    }
+
+    private func isCurrentMovieCast(_ presentation: MovieCastPresentation, scope: IPhoneMovieCast) -> Bool {
+        movieCastPresentation?.id == presentation.id && accounts?.active == scope.owner
+            && accounts?.activeProfileRevision == presentation.profileRevision
+            && session.player.currentItem === presentation.item && !session.isFinished && scope.isCurrent()
+    }
+
+    @ViewBuilder private var movieCastButton: some View {
+        if canOpenMovieCast {
+            Button(action: openMovieCast) {
+                Label("Cast & Crew", systemImage: "person.2")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .contentShape(.interaction, Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("playback.castAndCrew.open")
+        }
+    }
+
+    private func openMovieCast() {
+        guard canOpenMovieCast, let item = session.player.currentItem, let revision = accounts?.activeProfileRevision else { return }
+        revealPlayerActions()
+        movieCastPresentation = MovieCastPresentation(item: item, profileRevision: revision, credits: currentMovieCredits)
+    }
+
+    private func pauseForMovieCastPerson() {
+        pausedForMovieCastPerson = session.player.timeControlStatus != .paused
+        session.applyRemotePlayback(.pause)
+    }
+
+    private func movieCastDismissed() {
+        // AVKit hides its transport when Cast pauses the moving picture under the sheet.
+        if pausedForMovieCastPerson, usesAVKitVideoActions { actionChrome.expire(actionChrome.activityID) }
+        pausedForMovieCastPerson = false
+        playbackInformationDismissed()
+    }
+
     private var keepsPlayerActionsVisible: Bool {
         (!usesPictureInPictureSurface && !hasCompatibilityPlayback) || voiceOverEnabled || session.isLoading || session.isFinished
             || session.prompt != nil || session.subtitleError != nil || session.audioTrackError != nil
             || session.liveRecoveryAttempt != nil
             || showsNavigation || showsPlaybackInformation || showsSubtitleDelay || showsLiveChannels
+            || movieCastPresentation != nil
             || showsLiveGuide || subtitleDownload != nil || channelSwitch != nil || channelError != nil
             || isPresentingNextUp || session.request.cinemaPreroll != nil
     }
@@ -3184,6 +3287,128 @@ private struct NativePlayerActionVisibility: ViewModifier {
         #else
         content.playbackChromeVisibility(visible)
         #endif
+    }
+}
+#endif
+
+#if os(iOS)
+private struct IPhoneMovieCastSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let credits: [MediaItem.Person]
+    let catalog: CatalogModel
+    let isCurrent: () -> Bool
+    let pauseForPerson: () -> Void
+
+    @State private var selected: MediaItem.Person?
+    @State private var person: MediaItem?
+    @State private var appearances: [MediaItem] = []
+    @State private var personUnavailable = false
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let selected {
+                    personDetails(credit: selected)
+                } else {
+                    List(credits) { credit in
+                        Button {
+                            guard isCurrent() else { return }
+                            pauseForPerson()
+                            selected = credit
+                        } label: {
+                            HStack(spacing: 12) {
+                                MediaArtwork(catalog: catalog, item: credit.catalogItem)
+                                    .frame(width: 36, height: 44)
+                                    .clipShape(.rect(cornerRadius: 6))
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(credit.name)
+                                    if let role = credit.role ?? credit.type {
+                                        Text(role).font(.subheadline).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("playback.castAndCrew.person.\(credit.id)")
+                    }
+                }
+            }
+            .navigationTitle(selected == nil ? LocalizedStringKey("Cast & Crew") : LocalizedStringKey("Details"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if selected == nil {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                            .accessibilityIdentifier("playback.castAndCrew.done")
+                    }
+                } else {
+                    ToolbarItem(placement: .navigation) {
+                        Button("Back", systemImage: "chevron.backward") { dismiss() }
+                            .accessibilityIdentifier("playback.castAndCrew.back")
+                    }
+                }
+            }
+        }
+        .task(id: selected?.id) {
+            if let selected { await loadPerson(selected) }
+        }
+    }
+
+    @ViewBuilder private func personDetails(credit: MediaItem.Person) -> some View {
+        if let person {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(alignment: .center, spacing: 16) {
+                        MediaArtwork(catalog: catalog, item: person)
+                            .frame(width: 76, height: 104)
+                            .clipShape(.rect(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(person.name)
+                                .font(.title.bold())
+                                .accessibilityAddTraits(.isHeader)
+                                .accessibilityIdentifier("playback.castAndCrew.personName")
+                            if let role = credit.role ?? credit.type {
+                                Text(role).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if let overview = person.overview, !overview.isEmpty {
+                        Text(overview).textSelection(.enabled)
+                    }
+                    if !appearances.isEmpty {
+                        Text("Appearances")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityIdentifier("playback.castAndCrew.appearances")
+                        ForEach(appearances) { appearance in
+                            Text(appearance.name).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+        } else if personUnavailable {
+            ContentUnavailableView {
+                Text("Person Details Unavailable")
+                    .accessibilityIdentifier("playback.castAndCrew.unavailable")
+            }
+        } else {
+            ProgressView()
+        }
+    }
+
+    private func loadPerson(_ credit: MediaItem.Person) async {
+        guard isCurrent() else { return }
+        let detail = try? await catalog.details(for: credit.catalogItem)
+        guard !Task.isCancelled, isCurrent(), selected == credit else { return }
+        guard let detail, detail.type == "Person" else {
+            personUnavailable = true
+            return
+        }
+        person = detail
+        let entries = try? await catalog.children(of: detail)
+        guard !Task.isCancelled, isCurrent(), selected == credit else { return }
+        appearances = entries ?? []
     }
 }
 #endif

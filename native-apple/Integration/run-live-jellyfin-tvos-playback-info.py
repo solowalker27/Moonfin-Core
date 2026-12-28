@@ -48,6 +48,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_MOVIE_CAST_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                         "testStockJellyfinIPhoneCastPausesOnlyForTheExactPerson")
 IPHONE_LANDSCAPE_LOCK_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                               "testStockJellyfinIPhoneLocksAndUnlocksLandscapeOnTheSamePlayback")
 IPHONE_PLAYER_QUALITY_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -168,7 +170,7 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         fields = urlsplit(self.path).path.strip("/").split("/")
-        if (status == 200 and getattr(self.server, "player_cast", None) and self.command == "GET"
+        if (status == 200 and self.command == "GET" and getattr(self.server, "has_player_cast", False)
                 and fields == ["Users", self.server.viewer_id, "Items", self.server.fixture_item]):
             movie = json.loads(body)
             for credit in movie.get("People", []):
@@ -221,6 +223,12 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def catalog_rejection(self, path, query):
         self.favorite_probe = self.favorite_activity(path)
+        fields = path.strip("/").split("/")
+        if (getattr(self.server, "iphone_player_cast", None) == "unavailable" and self.command == "GET"
+                and fields[:3] == ["Users", self.server.viewer_id, "Items"]
+                and len(fields) == 4 and fields[3] in self.server.cast_ids):
+            self.observe_response(path, query, None, 403)
+            return 403
         if getattr(self.server, "player_cast", None) and path == "/Sessions/Playing/Stopped":
             mode = self.server.player_cast
             if mode in {"select", "refused", "detached"} and not self.server.cast_intercepted:
@@ -279,13 +287,27 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
             with self.server.lock:
                 self.server.receipt["favoriteEvents"].append(dict(activity, status=status))
         fields = path.strip("/").split("/")
-        if getattr(self.server, "player_cast", None) and self.command == "GET" and len(fields) == 4:
-            if fields[0] == "Users" and fields[2] == "Items" and fields[-1] in self.server.cast_ids:
-                token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        if (getattr(self.server, "iphone_player_cast", None) and self.command == "GET" and "personids" in query
+                and fields[:1] == ["Users"] and fields[2:] == ["Items"]):
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with self.server.lock:
+                self.server.receipt["castAppearanceReads"].append({
+                    "id": query["personids"], "status": status,
+                    "authorized": bool(token and token[1] in self.server.tokens and fields[1] == self.server.viewer_id),
+                    "stopAccepted": any(event["event"] == "stop" and event["status"] == 204
+                                        for event in self.server.receipt["events"]),
+                })
+        if (getattr(self.server, "has_player_cast", False) and self.command == "GET" and len(fields) == 4
+                and fields[0] == "Users" and fields[2] == "Items"):
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            authorized = bool(token and token[1] in self.server.tokens and fields[1] == self.server.viewer_id)
+            if getattr(self.server, "iphone_player_cast", None) and fields[-1] == self.server.fixture_item:
+                with self.server.lock:
+                    self.server.receipt["castTitleReads"].append({"status": status, "authorized": authorized})
+            if fields[-1] in self.server.cast_ids:
                 with self.server.lock:
                     self.server.receipt["castEvents"].append({
-                        "kind": "person", "id": fields[-1], "status": status,
-                        "authorized": bool(token and token[1] in self.server.tokens and fields[1] == self.server.viewer_id),
+                        "kind": "person", "id": fields[-1], "status": status, "authorized": authorized,
                         "stopAccepted": any(event["event"] == "stop" and event["status"] == 204
                                             for event in self.server.receipt["events"]),
                     })
@@ -831,6 +853,8 @@ def main():
                           help="Verify native caption fill profiles on exact stock iPhone SRT playback.")
     scenario.add_argument("--iphone-player-speed", choices=("standard", "larger"),
                           help="Verify viewer-scoped native iPhone Speed visibility and real source-clock rates.")
+    scenario.add_argument("--iphone-player-cast", choices=("select", "unavailable"),
+                          help="Verify exact native iPhone Movie credits and same-session Person navigation.")
     scenario.add_argument("--iphone-landscape-lock", choices=("portrait", "landscape"),
                           help="Verify actual iPhone player lock, unlock, and return from the originating orientation.")
     scenario.add_argument("--iphone-player-quality", action="store_true",
@@ -936,8 +960,9 @@ def main():
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
-    chapter_fixture = (arguments.tv_clickpad_policy or arguments.tv_player_speed or arguments.tv_player_zoom
-                       or arguments.tv_player_quality or arguments.tv_player_favorite or arguments.tv_player_cast
+    has_player_cast = bool(arguments.tv_player_cast or arguments.iphone_player_cast)
+    chapter_fixture = (has_player_cast or arguments.tv_clickpad_policy or arguments.tv_player_speed or arguments.tv_player_zoom
+                       or arguments.tv_player_quality or arguments.tv_player_favorite
                        or (arguments.tv_player_info and arguments.mode == "direct"))
     standalone_steps = "chapters" if chapter_fixture else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
@@ -964,7 +989,7 @@ def main():
                       standalone_steps=standalone_steps, solid_clickpad=bool(arguments.tv_clickpad_policy),
                       portrait_caption_background=arguments.iphone_caption_background,
                       size_sample=arguments.iphone_caption_size, secondary_size_sample=iphone_secondary_appearance,
-                      player_cast=bool(arguments.tv_player_cast), orientation_bars=bool(arguments.iphone_landscape_lock))
+                      player_cast=has_player_cast, orientation_bars=bool(arguments.iphone_landscape_lock))
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -990,7 +1015,7 @@ def main():
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs,
                 framing=framing or bool(arguments.iphone_landscape_lock),
-                standalone_steps=standalone_steps, player_cast=bool(arguments.tv_player_cast))
+                standalone_steps=standalone_steps, player_cast=has_player_cast)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -1006,8 +1031,10 @@ def main():
                 relay.caption_tokens = {}
                 relay.fixture_item = item
                 relay.player_cast = arguments.tv_player_cast
+                relay.iphone_player_cast = arguments.iphone_player_cast
+                relay.has_player_cast = has_player_cast
                 relay.cast_intercepted = False
-                cast_stock = standalone_metadata.get("cast", []) if relay.player_cast else []
+                cast_stock = standalone_metadata.get("cast", []) if has_player_cast else []
                 relay.cast_ids = {credit["id"] for credit in cast_stock}
                 relay.player_favorite = arguments.tv_player_favorite
                 relay.favorite_armed = False
@@ -1040,9 +1067,12 @@ def main():
                 relay.lock = Lock()
                 relay.tokens = set()
                 relay.receipt = {"events": []}
-                if relay.player_cast:
+                if has_player_cast:
                     relay.receipt["castEvents"] = []
                     relay.receipt["cast"] = cast_stock
+                if relay.iphone_player_cast:
+                    relay.receipt["castTitleReads"] = []
+                    relay.receipt["castAppearanceReads"] = []
                 if relay.player_favorite:
                     relay.receipt["favoriteEvents"] = []
                 if standalone_metadata:
@@ -1061,6 +1091,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": source,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
+                    "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_CAST": arguments.iphone_player_cast or "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
                     "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (f"cast-{arguments.tv_player_cast}" if arguments.tv_player_cast
                                                             else f"favorite-{arguments.tv_player_favorite}" if arguments.tv_player_favorite
@@ -1115,8 +1146,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_buttons or arguments.iphone_landscape_lock else "MoonfinNativeTV"
-                if arguments.iphone_landscape_lock:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_buttons or arguments.iphone_landscape_lock or arguments.iphone_player_cast else "MoonfinNativeTV"
+                if arguments.iphone_player_cast:
+                    tests = [IPHONE_MOVIE_CAST_TEST]
+                elif arguments.iphone_landscape_lock:
                     tests = [IPHONE_LANDSCAPE_LOCK_TEST]
                 elif arguments.iphone_player_quality:
                     tests = [IPHONE_PLAYER_QUALITY_TEST]

@@ -2447,6 +2447,225 @@ final class PlaybackInformationUITests: XCTestCase {
         return false
     }
 
+    // Translates mobile Cast: browsing preserves intent, selection pauses, and Back returns to the same source.
+    @MainActor
+    func testStockJellyfinIPhoneCastPausesOnlyForTheExactPerson() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let mode = fixture["MOONFIN_IPHONE_PLAYER_CAST"], !mode.isEmpty,
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"], !edition.isEmpty else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Movie Cast fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Receipt: Decodable {
+            struct Credit: Decodable {
+                let id: String
+                let role: String
+                let name: String
+                let personName: String
+            }
+            struct PersonRead: Decodable {
+                let id: String
+                let status: Int
+                let authorized: Bool
+                let stopAccepted: Bool
+            }
+            struct TitleRead: Decodable, Equatable {
+                let status: Int
+                let authorized: Bool
+            }
+            let events: [SubtitleReport]
+            let cast: [Credit]
+            let castEvents: [PersonRead]
+            let castTitleReads: [TitleRead]
+            let castAppearanceReads: [PersonRead]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReport(_ message: String, after count: Int = 0, file: StaticString = #filePath,
+                           line: UInt = #line, matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(18)
+            var events = try await receipt().events
+            while !events.dropFirst(count).contains(where: predicate), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = try await receipt().events
+            }
+            return try XCTUnwrap(events.dropFirst(count).first(where: predicate), message, file: file, line: line)
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        let title = "Playback Diagnostics Fixture"
+        openStockResultFromSearch(title, item: item, in: app)
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable)
+        version.tap()
+        let cut = app.buttons[edition].firstMatch
+        XCTAssertTrue(cut.waitForExistence(timeout: 8))
+        cut.tap()
+        let selectedCut = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition),
+            object: version)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedCut], timeout: 6), .completed)
+        for _ in 0..<6 where !app.buttons["detail.play"].firstMatch.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+
+        let start = try await waitForReport("Stock selected edition did not start.") { $0.event == "start" }
+        let playbackSession = try XCTUnwrap(start.session)
+        func exact(_ report: SubtitleReport) -> Bool {
+            report.item == item && report.source == source && report.session == playbackSession && report.authorized
+        }
+        XCTAssertTrue(exact(start))
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.ticks, 40_000_000)
+        let initial = try await receipt()
+        XCTAssertEqual(initial.cast.count, 2)
+        XCTAssertEqual(Set(initial.cast.map(\.name)).count, 1)
+        XCTAssertEqual(Set(initial.cast.map(\.id)).count, 2)
+        XCTAssertTrue(initial.castTitleReads.contains { $0.authorized && $0.status == 200 })
+        let selected = try XCTUnwrap(initial.cast.first { $0.role == "Lighthouse Keeper" })
+        let cast = app.buttons["playback.castAndCrew.open"]
+        let done = app.buttons["playback.castAndCrew.done"]
+        let nativePause = nativeTransport(in: app, paused: false).firstMatch
+        let nativePlay = nativeTransport(in: app, paused: true).firstMatch
+
+        func verifyTransport(paused: Bool) {
+            let transport = paused ? nativePlay : nativePause
+            func showsTransportAndCast() -> Bool {
+                guard let pixels = XCUIScreen.main.screenshot().image.cgImage else { return false }
+                let bounds = app.frame
+                let controls = [app.playerCloseControl, transport, cast]
+                guard !bounds.isEmpty, controls.allSatisfy(\.exists) else { return false }
+                return controls.allSatisfy { app.showsPlaybackControl(in: $0.frame, screenshot: pixels, appBounds: bounds) }
+            }
+            if !showsTransportAndCast() { tapPicture(in: app) }
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in showsTransportAndCast() }, object: nil)
+            let result = XCTWaiter.wait(for: [shown], timeout: 5)
+            if result != .completed {
+                attach(XCUIScreen.main.screenshot(), named: "Visible controls after returning from Cast")
+            }
+            XCTAssertEqual(result, .completed, "One picture tap must reveal native transport and Cast together when they are hidden.")
+            let closeControls = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["playback-close", "Close Button"]))
+            XCTAssertEqual(closeControls.allElementsBoundByIndex.filter(\.isHittable).count, 1)
+            XCTAssertEqual(nativeTransport(in: app, paused: paused).allElementsBoundByIndex.filter(\.isHittable).count, 1)
+        }
+        func openCast() {
+            if !cast.exists || !cast.isHittable { tapPicture(in: app) }
+            XCTAssertTrue(cast.waitForExistence(timeout: 4) && cast.isHittable,
+                          "The regular iPhone Jellyfin Movie player must offer Cast & Crew.")
+            let target = cast.frame
+            XCTAssertTrue(app.showsPlaybackControl(in: target), "Cast & Crew must be visible in the native chrome.")
+            XCTAssertGreaterThanOrEqual(target.width, 43.9)
+            XCTAssertGreaterThanOrEqual(target.height, 43.9)
+            tap(target, in: app)
+            let opened = done.waitForExistence(timeout: 8) && done.isHittable
+            if !opened { attach(app.screenshot(), named: "Native chrome after a tap on the measured Cast control") }
+            XCTAssertTrue(opened, "One tap on visible Cast & Crew should show its native sheet.")
+            for credit in initial.cast {
+                let row = app.buttons["playback.castAndCrew.person.\(credit.id)"]
+                XCTAssertTrue(row.waitForExistence(timeout: 5) && row.isHittable)
+                XCTAssertTrue(row.label.contains(credit.name) && row.label.contains(credit.role), row.label)
+            }
+        }
+        func cancelCast() {
+            done.tap()
+            XCTAssertTrue(done.waitForNonExistence(timeout: 6))
+        }
+
+        openCast()
+        attach(app.screenshot(), named: "Native iPhone Cast same-name exact credits")
+        let browsing = try await receipt()
+        _ = try await waitForReport("Opening Cast must keep the original movie moving.", after: browsing.events.count) {
+            exact($0) && $0.event == "progress" && $0.paused == false && ($0.ticks ?? 0) > 40_000_000
+        }
+        cancelCast()
+        let beforePause = try await receipt()
+        XCTAssertTrue(beforePause.castEvents.isEmpty)
+        XCTAssertFalse(beforePause.events.dropFirst(initial.events.count).contains { exact($0) && $0.paused == true })
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        let paused = try await waitForReport("Native Pause must pause the existing source.", after: beforePause.events.count) {
+            exact($0) && $0.event == "progress" && $0.paused == true
+        }
+        openCast()
+        cancelCast()
+        let beforeResume = try await receipt()
+        XCTAssertTrue(beforeResume.castEvents.isEmpty)
+        XCTAssertEqual(beforeResume.events.last { exact($0) && $0.event == "progress" }?.ticks, paused.ticks)
+        PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+        _ = try await waitForReport("Only native Play resumes after a paused Cast dismissal.", after: beforeResume.events.count) {
+            exact($0) && $0.event == "progress" && $0.paused == false
+        }
+        openCast()
+
+        let beforePerson = try await receipt()
+        app.buttons["playback.castAndCrew.person.\(selected.id)"].tap()
+        let back = app.buttons["playback.castAndCrew.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 8) && back.isHittable)
+        if mode == "unavailable" {
+            XCTAssertTrue(app.staticTexts["playback.castAndCrew.unavailable"].waitForExistence(timeout: 8))
+            XCTAssertFalse(app.staticTexts["playback.castAndCrew.personName"].exists)
+        } else {
+            let name = app.staticTexts["playback.castAndCrew.personName"]
+            XCTAssertTrue(name.waitForExistence(timeout: 8))
+            XCTAssertEqual(name.label, selected.personName)
+            XCTAssertTrue(app.staticTexts["playback.castAndCrew.appearances"].waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts[title].exists)
+        }
+        attach(app.screenshot(), named: "Native iPhone exact Person result \(mode)")
+        let held = try await waitForReport("Choosing a person pauses the original authorized movie.", after: beforePerson.events.count) {
+            exact($0) && $0.event == "progress" && $0.paused == true
+        }
+        let person = try await receipt()
+        XCTAssertEqual(person.castEvents.map(\.id), [selected.id])
+        XCTAssertEqual(person.castEvents.map(\.status), [mode == "unavailable" ? 403 : 200])
+        XCTAssertTrue(person.castEvents.allSatisfy { $0.authorized && !$0.stopAccepted })
+        XCTAssertEqual(person.castTitleReads, initial.castTitleReads)
+        XCTAssertEqual(person.castAppearanceReads.map(\.id), mode == "unavailable" ? [] : [selected.id])
+        XCTAssertTrue(person.castAppearanceReads.allSatisfy { $0.authorized && $0.status == 200 && !$0.stopAccepted })
+        XCTAssertFalse(person.events.contains { $0.event == "stop" })
+
+        back.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 8))
+        verifyTransport(paused: true)
+        attach(XCUIScreen.main.screenshot(), named: "Native paused original after Back from Person")
+        let returned = try await receipt()
+        XCTAssertEqual(returned.events.last { exact($0) && $0.event == "progress" }?.ticks, held.ticks)
+        PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+        _ = try await waitForReport("Explicit native Play resumes the exact original session.", after: returned.events.count) {
+            exact($0) && $0.event == "progress" && $0.paused == false && ($0.ticks ?? 0) >= (held.ticks ?? 0)
+        }
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        let beforeClose = try await receipt()
+        await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+        _ = try await waitForReport("One native Close must stop the exact original session.", after: beforeClose.events.count) {
+            exact($0) && $0.event == "stop" && $0.status == 204
+        }
+        let final = try await receipt()
+        XCTAssertEqual(final.events.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(final.events.filter { $0.event == "stop" }.count, 1)
+        XCTAssertEqual(final.events.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertEqual(final.events.filter { $0.event == "edl" && $0.item == item && $0.source == source && $0.status == 200 }.count, 1)
+        XCTAssertTrue(final.events.contains { $0.event == "stream" && $0.item == item && $0.source == source
+            && $0.authorized && [200, 206].contains($0.status) })
+        XCTAssertFalse(final.events.contains { ["hls", "encoderRelease"].contains($0.event) })
+        XCTAssertTrue(final.events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(exact))
+    }
+
     private struct SubtitleReport: Decodable {
         let event: String
         let item: String
@@ -2545,6 +2764,7 @@ final class PlaybackInformationUITests: XCTestCase {
         PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
         XCTAssertTrue(nativePlay.isHittable, app.debugDescription)
         let start = try await waitForReport { $0.event == "start" }
+        XCTAssertFalse(app.buttons["playback.castAndCrew.open"].exists, "A Movie with no stock cast must omit the Cast action.")
         let session = try XCTUnwrap(start.session)
         func isCurrent(_ report: SubtitleReport) -> Bool {
             report.item == item && report.source == source && report.session == session && report.authorized

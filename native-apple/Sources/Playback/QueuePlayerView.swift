@@ -265,6 +265,23 @@ struct QueuePlayerView: View {
     }
     #endif
 
+    private func iPhoneMovieCast(for request: PlaybackRequest, playbackID: UUID) -> IPhoneMovieCast? {
+        #if os(iOS)
+        guard let credits = request.iPhoneMovieCredits, let catalog, let owner = catalog.server?.session,
+              owner.kind == .jellyfin, !owner.token.isEmpty, request.matchesServerSession(owner) else { return nil }
+        return IPhoneMovieCast(
+            movie: MediaItem(id: request.itemID, name: request.title, type: "Movie"),
+            credits: credits, catalog: catalog, owner: owner,
+            isCurrent: {
+                queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing && !kidsModePolicy.enabled
+                    && nextUpTransition == nil && authorizesAutomation()
+            }
+        )
+        #else
+        nil
+        #endif
+    }
+
     @ViewBuilder private var playerSurface: some View {
         let request = currentPlaybackRequest
         let playbackID = queue.playbackID
@@ -352,6 +369,7 @@ struct QueuePlayerView: View {
                } : nil,
            tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
            tvTitleFavorite: titleFavorite(for: request, playbackID: playbackID),
+           iPhoneMovieCast: iPhoneMovieCast(for: request, playbackID: playbackID),
            tvPlaybackCast: playbackCast(for: request, playbackID: playbackID),
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
