@@ -28,6 +28,11 @@ struct QueuePlayerView: View {
         let allowsSonarr: Bool
     }
 
+    // A Favorite read can finish after playback has closed.
+    private final class TitleFavoriteUpdate {
+        var isCurrent = true
+    }
+
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -42,8 +47,8 @@ struct QueuePlayerView: View {
     @FocusState private var nextUpPlayFocused: Bool
     #endif
     @State private var creditsWatchedPlaybackID: UUID?
+    @State private var titleFavoriteUpdates: [UUID: TitleFavoriteUpdate] = [:]
     #if os(tvOS)
-    @State private var updatingTitleFavorites: Set<UUID> = []
     @State private var resolvedEpisodeCast: (playbackID: UUID, people: [MediaItem.Person])?
     #endif
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
@@ -200,7 +205,12 @@ struct QueuePlayerView: View {
     }
 
     private func titleFavorite(for request: PlaybackRequest, playbackID: UUID) -> PlaybackTitleFavorite? {
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, !request.isEpisode, !request.isAudio,
+              !request.isLive, request.localURL == nil, request.cinemaPreroll == nil,
+              request.activeRecording == nil else { return nil }
+        #endif
         guard let catalog, let owner = catalog.server?.session, owner.kind == .jellyfin,
               let initial = request.catalogFavorite, request.matchesServerSession(owner) else { return nil }
         func isCurrent() -> Bool {
@@ -210,16 +220,19 @@ struct QueuePlayerView: View {
         guard isCurrent() else { return nil }
         let state = PlaybackTitleFavorite.State(
             isFavorite: catalog.playbackFavorite(for: request.itemID, initial: initial),
-            isUpdating: updatingTitleFavorites.contains(playbackID)
+            isUpdating: titleFavoriteUpdates[playbackID] != nil
         )
         return PlaybackTitleFavorite(state: state) { expected in
-            guard isCurrent(), !updatingTitleFavorites.contains(playbackID),
+            guard isCurrent(), titleFavoriteUpdates[playbackID] == nil,
                   catalog.playbackFavorite(for: request.itemID, initial: initial) == expected else { return }
-            updatingTitleFavorites.insert(playbackID)
+            let update = TitleFavoriteUpdate()
+            titleFavoriteUpdates[playbackID] = update
             Task {
-                defer { updatingTitleFavorites.remove(playbackID) }
+                defer { titleFavoriteUpdates[playbackID] = nil }
                 try? await catalog.updateJellyfinFavorite(itemID: request.itemID, type: request.isEpisode ? "Episode" : "Movie",
-                                                          enabled: !expected, isCurrent: isCurrent)
+                                                          enabled: !expected) {
+                    update.isCurrent && isCurrent()
+                }
             }
         }
         #else
@@ -374,7 +387,7 @@ struct QueuePlayerView: View {
                    showsQueue = true
                } : nil,
            tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
-           tvTitleFavorite: titleFavorite(for: request, playbackID: playbackID),
+           titleFavorite: titleFavorite(for: request, playbackID: playbackID),
            iPhonePlaybackCast: iPhonePlaybackCast(for: request, playbackID: playbackID),
            tvPlaybackCast: playbackCast(for: request, playbackID: playbackID),
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
@@ -555,7 +568,8 @@ struct QueuePlayerView: View {
             pending.task.cancel()
             nextUpTransition = nil
         }
-        .onChange(of: queue.playbackID) { _, current in
+        .onChange(of: queue.playbackID) { previous, current in
+            titleFavoriteUpdates[previous]?.isCurrent = false
             if episodeSeriesStartup?.playbackID != current { episodeSeriesStartup = nil }
             if finishedStopReport?.playbackID != current { finishedStopReport = nil }
             if nextUpPreview?.playbackID != current { nextUpPreview = nil }
@@ -570,6 +584,7 @@ struct QueuePlayerView: View {
             }
         }
         .onDisappear {
+            invalidateTitleFavoriteUpdates()
             episodeTransition?.cancel()
             nextUpTransition?.task.cancel()
             episodeBrowser?.close()
@@ -1423,9 +1438,16 @@ struct QueuePlayerView: View {
     }
     #endif
 
+    private func invalidateTitleFavoriteUpdates() {
+        for update in titleFavoriteUpdates.values {
+            update.isCurrent = false
+        }
+    }
+
     private func close() {
         guard !isClosing else { return }
         isClosing = true
+        invalidateTitleFavoriteUpdates()
         if let onClose { onClose() } else { dismiss() }
     }
 }

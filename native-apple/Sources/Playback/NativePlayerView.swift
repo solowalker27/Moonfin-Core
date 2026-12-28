@@ -313,7 +313,7 @@ struct NativePlayerView: View {
 
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let tvPlaylistSteps: TVVideoSteps?
-    let tvTitleFavorite: PlaybackTitleFavorite?
+    let titleFavorite: PlaybackTitleFavorite?
     let iPhonePlaybackCast: IPhonePlaybackCast?
     let tvPlaybackCast: PlaybackCast?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
@@ -353,7 +353,7 @@ struct NativePlayerView: View {
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         tvPlaylistSteps: TVVideoSteps? = nil,
-        tvTitleFavorite: PlaybackTitleFavorite? = nil,
+        titleFavorite: PlaybackTitleFavorite? = nil,
         iPhonePlaybackCast: IPhonePlaybackCast? = nil,
         tvPlaybackCast: PlaybackCast? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
@@ -401,7 +401,7 @@ struct NativePlayerView: View {
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
         self.tvPlaylistSteps = tvPlaylistSteps
-        self.tvTitleFavorite = tvTitleFavorite
+        self.titleFavorite = titleFavorite
         self.iPhonePlaybackCast = iPhonePlaybackCast
         self.tvPlaybackCast = tvPlaybackCast
         self.onShowEpisodes = onShowEpisodes
@@ -966,6 +966,7 @@ struct NativePlayerView: View {
                    !session.isLoading, !session.isFinished, !showsSubtitleDelay, session.prompt == nil {
                     landscapeLockButton
                 }
+                phoneTitleFavoriteButton
                 #endif
                 #if os(iOS)
                 if offersControlsLock {
@@ -1819,7 +1820,7 @@ struct NativePlayerView: View {
                                       onVideoNext: tvVideoNextAction,
                                       onVideoPrevious: tvVideoPreviousAction,
                                       titleFavorite: offersTVJellyfinPlaybackActions && usesTVJellyfinVideoPreferences
-                                        && TVPlayerButtons.favorite.isShown(in: hiddenTVPlayerButtons) ? tvTitleFavorite : nil,
+                                        && TVPlayerButtons.favorite.isShown(in: hiddenTVPlayerButtons) ? titleFavorite : nil,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation && showsPlaybackInformationButton
                                         ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: canOpenTVNativeStreamingQuality ? openTVNativeStreamingQuality : nil,
@@ -2369,6 +2370,29 @@ struct NativePlayerView: View {
         phoneCastPresentation?.id == presentation.id && accounts?.active == scope.owner
             && accounts?.activeProfileRevision == presentation.profileRevision
             && session.player.currentItem === presentation.item && !session.isFinished && scope.isCurrent()
+    }
+
+    @ViewBuilder private var phoneTitleFavoriteButton: some View {
+        if let titleFavorite, iPhonePlayerButtonsViewer != nil, !synchronized, !hasCompatibilityPlayback,
+           usesPictureInPictureSurface, nativeVideoReady, !session.isLoading, !session.isFinished,
+           !isPresentingNextUp, session.prompt == nil, !showsSubtitleDelay, castReceiver == nil,
+           !session.player.isExternalPlaybackActive {
+            let isFavorite = titleFavorite.state.isFavorite
+            let label = isFavorite ? LocalizedStringKey("Remove from Favorites") : LocalizedStringKey("Add to Favorites")
+            Button {
+                revealPlayerActions()
+                titleFavorite.select(isFavorite)
+            } label: {
+                Label(label, systemImage: isFavorite ? "heart.fill" : "heart")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .glassEffect(.regular.interactive(), in: .circle)
+                    .contentShape(.interaction, Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(titleFavorite.state.isUpdating)
+            .accessibilityIdentifier("playback.favorite.toggle")
+        }
     }
 
     @ViewBuilder private var phoneCastButton: some View {

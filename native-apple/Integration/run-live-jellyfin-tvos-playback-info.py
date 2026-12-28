@@ -48,6 +48,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_FAVORITE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                       "testStockJellyfinIPhoneFavoritesOnlyTheActiveMovie")
 IPHONE_MOVIE_CAST_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                          "testStockJellyfinIPhoneCastPausesOnlyForTheExactPerson")
 IPHONE_LANDSCAPE_LOCK_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -111,13 +113,20 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
             if action == "arm" and self.command == "POST":
                 self.server.favorite_armed = True
                 return self.reply(200, b"{}")
+            if (action == "hold" and self.command == "POST" and self.server.iphone_player_favorite == "stale"
+                    and self.server.favorite_armed):
+                self.server.favorite_hold_enabled = True
+                return self.reply(200, b"{}")
             if action == "stock" and self.command == "GET":
                 endpoint = f"/UserItems/{self.server.fixture_item}/UserData"
                 viewer, peer = self.server.favorite_clients
-                return self.reply(200, json.dumps({
-                    "viewer": viewer.request(endpoint)["IsFavorite"],
-                    "peer": peer.request(endpoint)["IsFavorite"],
-                }).encode())
+                state = {"viewer": viewer.request(endpoint)["IsFavorite"],
+                         "peer": peer.request(endpoint)["IsFavorite"]}
+                if duplicate := getattr(self.server, "favorite_duplicate", None):
+                    duplicate_endpoint = f"/UserItems/{duplicate}/UserData"
+                    state.update(duplicateViewer=viewer.request(duplicate_endpoint)["IsFavorite"],
+                                 duplicatePeer=peer.request(duplicate_endpoint)["IsFavorite"])
+                return self.reply(200, json.dumps(state).encode())
             return self.reply(404)
         if getattr(self.server, "iphone_controls_lock", False) and route.startswith("/fixture/controls-lock-text/"):
             sizes = {"standard": "large", "larger": "accessibility-extra-extra-extra-large"}
@@ -252,7 +261,8 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                 with self.server.lock:
                     favorite_log.append(dict(activity, status=status))
                 return status
-            if self.server.player_favorite == "stale" and activity["kind"] == "read" and not self.server.favorite_held:
+            if (self.server.player_favorite == "stale" and self.server.favorite_hold_enabled
+                    and activity["kind"] == "read" and not self.server.favorite_held):
                 self.server.favorite_held = True
                 with self.server.lock:
                     favorite_log.append(dict(activity, kind="readHeld", status=0))
@@ -286,6 +296,9 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
         if activity := getattr(self, "favorite_probe", None):
             with self.server.lock:
                 self.server.receipt["favoriteEvents"].append(dict(activity, status=status))
+            if (self.server.iphone_player_favorite == "accepted-close"
+                    and activity["kind"] == "favorite" and 200 <= status < 300):
+                self.server.released.wait(timeout=19)
         fields = path.strip("/").split("/")
         if (getattr(self.server, "iphone_player_cast", None) and self.command == "GET" and "personids" in query
                 and fields[:1] == ["Users"] and fields[2:] == ["Items"]):
@@ -502,7 +515,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
                   primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
                   iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None, solid_clickpad=False,
                   portrait_caption_background=False, size_sample=False, secondary_size_sample=False,
-                  player_cast=False, orientation_bars=False):
+                  player_cast=False, orientation_bars=False, favorite_alternate=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -512,7 +525,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         stem = folder.name
         if name == TITLE and mode == "direct":
             stem += f" - {'01 ' if standalone_steps else ''}{SELECTED_CUT}"
-            other_file = folder / f"{folder.name} - {OTHER_CUT}.mp4"
+            other_file = folder / f"{folder.name} - {'00 ' if favorite_alternate else ''}{OTHER_CUT}.mp4"
             if not standalone_steps:
                 write_movie(other_file, "libx264", "320x180",
                             duration=64 if seek_preview else 48, color="magenta" if seek_preview else None)
@@ -635,7 +648,7 @@ def assert_stock_previews(administrator, viewer, user_id, item, selected, altern
 def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstrip=False, fullscreen=False,
                    preview_edl=PREVIEW_EDL, phone_filmstrip=False, second_viewer=False, player_sheet=False,
                    primary_text=False, expected_external_pgs=None, preplay_pgs=False, iphone_pgs=False, framing=False,
-                   standalone_steps=None, player_cast=False):
+                   standalone_steps=None, player_cast=False, favorite_alternate=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     # A scan may start as soon as the library is added, so install the sprite layout first.
@@ -686,6 +699,8 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     else:
         source, = sources
     source_id = source["Id"]
+    if favorite_alternate and source_id == item_id:
+        raise RuntimeError("Stock Jellyfin must use a distinct source ID for the selected Favorite fixture edition.")
     if quality_stop and source["Bitrate"] <= 2_000_000:
         raise RuntimeError("The stock quality fixture must start above the requested 2 Mbps cap.")
     video = next(track for track in source["MediaStreams"] if track["Type"] == "Video")
@@ -697,7 +712,12 @@ def arrange_viewer(address, mode, quality_stop=None, seek_preview=False, filmstr
     if standalone_steps:
         wanted = [value * 10_000_000 for value in STANDALONE_CHAPTERS] if standalone_steps == "chapters" else []
         for _ in range(30):
-            chapters = [chapter["StartPositionTicks"] for chapter in (source.get("Chapters") or film.get("Chapters") or [])]
+            if favorite_alternate:
+                selected_edition = viewer.request(f"/Users/{user['Id']}/Items/{source_id}?" + urlencode({"Fields": fields}))
+                chapter_list = selected_edition.get("Chapters") or []
+            else:
+                chapter_list = source.get("Chapters") or film.get("Chapters") or []
+            chapters = [chapter["StartPositionTicks"] for chapter in chapter_list]
             if chapters == wanted:
                 break
             sleep(1)
@@ -855,6 +875,8 @@ def main():
                           help="Verify native caption fill profiles on exact stock iPhone SRT playback.")
     scenario.add_argument("--iphone-player-speed", choices=("standard", "larger"),
                           help="Verify viewer-scoped native iPhone Speed visibility and real source-clock rates.")
+    scenario.add_argument("--iphone-player-favorite", choices=("toggle", "refused", "stale", "accepted-close"),
+                          help="Verify the exact active iPhone Movie Favorite with independent stock viewer state.")
     scenario.add_argument("--iphone-player-cast", choices=("select", "unavailable"),
                           help="Verify exact native iPhone Movie credits and same-session Person navigation.")
     scenario.add_argument("--iphone-landscape-lock", choices=("portrait", "landscape"),
@@ -963,8 +985,9 @@ def main():
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
     has_player_cast = bool(arguments.tv_player_cast or arguments.iphone_player_cast)
-    chapter_fixture = (has_player_cast or arguments.tv_clickpad_policy or arguments.tv_player_speed or arguments.tv_player_zoom
-                       or arguments.tv_player_quality or arguments.tv_player_favorite
+    player_favorite = arguments.tv_player_favorite or arguments.iphone_player_favorite
+    chapter_fixture = (has_player_cast or player_favorite or arguments.tv_clickpad_policy or arguments.tv_player_speed or arguments.tv_player_zoom
+                       or arguments.tv_player_quality
                        or (arguments.tv_player_info and arguments.mode == "direct"))
     standalone_steps = "chapters" if chapter_fixture else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
@@ -991,7 +1014,15 @@ def main():
                       standalone_steps=standalone_steps, solid_clickpad=bool(arguments.tv_clickpad_policy),
                       portrait_caption_background=arguments.iphone_caption_background,
                       size_sample=arguments.iphone_caption_size, secondary_size_sample=iphone_secondary_appearance,
-                      player_cast=has_player_cast, orientation_bars=bool(arguments.iphone_landscape_lock))
+                      player_cast=has_player_cast, orientation_bars=bool(arguments.iphone_landscape_lock),
+                      favorite_alternate=bool(arguments.iphone_player_favorite))
+        if arguments.iphone_player_favorite:
+            # Separate stock Movie identity with the same title, in addition to the playing title's two versions.
+            duplicate = root / "media" / f"{TITLE} (2024)"
+            duplicate.mkdir()
+            stem = duplicate / duplicate.name
+            write_movie(stem.with_suffix(".mp4"), "libx264", "320x180", duration=8, color="green")
+            stem.with_suffix(".nfo").write_text(f"<movie><title>{TITLE}</title><year>2024</year></movie>\n")
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -1013,11 +1044,12 @@ def main():
                 address, arguments.mode, quality_fixture, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip,
                 second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch
-                or iphone_player_buttons or bool(arguments.tv_player_favorite),
+                or iphone_player_buttons or bool(player_favorite),
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs,
                 framing=framing or bool(arguments.iphone_landscape_lock),
-                standalone_steps=standalone_steps, player_cast=has_player_cast)
+                standalone_steps=standalone_steps, player_cast=has_player_cast,
+                favorite_alternate=bool(arguments.iphone_player_favorite))
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -1038,8 +1070,10 @@ def main():
                 relay.cast_intercepted = False
                 cast_stock = standalone_metadata.get("cast", []) if has_player_cast else []
                 relay.cast_ids = {credit["id"] for credit in cast_stock}
-                relay.player_favorite = arguments.tv_player_favorite
+                relay.player_favorite = player_favorite
+                relay.iphone_player_favorite = arguments.iphone_player_favorite
                 relay.favorite_armed = False
+                relay.favorite_hold_enabled = bool(arguments.tv_player_favorite)
                 relay.favorite_held = False
                 if relay.player_favorite:
                     def favorite_client(name, secret, expected_id):
@@ -1054,6 +1088,22 @@ def main():
                     peer.request(f"/UserFavoriteItems/{item}", "POST")
                     assert peer.request(f"/UserItems/{item}/UserData")["IsFavorite"] is True
                     relay.favorite_clients = primary, peer
+                    if arguments.iphone_player_favorite:
+                        query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "SearchTerm": TITLE})
+                        for _ in range(30):
+                            movies = primary.request(f"/Users/{viewer}/Items?{query}")["Items"]
+                            duplicates = [movie["Id"] for movie in movies if movie["Name"] == TITLE
+                                          and movie["Id"] != item and movie.get("ProductionYear") == 2024]
+                            if len(duplicates) == 1:
+                                break
+                            sleep(1)
+                        else:
+                            raise RuntimeError("Stock Jellyfin did not expose the independent same-name Movie.")
+                        relay.favorite_duplicate, = duplicates
+                        duplicate_endpoint = f"/UserItems/{relay.favorite_duplicate}/UserData"
+                        primary.request(f"/UserFavoriteItems/{relay.favorite_duplicate}", "POST")
+                        assert primary.request(duplicate_endpoint)["IsFavorite"] is True
+                        assert peer.request(duplicate_endpoint)["IsFavorite"] is False
                 relay.recognizes_subtitle_reads = primary_text or external_pgs
                 relay.quality_stop = arguments.quality_stop
                 relay.iphone_preplay_pgs = iphone_preplay_pgs
@@ -1093,6 +1143,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": source,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
+                    "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_FAVORITE": arguments.iphone_player_favorite or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_FAVORITE_SAME_NAME": getattr(relay, "favorite_duplicate", ""),
                     "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_CAST": arguments.iphone_player_cast or "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
                     "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (f"cast-{arguments.tv_player_cast}" if arguments.tv_player_cast
@@ -1148,8 +1200,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_buttons or arguments.iphone_landscape_lock or arguments.iphone_player_cast else "MoonfinNativeTV"
-                if arguments.iphone_player_cast:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_buttons or arguments.iphone_landscape_lock or arguments.iphone_player_cast or arguments.iphone_player_favorite else "MoonfinNativeTV"
+                if arguments.iphone_player_favorite:
+                    tests = [IPHONE_FAVORITE_TEST]
+                elif arguments.iphone_player_cast:
                     tests = [IPHONE_MOVIE_CAST_TEST]
                 elif arguments.iphone_landscape_lock:
                     tests = [IPHONE_LANDSCAPE_LOCK_TEST]

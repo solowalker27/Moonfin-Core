@@ -695,7 +695,7 @@ final class CatalogModel {
         favorites[item.id] = enabled
     }
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     func playbackFavorite(for itemID: String, initial: Bool) -> Bool {
         favorites[itemID] ?? initial
     }
@@ -721,6 +721,7 @@ final class CatalogModel {
         favorites[itemID] = enabled
     }
 
+    #if os(tvOS)
     func markJellyfinEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readEpisode() async throws -> MediaItem.UserData {
@@ -744,6 +745,8 @@ final class CatalogModel {
         guard isCurrent() else { throw CancellationError() }
         playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: true)
     }
+
+    #endif
 
     private func sendJellyfinCardMutation(_ endpoint: MediaServer.Endpoint, server: MediaServer,
                                          isCurrent: () -> Bool) async throws {

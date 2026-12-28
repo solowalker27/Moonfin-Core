@@ -3194,6 +3194,232 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertFalse(closed.events.contains { ["hls", "encoderRelease"].contains($0.event) })
     }
 
+    // The mobile favorite action targets the playing Jellyfin item, even when its source is a different ID.
+    @MainActor
+    func testStockJellyfinIPhoneFavoritesOnlyTheActiveMovie() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let mode = fixture["MOONFIN_IPHONE_PLAYER_FAVORITE"], !mode.isEmpty,
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"], !edition.isEmpty,
+              let duplicate = fixture["MOONFIN_IPHONE_FAVORITE_SAME_NAME"], !duplicate.isEmpty else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Movie Favorite fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Receipt: Decodable {
+            struct Favorite: Decodable {
+                let kind: String
+                let item: String
+                let exact: Bool
+                let authorized: Bool
+                let status: Int
+            }
+            struct Standalone: Decodable {
+                let alternate: String
+            }
+            let events: [SubtitleReport]
+            let favoriteEvents: [Favorite]
+            let standalone: Standalone
+        }
+        struct FavoriteState: Decodable, Equatable {
+            let viewer: Bool
+            let peer: Bool
+            let duplicateViewer: Bool
+            let duplicatePeer: Bool
+        }
+        func request(_ route: String, method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: address.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            try await JSONDecoder().decode(Receipt.self, from: request("state"))
+        }
+        func assertStock(_ favorite: Bool) async throws {
+            let stock = try await JSONDecoder().decode(FavoriteState.self, from: request("favorite/stock"))
+            XCTAssertEqual(stock, FavoriteState(viewer: favorite, peer: true, duplicateViewer: true, duplicatePeer: false))
+        }
+        func waitForReport(_ message: String, after count: Int = 0, file: StaticString = #filePath,
+                           line: UInt = #line, matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(18)
+            var events = try await receipt().events
+            while !events.dropFirst(count).contains(where: predicate), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = try await receipt().events
+            }
+            return try XCTUnwrap(events.dropFirst(count).first(where: predicate), message, file: file, line: line)
+        }
+        func waitForFavorite(_ kinds: [String], after count: Int) async throws -> [Receipt.Favorite] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var events = Array(try await receipt().favoriteEvents.dropFirst(count))
+            while events.count < kinds.count, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                events = Array(try await receipt().favoriteEvents.dropFirst(count))
+            }
+            XCTAssertEqual(events.map(\.kind), kinds)
+            XCTAssertTrue(events.allSatisfy { $0.exact && $0.authorized && $0.item == item })
+            return events
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        let title = "Playback Diagnostics Fixture"
+        openStockTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6))
+        search.tap()
+        search.typeText(title)
+        let titleButton = app.buttons["catalog.item.\(item)"].firstMatch
+        let duplicateButton = app.buttons["catalog.item.\(duplicate)"].firstMatch
+        XCTAssertTrue(titleButton.waitForExistence(timeout: 10) && duplicateButton.waitForExistence(timeout: 10))
+        XCTAssertTrue(titleButton.label.contains(title) && duplicateButton.label.contains(title))
+        XCTAssertNotEqual(item, duplicate)
+        XCTAssertNotEqual(item, source, "The selected edition must have a separate stock MediaSource ID.")
+        titleButton.tap()
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable)
+        version.tap()
+        let cut = app.buttons[edition].firstMatch
+        XCTAssertTrue(cut.waitForExistence(timeout: 8))
+        cut.tap()
+        let selectedCut = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition),
+            object: version)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedCut], timeout: 6), .completed)
+        for _ in 0..<6 where !app.buttons["detail.play"].firstMatch.isHittable { app.swipeDown() }
+        _ = try await request("favorite/arm", method: "POST")
+        try await assertStock(false)
+        openPlayback(in: app)
+
+        let start = try await waitForReport("Stock selected edition did not start.") { $0.event == "start" }
+        let session = try XCTUnwrap(start.session)
+        func exact(_ report: SubtitleReport) -> Bool {
+            report.item == item && report.source == source && report.session == session && report.authorized
+        }
+        XCTAssertTrue(exact(start))
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.ticks, 40_000_000)
+        let favorite = app.buttons["playback.favorite.toggle"].firstMatch
+        let nativePause = nativeTransport(in: app, paused: false).firstMatch
+        let nativePlay = nativeTransport(in: app, paused: true).firstMatch
+        let add = "Add to Favorites"
+        let remove = "Remove from Favorites"
+
+        func revealFavorite(_ label: String) {
+            if !favorite.exists || !app.showsPlaybackControl(in: favorite.frame) { tapPicture(in: app) }
+            XCTAssertTrue(favorite.waitForExistence(timeout: 5),
+                          "The regular iPhone Jellyfin Movie player must offer its Favorite action.")
+            let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                favorite.exists && favorite.label == label && favorite.isEnabled
+                    && app.showsPlaybackControl(in: favorite.frame)
+            }, object: nil)
+            let result = XCTWaiter.wait(for: [visible], timeout: 5)
+            if result != .completed { attach(app.screenshot(), named: "iPhone Movie Favorite target") }
+            XCTAssertEqual(result, .completed)
+            XCTAssertTrue(app.frame.contains(favorite.frame))
+            XCTAssertGreaterThanOrEqual(favorite.frame.width, 43.9)
+            XCTAssertGreaterThanOrEqual(favorite.frame.height, 43.9)
+        }
+
+        revealFavorite(add)
+        let beforePause = try await receipt()
+        XCTAssertTrue(beforePause.favoriteEvents.allSatisfy { $0.kind == "read" })
+        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        _ = try await waitForReport("Native Pause holds the original selected edition.", after: beforePause.events.count) {
+            exact($0) && $0.event == "progress" && $0.paused == true
+        }
+        revealFavorite(add)
+        attach(app.screenshot(), named: "Visible native iPhone Add to Favorites")
+        let initial = try await receipt()
+        XCTAssertTrue(initial.favoriteEvents.allSatisfy { $0.kind == "read" })
+        let cursor = initial.favoriteEvents.count
+        if mode == "stale" { _ = try await request("favorite/hold", method: "POST") }
+        tap(favorite.frame, in: app)
+
+        if mode == "stale" || mode == "accepted-close" {
+            if mode == "stale" {
+                let held = try await waitForFavorite(["readHeld"], after: cursor)
+                XCTAssertEqual(held.map(\.status), [0])
+            } else {
+                let accepted = try await waitForFavorite(["read", "favorite"], after: cursor)
+                XCTAssertTrue(accepted.allSatisfy { (200..<300).contains($0.status) })
+                try await assertStock(true)
+            }
+            await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+            _ = try await waitForReport("Closing retires the original authorized playback while the Favorite response is held.") {
+                exact($0) && $0.event == "stop" && $0.status == 204
+            }
+            _ = try await request("release", method: "POST")
+            if mode == "stale" {
+                let released = try await waitForFavorite(["readHeld", "read"], after: cursor)
+                XCTAssertEqual(released.map(\.status), [0, 200])
+            }
+            try await Task.sleep(for: .milliseconds(350))
+        } else {
+            if mode == "refused" {
+                let refused = try await waitForFavorite(["read", "favorite"], after: cursor)
+                XCTAssertEqual(refused.map(\.status), [200, 409])
+            } else {
+                let selected = try await waitForFavorite(["read", "favorite", "read"], after: cursor)
+                XCTAssertTrue(selected.allSatisfy { (200..<300).contains($0.status) })
+                try await assertStock(true)
+                revealFavorite(remove)
+                attach(app.screenshot(), named: "Visible native iPhone Remove from Favorites")
+                tap(favorite.frame, in: app)
+                let removed = try await waitForFavorite(["read", "unfavorite", "read"], after: cursor + 3)
+                XCTAssertTrue(removed.allSatisfy { (200..<300).contains($0.status) })
+            }
+            revealFavorite(add)
+            let beforeSeek = try await receipt()
+            let paused = try XCTUnwrap(beforeSeek.events.last { $0.event == "progress" })
+            XCTAssertTrue(exact(paused) && paused.paused == true && (paused.ticks ?? Int64.max) < 340_000_000)
+            let scrubber = app.sliders.matching(NSPredicate(
+                format: "NOT (identifier IN %@ OR label == %@)",
+                ["playback.videoTimeline.slider", "Volume Slider"], "Volume Slider"
+            )).firstMatch
+            XCTAssertTrue(scrubber.waitForExistence(timeout: 8) && scrubber.isHittable,
+                          "The visible AVKit seek control should be separate from system volume.")
+            scrubber.adjust(toNormalizedSliderPosition: 0.87)
+            let seek = try await waitForReport("The AVKit scrubber seeks within the selected source beyond the EDL cut.",
+                                               after: beforeSeek.events.count) {
+                exact($0) && $0.event == "progress" && $0.paused == true
+                    && (380_000_000...930_000_000).contains($0.ticks ?? 0)
+            }
+            PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+            _ = try await waitForReport("Native Play resumes the same source after the seek.", after: beforeSeek.events.count) {
+                exact($0) && $0.event == "progress" && $0.paused == false && ($0.ticks ?? 0) > (seek.ticks ?? 0)
+            }
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+            _ = try await waitForReport("Native Close must stop the exact original Jellyfin session once.") {
+                exact($0) && $0.event == "stop" && $0.status == 204
+            }
+        }
+        let ended = try await receipt()
+        let changes = ended.favoriteEvents.filter { $0.kind == "favorite" || $0.kind == "unfavorite" }
+        XCTAssertEqual(changes.map(\.kind), mode == "toggle" ? ["favorite", "unfavorite"] : mode == "stale" ? [] : ["favorite"])
+        XCTAssertEqual(ended.events.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(ended.events.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertEqual(ended.events.filter { $0.event == "stop" }.count, 1)
+        XCTAssertTrue(ended.events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(exact))
+        XCTAssertTrue(ended.events.contains { $0.event == "stream" && $0.source == source && $0.status == 206 })
+        XCTAssertFalse(ended.events.contains { $0.source == ended.standalone.alternate || $0.item == duplicate
+                                              || ["hls", "encoderRelease"].contains($0.event) })
+        try await assertStock(mode == "accepted-close")
+    }
+
     private struct SubtitleReport: Decodable {
         let event: String
         let item: String
