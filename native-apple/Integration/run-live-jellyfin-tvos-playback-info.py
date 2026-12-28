@@ -31,6 +31,8 @@ STANDALONE_EDL = EDL + "34 38 0\n"
 STANDALONE_CHAPTERS = (0, 24, 58)
 STANDALONE_STEPS_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
                          "testStockJellyfinStandaloneMovieChapterControlsPreserveTheSelectedEDLSource")
+CLICKPAD_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
+                "testStockJellyfinClickpadPolicyPreservesTheSelectedEDLSource")
 PRIMARY_DELAY_EDL = "0 8 0\n"
 IPHONE_PGS_EDL = "0 16 0\n27 37 0\n"
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinPlaybackInformationKeepsThePausedSource"
@@ -354,7 +356,7 @@ def add_embedded_chapters(movie, chapter_starts, duration):
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
                   primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
-                  iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None,
+                  iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None, solid_clickpad=False,
                   portrait_caption_background=False, size_sample=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
@@ -383,7 +385,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             # Match the portrait viewport so the authored caption has picture behind it.
             size = "240x520"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
-                    color="navy" if external_pgs or stable_primary_text or secondary_timing else "red" if testing_preview else None,
+                    color="navy" if external_pgs or stable_primary_text or secondary_timing or solid_clickpad
+                    else "red" if testing_preview else None,
                     preview_bands=testing_preview, motion_marker=motion_marker,
                     phone_filmstrip=phone_filmstrip, dual_audio=preplay_pgs and name == TITLE,
                     framing_pattern=tests_framing)
@@ -659,6 +662,8 @@ def main():
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--tv-standalone-steps", choices=("chapters", "chapterless-close", "chapterless-finish"),
                           help="Verify native movie Next and Previous on the exact authorized stock EDL edition.")
+    scenario.add_argument("--tv-clickpad-policy", choices=("always", "controlsVisible", "controlsVisibleHold", "pausedOnly", "persisted"),
+                          help="Exercise the exact Apple TV clickpad rules on an authorized stock EDL movie.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
                           help="Verify in-player PGS and independent text from the selected iPhone VOD edition.")
     scenario.add_argument("--iphone-preplay-pgs", action="store_true",
@@ -754,8 +759,9 @@ def main():
     seek_preview = any((arguments.seek_preview, arguments.seek_filmstrip, arguments.seek_fullscreen, compact_mode,
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
+    standalone_steps = "chapters" if arguments.tv_clickpad_policy else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
-                           arguments.iphone_controls_lock, arguments.tv_standalone_steps))
+                           arguments.iphone_controls_lock, standalone_steps))
     if requires_direct and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
@@ -774,7 +780,7 @@ def main():
                       player_sheet=player_sheet or bool(arguments.iphone_pip or arguments.iphone_controls_lock),
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
                       preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing,
-                      standalone_steps=arguments.tv_standalone_steps,
+                      standalone_steps=standalone_steps, solid_clickpad=bool(arguments.tv_clickpad_policy),
                       portrait_caption_background=arguments.iphone_caption_background,
                       size_sample=arguments.iphone_caption_size)
         expected_external_pgs = None
@@ -799,7 +805,7 @@ def main():
                 fullscreen, preview_edl, phone_filmstrip, second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch,
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
-                standalone_steps=arguments.tv_standalone_steps)
+                standalone_steps=standalone_steps)
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
                                                             "percent": arguments.preview_size_percent}}), flush=True)
@@ -845,7 +851,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
-                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": arguments.tv_standalone_steps or "",
+                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (arguments.tv_clickpad_policy or arguments.tv_standalone_steps or ""),
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_appearance or iphone_caption else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer else "",
@@ -919,6 +925,8 @@ def main():
                     tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
+                elif arguments.tv_clickpad_policy:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], CLICKPAD_TEST]
                 elif arguments.tv_standalone_steps:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], STANDALONE_STEPS_TEST]
                 elif preplay_pgs:

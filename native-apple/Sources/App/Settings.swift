@@ -16,6 +16,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackMarkerAutoHide.storageKey) private var markerAutoHide = PlaybackMarkerAutoHide.defaultValue
     #if os(tvOS)
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoPlaybackTimeData = Data()
+    @AppStorage(TVClickpadSeekMode.storageKey) private var clickpadSeekMode = TVClickpadSeekMode.always
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     @AppStorage(PlaybackVideoFitPreferences.storageKey) private var videoFitData = Data()
     #endif
@@ -415,6 +416,11 @@ struct MoonfinSettingsView: View {
             return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
+        case .clickpadSeeking:
+            #if os(tvOS)
+            if let viewer = accounts.active { return AnyView(tvClickpadSeekingSettings(for: viewer)) }
+            #endif
+            return AnyView(EmptyView())
         case .playerZoomMode:
             #if os(tvOS)
             if let viewer = accounts.active { return AnyView(tvPlayerZoomModeSettings(for: viewer)) }
@@ -719,6 +725,31 @@ struct MoonfinSettingsView: View {
     }
 
     #if os(tvOS)
+    private func tvClickpadSeekingSettings(for viewer: ServerSession) -> some View {
+        let revision = accounts.activeProfileRevision
+        let choice = Binding(get: {
+            clickpadSeekMode
+        }, set: { mode in
+            guard accounts.active == viewer, accounts.activeProfileRevision == revision,
+                  viewer.kind == .jellyfin, !kidsModePolicy.enabled else { return }
+            clickpadSeekMode = mode
+        })
+        return List {
+            Section {
+                Picker("Allow Clickpad Seeking", selection: choice) {
+                    ForEach(TVClickpadSeekMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } footer: {
+                Text("When Left, Right and touchpad swipes can seek. Otherwise the first one brings up the controls.")
+            }
+        }
+        .navigationTitle("Allow Clickpad Seeking")
+    }
+
     private func tvPlayerZoomPreference(for viewer: ServerSession) -> Binding<PlaybackVideoFit> {
         let revision = accounts.activeProfileRevision
         return Binding(get: {
@@ -900,6 +931,17 @@ struct MoonfinSettingsView: View {
             .id("skip-forward")
             #if os(tvOS)
             if let account = accounts.active, account.kind == .jellyfin {
+                if searchScope.permits(.clickpadSeeking) {
+                    NavigationLink {
+                        tvClickpadSeekingSettings(for: account)
+                    } label: {
+                        LabeledContent {
+                            Text(clickpadSeekMode.title)
+                        } label: {
+                            Label("Allow Clickpad Seeking", systemImage: "appletvremote.gen4")
+                        }
+                    }
+                }
                 if searchScope.permits(.playerZoomMode) {
                     NavigationLink {
                         tvPlayerZoomModeSettings(for: account)

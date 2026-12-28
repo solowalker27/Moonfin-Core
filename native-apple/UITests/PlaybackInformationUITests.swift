@@ -2993,13 +2993,25 @@ final class PlaybackInformationUITests: XCTestCase {
         let captionViewer: String?
     }
 
+    // Translates the pinned Apple TV OSD tests for hidden controls and paused-only clickpad seeking.
+    @MainActor
+    func testStockJellyfinClickpadPolicyPreservesTheSelectedEDLSource() async throws {
+        try await verifyStockJellyfinStandaloneMovie(clickpadPolicy: true)
+    }
+
     // Translates the pinned native VOD Previous and Next and the playback core's chapter grace test.
     @MainActor
     func testStockJellyfinStandaloneMovieChapterControlsPreserveTheSelectedEDLSource() async throws {
+        try await verifyStockJellyfinStandaloneMovie(clickpadPolicy: false)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinStandaloneMovie(clickpadPolicy: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let scenario = environment["MOONFIN_TV_STANDALONE_STEPS"],
-              ["chapters", "chapterless-close", "chapterless-finish"].contains(scenario),
+              (clickpadPolicy ? ["always", "controlsVisible", "controlsVisibleHold", "pausedOnly", "persisted"]
+                             : ["chapters", "chapterless-close", "chapterless-finish"]).contains(scenario),
               let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
               let cut = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"], !cut.isEmpty else {
             throw XCTSkip("Run with the disposable stock Jellyfin standalone Apple TV movie fixture.")
@@ -3053,12 +3065,43 @@ final class PlaybackInformationUITests: XCTestCase {
         let chapterOne: Int64 = 240_000_000
         let chapterTwo: Int64 = 580_000_000
         let initial = try await receipt()
-        XCTAssertEqual(initial.standalone.chapters, scenario == "chapters" ? [0, chapterOne, chapterTwo] : [])
+        XCTAssertEqual(initial.standalone.chapters,
+                       scenario == "chapters" || clickpadPolicy ? [0, chapterOne, chapterTwo] : [])
         XCTAssertNotEqual(initial.standalone.alternate, source)
         XCTAssertTrue(initial.events.isEmpty)
         app.launchArguments = ["-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        if clickpadPolicy && scenario != "persisted" {
+            let mode = scenario == "controlsVisibleHold" ? "controlsVisible" : scenario
+            app.launchArguments += ["-appleTvClickpadSeekMode", mode]
+        }
         app.launch()
         defer { app.terminate() }
+        if scenario == "persisted" {
+            func openClickpadSettings() {
+                openStockPlaybackSetting(in: app, remote: remote, query: "Allow Clickpad Seeking",
+                                         resultID: "clickpad-seeking")
+            }
+            func selected(_ value: String) {
+                let choice = app.buttons[value].firstMatch
+                XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(choice.isSelected, "The native Settings choice \(value) must remain selected.")
+            }
+            func choose(_ value: String) {
+                let option = app.cells[value].firstMatch
+                selectCaptionPaneControl(option, in: app, remote: remote, moving: [.down, .down, .up, .down])
+                selected(value)
+            }
+            openClickpadSettings()
+            selected("Always")
+            choose("Only while paused")
+            app.terminate()
+            app.launch()
+            openClickpadSettings()
+            selected("Only while paused")
+            choose("When controls are showing")
+            app.terminate()
+            app.launch()
+        }
         let featured = element("catalog.featured")
         XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
         let title = "Playback Diagnostics Fixture"
@@ -3087,6 +3130,130 @@ final class PlaybackInformationUITests: XCTestCase {
         func progress(_ report: Event) -> Bool {
             report.event == "progress" && report.item == item && report.source == source && report.session == active
                 && report.authorized && report.status == 204
+        }
+        if clickpadPolicy {
+            func transportHighlights(_ stage: String) throws -> Int {
+                let screenshot = XCUIScreen.main.screenshot()
+                let attachment = XCTAttachment(screenshot: screenshot)
+                attachment.name = stage
+                attachment.lifetime = .keepAlways
+                add(attachment)
+                let image = try XCTUnwrap(screenshot.image.cgImage)
+                let crop = CGRect(x: 0, y: image.height * 3 / 5, width: image.width, height: image.height * 2 / 5)
+                let strip = try XCTUnwrap(image.cropping(to: crop))
+                let width = 240
+                let height = 80
+                var rgba = [UInt8](repeating: 0, count: width * height * 4)
+                let rendered = rgba.withUnsafeMutableBytes { bytes -> Bool in
+                    guard let context = CGContext(data: bytes.baseAddress, width: width, height: height,
+                                                  bitsPerComponent: 8, bytesPerRow: width * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+                    context.draw(strip, in: CGRect(x: 0, y: 0, width: width, height: height))
+                    return true
+                }
+                XCTAssertTrue(rendered)
+                return stride(from: 0, to: rgba.count, by: 4).filter {
+                    rgba[$0] >= 215 && rgba[$0 + 1] >= 215 && rgba[$0 + 2] >= 215
+                }.count
+            }
+            let (anchor, moving) = try await waitFor("The selected source must reach the clickpad sample while playing.") {
+                progress($0) && $0.paused == false && ($0.ticks ?? 0) >= 125_000_000
+            }
+            let hidden = try transportHighlights("Selected stock source before the first clickpad press")
+            XCTAssertLessThan(hidden, 20, "No native control should be visible over the plain test picture.")
+            let anchorTicks = try XCTUnwrap(anchor.ticks)
+            if scenario == "controlsVisibleHold" { remote.press(.left, forDuration: 1.2) }
+            else { remote.press(.left) }
+            if scenario == "always" {
+                let (skip, _) = try await waitFor("Always allows the first horizontal press to skip.", after: moving.count) {
+                    progress($0) && ($0.ticks ?? .max) < anchorTicks - 60_000_000
+                }
+                XCTAssertEqual(Double(anchorTicks - (skip.ticks ?? 0)) / 10_000_000, 10, accuracy: 1.5)
+            }
+            var revealed = try transportHighlights("Selected stock source just after the first clickpad press")
+            var progression = moving
+            if scenario != "always" {
+                if revealed - hidden <= 35 {
+                    try await Task.sleep(for: .seconds(2))
+                    revealed = max(revealed, try transportHighlights("Native transport after the same clickpad press"))
+                }
+                XCTAssertGreaterThan(revealed - hidden, 35, "The first blocked press must visibly reveal native transport.")
+                progression = try await receipt().events
+                XCTAssertFalse(progression.dropFirst(moving.count).contains {
+                    progress($0) && ($0.ticks ?? .max) < anchorTicks - 1_000_000
+                }, "The blocked first press must not jump the original source clock.")
+            }
+            if ["controlsVisible", "controlsVisibleHold", "persisted"].contains(scenario) {
+                remote.press(.left)
+                let (seek, events) = try await waitFor("The next press must seek with native controls showing.",
+                                                       after: progression.count) {
+                    progress($0) && ($0.ticks ?? .max) < anchorTicks - 50_000_000
+                }
+                print("Clickpad native visible seek reached \(seek.ticks ?? 0) on the original source.")
+                progression = events
+            }
+            if scenario == "pausedOnly" {
+                remote.press(.left)
+                try await Task.sleep(for: .milliseconds(400))
+            }
+            remote.press(.playPause)
+            let (paused, reported) = try await waitFor("A native Play/Pause must pause once.", after: progression.count) {
+                progress($0) && $0.paused == true
+            }
+            if scenario == "pausedOnly" {
+                let pausedTicks = try XCTUnwrap(paused.ticks)
+                XCTAssertGreaterThanOrEqual(pausedTicks, anchorTicks - 1_000_000,
+                                            "An actual playing source must not seek, even with visible controls.")
+                XCTAssertFalse(reported.dropFirst(moving.count).contains {
+                    progress($0) && ($0.ticks ?? .max) < anchorTicks - 1_000_000
+                })
+                remote.press(.left)
+                try await Task.sleep(for: .milliseconds(550))
+                let stagedFrame = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                stagedFrame.name = "Native paused scrub preview before the deliberate Select"
+                stagedFrame.lifetime = .keepAlways
+                add(stagedFrame)
+                let staged = try await receipt().events
+                XCTAssertEqual(staged.last(where: progress)?.ticks, pausedTicks,
+                               "The native paused preview should keep the old source clock until Select.")
+                remote.press(.select)
+                let (sought, committed) = try await waitFor("One Select must commit the permitted paused preview.",
+                                                           after: staged.count) {
+                    progress($0) && ($0.ticks ?? .max) < pausedTicks - 50_000_000
+                }
+                let destination = try XCTUnwrap(sought.ticks)
+                XCTAssertEqual(Double(pausedTicks - destination) / 10_000_000, 10, accuracy: 1)
+                print("Clickpad native paused preview committed \(pausedTicks) to \(destination) on the original source.")
+                try await Task.sleep(for: .milliseconds(400))
+                progression = try await receipt().events
+                if progression.last(where: progress)?.paused == false {
+                    remote.press(.playPause)
+                    let (_, newPause) = try await waitFor("Native Play/Pause can pause again after the committed seek.",
+                                                          after: committed.count) {
+                        progress($0) && $0.paused == true
+                    }
+                    progression = newPause
+                }
+            } else {
+                progression = reported
+            }
+            remote.press(.playPause)
+            _ = try await waitFor("The first deliberate Play/Pause resumes the original source.", after: progression.count) {
+                progress($0) && $0.paused == false
+            }
+            let screen = element("playback-screen")
+            for _ in 0..<3 where screen.exists { remote.press(.menu) }
+            XCTAssertTrue(screen.waitForNonExistence(timeout: 8), app.debugDescription)
+            let (stop, stopped) = try await waitFor("Close sends one accepted Stop for the original source.") {
+                $0.event == "stop" && $0.item == item && $0.source == source && $0.session == active && $0.status == 204
+            }
+            XCTAssertTrue(stop.authorized)
+            XCTAssertEqual(stopped.filter { $0.event == "stop" }.count, 1)
+            XCTAssertEqual(stopped.filter { $0.event == "start" }.count, 1)
+            print("Clickpad \(scenario) native transport highlights \(hidden) to \(revealed); "
+                  + "original source \(anchorTicks) to \(paused.ticks ?? 0).")
+            return
         }
         let (_, moving) = try await waitFor("The selected EDL source must actually advance before pausing.") {
             progress($0) && $0.paused == false && ($0.ticks ?? 0) > opening + 8_000_000

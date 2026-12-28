@@ -2,6 +2,22 @@
 import AVKit
 import SwiftUI
 
+enum TVClickpadSeekMode: String, CaseIterable {
+    static let storageKey = "appleTvClickpadSeekMode"
+
+    case always
+    case controlsVisible
+    case pausedOnly
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .always: LocalizedStringKey("Always")
+        case .controlsVisible: LocalizedStringKey("When controls are showing")
+        case .pausedOnly: LocalizedStringKey("Only while paused")
+        }
+    }
+}
+
 // SwiftUI's VideoPlayer does not expose the Apple TV transport menu.
 struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let player: AVPlayer
@@ -30,6 +46,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onSelectLiveChannel: ((LiveTVItem) -> Void)? = nil
     var onSelectMediaOption: ((AVMediaSelectionOption?, AVMediaSelectionGroup) -> Void)? = nil
     var showsPlaybackControls = true
+    var clickpadSeekMode: TVClickpadSeekMode = .always
 
     struct LiveChannels: Equatable {
         let session: ServerSession
@@ -86,7 +103,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
         coordinator.onSelectMediaOption = onSelectMediaOption
-        controller.delegate = onSelectMediaOption == nil ? nil : coordinator
+        controller.delegate = onSelectMediaOption == nil && clickpadSeekMode == .always ? nil : coordinator
+        coordinator.updateClickpadMode(clickpadSeekMode, on: controller)
         configureLiveOverlay(controller, coordinator: coordinator)
         configureExternalSubtitlesTab(controller, coordinator: coordinator)
         let configuration = MenuConfiguration(speeds: speeds, selectedSpeed: selectedSpeed,
@@ -312,6 +330,55 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onSelectLiveChannel: ((LiveTVItem) -> Void)?
         var onSelectSpeed: ((PlaybackVideoSpeed) -> Void)?
         var onSelectMediaOption: ((AVMediaSelectionOption?, AVMediaSelectionGroup) -> Void)?
+
+        private var clickpadMode = TVClickpadSeekMode.always
+        private var transportVisible = false
+        private weak var observedClickpadPlayer: AVPlayer?
+        private var clickpadObservation: NSKeyValueObservation?
+
+        func updateClickpadMode(_ mode: TVClickpadSeekMode, on controller: AVPlayerViewController) {
+            clickpadMode = mode
+            let observedPlayer = mode == .pausedOnly ? controller.player : nil
+            if observedClickpadPlayer !== observedPlayer {
+                observedClickpadPlayer = observedPlayer
+                clickpadObservation = observedPlayer?.observe(\.timeControlStatus) { [weak self, weak controller] _, _ in
+                    Task { @MainActor in
+                        guard let controller else { return }
+                        self?.updateClickpadAvailability(on: controller)
+                    }
+                }
+            }
+            updateClickpadAvailability(on: controller)
+        }
+
+        private func updateClickpadAvailability(on controller: AVPlayerViewController) {
+            let blocksSeeking: Bool
+            switch clickpadMode {
+            case .always:
+                blocksSeeking = false
+            case .controlsVisible:
+                blocksSeeking = !transportVisible
+            case .pausedOnly:
+                blocksSeeking = !transportVisible || controller.player?.timeControlStatus != .paused
+            }
+            if controller.requiresLinearPlayback != blocksSeeking {
+                controller.requiresLinearPlayback = blocksSeeking
+            }
+        }
+
+        func playerViewController(_ playerViewController: AVPlayerViewController,
+                                  willTransitionToVisibilityOfTransportBar visible: Bool,
+                                  with coordinator: AVPlayerViewControllerAnimationCoordinator) {
+            if !visible {
+                transportVisible = false
+                updateClickpadAvailability(on: playerViewController)
+            }
+            coordinator.addCoordinatedAnimations(nil) { [weak self, weak playerViewController] completed in
+                guard completed, let self, let playerViewController else { return }
+                transportVisible = visible
+                updateClickpadAvailability(on: playerViewController)
+            }
+        }
 
         func playerViewController(_ playerViewController: AVPlayerViewController, didSelect mediaSelectionOption: AVMediaSelectionOption?,
                                   in mediaSelectionGroup: AVMediaSelectionGroup) {

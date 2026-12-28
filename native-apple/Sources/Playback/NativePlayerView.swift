@@ -21,6 +21,7 @@ struct NativePlayerView: View {
     @State private var showsNavigation = false
     @State private var showsPlaybackInformation = false
     #if os(tvOS)
+    @AppStorage(TVClickpadSeekMode.storageKey) private var clickpadSeekMode = TVClickpadSeekMode.always
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @AppStorage(JellyfinTVSecondaryCaptionColors.storageKey) private var jellyfinTVSecondaryCaptionColors = Data()
     @AppStorage(JellyfinTVSecondaryCaptionSizes.storageKey) private var jellyfinTVSecondaryCaptionSizes = Data()
@@ -1626,7 +1627,15 @@ struct NativePlayerView: View {
                                       onSelectLiveChannel: liveChannels != nil ? switchToLiveChannel : nil,
                                       onSelectMediaOption: isStandaloneJellyfinVideo && session.request.isEpisode
                                         ? rememberTVNativeSeriesTrack : nil,
-                                      showsPlaybackControls: !usesTVCinemaControls)
+                                      showsPlaybackControls: !usesTVCinemaControls,
+                                      clickpadSeekMode: tvClickpadSeekMode)
+    }
+
+    private var tvClickpadSeekMode: TVClickpadSeekMode {
+        guard isStandaloneJellyfinVideo, !hasCompatibilityPlayback,
+              session.request.cinemaPreroll == nil, session.request.activeRecording == nil,
+              let active = accounts?.active, session.request.matchesServerSession(active) else { return .always }
+        return clickpadSeekMode
     }
     #endif
 

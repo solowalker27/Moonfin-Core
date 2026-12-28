@@ -15,6 +15,10 @@ LITERALS = re.compile(
     r'\(\s*(?:title:\s*)?("(?:[^"\\\r\n]|\\.)*")'
 )
 TRANSLATION_KEYS = {
+    "Allow Clickpad Seeking": "clickpadSeeking",
+    "When Left, Right and touchpad swipes can seek. Otherwise the first one brings up the controls.": "clickpadSeekingDescription",
+    "When controls are showing": "clickpadSeekingControlsVisible",
+    "Only while paused": "clickpadSeekingPausedOnly",
     "App Banner": "topShelfAppBanner",
     "Select Version": "selectVersion",
     "Apple TV Home Screen": "appleTvHomeScreen",

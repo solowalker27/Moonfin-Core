@@ -6,7 +6,7 @@ enum SettingsSearchIndex {
         case administration, family, calendar
         case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver, topShelf
         case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipBack, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
-        case secondarySubtitles, subtitleDownloadLanguages, replaceCreditsWithNextUp, skipAutoHide, playerZoomMode
+        case secondarySubtitles, subtitleDownloadLanguages, replaceCreditsWithNextUp, skipAutoHide, playerZoomMode, clickpadSeeking
 
         var symbol: String {
             switch self {
@@ -30,6 +30,7 @@ enum SettingsSearchIndex {
             case .skipSegments, .skipAutoHide, .edl: "forward.end"
             case .videoTimeline: "slider.horizontal.3"
             case .playerZoomMode: "aspectratio"
+            case .clickpadSeeking: "appletvremote.gen4"
             case .musicPlaybackTime: "music.note"
             case .playback, .cinemaMode, .nextUpTimeout, .replaceCreditsWithNextUp, .nextAirDate: "play.circle"
             case .watchParties, .syncPlay: "person.2.wave.2"
@@ -68,7 +69,7 @@ enum SettingsSearchIndex {
             case .family: return demo || kind != nil
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
-            case .topShelf, .playerZoomMode: return platform == .tv && kind == .jellyfin && !demo
+            case .topShelf, .playerZoomMode, .clickpadSeeking: return platform == .tv && kind == .jellyfin && !demo
             case .secondarySubtitles: return platform == .tv && kind == .jellyfin && !demo
             case .subtitleDownloadLanguages: return (platform == .tv || phoneSubtitleDownloadLanguages) && kind == .jellyfin && !demo
             case .skipAutoHide:
@@ -158,6 +159,8 @@ enum SettingsSearchIndex {
         .init("download-storage", "Storage Limit", .downloads, ["Downloads", "Storage"], keywords: "offline capacity space"),
         .init("download-concurrency", "Concurrent Downloads", .downloads, ["Downloads", "Transfers"], keywords: "queue parallel simultaneous transfers"),
         .init("playback", "Playback", .playback, keywords: "player video streaming"),
+        .init("clickpad-seeking", "Allow Clickpad Seeking", .clickpadSeeking, ["Playback"],
+              keywords: "Apple TV Siri Remote arrows controls visible paused"),
         .init("player-zoom-mode", "Player Zoom Mode", .playerZoomMode, ["Playback"],
               keywords: "video fit framing zoom crop aspect ratio stretch"),
         .init("video-timeline", "Video Timeline", .videoTimeline, ["Playback"],
