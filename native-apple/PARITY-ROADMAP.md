@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Favorites Home shelf continuation | Audit pinned typed paging past each shelf preview | Verify later authorized Favorites, existing sort/filter and viewer scope, exact saved playback and Back, and pinned exhaustion. |
-| Jellyfin iPhone Still Watching on stock playback | Audit the pinned continuation prompt after the configured number of episodes | Verify accepted original Stop, no successor before Continue, exact successor EDL clock, and safe Stop and Back. |
+| Jellyfin iPhone Controls Lock accessibility | Audit the existing SwiftUI unlock action with VoiceOver and large text | Verify the reachable deliberate unlock, accessible target geometry and exact stock playback through idle, one-tap reveal and Close. |
 | Jellyfin Apple TV standalone video chapter controls | Audit pinned Next and Previous outside an active playlist | Verify the exact chapter seek or ordinary completion on the original stock source, preserving native remote focus and playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone stock Still Watching, `be88ab816`. Signed exact playback waited for accepted second Stop, opened the authorized third EDL source only on Continue, and kept Stop, native sheet Back, timed, Off and refusal safe. Backdrop taps retained the prompt. Signed Apple TV regressions passed. Hardware Escape remained unhandled on the simulator. Dedicated resources were retired.
 
 - Jellyfin Apple TV Favorites shelf sorting, `857383997`. Forty-four signed checks verified the actual stock Movie and Series orders, exact saved bookmark playback and Back, relaunch, independent peer and Favorites Library order, and unrelated Genre and visibility regressions. Signed iPhone passed. Dedicated resources were retired.
 
