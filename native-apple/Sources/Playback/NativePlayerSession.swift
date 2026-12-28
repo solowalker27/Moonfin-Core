@@ -4095,21 +4095,26 @@ final class NativePlayerSession {
         #if MOONFIN_AETHER_COMPATIBILITY
         compatibilityPlayback?.engine.pause()
         #endif
-        finish(at: duration, fromNextUpPreview: true, includesIPhoneExternalPGS: duringCredits)
+        finish(at: duration, trigger: duringCredits ? .creditsNextUp : .nextUpPreview)
         return true
     }
 
-    private func finish(at time: Double, fromNextUpPreview: Bool = false, includesIPhoneExternalPGS: Bool = true) {
+    private enum FinishTrigger {
+        case playbackEnd, nextUpPreview, creditsNextUp
+    }
+
+    private func finish(at time: Double, trigger: FinishTrigger = .playbackEnd) {
         if updateAudiobookSleep(position: time, playing: false, reachedEnd: true) || expiredAudiobookSleep != nil {
             audiobookSleepFinishedAt = time
             return
         }
         cancelAudiobookSleep()
-        let includesEligibleIPhonePGS = includesIPhoneExternalPGS && request.supportsTimedNextUpPreview
+        let carriesEpisodePGS = trigger != .nextUpPreview
+        let includesEligibleIPhonePGS = carriesEpisodePGS && request.supportsTimedNextUpPreview
         finishedJellyfinPrimarySubtitle = observesNextUp
             ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesEligibleIPhonePGS) : nil
         #if os(tvOS)
-        finishedJellyfinEmbeddedTracks = observesNextUp && !fromNextUpPreview && canCarryJellyfinEmbeddedPGS()
+        finishedJellyfinEmbeddedTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinEmbeddedPGS()
             ? activeJellyfinEmbeddedPGSTracks() : nil
         #endif
         finishedPlexNextUpFile = verifiedPlexNextUpFile

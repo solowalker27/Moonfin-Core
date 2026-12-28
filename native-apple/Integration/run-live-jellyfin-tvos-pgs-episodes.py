@@ -42,6 +42,10 @@ TESTS = {
     "embedded-episodes": "testStockJellyfinEpisodesCarryTheExactEmbeddedPGSAfterAcceptedStop",
     "embedded-next-up": "testStockJellyfinTerminalNextUpCarriesTheExactEmbeddedPGS",
     "embedded-autoplay": "testStockJellyfinTerminalAutoplayCarriesTheExactEmbeddedPGS",
+    "embedded-early-next-up": "testStockJellyfinCreditsNextUpCarriesTheExactEmbeddedPGS",
+    "embedded-early-autoplay": "testStockJellyfinCreditsAutoplayCarriesTheExactEmbeddedPGS",
+    "embedded-early-back": "testStockJellyfinCreditsNextUpBackKeepsTheOriginalEmbeddedPGS",
+    "embedded-early-default": "testStockJellyfinCreditsOffersSkipWithEmbeddedPGSByDefault",
     "next-up": "testStockJellyfinNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
     "autoplay": "testStockJellyfinTimedNextUpCarriesTheExactExternalPGSAfterAcceptedStop",
 }
@@ -49,6 +53,12 @@ TESTS = {
 
 EARLY_CREDITS = (12, 36)
 CHAPTER_SEGMENTS_SHA256 = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d70e4aae5337"
+EMBEDDED_NEXT_UP = {"embedded-next-up", "embedded-autoplay", "embedded-early-next-up", "embedded-early-autoplay"}
+EARLY_DISMISSAL = {"early-back", "early-default", "embedded-early-back", "embedded-early-default"}
+
+
+def has_early_credits(route):
+    return route.startswith(("early-", "embedded-early-"))
 
 
 def episode_edl(ordinal, route):
@@ -78,7 +88,7 @@ def authored_media(root, mode, route):
                 "-movflags", "+faststart", str(reordered),
             ], check=True)
             reordered.replace(file)
-        elif route.startswith("early-"):
+        elif has_early_credits(route):
             chapters = root / "chapters.ffmetadata"
             start, end = (seconds * 1000 for seconds in EARLY_CREDITS)
             chapters.write_text(f""";FFMETADATA1
@@ -149,7 +159,7 @@ def embedded_media(root, video, mode, ordinal, cut):
         args = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-copyts", "-i", str(video)]
         for caption, _, _ in captions:
             args += ["-i", str(caption)]
-        args += ["-map", "0:v", "-map", "0:a"]
+        args += ["-map", "0:v", "-map", "0:a", "-map_chapters", "0"]
         for index, (_, title, is_forced) in enumerate(captions):
             args += ["-map", f"{index + 1}:s:0", f"-metadata:s:s:{index}", "language=spa",
                      f"-metadata:s:s:{index}", f"title={title}", f"-disposition:s:{index}", "forced" if is_forced else "0"]
@@ -262,7 +272,7 @@ def prepare(address, root, mode, route):
     assert stock["first"]["bitmap"] != stock["second"]["bitmap"] and stock["first"]["audio"] != stock["second"]["audio"]
     if mode == "accepted" and not embedded:
         assert stock["first"]["bitmapTitle"] not in expected_labels[1], expected_labels
-    if route.startswith("early-"):
+    if has_early_credits(route):
         task = next(entry for entry in admin.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan")
         admin.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
         for _ in range(45):
@@ -291,7 +301,7 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
 
     def request_rejection(self, path, query, body):
         server = self.server
-        if server.route in {"embedded-next-up", "embedded-autoplay"} and self.command == "DELETE" and path == "/Videos/ActiveEncodings":
+        if server.route in EMBEDDED_NEXT_UP and self.command == "DELETE" and path == "/Videos/ActiveEncodings":
             token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
             with server.lock:
                 original = next((event for event in server.receipt["events"]
@@ -307,7 +317,7 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
             if path == f"/Videos/{target['id']}/{target['source']}/Subtitles/{target['bitmap']}/0/Stream.pgssub":
                 self.observe_response(path, query, body, 404)
                 return 404
-        if path != "/Sessions/Playing/Stopped" or not body or server.route in {"early-back", "early-default"}:
+        if path != "/Sessions/Playing/Stopped" or not body or server.route in EARLY_DISMISSAL:
             return None
         report = json.loads(body)
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
@@ -336,7 +346,7 @@ class EpisodePGSRelay(DIAGNOSTICS["DiagnosticRelay"]):
 
     def observe_response(self, path, query, body, status):
         parts = path.strip("/").split("/")
-        if self.server.route.startswith("early-") and len(parts) == 2 and parts[0] in {"MediaSegments", "UserPlayedItems"}:
+        if has_early_credits(self.server.route) and len(parts) == 2 and parts[0] in {"MediaSegments", "UserPlayedItems"}:
             token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
             with self.server.lock:
                 self.server.receipt["events"].append({
@@ -370,12 +380,14 @@ def main():
         parser.error("The embedded PGS fixtures exercise Apple TV playback.")
     if args.mode == "unavailable" and not args.route.startswith("embedded-"):
         parser.error("The unavailable extraction check is for embedded PGS.")
-    if args.mode == "release-refused" and args.route not in {"embedded-next-up", "embedded-autoplay"}:
-        parser.error("The encoder release check is for terminal embedded PGS on Apple TV.")
-    early = args.route.startswith("early-")
-    if early and (args.platform != "iphone" or args.chapter_segments is None):
-        parser.error("Early routes require --platform iphone and --chapter-segments.")
-    if args.route in {"early-back", "early-default"} and args.mode != "accepted":
+    if args.mode == "release-refused" and args.route not in EMBEDDED_NEXT_UP:
+        parser.error("The encoder release check is for embedded PGS Next Up on Apple TV.")
+    early = has_early_credits(args.route)
+    if args.route.startswith("early-") and args.platform != "iphone":
+        parser.error("The external PGS early routes exercise iPhone playback.")
+    if early and args.chapter_segments is None:
+        parser.error("Early routes require --chapter-segments.")
+    if args.route in EARLY_DISMISSAL and args.mode != "accepted":
         parser.error("Use --mode accepted for the Back and default routes.")
     if early and sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA256:
         parser.error("Use the official ABI 12 Chapter Segments Provider 5.0.0.0 archive.")
