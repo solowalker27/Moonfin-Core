@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV linked-server collection shelves | Audit the pinned authorized discovery across connected Jellyfin servers | Verify exact server-scoped identities, native edit and Back, and bookmark playback from the owning server. |
 | Jellyfin iPhone offline download completion recovery | Audit the pinned completion notices and durable download batch state | Verify restoring a completed authorized batch across relaunch, with a single exact notice and playable local files. |
-| Jellyfin Apple TV secondary subtitle appearance | Audit the pinned secondary text appearance settings and viewer scope | Verify the first real gap with stock dual captions, measured appearance or spacing, native transport and an unchanged primary cue. |
+| Jellyfin Apple TV relative secondary subtitle size | Audit the pinned percentage control, defaults and existing stored sizes | Verify measured secondary sizing relative to the active primary text on one stock EDL source, with separate viewer preferences and native transport. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV secondary text fill color, `29b080251`. Signed stock matched the primary on Default, verified Green altered only the secondary cue, restored the original viewer selection after relaunch, and kept the peer’s own Default. Native transport, one Stop per session, primary and PGS regressions and signed model checks passed. Dedicated resources were retired.
 
 - Jellyfin iPhone DVR completion during playback, `af7109063`. Signed stock verified exact authorized recording refresh immediately after the growing session’s accepted Stop, completed title, episode context, duration and actions, then finite playback from the same recording without reopening the tuner. Existing growing and completed playback and the signed Apple TV build passed. Dedicated resources were retired.
 
