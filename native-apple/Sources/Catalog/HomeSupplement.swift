@@ -53,7 +53,8 @@ struct HomeFavoriteShelfScope: Equatable, Sendable {
 typealias HomeFavoriteShelfPaging = HomeFocusedShelfPaging<HomeFavoriteShelfScope>
 
 enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
-    case favoriteMovies, favoriteShows, favoriteEpisodes, favoritePeople, favoriteMusicVideos, favoriteAlbums, favoriteSongs, playlists, collections
+    case favoriteMovies, favoriteShows, favoriteEpisodes, favoritePeople, favoriteArtists, favoriteMusicVideos
+    case favoriteAlbums, favoriteSongs, playlists, collections
 
     static let favoritePageSize = 15
 
@@ -61,7 +62,9 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         self == .favoriteMovies || self == .favoriteShows || isJellyfinTVOnly
     }
 
-    var isJellyfinTVOnly: Bool { self == .favoriteEpisodes || self == .favoritePeople || self == .favoriteMusicVideos }
+    var isJellyfinTVOnly: Bool {
+        self == .favoriteEpisodes || self == .favoritePeople || self == .favoriteArtists || self == .favoriteMusicVideos
+    }
 
     var id: String { "supplement:" + rawValue }
 
@@ -73,6 +76,7 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         case .favoriteShows: "Favorite Shows"
         case .favoriteEpisodes: String(localized: "Favorite Episodes")
         case .favoritePeople: String(localized: "Favorite People")
+        case .favoriteArtists: String(localized: "Favorite Artists")
         case .favoriteMusicVideos: String(localized: "Favorite Music Videos")
         case .favoriteAlbums: "Favorite Albums"
         case .favoriteSongs: "Favorite Songs"
@@ -87,6 +91,7 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         case .favoriteShows: "Series"
         case .favoriteEpisodes: "Episode"
         case .favoritePeople: "Person"
+        case .favoriteArtists: "MusicArtist"
         case .favoriteMusicVideos: "MusicVideo"
         case .favoriteAlbums: "MusicAlbum"
         case .favoriteSongs: "Audio"

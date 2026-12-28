@@ -80,7 +80,7 @@ def make_media(root, selection):
         nfo.write_text(nfo.read_text().replace("</tvshow>", f"<studio>{SERIES_STUDIO}</studio></tvshow>"))
 
 
-def seed(address, selection, *, music_videos=False):
+def seed(address, selection, *, music_videos=False, music_artists=False):
     admin = DVR["Jellyfin"](address)
     administrator = DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -91,9 +91,24 @@ def seed(address, selection, *, music_videos=False):
     names = dict(GENRES["LIBRARIES"])
     if music_videos:
         names.update(musicvideos="Primary Synthetic Music Videos", private_musicvideos="Peer Synthetic Music Videos")
+    if music_artists:
+        names.update(music="Primary Synthetic Audio", private_music="Peer Synthetic Audio")
+    kinds = {"shows": "tvshows", "musicvideos": "musicvideos", "private_musicvideos": "musicvideos",
+             "music": "music", "private_music": "music"}
     for directory, name in names.items():
-        kind = "musicvideos" if directory.endswith("musicvideos") else "tvshows" if directory == "shows" else "movies"
-        admin.add_library(name, kind, f"/media/{directory}")
+        kind = kinds.get(directory, "movies")
+        if kind == "music":
+            query = urlencode({"name": name, "collectionType": kind, "refreshLibrary": "false"})
+            admin.request(f"/Library/VirtualFolders?{query}", "POST", {"LibraryOptions": {
+                "PathInfos": [{"Path": f"/media/{directory}"}],
+                "EnableInternetProviders": False, "EnableRealtimeMonitor": False,
+                "TypeOptions": [
+                    {"Type": media_type, "MetadataFetchers": [], "ImageFetchers": []}
+                    for media_type in ("MusicArtist", "MusicAlbum", "Audio")
+                ],
+            }})
+        else:
+            admin.add_library(name, kind, f"/media/{directory}")
     views = {item["Name"]: item["Id"] for item in admin.request(f"/Users/{administrator}/Views")["Items"]}
     libraries = {folder: views[name] for folder, name in names.items()}
 
@@ -114,6 +129,9 @@ def seed(address, selection, *, music_videos=False):
     if music_videos:
         primary_folders += ("musicvideos",)
         peer_folders += ("private_musicvideos",)
+    if music_artists:
+        primary_folders += ("music",)
+        peer_folders += ("private_music",)
     viewer, user, password = sign_in(PRIMARY, primary_folders)
     peer, peer_user, peer_password = sign_in(PEER, peer_folders)
     admin.request("/Library/Refresh", "POST")
