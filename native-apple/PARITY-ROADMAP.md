@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Favorite Episodes Home shelf | Audit exact typed Episode availability in the pinned Favorites layout | Verify authorized episode-only stock paging and settings, exact episode Details and Back, and absent access for other viewers. |
+| Jellyfin Apple TV Favorite People Home shelf | Audit pinned People favorites, endpoint, settings and native title routes | Verify exact authorized person cards, independent viewer scope, and native Person Details and Back. |
 | Jellyfin iPhone caption appearance profiles | Audit pinned viewer and output scope for existing iPhone Subtitle Appearance | Verify the first settings or rendering gap with authorized stock text and same-session playback, preserving system caption settings. |
 | Jellyfin Apple TV explicit recent server removal | Audit the reference distinction between removing an account and deleting a server entry | Verify native confirmed removal for an unused exact server address, pure Cancel and unchanged other server and account credentials. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Favorite Episodes, `05b21c887`. Forty-seven signed checks verified the independently enabled Episode-only shelf, exact stock second-page bookmark playback and card focus after Back, peer same-name isolation and separate authorized ordinary Favorites Libraries. Movie and Series paging, Genre and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV recent server address retention, `6309bd8ad`. Seven signed checks verified the address after final account removal, no reused username or credentials, exact isolated failed and successful West sign-in, and prior native recent-address and remembered-user workflows. Signed iPhone and Apple TV passed. Dedicated resources were retired.
 
