@@ -62,6 +62,13 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinLibraryDecadeViewers() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKeys: ["MOONFIN_BROWSE_SEARCH_OWNED"], includeDecadePeer: true)
+        UserDefaults.standard.set(true, forKey: "resumePlayback")
+        UserDefaults.standard.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinLibraryCardPlaybackViewer() async throws {
         try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED")
         let defaults = UserDefaults.standard
@@ -103,7 +110,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
-    private func seedAppleTVStockLibraryPreferences(libraryKeys: [String], year: Int? = nil) async throws {
+    private func seedAppleTVStockLibraryPreferences(libraryKeys: [String], year: Int? = nil,
+                                                  includeDecadePeer: Bool = false) async throws {
         let fixture = ProcessInfo.processInfo.environment
         let libraries = libraryKeys.compactMap { fixture[$0] }
         guard libraries.count == libraryKeys.count, let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
@@ -118,6 +126,15 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let accounts = Accounts(demo: false, defaults: defaults)
         let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
                                                   password: password, deviceID: accounts.deviceID)
+        if includeDecadePeer {
+            let peerName = try XCTUnwrap(fixture["MOONFIN_BROWSE_SEARCH_DECADE_PEER_NAME"])
+            let peerPassword = try XCTUnwrap(fixture["MOONFIN_BROWSE_SEARCH_DECADE_PEER_PASSWORD"])
+            let peer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: peerName,
+                                                    password: peerPassword, deviceID: accounts.deviceID)
+            XCTAssertEqual(peer.userID, fixture["MOONFIN_BROWSE_SEARCH_DECADE_PEER_ID"])
+            XCTAssertNotEqual(peer.userID, viewer.userID)
+            try accounts.add(peer)
+        }
         let sheet = fixture["MOONFIN_TV_PLAYER_SHEET"]
         if ["subtitles-colors-paused", "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused",
             "subtitles-secondary-spacing-paused", "framing-relaunch-paused"]

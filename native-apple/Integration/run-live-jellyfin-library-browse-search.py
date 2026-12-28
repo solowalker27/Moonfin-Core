@@ -34,6 +34,10 @@ TV_LETTER_INDEX_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                         "testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex")
 TV_LIBRARY_CARD_PLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                             "testAppleTVJellyfinMovieLibraryContextStartsTheExactGridOrListMovie")
+TV_LIBRARY_DECADE_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                         "testAppleTVJellyfinMovieLibraryGroupsByDecadeAndPreservesPlaybackFocus")
+TV_LIBRARY_DECADE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                         "testSeedAppleTVJellyfinLibraryDecadeViewers")
 IPHONE_INFO_TOUCH_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                           "testStockJellyfinIPhoneTouchReturnsFromPlaybackInfo")
 TV_LIBRARY_CARD_PLAY_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -390,8 +394,7 @@ def arrange_tv_clear_filters(root, administrator, viewer, viewer_id):
 PLAYLIST_CHAPTER_TICKS = 640_000_000
 
 
-def arrange_library_card_play(root, administrator, viewer, viewer_id, chapter_title_key=None):
-    chapters = chapter_title_key is not None
+def create_playback_template(root, *, chapters=False):
     template = root / "playback-template.mp4"
     picture = "testsrc2=s=320x180:r=24:d=100" if chapters else "color=c=navy:s=320x180:r=24:d=60"
     subprocess.run([
@@ -400,6 +403,12 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapter_ti
         "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest", "-c:v", "libx264",
         "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(template),
     ], check=True)
+    return template
+
+
+def arrange_library_card_play(root, administrator, viewer, viewer_id, chapter_title_key=None):
+    chapters = chapter_title_key is not None
+    template = create_playback_template(root, chapters=chapters)
     chapter_movie = None
     if chapters:
         chapter_ms = PLAYLIST_CHAPTER_TICKS // 10_000
@@ -458,6 +467,88 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapter_ti
                                 DECOY=outside[outside_title])
         time.sleep(1)
     raise RuntimeError("Stock Jellyfin did not expose both selectable movies and their ordinary viewer sources.")
+
+
+def arrange_library_decades(root, address, administrator, viewer, viewer_id):
+    template = create_playback_template(root)
+    library_name, outside_name = "Decade Archive", "Other Decade Archive"
+    folder_name = "Decade Workprints"
+    newest, unknown = "A New Tide", "B Uncatalogued Night"
+    older, resume, decoy = "Y Decade Evening", "Z Decade Matinee", "Z Outside Matinee"
+    fillers = [(f"C Archive Entry {index:02}", 2004) for index in range(58)]
+    years = dict([(newest, 2018), (unknown, None), *fillers, (older, 1999), (resume, 1994)])
+
+    def movie(parent, name, year):
+        dirname = name if year is None else f"{name} ({year})"
+        folder = parent / dirname
+        folder.mkdir(parents=True)
+        title = folder / dirname
+        os.link(template, title.with_suffix(".mp4"))
+        year_tag = "" if year is None else f"<year>{year}</year>"
+        plot = "<plot>The exact bookmarked movie in the 1990s group.</plot>" if name == resume else ""
+        title.with_suffix(".nfo").write_text(f"<movie><title>{name}</title>{year_tag}{plot}</movie>\n")
+
+    owned_root = root / "media" / "decade"
+    for name, year in years.items():
+        movie(owned_root / folder_name if name in {older, resume} else owned_root, name, year)
+    movie(root / "media" / "outside", decoy, 1994)
+    administrator.add_library(library_name, "movies", "/media/decade")
+    administrator.add_library(outside_name, "movies", "/media/outside")
+    administrator.request("/Library/Refresh", "POST")
+    peer_name = f"Decade Peer Viewer {secrets.token_hex(4)}"
+    peer_password = secrets.token_urlsafe(18)
+    administrator.request("/Users/New", "POST", {"Name": peer_name, "Password": peer_password})
+    peer = DVR["Jellyfin"](address)
+    peer.authorization = peer.authorization.replace('DeviceId="moonfin-fixture"', 'DeviceId="moonfin-decade-stock-peer"')
+    login = peer.request("/Users/AuthenticateByName", "POST", {"Username": peer_name, "Pw": peer_password})
+    peer_id = login["User"]["Id"]
+    assert not login["User"]["Policy"]["IsAdministrator"] and peer_id != viewer_id
+    peer.authorization += ', Token="' + login["AccessToken"] + '"'
+
+    def films(client, user, parent, **options):
+        query = urlencode({"ParentId": parent, "SortBy": "SortName", "SortOrder": "Ascending", **options})
+        return client.request(f"/Users/{user}/Items?{query}")["Items"]
+
+    observed = {}
+    for _ in range(55):
+        views = {item["Name"]: item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+        owned, other = views.get(library_name), views.get(outside_name)
+        if owned and other:
+            movies = films(viewer, viewer_id, owned, Recursive="true", IncludeItemTypes="Movie", Limit=65)
+            outside = films(viewer, viewer_id, other, Recursive="true", IncludeItemTypes="Movie")
+            directories = films(viewer, viewer_id, owned, Recursive="false", IncludeItemTypes=DIRECTORIES)
+            folder = next((item["Id"] for item in directories if item["Name"] == folder_name), None)
+            observed = {item["Name"]: item.get("ProductionYear") for item in movies}
+            if observed == years and len(outside) == 1 and folder:
+                ids = {item["Name"]: item["Id"] for item in movies}
+                assert [item["Name"] for item in movies[60:]] == [older, resume]
+                assert [item["Id"] for item in films(viewer, viewer_id, owned, Recursive="true", IncludeItemTypes="Movie", Years=1994)] == [ids[resume]]
+                assert [item["Id"] for item in films(peer, peer_id, owned, Recursive="true", IncludeItemTypes="Movie", Limit=65)] == list(ids.values())
+                selected = viewer.request(f"/Users/{viewer_id}/Items/{ids[resume]}?Fields=MediaSources")
+                if not selected.get("MediaSources"):
+                    time.sleep(1)
+                    continue
+                target = f"/UserItems/{ids[resume]}/UserData"
+                viewer.request(target, "POST", {"PlaybackPositionTicks": 180_000_000})
+                peer.request(target, "POST", {"PlaybackPositionTicks": 140_000_000})
+
+                def snapshot():
+                    own = viewer.request(target)
+                    peer_title = peer.request(target)
+                    other_title = viewer.request(f"/UserItems/{outside[0]['Id']}/UserData")
+                    return {"ownerBookmark": own["PlaybackPositionTicks"], "ownerWatched": own["Played"],
+                            "peerBookmark": peer_title["PlaybackPositionTicks"], "peerWatched": peer_title["Played"],
+                            "outsideBookmark": other_title["PlaybackPositionTicks"], "outsideWatched": other_title["Played"]}
+
+                initial = snapshot()
+                assert initial == {"ownerBookmark": 180_000_000, "ownerWatched": False, "peerBookmark": 140_000_000,
+                                   "peerWatched": False, "outsideBookmark": 0, "outsideWatched": False}
+                return dict(OWNED=owned, OTHER=other, DECOY=outside[0]["Id"], RESUME=ids[resume], FOLDER=folder,
+                            RESUME_SOURCE=selected["MediaSources"][0]["Id"], NEWEST=ids[newest], UNKNOWN=ids[unknown],
+                            MIDDLE=ids[fillers[0][0]], OLDER=ids[older], DECADE_PEER_NAME=peer_name,
+                            DECADE_PEER_PASSWORD=peer_password, DECADE_PEER_ID=peer_id), initial, snapshot
+        time.sleep(1)
+    raise RuntimeError(f"Stock Jellyfin did not index the expected exact ProductionYears and folder: {observed}")
 
 
 def ordinary_peer(address, administrator, viewer_id):
@@ -672,6 +763,65 @@ class TVLibraryCardPlaybackRelay(LibraryRelay):
             })
 
 
+class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        if self.command == "POST" and self.path == "/Users/AuthenticateByName" and status == 200:
+            login = json.loads(body)
+            user = login["User"]["Id"]
+            if user in self.server.roles and not login["User"]["Policy"]["IsAdministrator"]:
+                with self.server.lock:
+                    self.server.tokens.add(login["AccessToken"])
+                    self.server.token_viewers[login["AccessToken"]] = user
+        route = urlsplit(self.path)
+        if self.command == "GET" and route.path in {"/Items/Filters", "/Items/Filters2"}:
+            query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+            viewer = self.request_viewer()
+            parent = self.server.parents.get(query.get("parentid"))
+            if parent:
+                advertised = (json.loads(body).get("Years") or []) if route.path.endswith("/Filters") and status == 200 else []
+                with self.server.lock:
+                    self.server.receipt["facets"].append(dict(parent=parent, role=self.server.roles.get(viewer),
+                        kind="years" if route.path.endswith("/Filters") else "languages", status=status,
+                        authorized=viewer is not None and query.get("userid") == viewer,
+                        types=query.get("includeitemtypes", ""), years=[int(year) for year in advertised if str(year).isdigit()]))
+        super().reply(status, body, content_type, headers)
+
+    def request_viewer(self):
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        return self.server.token_viewers.get(token[1]) if token else None
+
+    def catalog_rejection(self, path, query):
+        viewer = self.request_viewer()
+        parent = self.server.parents.get(query.get("parentid"))
+        if path.endswith("/Items") and parent:
+            authorized = viewer is not None and path == f"/Users/{viewer}/Items"
+            with self.server.lock:
+                self.server.receipt["pages"].append({
+                    "parent": parent, "role": self.server.roles.get(viewer), "authorized": authorized,
+                    "offset": int(query.get("startindex", "0")), "limit": int(query.get("limit", "0")),
+                    "sort": query.get("sortby", ""), "direction": query.get("sortorder", ""),
+                    "recursive": query.get("recursive", ""), "types": query.get("includeitemtypes", ""),
+                    "years": query.get("years", ""),
+                })
+            if not authorized:
+                return 403
+        elif "searchterm" in query:
+            with self.server.lock:
+                self.server.receipt["serverSearches"] += 1
+        return None
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if self.command == "GET" and (match := re.fullmatch(r"/Users/([^/]+)/Items/([^/]+)", path)) and match[2] != "Latest":
+            viewer = self.request_viewer()
+            with self.server.lock:
+                self.server.receipt["details"].append(dict(item=match[2], role=self.server.roles.get(viewer),
+                                                           authorized=viewer == match[1], status=status))
+        if self.command in {"POST", "DELETE"} and path.startswith(("/UserFavoriteItems/", "/UserPlayedItems/", "/UserItems/")):
+            with self.server.lock:
+                self.server.receipt["writes"].append(self.command)
+
+
 class TVPlaylistRowPlayRelay(TVLibraryCardPlaybackRelay):
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
@@ -822,6 +972,7 @@ def main():
     mode.add_argument("--tv-folder-view", action="store_true", help="Exercise saved Apple TV Movies Folder View.")
     mode.add_argument("--tv-typed-folder-defaults", action="store_true", help="Exercise default and saved Apple TV Mixed and Home Videos Folder View.")
     mode.add_argument("--tv-library-card-play", action="store_true", help="Exercise Apple TV Movie grid and list context playback.")
+    mode.add_argument("--tv-library-decade", action="store_true", help="Exercise Apple TV local Movie browsing grouped by stock ProductionYear.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
                       help="Verify native iPhone touch controls after Playback Info closes.")
     mode.add_argument("--tv-library-card-watched", action="store_true", help="Exercise Apple TV Movie card watched state.")
@@ -856,6 +1007,8 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
+    elif options.tv_library_decade:
+        fixture, test, handler = "tv-library-decade", TV_LIBRARY_DECADE_TEST, TVLibraryDecadeRelay
     elif options.iphone_info_touch:
         fixture, test, handler = "iphone-info-touch", IPHONE_INFO_TOUCH_TEST, TVLibraryCardPlaybackRelay
     elif options.tv_playlist_next:
@@ -900,16 +1053,25 @@ def main():
             address = "http://" + port
             administrator = DVR["Jellyfin"](address)
             DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+            if options.tv_library_decade:
+                configuration = administrator.request("/System/Configuration")
+                configuration["MinResumeDurationSeconds"] = 0
+                administrator.request("/System/Configuration", "POST", configuration)
+            username = f"library-viewer-{secrets.token_hex(4)}" if options.tv_library_decade else USERNAME
             password = secrets.token_urlsafe(18)
-            administrator.request("/Users/New", "POST", {"Name": USERNAME, "Password": password})
+            administrator.request("/Users/New", "POST", {"Name": username, "Password": password})
             viewer = DVR["Jellyfin"](address)
-            login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": USERNAME, "Pw": password})
+            if options.tv_library_decade:
+                viewer.authorization = viewer.authorization.replace('DeviceId="moonfin-fixture"', 'DeviceId="moonfin-decade-stock-owner"')
+            login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": username, "Pw": password})
             if login["User"]["Policy"]["IsAdministrator"]:
                 raise RuntimeError("This fixture requires an ordinary Jellyfin viewer.")
             viewer.authorization += ', Token="' + login["AccessToken"] + '"'
             viewer_id = login["User"]["Id"]
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
+            elif options.tv_library_decade:
+                fixture_values, decade_initial, decade_snapshot = arrange_library_decades(root, address, administrator, viewer, viewer_id)
             elif uses_playback_movies:
                 chapter_title_key = None
                 if options.tv_playlist_next:
@@ -999,6 +1161,11 @@ def main():
                     relay.receipt["letterPages"] = []
                     if options.tv_letter_index:
                         relay.released.set()
+                elif options.tv_library_decade:
+                    relay.roles = {viewer_id: "owner", fixture_values["DECADE_PEER_ID"]: "peer"}
+                    relay.token_viewers = {}
+                    relay.parents = {fixture_values[name]: name.lower() for name in ("OWNED", "OTHER", "FOLDER")}
+                    relay.receipt.update(transport=[], details=[], writes=[], facets=[], initial=decade_initial)
                 elif uses_playback_movies:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["transport"] = []
@@ -1049,6 +1216,8 @@ def main():
                     print(f"Stock Jellyfin verified both ordinary viewers and their exact {state_field} states.", flush=True)
                 elif options.tv_library_card_play:
                     print("Stock ordinary viewer verified the two exact playable Movies and the persisted 18-second bookmark.", flush=True)
+                elif options.tv_library_decade:
+                    print("Stock ordinary viewers verified genuine known and missing ProductionYears, two pages, and separate bookmarks.", flush=True)
                 elif options.iphone_info_touch:
                     print(f"Stock ordinary viewer verified the exact fresh movie source for {options.iphone_info_touch} iPhone playback.", flush=True)
                 elif options.tv_clear_filters:
@@ -1064,7 +1233,7 @@ def main():
                 environment = dict(os.environ, **{
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": USERNAME,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": username,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_CARD_MUTATION":
@@ -1073,7 +1242,7 @@ def main():
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
                           options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults,
-                          uses_playlist_movies))
+                          options.tv_library_decade, uses_playlist_movies))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
                 if options.tv_letter_index or options.tv_library_search:
@@ -1088,6 +1257,8 @@ def main():
                     tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
                 if uses_playlist_movies:
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
+                if options.tv_library_decade:
+                    tests.append(TV_LIBRARY_DECADE_SEED)
                 if options.xctestrun:
                     command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
                 else:
@@ -1104,6 +1275,13 @@ def main():
                     ]))
                     if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (len(tests), 0, 0):
                         raise RuntimeError("The signed stock browse test did not execute and pass.")
+                    if options.tv_library_decade:
+                        final = decade_snapshot()
+                        relay.receipt["final"] = final
+                        assert final["ownerBookmark"] > decade_initial["ownerBookmark"], (decade_initial, final)
+                        assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
+                            key: value for key, value in decade_initial.items() if key != "ownerBookmark"
+                        }
                 finally:
                     relay.released.set()
                     relay.shutdown()

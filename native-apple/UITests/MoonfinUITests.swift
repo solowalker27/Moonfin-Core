@@ -8201,6 +8201,385 @@ final class MoonfinUITests: XCTestCase {
         }
     }
 
+    // library_browse_group_by_test.dart covers genuine decade ordering and missing production years.
+    @MainActor
+    func testAppleTVJellyfinMovieLibraryGroupsByDecadeAndPreservesPlaybackFocus() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard let address = environment[prefix + "URL"], let url = URL(string: address), url.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let libraryID = environment[prefix + "OWNED"],
+              let peerName = environment[prefix + "DECADE_PEER_NAME"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV library decade fixture.")
+        }
+        func id(_ name: String) throws -> String { try XCTUnwrap(environment[prefix + name]) }
+        let independentID = try id("OTHER")
+        let resumeID = try id("RESUME")
+        let sourceID = try id("RESUME_SOURCE")
+        let outsideID = try id("DECOY")
+        struct Receipt: Decodable {
+            struct Page: Decodable, Equatable {
+                let parent: String
+                let role: String?
+                let authorized: Bool
+                let offset: Int
+                let limit: Int
+                let sort: String
+                let direction: String
+                let recursive: String
+                let types: String
+                let years: String
+            }
+            struct Event: Decodable, Equatable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let status: Int
+                let method: String?
+            }
+            struct Details: Decodable {
+                let item: String
+                let role: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Facet: Decodable {
+                let parent: String
+                let role: String?
+                let kind: String
+                let status: Int
+                let authorized: Bool
+                let types: String
+                let years: [Int]
+            }
+            let pages: [Page]
+            let facets: [Facet]
+            let transport: [Event]
+            let details: [Details]
+            let writes: [String]
+            let serverSearches: Int
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ message: String, _ ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(18)
+            var report = try await receipt()
+            while !ready(report), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                report = try await receipt()
+            }
+            XCTAssertTrue(ready(report), message)
+            return report
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        let settings = element("Settings", in: app)
+        let options = element("catalog.view-options", in: app)
+        let genres = element("catalog.genres", in: app)
+        let jump = element("catalog.alphabet.jump", in: app)
+        let search = app.textFields["catalog.library.search"].firstMatch
+        let sort = element("Sort By", in: app)
+        let group = element("Group By", in: app)
+        let folderChoice = element("Folder View", in: app)
+        let close = app.playerCloseControl
+        let details = app.navigationBars["Details"]
+        let play = element("detail.play", in: app)
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            if control.hasFocus { return true }
+            return control.otherElements.allElementsBoundByAccessibilityElement.contains { $0.exists && $0.hasFocus }
+        }
+        func menuFocused(_ title: String) -> Bool {
+            // tvOS can change a menu row between Cell and Other as it scrolls into focus.
+            guard let snapshot = try? app.snapshot() else { return false }
+            func containsTitle(_ item: any XCUIElementSnapshot) -> Bool {
+                item.label == title || item.identifier == title || item.children.contains(where: containsTitle)
+            }
+            var pending: [(any XCUIElementSnapshot, (any XCUIElementSnapshot)?)] = [(snapshot, nil)]
+            while let (item, parentCell) = pending.popLast() {
+                let cell = item.elementType == .cell ? item : parentCell
+                if item.hasFocus && (containsTitle(item) || (cell.map(containsTitle) ?? false)) { return true }
+                pending.append(contentsOf: item.children.map { ($0, cell) })
+            }
+            return false
+        }
+        func menuReach(_ title: String, moves: Int = 18) {
+            for _ in 0..<moves where !menuFocused(title) { remote.press(.down) }
+            XCTAssertTrue(menuFocused(title), app.debugDescription)
+        }
+        func waitForFocus(_ control: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(control), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(120)) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+        }
+        func focusTopTab(_ tab: XCUIElement) {
+            XCTAssertTrue(tab.waitForExistence(timeout: timeout), app.debugDescription)
+            let tabs = [home, libraries, settings, app.tabBars.buttons["Search"].firstMatch]
+            let target = tabs.firstIndex(of: tab) ?? 0
+            for _ in 0..<8 where !tabs.contains(where: focused) { remote.press(.up) }
+            for _ in 0..<5 where !focused(tab) {
+                let position = tabs.firstIndex(where: focused) ?? 0
+                remote.press(position > target ? .left : .right)
+            }
+            XCTAssertTrue(focused(tab), app.debugDescription)
+        }
+        func openLibrary(_ name: String, id: String) {
+            focusTopTab(libraries)
+            let row = app.cells[name].firstMatch
+            let link = element("catalog.library.\(id)", in: app)
+            if !row.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(row.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<8 where !focused(row) && !focused(link) { remote.press(.down) }
+            for _ in 0..<8 where !focused(row) && !focused(link) { remote.press(.up) }
+            XCTAssertTrue(focused(row) || focused(link), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        func returnToLibraries(_ name: String) {
+            let bar = app.navigationBars[name]
+            remote.press(.menu)
+            XCTAssertTrue(bar.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+        func openOptions() {
+            let headers = [search, genres, options, jump]
+            for _ in 0..<8 where !headers.contains(where: focused) {
+                remote.press(focused(libraries) ? .down : .up)
+            }
+            for _ in 0..<5 where !focused(options) {
+                if focused(jump) || focused(search) {
+                    remote.press(.left)
+                } else if focused(genres) {
+                    remote.press(.right)
+                }
+            }
+            XCTAssertTrue(focused(options), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(sort.waitForExistence(timeout: timeout), app.debugDescription)
+        }
+        func closeOptions() {
+            if !sort.waitForNonExistence(timeout: 1) { remote.press(.menu) }
+            XCTAssertTrue(sort.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+        func chooseGrouping(_ choice: String) {
+            openOptions()
+            XCTAssertTrue(group.waitForExistence(timeout: 5),
+                          "The Apple TV flat Jellyfin Movie library needs a native Group By menu.")
+            menuReach("Group By")
+            remote.press(.select)
+            let target = element(choice, in: app)
+            XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
+            menuReach(choice, moves: 5)
+            remote.press(.select)
+            closeOptions()
+        }
+        func toggleFolder() {
+            openOptions()
+            XCTAssertTrue(folderChoice.exists)
+            menuReach("Folder View")
+            remote.press(.select)
+            closeOptions()
+        }
+        func heading(_ value: String) -> XCUIElement { app.staticTexts["catalog.library.decade.\(value)"].firstMatch }
+        func card(_ id: String) -> XCUIElement { element("catalog.item.\(id)", in: app) }
+        let newest = card(try id("NEWEST"))
+        let middle = card(try id("MIDDLE"))
+        let older = card(try id("OLDER"))
+        let selected = card(resumeID)
+        let unknown = card(try id("UNKNOWN"))
+        let folder = card(try id("FOLDER"))
+        let outside = card(outsideID)
+        let libraryName = "Decade Archive"
+        let independentName = "Other Decade Archive"
+        openLibrary(libraryName, id: libraryID)
+        XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(heading("2010").exists || heading("unknown").exists || outside.exists)
+        let flat = try await receipt()
+        XCTAssertEqual(flat.pages.map(\.offset), [0])
+        XCTAssertTrue(flat.pages.allSatisfy { $0.parent == "owned" && $0.role == "owner" && $0.authorized && $0.years.isEmpty })
+        XCTAssertTrue(flat.details.isEmpty && flat.transport.isEmpty && flat.writes.isEmpty)
+
+        chooseGrouping("Decade (Year)")
+        let grouped = try await received("Decade mode should load the second owned raw page in normal title order.") {
+            $0.pages.contains { $0.offset == 60 }
+        }
+        XCTAssertEqual(grouped.pages.map(\.offset), [0, 60])
+        XCTAssertTrue(grouped.pages.allSatisfy { $0.parent == "owned" && $0.role == "owner" && $0.authorized &&
+            $0.sort == "SortName" && $0.direction == "Ascending" && $0.limit == 60 && $0.recursive == "true" && $0.types == "Movie" && $0.years.isEmpty })
+        XCTAssertTrue(grouped.details.isEmpty && grouped.transport.isEmpty && grouped.writes.isEmpty)
+        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(jump.exists)
+        for _ in 0..<5 where !focused(newest) { remote.press(.down) }
+        try await waitForFocus(newest)
+        remote.press(.down)
+        try await waitForFocus(middle)
+        remote.press(.down)
+        try await waitForFocus(older)
+        remote.press(.right)
+        try await waitForFocus(selected)
+        remote.press(.down)
+        try await waitForFocus(unknown)
+        XCTAssertTrue(heading("unknown").exists)
+        remote.press(.up)
+        if focused(older) { remote.press(.right) }
+        try await waitForFocus(selected)
+        XCTAssertFalse(outside.exists)
+
+        remote.press(.select, forDuration: 1)
+        let resume = element("Resume", in: app)
+        XCTAssertTrue(resume.waitForExistence(timeout: timeout), app.debugDescription)
+        menuReach("Resume", moves: 5)
+        remote.press(.menu)
+        XCTAssertTrue(resume.waitForNonExistence(timeout: timeout), app.debugDescription)
+        try await waitForFocus(selected)
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.pages, grouped.pages)
+        XCTAssertTrue(cancelled.transport.isEmpty && cancelled.details.isEmpty && cancelled.writes.isEmpty)
+        remote.press(.select, forDuration: 1)
+        XCTAssertTrue(resume.waitForExistence(timeout: timeout), app.debugDescription)
+        menuReach("Resume", moves: 5)
+        remote.press(.select)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let moving = try await received("The bookmarked original should progress after the explicit context action.") {
+            $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > 185_000_000 }
+        }
+        let start = try XCTUnwrap(moving.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.position, 180_000_000)
+        XCTAssertEqual(start.source, sourceID)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertTrue(moving.transport.contains { $0.event == "stream" && $0.status == 206 })
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: timeout), app.debugDescription)
+        try await waitForFocus(selected)
+        XCTAssertTrue(heading("1990").exists)
+        let stopped = try await received("The single original session should send an accepted Stop.") {
+            $0.transport.contains { $0.event == "stop" && $0.status == 204 && $0.session == session }
+        }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == resumeID && $0.authorized })
+        XCTAssertEqual(stopped.pages, grouped.pages)
+        remote.press(.select)
+        XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(details.exists && !close.exists)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: timeout), app.debugDescription)
+        try await waitForFocus(selected)
+        XCTAssertTrue(heading("1990").exists)
+        returnToLibraries(libraryName)
+        openLibrary(libraryName, id: libraryID)
+        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+
+        func selectYearsAction(_ choice: String) {
+            openOptions()
+            // A native menu only exposes the rows near its current scroll position.
+            menuReach("Years", moves: 24)
+            remote.press(.select)
+            XCTAssertTrue(element(choice, in: app).waitForExistence(timeout: timeout), app.debugDescription)
+            menuReach(choice, moves: 10)
+            remote.press(.select)
+            // A successful filter can already dismiss the menu. The year caption on a Movie is still readable.
+            if menuFocused(choice) { remote.press(.menu) }
+            closeOptions()
+        }
+        _ = try await received("Both exact authorized Movie facets should load before opening Years.") { report in
+            let actorFacets = report.facets.filter { $0.parent == "owned" && $0.role == "owner" &&
+                $0.types == "Movie" && $0.authorized && $0.status == 200 }
+            return actorFacets.contains { $0.kind == "years" && $0.years.contains(1994) } &&
+                actorFacets.contains { $0.kind == "languages" }
+        }
+        selectYearsAction("1994")
+        let filtered = try await received("The independent Years filter should request only 1994 within the same library.") {
+            $0.pages.contains { $0.years == "1994" }
+        }
+        XCTAssertTrue(heading("1990").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(selected.exists)
+        XCTAssertFalse(heading("2010").exists || unknown.exists)
+        XCTAssertTrue(filtered.pages.filter { !$0.years.isEmpty }.allSatisfy { $0.years == "1994" && $0.parent == "owned" && $0.offset == 0 })
+        selectYearsAction("Clear Years")
+        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+
+        toggleFolder()
+        XCTAssertTrue(folder.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(heading("2010").exists || selected.exists)
+        openOptions()
+        XCTAssertFalse(group.exists, "A folder view must not offer title grouping.")
+        closeOptions()
+        toggleFolder()
+        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(folder.exists)
+
+        returnToLibraries(libraryName)
+        openLibrary(independentName, id: independentID)
+        XCTAssertTrue(outside.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(heading("1990").exists, "The actor's other library still uses its own flat preference.")
+        returnToLibraries(independentName)
+        app.terminate()
+        app.launch()
+        openLibrary(libraryName, id: libraryID)
+        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        returnToLibraries(libraryName)
+
+        func switchViewer(_ name: String) {
+            focusTopTab(settings)
+            let accountAction = app.buttons["Switch or Add Account"].firstMatch
+            if !accountAction.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(accountAction.waitForExistence(timeout: timeout), app.debugDescription)
+            let accountRow = app.cells["Switch or Add Account"].firstMatch
+            for _ in 0..<18 where !focused(accountAction) && !focused(accountRow) { remote.press(.down) }
+            XCTAssertTrue(focused(accountAction) || focused(accountRow), app.debugDescription)
+            remote.press(.select)
+            let matchingProfile = NSPredicate(format: "label BEGINSWITH %@", name + ",")
+            let account = app.buttons.matching(matchingProfile).firstMatch
+            let profileRow = app.cells.matching(matchingProfile).firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<7 where !focused(account) && !focused(profileRow) { remote.press(.down) }
+            for _ in 0..<7 where !focused(account) && !focused(profileRow) { remote.press(.up) }
+            XCTAssertTrue(focused(account) || focused(profileRow), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(account.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+
+        switchViewer(peerName)
+        openLibrary(libraryName, id: libraryID)
+        XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertFalse(heading("2010").exists || heading("1990").exists)
+        let peerFlat = try await received("The peer should browse its own unchanged default flat library.") {
+            $0.pages.contains { $0.role == "peer" && $0.parent == "owned" }
+        }
+        XCTAssertEqual(peerFlat.pages.filter { $0.role == "peer" }.map(\.offset), [0])
+        returnToLibraries(libraryName)
+
+        switchViewer(try XCTUnwrap(environment[prefix + "USER"]))
+        let beforeOwnerReturn = try await receipt()
+        openLibrary(libraryName, id: libraryID)
+        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        let beforeFlat = try await received("The original profile should again reach the second raw Decade page.") {
+            $0.pages.dropFirst(beforeOwnerReturn.pages.count).contains { $0.role == "owner" && $0.parent == "owned" && $0.offset == 60 }
+        }
+        chooseGrouping("None")
+        XCTAssertTrue(heading("2010").waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(unknown.exists)
+        let final = try await receipt()
+        XCTAssertEqual(final.pages, beforeFlat.pages, "Restoring flat order should reuse the exact loaded library pages.")
+        XCTAssertTrue(final.pages.allSatisfy { $0.authorized && ["owned", "other", "folder"].contains($0.parent) })
+        XCTAssertTrue(final.details.allSatisfy { $0.item == resumeID && $0.role == "owner" && $0.authorized && $0.status == 200 })
+        XCTAssertEqual(final.transport, stopped.transport)
+        XCTAssertTrue(final.writes.isEmpty && final.serverSearches == 0)
+    }
+
     // context_action_play_test.dart keeps normal Select in Details and starts the focused item from its menu.
     @MainActor
     func testAppleTVJellyfinMovieLibraryContextStartsTheExactGridOrListMovie() async throws {
@@ -9204,13 +9583,14 @@ final class MoonfinUITests: XCTestCase {
         defer { app.terminate() }
         func focused(_ control: XCUIElement) -> Bool {
             guard control.exists else { return false }
-            let host = control.otherElements.firstMatch
-            return control.hasFocus || (host.exists && host.hasFocus)
+            if control.hasFocus { return true }
+            return control.otherElements.allElementsBoundByAccessibilityElement.contains { $0.exists && $0.hasFocus }
         }
         func menuItemFocused(_ name: String) -> Bool {
+            let rows = app.cells.containing(NSPredicate(format: "label == %@", name))
+            if rows.allElementsBoundByAccessibilityElement.contains(where: focused) { return true }
             let item = element(name, in: app)
-            let rows = app.cells.containing(.other, identifier: name)
-            return focused(item) || rows.allElementsBoundByIndex.contains(where: \.hasFocus)
+            return item.exists && item.hasFocus
         }
 
         let libraries = element("Libraries", in: app)
@@ -9275,7 +9655,7 @@ final class MoonfinUITests: XCTestCase {
 
         let clear = element("catalog.clear-filters", in: app)
         let clearLabel = element("Clear Filters", in: app)
-        func clearFocused() -> Bool { focused(clear) || menuItemFocused("Clear Filters") }
+        func clearFocused() -> Bool { menuItemFocused("Clear Filters") }
         for _ in 0..<20 where !clearFocused() { remote.press(.down) }
         XCTAssertTrue(clearFocused(),
                       "The empty combination must have one Clear Filters action in View Options. \(app.debugDescription)")

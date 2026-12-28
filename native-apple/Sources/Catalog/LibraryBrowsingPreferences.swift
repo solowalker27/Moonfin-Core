@@ -30,6 +30,7 @@ struct LibraryBrowsingPreferences {
         var siloFacets = SiloLibraryFacetSelection()
         var folderView: Bool?
         var folderOrder: FolderOrder?
+        var groupsByDecade = false
 
         var filter: LibraryFilter {
             get { filters.legacy }
@@ -46,6 +47,7 @@ struct LibraryBrowsingPreferences {
         let siloFacets: SiloLibraryFacetSelection?
         let folderView: Bool?
         let folderOrder: FolderOrder?
+        let groupsByDecade: Bool?
     }
 
     private var libraryOptions: [String: Saved]
@@ -64,7 +66,8 @@ struct LibraryBrowsingPreferences {
         if initialFilter == .favorite { filters.favoritesOnly = true }
         return Options(sort: sort, filters: filters, layout: saved?.layout ?? .grid,
                        showsAlphabet: saved?.showsAlphabet ?? false, siloFacets: saved?.siloFacets ?? .init(),
-                       folderView: saved?.folderView, folderOrder: saved?.folderOrder)
+                       folderView: saved?.folderView, folderOrder: saved?.folderOrder,
+                       groupsByDecade: saved?.groupsByDecade ?? false)
     }
 
     mutating func save(_ options: Options, scope: Scope) {
@@ -73,7 +76,8 @@ struct LibraryBrowsingPreferences {
                                      layout: options.layout, filters: options.filters,
                                      showsAlphabet: options.showsAlphabet,
                                      siloFacets: options.siloFacets.isEmpty ? nil : options.siloFacets,
-                                     folderView: options.folderView, folderOrder: options.folderOrder)
+                                     folderView: options.folderView, folderOrder: options.folderOrder,
+                                     groupsByDecade: options.groupsByDecade ? true : nil)
     }
 
     private func key(_ scope: Scope) -> String? {
