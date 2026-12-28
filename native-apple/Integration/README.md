@@ -421,6 +421,17 @@ The fixture starts a selected H.264 MP4 edition at the four-second EDL boundary 
 
 The Playback Timeline sheet currently drops the first Play/Pause after Back on tvOS 27.0. Run `timeline-paused` or `timeline-moving` with `--expect-tv-player-sheet-first-press-loss` to reproduce the known behavior and verify native Speed and the exact Stop afterward. Omit the flag to verify a fix. The strict Timeline cases currently fail at the first press.
 
+## Apple TV known Jellyfin servers
+
+```sh
+python3 native-apple/Integration/run-live-jellyfin-tvos-known-server.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinTVKnownServerBuild \
+  --result-bundle /private/tmp/MoonfinTVKnownServer.xcresult \
+  --receipt /private/tmp/MoonfinTVKnownServer.json
+```
+
+Use a dedicated simulator and the local stock Jellyfin 12.4 image. The signed test starts with saved profiles on two disposable servers. It removes the active profile with Siri Remote, then recalls the surviving server address after relaunch. The removed username stays unavailable. Back leaves the address draft unchanged, and recalling or editing the address requires an explicit sign-in. The receipt confirms a rejected login and a successful retry against the exact remembered server, followed by an authenticated read of its library. The other stock server receives no further requests.
+
 ## Apple TV standalone movie chapter controls
 
 Run `run-live-jellyfin-tvos-playback-info.py` with `--tv-standalone-steps chapters`, a compiled local `--plugin-build`, and a fresh result bundle. The signed test opens the exact stock H.264 MP4 edition from Movie Details. Siri Remote Next and Previous seek its real 24- and 58-second chapters on the original EDL clock. Previous respects the three-second chapter grace and returns through the opening EDL to second four. Next on the last chapter completes normally at 100 seconds. Back restores Play focus to the same selected edition after one accepted Stop.

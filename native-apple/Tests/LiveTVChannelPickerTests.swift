@@ -438,6 +438,72 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVStockKnownJellyfinServerAccounts() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let url = fixture["MOONFIN_TV_KNOWN_SERVER_FIXTURE"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let eastName = fixture["MOONFIN_TV_KNOWN_EAST_NAME"], let eastPassword = fixture["MOONFIN_TV_KNOWN_EAST_PASSWORD"],
+              let westName = fixture["MOONFIN_TV_KNOWN_WEST_NAME"], let westPassword = fixture["MOONFIN_TV_KNOWN_WEST_PASSWORD"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin known-server fixture.")
+        }
+        let defaults = UserDefaults.standard
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let east = try await MediaServer.signIn(baseURL: url.appending(path: "east"), kind: .jellyfin,
+                                               username: eastName, password: eastPassword, deviceID: accounts.deviceID)
+        let west = try await MediaServer.signIn(baseURL: url.appending(path: "west"), kind: .jellyfin,
+                                               username: westName, password: westPassword, deviceID: accounts.deviceID)
+        XCTAssertNotEqual(east.baseURL, west.baseURL)
+        XCTAssertNotEqual(east.userID, west.userID)
+        XCTAssertEqual(east.userName, eastName)
+        XCTAssertEqual(west.userName, westName)
+        // Exercise migration from an installation with actual saved accounts and no separate server history.
+        try AccountKeychain().save([east, west])
+        defaults.removeObject(forKey: "jellyfinRecentServerAddresses")
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(AccountStartupBehavior.lastUsed.rawValue, forKey: "startupAccountBehavior")
+        defaults.set(west.accountID, forKey: "activeAccount")
+    }
+
+    @MainActor
+    func testAppleTVKnownJellyfinAddressesMigrateAcrossProfileRemoval() throws {
+        let domain = "org.moonfin.native.test.known-jellyfin.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let keychain = AccountKeychain(service: domain)
+        let storageKey = "jellyfinRecentServerAddresses"
+        defer {
+            try? keychain.save([])
+            defaults.removePersistentDomain(forName: domain)
+        }
+        func session(_ address: String, user: String, kind: ServerKind = .jellyfin) throws -> ServerSession {
+            ServerSession(baseURL: try XCTUnwrap(URL(string: address)), serverName: "Test Server", kind: kind,
+                          userID: user, userName: user, token: "fixture-credential", deviceID: "fixture-device")
+        }
+        let east = try session("https://media.example.test/east", user: "East")
+        let west = try session("https://media.example.test/west", user: "Removed West")
+        let duplicate = try session("https://media.example.test/west/", user: "Older West")
+        let emby = try session("https://media.example.test/other-provider", user: "Other", kind: .emby)
+        try keychain.save([east, duplicate, west, emby])
+        let original = Accounts(demo: false, keychain: keychain, defaults: defaults)
+        XCTAssertEqual(original.recentJellyfinAddresses, [west.baseURL.absoluteString, east.baseURL.absoluteString])
+        original.remove(west)
+        original.remove(duplicate)
+
+        let restored = Accounts(demo: false, keychain: keychain, defaults: defaults)
+        XCTAssertEqual(try keychain.load(), [east, emby])
+        XCTAssertEqual(restored.saved, [east, emby])
+        XCTAssertEqual(restored.recentJellyfinAddresses, [west.baseURL.absoluteString, east.baseURL.absoluteString])
+        XCTAssertEqual(defaults.stringArray(forKey: storageKey), restored.recentJellyfinAddresses)
+        try restored.add(east)
+        XCTAssertEqual(restored.recentJellyfinAddresses, [east.baseURL.absoluteString, west.baseURL.absoluteString])
+        for index in 1...6 {
+            try restored.add(session("https://new.example.test/scope/\(index)/", user: "Fixture \(index)"))
+        }
+        let latest = (2...6).reversed().map { "https://new.example.test/scope/\($0)" }
+        XCTAssertEqual(restored.recentJellyfinAddresses, latest)
+        XCTAssertEqual(defaults.stringArray(forKey: storageKey), latest)
+    }
+
+    @MainActor
     func testSeedAppleTVRecentJellyfinServers() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_TV_RECENT_SERVER_FIXTURE"],
               let baseURL = URL(string: address), baseURL.host == "127.0.0.1" else {

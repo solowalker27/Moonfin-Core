@@ -33,6 +33,10 @@ final class Accounts {
     let kidsMode: KidsMode
     let siloStore: SiloCredentialStore
     private(set) var saved: [ServerSession] = []
+    #if os(tvOS)
+    private static let recentJellyfinAddressesKey = "jellyfinRecentServerAddresses"
+    private(set) var recentJellyfinAddresses: [String] = []
+    #endif
     private(set) var active: ServerSession? {
         didSet {
             if oldValue != active {
@@ -106,8 +110,21 @@ final class Accounts {
         let deviceID = defaults.string(forKey: "deviceID") ?? UUID().uuidString
         defaults.set(deviceID, forKey: "deviceID")
         self.deviceID = deviceID
+        #if os(tvOS)
+        let storedJellyfinAddresses = defaults.stringArray(forKey: Self.recentJellyfinAddressesKey)
+        if let storedJellyfinAddresses {
+            recentJellyfinAddresses = Self.normalizedRecentJellyfinAddresses(storedJellyfinAddresses)
+        }
+        #endif
         do {
             saved = try keychain.load()
+            #if os(tvOS)
+            if storedJellyfinAddresses == nil {
+                // Older builds kept addresses only inside their saved account records.
+                let known = saved.reversed().filter { $0.kind == .jellyfin }.map { $0.baseURL.absoluteString }
+                saveRecentJellyfinAddresses(known)
+            }
+            #endif
             let preferredAccountID: String? = switch startupBehavior {
             case .chooseEveryTime: nil
             case .lastUsed: defaults.string(forKey: "activeAccount")
@@ -403,6 +420,9 @@ final class Accounts {
         if outcome == .accepted {
             try save(renewal.renewed)
             activate(renewal.renewed)
+            #if os(tvOS)
+            rememberJellyfinServer(for: renewal.renewed)
+            #endif
         }
         return outcome
     }
@@ -432,6 +452,9 @@ final class Accounts {
     func add(_ session: ServerSession) throws {
         try save(session)
         activate(session)
+        #if os(tvOS)
+        rememberJellyfinServer(for: session)
+        #endif
     }
 
     func addPasswordlessSession(_ session: ServerSession) async throws -> AccountPINOutcome {
@@ -533,6 +556,9 @@ final class Accounts {
         } else {
             activate(stored, opening: destination)
         }
+        #if os(tvOS)
+        if credentialsAreFresh { rememberJellyfinServer(for: stored) }
+        #endif
         return outcome
     }
 
@@ -574,6 +600,27 @@ final class Accounts {
         }
         defaults.set(session.accountID, forKey: "activeAccount")
     }
+
+    #if os(tvOS)
+    private static func normalizedRecentJellyfinAddresses(_ addresses: [String]) -> [String] {
+        var seen = Set<URL>()
+        let unique = addresses.compactMap { address -> String? in
+            guard let url = try? ServerAddress.parse(address), seen.insert(url).inserted else { return nil }
+            return url.absoluteString
+        }
+        return Array(unique.prefix(5))
+    }
+
+    private func saveRecentJellyfinAddresses(_ addresses: [String]) {
+        recentJellyfinAddresses = Self.normalizedRecentJellyfinAddresses(addresses)
+        defaults.set(recentJellyfinAddresses, forKey: Self.recentJellyfinAddressesKey)
+    }
+
+    private func rememberJellyfinServer(for account: ServerSession) {
+        guard account.kind == .jellyfin, let address = try? ServerAddress.parse(account.baseURL.absoluteString) else { return }
+        saveRecentJellyfinAddresses([address.absoluteString] + recentJellyfinAddresses)
+    }
+    #endif
 
     func remove(_ session: ServerSession) {
         do {
@@ -719,16 +766,6 @@ struct SignInView: View {
         return try? ServerAddress.parse(address)
     }
 
-    private var recentJellyfinAddresses: [String] {
-        var seen = Set<URL>()
-        let addresses = accounts.saved.reversed().compactMap { account -> String? in
-            guard account.kind == .jellyfin, let url = try? ServerAddress.parse(account.baseURL.absoluteString),
-                  seen.insert(url).inserted else { return nil }
-            return url.absoluteString
-        }
-        return Array(addresses.prefix(5))
-    }
-
     private func rememberedJellyfinUsernames(at server: URL) -> [String] {
         var seen = Set<String>()
         let names = accounts.saved.reversed().compactMap { account -> String? in
@@ -800,9 +837,9 @@ struct SignInView: View {
                     .keyboardType(.URL)
                     .accessibilityIdentifier("login.address")
                 #if os(tvOS)
-                if kind == .jellyfin, !recentJellyfinAddresses.isEmpty {
+                if kind == .jellyfin, !accounts.recentJellyfinAddresses.isEmpty {
                     Menu("Recent Jellyfin Servers", systemImage: "clock") {
-                        ForEach(recentJellyfinAddresses, id: \.self) { recent in
+                        ForEach(accounts.recentJellyfinAddresses, id: \.self) { recent in
                             Button(recent) {
                                 address = recent
                                 error = nil

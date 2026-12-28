@@ -6678,6 +6678,175 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(settled.redemptions, approved.redemptions)
     }
 
+    // The reference keeps servers independently of users in AuthenticationStore.removeUser.
+    @MainActor
+    func testAppleTVKeepsTheKnownJellyfinServerAfterRemovingItsLastAccount() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_KNOWN_SERVER_FIXTURE"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_TV_KNOWN_SERVER_KEY"],
+              let westUsername = environment["MOONFIN_TV_KNOWN_WEST_NAME"],
+              let eastUsername = environment["MOONFIN_TV_KNOWN_EAST_NAME"],
+              let westPassword = environment["MOONFIN_TV_KNOWN_WEST_PASSWORD"] else {
+            throw XCTSkip("Run with the two disposable stock Jellyfin sign-in servers.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Request: Decodable {
+                let scope: String
+                let event: String
+                let status: Int
+                let exactViewer: Bool?
+                let exactLibrary: Bool?
+            }
+            let requests: [Request]
+        }
+        func receipt() async throws -> [Receipt.Request] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).requests
+        }
+        func waitForRequests(after count: Int = 0, matching predicate: (Receipt.Request) -> Bool) async throws -> [Receipt.Request] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var requests = try await receipt()
+            while !requests.dropFirst(count).contains(where: predicate) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(160))
+                requests = try await receipt()
+            }
+            XCTAssertTrue(requests.dropFirst(count).contains(where: predicate), "The exact stock Jellyfin request never arrived.")
+            return requests
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let west = address.appending(path: "west").absoluteString
+        let east = address.appending(path: "east").absoluteString
+        let signInForm = app.navigationBars["Connect to a Server"].firstMatch
+        let serverAddress = app.textFields["login.address"].firstMatch
+        let username = app.textFields["login.username"].firstMatch
+        let password = app.secureTextFields["login.password"].firstMatch
+        let recent = element("login.recentJellyfinServers", in: app)
+        let rememberedUsers = element("login.rememberedJellyfinUsers", in: app)
+        let westChoice = app.otherElements[west].firstMatch
+        let eastChoice = app.otherElements[east].firstMatch
+        let signIn = element("login.signIn", in: app)
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            if control.hasFocus { return true }
+            func rowFocused(_ row: XCUIElement) -> Bool {
+                row.exists && (row.hasFocus || row.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+            }
+            if !control.label.isEmpty && rowFocused(app.cells[control.label].firstMatch) { return true }
+            return !control.identifier.isEmpty && app.cells.containing(.any, identifier: control.identifier)
+                .allElementsBoundByIndex.contains(where: rowFocused)
+        }
+        func focus(_ control: XCUIElement, moving direction: XCUIRemote.Button = .down, count: Int = 16) {
+            for _ in 0..<count where !focused(control) { remote.press(direction) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+        }
+        func openRecent() {
+            XCTAssertTrue(signInForm.waitForExistence(timeout: 12), app.debugDescription)
+            focus(recent)
+            remote.press(.select)
+            XCTAssertTrue(eastChoice.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(westChoice.waitForExistence(timeout: 8),
+                          "Removing the last account must leave the known stock Jellyfin server in Recent Jellyfin Servers.")
+            XCTAssertEqual(app.otherElements.matching(NSPredicate(format: "label == %@", west)).count, 1)
+        }
+        func selectWest() {
+            let rows = app.cells.containing(.other, identifier: west)
+            for _ in 0..<6 where !rows.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+            XCTAssertTrue(rows.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(westChoice.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(serverAddress.value as? String, west)
+            XCTAssertFalse(rememberedUsers.exists, "Removing the last West profile must leave its username unavailable.")
+            XCTAssertNotEqual(username.value as? String, westUsername)
+        }
+        func enter(_ value: String, in field: XCUIElement, moving direction: XCUIRemote.Button = .down) {
+            focus(field, moving: direction)
+            remote.press(.select)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            field.typeText(value)
+            remote.press(.menu)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(signInForm.exists, app.debugDescription)
+        }
+
+        app.launch()
+        defer { app.terminate() }
+        let home = element("Home", in: app)
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let remove = app.buttons["Remove Account"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        let beforeRemoval = try await waitForRequests {
+            $0.scope == "west" && $0.event == "library" && $0.exactViewer == true && $0.exactLibrary == true
+        }
+        for _ in 0..<6 where !home.hasFocus && !settings.hasFocus { remote.press(.up) }
+        for _ in 0..<5 where !settings.hasFocus { remote.press(.right) }
+        XCTAssertTrue(settings.hasFocus, app.debugDescription)
+        if !app.buttons["Switch or Add Account"].waitForExistence(timeout: 2) { remote.press(.select) }
+        focus(remove, count: 26)
+        remote.press(.select)
+        let prompt = app.sheets["Remove this account from Moonfin?"].firstMatch
+        XCTAssertTrue(prompt.waitForExistence(timeout: 8), app.debugDescription)
+        let confirm = prompt.buttons.matching(identifier: "Remove Account")
+        XCTAssertTrue(confirm.firstMatch.exists, app.debugDescription)
+        if !confirm.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.right) }
+        XCTAssertTrue(confirm.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(signInForm.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.staticTexts[westUsername].exists)
+        XCTAssertTrue(app.staticTexts[eastUsername].exists, app.debugDescription)
+
+        app.terminate()
+        app.launch()
+        openRecent()
+        remote.press(.menu)
+        XCTAssertTrue(westChoice.waitForNonExistence(timeout: 8) && signInForm.exists, app.debugDescription)
+        XCTAssertTrue(focused(recent), app.debugDescription)
+        XCTAssertNotEqual(serverAddress.value as? String, west)
+        remote.press(.select)
+        XCTAssertTrue(westChoice.waitForExistence(timeout: 8), app.debugDescription)
+        selectWest()
+        enter("/", in: serverAddress, moving: .up)
+        XCTAssertEqual(serverAddress.value as? String, west + "/")
+        enter(westUsername, in: username)
+        enter("fixture-does-not-match", in: password)
+        let beforeExplicitSignIn = try await receipt()
+        XCTAssertFalse(beforeExplicitSignIn.dropFirst(beforeRemoval.count).contains { $0.event == "authenticate" })
+
+        focus(signIn)
+        remote.press(.select)
+        let rejected = app.staticTexts["The server rejected the credentials. Check the account and try again."].firstMatch
+        XCTAssertTrue(rejected.waitForExistence(timeout: 10), app.debugDescription)
+        let failed = try await waitForRequests(after: beforeRemoval.count) {
+            $0.scope == "west" && $0.event == "authenticate" && $0.exactViewer == true && $0.status == 401
+        }
+        XCTAssertEqual(failed.dropFirst(beforeRemoval.count).filter { $0.event == "authenticate" }.map(\.status), [401])
+        XCTAssertTrue(signInForm.exists, app.debugDescription)
+
+        app.terminate()
+        app.launch()
+        openRecent()
+        selectWest()
+        enter(westUsername, in: username)
+        enter(westPassword, in: password)
+        focus(signIn)
+        remote.press(.select)
+        XCTAssertTrue(signInForm.waitForNonExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        let accepted = try await waitForRequests(after: failed.count) {
+            $0.scope == "west" && $0.event == "library" && $0.exactViewer == true && $0.exactLibrary == true
+        }
+        let followUp = accepted.dropFirst(beforeRemoval.count)
+        let attempts = followUp.filter { $0.event == "authenticate" }
+        XCTAssertEqual(attempts.map(\.status), [401, 200])
+        XCTAssertTrue(attempts.allSatisfy { $0.scope == "west" && $0.exactViewer == true })
+        XCTAssertTrue(followUp.allSatisfy { $0.scope == "west" }, "Sign-in and Back must keep the exact host and proxy path.")
+    }
+
     @MainActor
     func testAppleTVRecallsAnExactJellyfinServerWithoutSigningInUntilRequested() async throws {
         try await exerciseAppleTVJellyfinSignIn(recallUsername: false)
