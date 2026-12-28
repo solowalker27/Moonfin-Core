@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Favorite People Home shelf | Audit pinned People favorites, endpoint, settings and native title routes | Verify exact authorized person cards, independent viewer scope, and native Person Details and Back. |
+| Jellyfin Apple TV Favorite Music Videos Home shelf | Audit pinned Music Video eligibility and the exact ordinary stock provider route | Verify a separate opt-in shelf, exact authorized video playback and Back, independent viewer and existing Favorites types. |
 | Jellyfin iPhone primary subtitle background color | Audit the pinned palette and legacy opacity for app-rendered text | Verify actual stock rendered fill and background, independent viewer and output profiles, and existing text and bitmap behavior. |
 | Jellyfin Apple TV native keyboard Back | Translate the pinned keyboard disposal and late-result tests | Verify one Back retains the right page and newer text under a delayed exact stock search or login suggestion. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Favorite People, `5ff6dbd00`. Fifty signed checks verified exact typed stock pages, viewer-isolated Person Details and Appearances, related movie playback and Back to the same person, and adjacent Favorites and Genre regressions. The signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone scoped subtitle fill, `74046e4c1`. Signed stock measured two viewer colors and first-viewer relaunch, verified independent SDR and HDR selection, and kept the exact EDL player and stock Close. Hosted model and PGS regressions and the signed Apple TV build passed. Live HDR display stays a hardware check. Dedicated resources were retired.
 
