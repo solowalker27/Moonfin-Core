@@ -238,9 +238,7 @@ struct HomeView: View {
     @State private var featuredReleases: (FeaturedReleaseLoad, [String: NativeMediaBarReleaseBadge])?
     @State private var featuredRatings: (FeaturedRatingsLoad, [MediaBarMDBListClient.Title: MediaBarMDBListClient.Scores])?
     @State private var editingLayout = false
-    #if os(iOS)
     @State private var refreshingHome = false
-    #endif
     @State private var activityPaging: [ActivityRow: CombinedHomeActivityPaging] = [:]
     #if os(tvOS)
     @State private var automaticHiddenActivityRequests: [ActivityRow: Int] = [:]
@@ -2209,16 +2207,31 @@ struct HomeView: View {
             catch { return }
         }
     }
+    #endif
 
     private func refreshHome() async {
         let owner = catalog.server?.session
         guard !refreshingHome, owner == nil || owner == accounts.active else { return }
+        #if os(tvOS)
+        guard offersJellyfinHomeRefresh, !catalog.loadingHome else { return }
+        let revision = accounts.activeProfileRevision
+        func isCurrent() -> Bool {
+            !Task.isCancelled && owner == catalog.server?.session && owner == accounts.active
+                && revision == accounts.activeProfileRevision
+        }
+        #endif
         refreshingHome = true
         defer { refreshingHome = false }
 
+        #if os(tvOS)
+        await catalog.loadHome(force: true, whileCurrent: isCurrent)
+        guard isCurrent() else { return }
+        #else
         await catalog.loadHome(force: true)
         guard !Task.isCancelled, owner == nil || owner == accounts.active else { return }
+        #endif
         await loadSupplements(supplementLoad)
+        #if os(iOS)
         await loadSeerrHome(seerrHomeContext)
         await externalCharts.discover(context: discoverContext)
         await externalCharts.load(chartQuery, refresh: true)
@@ -2228,19 +2241,32 @@ struct HomeView: View {
             await gamesHome.discover(client: client, force: true)
             if let load = gameLoad, load.context == gamesContext { await gamesHome.load(load.shelves, client: client, force: true) }
         }
+        #endif
     }
-    #endif
+
+    private var offersJellyfinHomeRefresh: Bool {
+        guard let owner = catalog.server?.session, owner.kind == .jellyfin, owner == accounts.active else { return false }
+        #if os(tvOS)
+        return atCatalogRoot && !kidsModePolicy.enabled
+        #else
+        return true
+        #endif
+    }
+
+    @ViewBuilder private var homeRefreshAction: some View {
+        if offersJellyfinHomeRefresh {
+            Button("Refresh", systemImage: "arrow.clockwise") {
+                Task { await refreshHome() }
+            }
+            .disabled(refreshingHome || catalog.loadingHome)
+            .accessibilityIdentifier("home.refresh")
+        }
+    }
 
     private var homeOptions: some View {
         Menu("Home Options", systemImage: "ellipsis.circle") {
             #if os(iOS)
-            if let owner = catalog.server?.session, owner.kind == .jellyfin, owner == accounts.active {
-                Button("Refresh", systemImage: "arrow.clockwise") {
-                    Task { await refreshHome() }
-                }
-                .disabled(refreshingHome || catalog.loadingHome)
-                .accessibilityIdentifier("home.refresh")
-            }
+            homeRefreshAction
             #endif
             Button("Edit Home", systemImage: "rectangle.grid.1x2") { editingLayout = true }
             if visibility.hasHidden(accountID: accountID) {
@@ -2250,6 +2276,9 @@ struct HomeView: View {
                     saveVisibility(updated)
                 }
             }
+            #if os(tvOS)
+            homeRefreshAction
+            #endif
         }
         .accessibilityIdentifier("home.options")
     }

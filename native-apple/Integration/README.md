@@ -1589,6 +1589,17 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home
 
 The signed workflow uses an ordinary stock Jellyfin viewer, a selected library with two movies and their real local backdrops, and a newer title in a separate library. It tests deliberate lateral artwork changes, backward non-wrap and forward wrap, the existing rotation pause while focus is held, and the selected title’s Details and Back. Siri Remote Play/Pause resumes the exact selected movie from its real bookmark and reports one playback session. The receipt identifies the authorized library and backdrop requests and the exact stock playback lifecycle.
 
+## Jellyfin Home Refresh on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home-refresh.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinTVHomeRefreshDerived \
+  --result-bundle /private/tmp/MoonfinTVHomeRefresh.xcresult \
+  --receipt /private/tmp/MoonfinTVHomeRefresh.json
+```
+
+The signed Siri Remote test opens Home Options, focuses Refresh, and backs out without fetching. One explicit Refresh preserves Continue Watching when its stock read is temporarily unavailable. The next explicit Refresh loads the active viewer's changed bookmark and keeps Recently Added available. Selecting the refreshed title opens its Details. The test resumes the exact original and verifies one accepted Stop. The separately authenticated fixture peer keeps its own bookmark.
+
 ## Jellyfin Home episode actions on Apple TV
 
 ```sh

@@ -7361,6 +7361,218 @@ final class NativeMediaBarUITests: XCTestCase {
         leaveEditor()
     }
 
+    // The pinned Home refresh action is deliberate and keeps the last accepted row through a failed read.
+    @MainActor
+    func testStockJellyfinTVExplicitHomeRefreshKeepsTheViewerAndResume() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_HOME_REFRESH_"
+        guard let stockData = environment[prefix + "STOCK"]?.data(using: .utf8),
+              let endpoint = environment[prefix + "URL"].flatMap(URL.init(string:)), endpoint.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin TV Home Refresh fixture.")
+        }
+        struct Stock: Decodable {
+            let old: String
+            let new: String
+            let healthy: String
+            let source: String
+            let bookmark: Int64
+        }
+        struct Receipt: Decodable {
+            struct RefreshRead: Decodable, Equatable {
+                let status: Int
+                let authorized: Bool
+                let ids: [String]
+                let ticks: [Int64]
+            }
+            struct Playback: Decodable, Equatable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let source: String?
+                let position: Int64?
+                let session: String?
+                let method: String?
+            }
+            struct Write: Decodable, Equatable { let method: String }
+            let resume: [RefreshRead]
+            let latestReads: Int
+            let wrongViewer: Int
+            let transport: [Playback]
+            let writes: [Write]
+        }
+        func receipt(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: endpoint.appending(path: "fixture/\(action)"))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ message: String, _ matches: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var state = try await receipt()
+            while !matches(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(160))
+                state = try await receipt()
+            }
+            XCTAssertTrue(matches(state), message)
+            return state
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let resume = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let latest = app.staticTexts["catalog.shelf.heading.builtin:latest"].firstMatch
+        let healthy = app.buttons["catalog.item.\(stock.healthy)"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let refresh = app.descendants(matching: .any)["home.refresh"].firstMatch
+        let edit = app.descendants(matching: .any)["Edit Home"].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let close = app.playerCloseControl
+        func inResume(_ id: String) -> XCUIElement? {
+            guard resume.exists, latest.exists else { return nil }
+            let lower = resume.frame.maxY
+            let upper = latest.frame.minY
+            return app.buttons.matching(identifier: "catalog.item." + id).allElementsBoundByIndex.first {
+                $0.frame.midY > lower && $0.frame.midY < upper
+            }
+        }
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ item: XCUIElement) {
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(item) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [focus], timeout: 7), .completed, app.debugDescription)
+        }
+        func focusOptions() {
+            for _ in 0..<10 where !focused(options) {
+                remote.press(.left)
+                remote.press(.down)
+            }
+            expectFocus(options)
+        }
+        func selectRefresh() {
+            expectFocus(options)
+            remote.press(.select)
+            XCTAssertTrue(refresh.waitForExistence(timeout: 8),
+                          "Apple TV Home Options needs the deliberate Jellyfin Refresh action.")
+            for _ in 0..<4 where !focused(refresh) { remote.press(.down) }
+            expectFocus(refresh)
+        }
+        func waitForResume(_ id: String) async throws -> XCUIElement {
+            let deadline = ContinuousClock.now + .seconds(12)
+            while inResume(id) == nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(180)) }
+            return try XCTUnwrap(inResume(id), app.debugDescription)
+        }
+
+        XCTAssertTrue(resume.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(latest.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(healthy.exists)
+        _ = try await waitForResume(stock.old)
+        XCTAssertNil(inResume(stock.new))
+        let initial = try await received("The exact viewer's initial stock bookmark must be loaded.") {
+            $0.resume.contains { $0.authorized && $0.status == 200 && $0.ids == [stock.old] && $0.ticks == [stock.bookmark] }
+                && $0.latestReads > 0
+        }
+        XCTAssertTrue(initial.transport.isEmpty && initial.writes.isEmpty)
+        focusOptions()
+        selectRefresh()
+        XCTAssertTrue(edit.exists)
+        let mereFocus = try await receipt()
+        XCTAssertEqual(mereFocus.resume, initial.resume)
+        XCTAssertEqual(mereFocus.latestReads, initial.latestReads)
+        remote.press(.menu)
+        XCTAssertTrue(refresh.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(options)
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.resume, initial.resume)
+        XCTAssertEqual(cancelled.latestReads, initial.latestReads)
+        XCTAssertTrue(cancelled.transport.isEmpty && cancelled.writes.isEmpty)
+
+        _ = try await receipt("fail")
+        selectRefresh()
+        remote.press(.select)
+        XCTAssertTrue(refresh.waitForNonExistence(timeout: 8), app.debugDescription)
+        let failed = try await received("One explicit refresh must issue the same viewer's scoped failed read.") {
+            $0.resume.count > cancelled.resume.count && $0.latestReads > cancelled.latestReads
+        }
+        XCTAssertEqual(failed.resume.dropFirst(cancelled.resume.count).map(\.status), [503])
+        XCTAssertTrue(failed.resume.last?.authorized == true)
+        XCTAssertNotNil(inResume(stock.old), "A transient failed read must keep the last accepted Resume shelf.")
+        XCTAssertNil(inResume(stock.new))
+        XCTAssertTrue(healthy.exists)
+        XCTAssertLessThan(resume.frame.minY, latest.frame.minY)
+        expectFocus(options)
+        let replacedOnServer = try await receipt("recover")
+        XCTAssertEqual(replacedOnServer.resume, failed.resume)
+        XCTAssertNotNil(inResume(stock.old))
+        XCTAssertNil(inResume(stock.new))
+
+        selectRefresh()
+        remote.press(.select)
+        XCTAssertTrue(refresh.waitForNonExistence(timeout: 8), app.debugDescription)
+        let refreshed = try await received("One explicit refresh must fetch the replacement stock bookmark.") {
+            $0.resume.contains { $0.authorized && $0.status == 200 && $0.ids == [stock.new] && $0.ticks == [stock.bookmark] }
+                && $0.latestReads > failed.latestReads
+        }
+        XCTAssertEqual(refreshed.resume.count, failed.resume.count + 1)
+        XCTAssertEqual(refreshed.wrongViewer, 0)
+        XCTAssertTrue(refreshed.transport.isEmpty && refreshed.writes.isEmpty)
+        let newCard = try await waitForResume(stock.new)
+        XCTAssertNil(inResume(stock.old))
+        XCTAssertTrue(healthy.exists)
+        XCTAssertLessThan(resume.frame.minY, latest.frame.minY)
+        expectFocus(options)
+
+        for _ in 0..<5 where !focused(newCard) { remote.press(.up) }
+        expectFocus(newCard)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Home Replacement Bookmark"].firstMatch.exists)
+        XCTAssertEqual(play.label, "Resume")
+        let afterOpen = try await receipt()
+        XCTAssertTrue(afterOpen.transport.isEmpty)
+        let actions = [play, app.buttons["detail.favorite"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<7 where !actions.contains(where: focused) { remote.press(.down) }
+        for _ in 0..<6 where !focused(play) { remote.press(.left) }
+        expectFocus(play)
+        remote.press(.select)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received("The refreshed authorized original must advance from its bookmark.") {
+            $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.bookmark + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.position, stock.bookmark)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.exists)
+        let stopped = try await received("Back must send one accepted Stop on the exact stock session.") {
+            $0.transport.contains { $0.event == "stop" && $0.session == session && $0.status == 204 }
+        }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.new && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(stopped.writes.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertNotNil(inResume(stock.new))
+    }
+
     // row_see_all_test.dart gives a nonempty single-library Latest row its own trailing library action.
     @MainActor
     func testStockJellyfinLatestSeeAllOpensTheExactLibrary() async throws {
