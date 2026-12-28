@@ -8024,6 +8024,21 @@ final class NativeMediaBarUITests: XCTestCase {
     // row_see_all_test.dart gives a nonempty single-library Latest row its own trailing library action.
     @MainActor
     func testStockJellyfinLatestSeeAllOpensTheExactLibrary() async throws {
+        try await stockJellyfinLatestMovieCards()
+    }
+
+    @MainActor
+    func testStockJellyfinLatestMovieAddsOnlyTheExactFavorite() async throws {
+        try await stockJellyfinLatestMovieCards(addsFavorite: true)
+    }
+
+    @MainActor
+    func testStockJellyfinMergedLatestKeepsFavoriteActionsLocal() async throws {
+        try await stockJellyfinLatestMovieCards(checksMerged: true)
+    }
+
+    @MainActor
+    private func stockJellyfinLatestMovieCards(addsFavorite: Bool = false, checksMerged: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_LATEST_SEE_ALL_"
         guard let stockData = environment[prefix + "STOCK"]?.data(using: .utf8),
@@ -8036,6 +8051,14 @@ final class NativeMediaBarUITests: XCTestCase {
             let name: String
         }
         struct Stock: Decodable {
+            struct Favorite: Decodable {
+                let mode: String
+                let peerUsername: String
+                let peerItem: String
+                let deniedItem: String
+            }
+            let username: String
+            let favorite: Favorite?
             let library: [String: Library]
             let latestMovies: [String]
             let latestShows: [String]
@@ -8066,24 +8089,45 @@ final class NativeMediaBarUITests: XCTestCase {
             }
             struct Write: Decodable {
                 let method: String
+                let status: Int
+                let authorized: Bool
+                let item: String
             }
+            struct FavoriteRead: Decodable {
+                let method: String
+                let item: String
+                let status: Int
+                let authorized: Bool
+                let favorite: Bool?
+            }
+            struct FavoriteList: Decodable {
+                let authorized: Bool
+                let status: Int
+                let ids: [String]
+            }
+            let favoriteFlow: [FavoriteRead]
+            let favoriteLists: [FavoriteList]
             let catalog: [Read]
             let transport: [Event]
             let writes: [Write]
         }
-        func receipt() async throws -> Receipt {
-            var request = URLRequest(url: endpoint.appending(path: "fixture/state"))
-            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+        func receipt(peer: Bool = false) async throws -> Receipt {
+            let address = if peer {
+                try XCTUnwrap(environment[prefix + "PEER_URL"].flatMap(URL.init(string:)))
+            } else { endpoint }
+            let fixtureKey = if peer { try XCTUnwrap(environment[prefix + "PEER_KEY"]) } else { key }
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
             return try JSONDecoder().decode(Receipt.self, from: data)
         }
-        func received(_ message: String, _ matches: (Receipt) -> Bool) async throws -> Receipt {
+        func received(_ message: String, peer: Bool = false, _ matches: (Receipt) -> Bool) async throws -> Receipt {
             let deadline = ContinuousClock.now + .seconds(15)
-            var state = try await receipt()
+            var state = try await receipt(peer: peer)
             while !matches(state), ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(160))
-                state = try await receipt()
+                state = try await receipt(peer: peer)
             }
             XCTAssertTrue(matches(state), message)
             return state
@@ -8104,6 +8148,9 @@ final class NativeMediaBarUITests: XCTestCase {
         let play = app.buttons["detail.play"].firstMatch
         let close = app.playerCloseControl
         let options = app.buttons["home.options"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let add = app.descendants(matching: .any)["Add to Favorites"].firstMatch
         let movieBar = app.navigationBars[movies.name].firstMatch
         let showBar = app.navigationBars[shows.name].firstMatch
         func shelf(_ library: Library) -> XCUIElement {
@@ -8120,7 +8167,8 @@ final class NativeMediaBarUITests: XCTestCase {
             if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
                 return true
             }
-            let cell = app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            let cell = item.identifier.isEmpty ? app.cells[item.label].firstMatch
+                : app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
             return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
         }
         func expectFocus(_ item: XCUIElement) {
@@ -8147,6 +8195,64 @@ final class NativeMediaBarUITests: XCTestCase {
             expectFocus(seeAll(library))
         }
 
+        func focusTabs() {
+            for _ in 0..<16 where ![home, libraries, settings].contains(where: focused) { remote.press(.up) }
+        }
+        func switchTo(_ username: String) {
+            focusTabs()
+            reach(settings, direction: .right, limit: 6)
+            let accounts = app.buttons["Switch or Add Account"].firstMatch
+            if !accounts.waitForExistence(timeout: 2) { remote.press(.select) }
+            reach(accounts, direction: .down, limit: 17)
+            remote.press(.select)
+            let account = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", username)).firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: 8), app.debugDescription)
+            reach(account, direction: .down, limit: 12)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars["Home"].firstMatch.waitForExistence(timeout: 12), app.debugDescription)
+        }
+        func checkFavorites(_ id: String, peer: Bool = false) async throws {
+            focusTabs()
+            reach(libraries, direction: .right, limit: 6)
+            let browser = app.navigationBars["Libraries"].firstMatch
+            if !browser.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(browser.waitForExistence(timeout: 8), app.debugDescription)
+            let favoriteLibrary = app.cells["Favorites"].firstMatch
+            reach(favoriteLibrary, direction: .down, limit: 18)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars["Favorites"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(id).waitForExistence(timeout: 8), app.debugDescription)
+            _ = try await received("The ordinary Favorites library must show only the exact active viewer's movie.", peer: peer) {
+                $0.favoriteLists.contains { $0.authorized && $0.status == 200 && $0.ids == [id] }
+            }
+        }
+
+        if checksMerged {
+            let favorite = try XCTUnwrap(stock.favorite)
+            XCTAssertEqual(favorite.mode, "merged")
+            XCTAssertTrue(shelf(movies).waitForExistence(timeout: 12), app.debugDescription)
+            switchTo(favorite.peerUsername)
+            XCTAssertTrue(card(favorite.peerItem).waitForExistence(timeout: 12), app.debugDescription)
+            switchTo(stock.username)
+            let other = try await received("The authorized linked movie must reach the merged Latest shelf from its own origin.", peer: true) {
+                $0.catalog.contains { $0.event == "latest" && $0.library == hidden.id && $0.authorized
+                    && $0.status == 200 && $0.ids.contains(favorite.peerItem) }
+            }
+            let linked = try XCTUnwrap(other.catalog.last { $0.event == "latest" && $0.library == hidden.id })
+            focusHomeOptions()
+            reach(card(try XCTUnwrap(linked.ids.first)), direction: .up)
+            reach(card(favorite.peerItem), direction: .right, limit: 3)
+            remote.press(.select, forDuration: 1)
+            XCTAssertFalse(add.waitForExistence(timeout: 3), "A linked Latest card must keep the local Add action unavailable.")
+            expectFocus(card(favorite.peerItem))
+            let primaryState = try await receipt()
+            let peerState = try await receipt(peer: true)
+            XCTAssertTrue(primaryState.writes.isEmpty && peerState.writes.isEmpty)
+            XCTAssertTrue(primaryState.favoriteFlow.isEmpty && peerState.favoriteFlow.isEmpty)
+            XCTAssertTrue(primaryState.transport.isEmpty && peerState.transport.isEmpty)
+            return
+        }
+
         XCTAssertTrue(shelf(movies).waitForExistence(timeout: 12), app.debugDescription)
         let initial = try await received("The default local Latest preview must load exact stock libraries.") { state in
             [(movies.id, stock.latestMovies), (shows.id, stock.latestShows)].allSatisfy { id, items in
@@ -8165,6 +8271,73 @@ final class NativeMediaBarUITests: XCTestCase {
         focusHomeOptions()
         reach(firstShow, direction: .up)
         reach(firstMovie, direction: .up)
+        var favoriteWrites = 0
+        if addsFavorite {
+            let favorite = try XCTUnwrap(stock.favorite)
+            XCTAssertNotEqual(favorite.peerItem, stock.target)
+            XCTAssertFalse(card(favorite.peerItem).exists || card(favorite.deniedItem).exists)
+            let selected = card(stock.target)
+            let sibling = card(try XCTUnwrap(stock.movieIDs.first { $0 != stock.target }))
+            reach(selected, direction: .right, limit: 2)
+            let before = try await receipt()
+            func expectSelectedCard() {
+                expectFocus(selected)
+                XCTAssertFalse(sibling.hasFocus, app.debugDescription)
+            }
+            func openAddMenu() {
+                expectSelectedCard()
+                remote.press(.select, forDuration: 1)
+                XCTAssertTrue(add.waitForExistence(timeout: 8),
+                              "The Apple TV local Latest Movie card must offer Add to Favorites.\n\(app.debugDescription)")
+                let heading = NSPredicate(format: "elementType == %d AND label == %@",
+                                          XCUIElement.ElementType.staticText.rawValue, selected.label)
+                let menu = app.collectionViews.containing(heading).firstMatch
+                XCTAssertTrue(menu.exists, "The context menu must identify the exact focused Movie.\n\(app.debugDescription)")
+                let action = menu.cells.containing(NSPredicate(format: "label == %@", "Add to Favorites")).firstMatch
+                reach(action, direction: .down, limit: 4)
+            }
+            openAddMenu()
+            let opened = try await receipt()
+            XCTAssertTrue(opened.favoriteFlow.isEmpty && opened.writes.isEmpty && opened.transport.isEmpty)
+            XCTAssertEqual(opened.catalog.count, before.catalog.count)
+            remote.press(.menu)
+            XCTAssertTrue(add.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectSelectedCard()
+            let cancelled = try await receipt()
+            XCTAssertTrue(cancelled.favoriteFlow.isEmpty && cancelled.writes.isEmpty && cancelled.transport.isEmpty)
+
+            if favorite.mode == "refused" {
+                openAddMenu()
+                remote.press(.select)
+                let alert = app.alerts["Could Not Update Favorites"].firstMatch
+                XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+                let refused = try await receipt()
+                XCTAssertEqual(refused.favoriteFlow.map(\.method), ["GET", "POST"])
+                XCTAssertEqual(refused.favoriteFlow.map(\.status), [200, 403])
+                XCTAssertEqual(refused.favoriteFlow.map(\.favorite), [false, nil])
+                XCTAssertTrue(refused.favoriteFlow.allSatisfy { $0.authorized && $0.item == stock.target })
+                remote.press(.select)
+                XCTAssertTrue(alert.waitForNonExistence(timeout: 8), app.debugDescription)
+                expectSelectedCard()
+            }
+
+            openAddMenu()
+            remote.press(.select)
+            let accepted = try await received("The exact local Movie must be added with an authorized fresh read and readback.") {
+                $0.favoriteFlow.last?.favorite == true
+            }
+            XCTAssertTrue(add.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectSelectedCard()
+            let methods = ["GET", "POST", "GET"]
+            XCTAssertEqual(accepted.favoriteFlow.map(\.method), favorite.mode == "refused" ? ["GET", "POST"] + methods : methods)
+            XCTAssertEqual(accepted.favoriteFlow.suffix(3).map(\.favorite), [false, nil, true])
+            XCTAssertTrue(accepted.favoriteFlow.allSatisfy { $0.authorized && $0.item == stock.target })
+            XCTAssertEqual(accepted.writes.filter { (200..<300).contains($0.status) }.map(\.method), ["POST"])
+            XCTAssertTrue(accepted.writes.allSatisfy { $0.authorized && $0.item == stock.target })
+            XCTAssertTrue(accepted.transport.isEmpty)
+            favoriteWrites = accepted.writes.count
+            reach(firstMovie, direction: .left, limit: 2)
+        }
         latestTail(movies, ids: stock.latestMovies)
         let focusedTail = try await receipt()
         XCTAssertTrue(focusedTail.transport.isEmpty)
@@ -8188,6 +8361,7 @@ final class NativeMediaBarUITests: XCTestCase {
         remote.press(.select)
         XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertEqual(play.label, "Resume")
+        if addsFavorite { XCTAssertEqual(app.buttons["detail.favorite"].firstMatch.label, "Remove from Favorites") }
         let openedDetails = try await receipt()
         XCTAssertTrue(openedDetails.transport.isEmpty)
         let actions = [play, app.buttons["detail.favorite"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
@@ -8247,10 +8421,24 @@ final class NativeMediaBarUITests: XCTestCase {
         remote.press(.menu)
         XCTAssertTrue(showBar.waitForNonExistence(timeout: 8), app.debugDescription)
         expectFocus(seeAll(shows))
-        XCTAssertTrue(end.writes.isEmpty)
+        XCTAssertEqual(end.writes.count, favoriteWrites)
         XCTAssertEqual(end.transport.filter { $0.event == "stop" }.count, 1)
         XCTAssertFalse(end.catalog.contains { $0.library == hidden.id || ($0.event == "browse" && $0.library == empty.id) })
         XCTAssertFalse(shelf(empty).exists || seeAll(empty).exists || shelf(hidden).exists || seeAll(hidden).exists)
+        if addsFavorite {
+            let favorite = try XCTUnwrap(stock.favorite)
+            try await checkFavorites(stock.target)
+            XCTAssertFalse(card(favorite.peerItem).exists || card(favorite.deniedItem).exists)
+            remote.press(.menu)
+            XCTAssertTrue(app.navigationBars["Favorites"].firstMatch.waitForNonExistence(timeout: 8), app.debugDescription)
+            switchTo(favorite.peerUsername)
+            try await checkFavorites(favorite.peerItem, peer: true)
+            XCTAssertFalse(card(stock.target).exists)
+            let peerState = try await receipt(peer: true)
+            XCTAssertTrue(peerState.writes.isEmpty && peerState.transport.isEmpty && peerState.favoriteFlow.isEmpty)
+            let final = try await receipt()
+            XCTAssertEqual(final.writes.count, favoriteWrites)
+        }
     }
 
     @MainActor

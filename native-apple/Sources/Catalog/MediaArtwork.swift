@@ -53,6 +53,7 @@ struct MediaTile: View {
     var wide = false
     var homeImageType: NativeHomeRowImageType? = nil
     var playlistOccurrence: Int? = nil
+    var boundsArtworkInteraction = false
     let open: (MediaItem) -> Void
 
     var body: some View {
@@ -64,7 +65,10 @@ struct MediaTile: View {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear
                     .aspectRatio(homeImageType?.aspectRatio ?? (wide ? 16 / 9.0 : aspectRatio), contentMode: .fit)
-                    .overlay { MediaArtwork(catalog: catalog, item: current, wide: wide, homeImageType: homeImageType) }
+                    .overlay {
+                        MediaArtwork(catalog: catalog, item: current, wide: wide, homeImageType: homeImageType)
+                            .allowsHitTesting(!boundsArtworkInteraction)
+                    }
                     .overlay(alignment: .topTrailing) {
                         if current.userData?.isFavorite == true {
                             Image(systemName: "heart.fill")
@@ -97,6 +101,7 @@ struct MediaTile: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(boundsArtworkInteraction ? .interaction : [], Rectangle())
         }
         #if os(tvOS)
         .buttonStyle(.card)
@@ -156,12 +161,14 @@ struct MediaShelf: View {
     var onItemFocused: ((String) -> Void)? = nil
     var seeAllCard: NativeHomeRowSeeAll? = nil
     var removeFromFavorites: ((MediaItem) -> Void)? = nil
+    var addToFavorites: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var remotePlaybackFocus: String?
     @State private var remotePlaybackReturnID: String?
+    @State private var latestFavoriteCardFocus: String?
     #endif
 
     var body: some View {
@@ -202,7 +209,7 @@ struct MediaShelf: View {
             } else {
                 NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
                     identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
-                    imageType: imageType, returnFocus: returnFocus, onItemFocused: onItemFocused, seeAll: seeAllCard) { item, wide, artwork in
+                    imageType: imageType, returnFocus: returnFocus, onItemFocused: rowItemFocused, seeAll: seeAllCard) { item, wide, artwork in
                     tileWithMenu(item, wide: wide, artwork: artwork)
                 }
             }
@@ -223,6 +230,18 @@ struct MediaShelf: View {
             self.remotePlaybackReturnID = nil
         }
         #endif
+    }
+
+    private var rowItemFocused: ((String) -> Void)? {
+        #if os(tvOS)
+        if addToFavorites != nil {
+            return { id in
+                latestFavoriteCardFocus = id
+                onItemFocused?(id)
+            }
+        }
+        #endif
+        return onItemFocused
     }
 
     private func tileWithMenu(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?,
@@ -251,13 +270,25 @@ struct MediaShelf: View {
             if let removeFromFavorites, catalog.resolved(item).userData?.isFavorite == true {
                 Button("Remove from Favorites", systemImage: "heart.slash") { removeFromFavorites(item) }
             }
+            #if os(tvOS)
+            if let addToFavorites, latestFavoriteCardFocus == item.id,
+               item.type == "Movie", catalog.resolved(item).userData?.isFavorite == false {
+                Section(item.name) {
+                    Button("Add to Favorites", systemImage: "heart") {
+                        guard latestFavoriteCardFocus == item.id else { return }
+                        addToFavorites(item)
+                    }
+                }
+            }
+            #endif
         }
     }
 
     @ViewBuilder
     private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?) -> some View {
         let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork,
-                             playlistOccurrence: playlistOccurrence, open: open)
+                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: addToFavorites != nil,
+                             open: open)
         #if os(tvOS)
         if let play = remotePlaybackAction?(item) {
             tile

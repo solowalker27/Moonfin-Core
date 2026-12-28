@@ -1880,6 +1880,12 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         }
         struct Library: Decodable { let id: String }
         struct Stock: Decodable {
+            struct Favorite: Decodable {
+                let mode: String
+                let peerViewer: String
+                let peerUsername: String
+            }
+            let favorite: Favorite?
             let viewer: String
             let username: String
             let library: [String: Library]
@@ -1888,26 +1894,46 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
-        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        defaults.set(stock.favorite?.mode == "merged", forKey: "mergeOpenServerLibraries")
         defaults.set(true, forKey: "resumePlayback")
         defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
         let accounts = Accounts(demo: false, defaults: defaults)
         let viewer = try await MediaServer.signIn(baseURL: endpoint, kind: .jellyfin, username: stock.username,
                                                   password: password, deviceID: accounts.deviceID)
         XCTAssertEqual(viewer.userID, stock.viewer)
-        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && saved.userName == viewer.userName {
+        let peer: ServerSession?
+        if let favorite = stock.favorite {
+            let address = try XCTUnwrap(environment[prefix + "PEER_URL"].flatMap(URL.init(string:)))
+            XCTAssertEqual(address.host, "127.0.0.1")
+            XCTAssertNotEqual(address.port, endpoint.port)
+            peer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: favorite.peerUsername,
+                                               password: try XCTUnwrap(environment[prefix + "PEER_PASSWORD"]),
+                                               deviceID: accounts.deviceID)
+            XCTAssertEqual(peer?.userID, favorite.peerViewer)
+        } else {
+            peer = nil
+        }
+        let names = Set([viewer.userName] + (peer.map { [$0.userName] } ?? []))
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && names.contains(saved.userName) {
             accounts.remove(saved)
         }
+        if let peer { try accounts.add(peer) }
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)
         var bar = NativeMediaBarPreferences(data: Data())
         bar.set(.off, for: viewer.accountID)
+        if let peer { bar.set(.off, for: peer.accountID) }
         defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
         var layout = HomeLayout()
-        for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest, HomeLayout.resume,
-                    HomeLayout.nextUp, HomeLayout.recentlyReleased, HomeLayout.rewatch] {
-            layout.setEnabled(false, row: row, accountID: viewer.accountID)
+        for session in [viewer] + (peer.map { [$0] } ?? []) {
+            for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest, HomeLayout.resume,
+                        HomeLayout.nextUp, HomeLayout.recentlyReleased, HomeLayout.rewatch] {
+                layout.setEnabled(false, row: row, accountID: session.accountID)
+            }
+            if stock.favorite?.mode == "merged" {
+                layout.setEnabled(true, row: HomeLayout.latest, accountID: session.accountID)
+            }
         }
         let movies = HomeLayout.latestInLibrary(try XCTUnwrap(stock.library["movies"]).id)
         let shows = HomeLayout.latestInLibrary(try XCTUnwrap(stock.library["shows"]).id)
