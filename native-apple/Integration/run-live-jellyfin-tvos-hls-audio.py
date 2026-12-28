@@ -259,7 +259,7 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
             if refuses_release:
                 self.observe_response(path, query, body, 409)
                 return 409
-        if (self.server.mode in {"held", "refused", "release-refused", "ambiguous"} and path == "/Sessions/Playing/Stopped"
+        if (self.server.mode in {"held", "refused", "release-refused", "ambiguous", "close-held"} and path == "/Sessions/Playing/Stopped"
                 and body and self.authorized(query)):
             report = json.loads(body)
             with self.server.lock:
@@ -420,10 +420,11 @@ def main():
     parser.add_argument("--tv-episode", action="store_true", help="Use an exact Apple TV Episode, alternate version and sibling.")
     parser.add_argument("--tv-next-episode", action="store_true", help="Verify Episode HLS audio carries through Apple TV Next Up.")
     parser.add_argument("--iphone-next-episode", action="store_true", help="Verify Episode HLS audio carries through iPhone Next Up.")
+    parser.add_argument("--tv-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the Apple TV Episodes picker.")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
-    parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous"), default="held")
+    parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous", "close-held"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
     args = parser.parse_args()
     if args.caption_srt and args.iphone_episode:
@@ -438,17 +439,21 @@ def main():
         parser.error("--tv-next-episode requires tvos and subtitles Off in place of --tv-episode")
     if args.iphone_next_episode and (args.platform != "iphone" or args.caption_srt or args.iphone_episode):
         parser.error("--iphone-next-episode requires iphone and subtitles Off in place of --iphone-episode")
-    next_episode = args.tv_next_episode or args.iphone_next_episode
-    if args.mode in {"release-refused", "ambiguous"} and not next_episode:
-        parser.error(f"{args.mode} requires a Next Up Episode fixture")
+    if args.tv_episodes_picker and (args.platform != "tvos" or args.caption_srt or args.tv_episode or args.tv_next_episode):
+        parser.error("--tv-episodes-picker requires tvos and subtitles Off in place of other Episode modes")
+    successor = args.tv_next_episode or args.iphone_next_episode or args.tv_episodes_picker
+    if args.mode in {"release-refused", "ambiguous"} and not successor:
+        parser.error(f"{args.mode} requires a successor Episode fixture")
+    if args.mode == "close-held" and not args.tv_episodes_picker:
+        parser.error("close-held requires --tv-episodes-picker")
     ambiguous = args.mode == "ambiguous"
-    episode = args.iphone_episode or args.tv_episode or next_episode
+    episode = args.iphone_episode or args.tv_episode or successor
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
         root = Path(temp)
         if episode:
-            create_episode_media(root, next_episode=next_episode, ambiguous=ambiguous)
+            create_episode_media(root, next_episode=successor, ambiguous=ambiguous)
         else:
             create_media(root, args.caption_srt)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
@@ -461,7 +466,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, args.caption_srt, episode=episode, next_episode=next_episode, ambiguous=ambiguous)
+            stock, password = prepare(address, args.caption_srt, episode=episode, next_episode=successor, ambiguous=ambiguous)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
@@ -473,7 +478,7 @@ def main():
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None
-                if next_episode:
+                if successor:
                     episode_scope["next"] = stock["next"]
                 relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
                                  "audioIndices": stock["audio"], "caption": stock["caption"], "episode": episode_scope, "mismatchedCaptions": 0,
@@ -491,8 +496,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": "hls-audio-" + (
-                        "episode-next-" if args.tv_next_episode else "episode-" if args.tv_episode
-                        else "srt-" if args.caption_srt else ""
+                        "episode-picker-" if args.tv_episodes_picker else "episode-next-" if args.tv_next_episode
+                        else "episode-" if args.tv_episode else "srt-" if args.caption_srt else ""
                     ) + args.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_ITEM": stock["item"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": stock["source"],

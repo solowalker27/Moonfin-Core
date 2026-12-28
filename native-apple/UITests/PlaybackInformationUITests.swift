@@ -6647,10 +6647,13 @@ final class PlaybackInformationUITests: XCTestCase {
         let activeSRT = mode.hasPrefix("hls-audio-srt-")
         let usesEpisode = mode.hasPrefix("hls-audio-episode-")
         let usesNextEpisode = mode.hasPrefix("hls-audio-episode-next-")
-        let refusesNextStop = mode == "hls-audio-episode-next-refused"
-        let refusesNextRelease = mode == "hls-audio-episode-next-release-refused"
-        let hasAmbiguousNextAudio = mode == "hls-audio-episode-next-ambiguous"
-        let refusesStop = !usesNextEpisode && mode.hasSuffix("-refused")
+        let usesEpisodePicker = mode.hasPrefix("hls-audio-episode-picker-")
+        let usesSuccessor = usesNextEpisode || usesEpisodePicker
+        let closesHeldPick = mode == "hls-audio-episode-picker-close-held"
+        let refusesSuccessorRelease = usesSuccessor && mode.hasSuffix("-release-refused")
+        let refusesSuccessorStop = usesSuccessor && mode.hasSuffix("-refused") && !refusesSuccessorRelease
+        let hasAmbiguousNextAudio = usesSuccessor && mode.hasSuffix("-ambiguous")
+        let refusesStop = !usesSuccessor && mode.hasSuffix("-refused")
         let rejectsMismatchedCaption = mode.hasSuffix("-mismatched-caption")
         struct Receipt: Decodable {
             struct Signal: Decodable {
@@ -6964,51 +6967,116 @@ final class PlaybackInformationUITests: XCTestCase {
                                  try XCTUnwrap(moving.ticks))
             if let caption {
                 try checkVisibleCaption(caption, stage: "new rendition after Play/Pause")
-            } else if !usesNextEpisode && nativeSubtitles.exists {
+            } else if !usesSuccessor && nativeSubtitles.exists {
                 let restoredOff = openNativeSubtitleOff()
                 XCTAssertTrue(restoredOff.isSelected || restoredOff.images["checkmark"].exists,
                               "The actual replacement must retain native Subtitles Off.")
                 remote.press(.menu)
             }
         }
-        if usesNextEpisode {
+        if usesSuccessor {
             let next = try XCTUnwrap(episode?.next)
-            let beforeEnd = try await receipt()
-            remote.press(.playPause)
-            _ = try await wait("Native Play must continue the selected Japanese rendition to its natural end.") {
-                $0.events.dropFirst(beforeEnd.events.count).contains { progress($0, in: surviving) && $0.paused == false }
+            let beforeActivation = try await receipt()
+            let pausedOriginal = beforeActivation.events.last { progress($0, in: surviving) && $0.paused == true }
+            if usesEpisodePicker {
+                let episodes = app.cells["Episodes"].firstMatch
+                let current = element("playback.episodes.item.\(item)")
+                let successor = element("playback.episodes.item.\(next.item)")
+                focusTransport(episodes)
+                remote.press(.select)
+                XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(successor.exists, app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(current.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                let cancelled = try await receipt()
+                XCTAssertFalse(cancelled.events.dropFirst(beforeActivation.events.count).contains {
+                    $0.event == "stop" || $0.event == "stopPending" || $0.event == "encoderRelease" || $0.item == next.item
+                }, "Back from Episodes keeps the same paused original session and performs no successor read.")
+                XCTAssertEqual(cancelled.events.last { progress($0, in: surviving) }?.ticks, pausedOriginal?.ticks)
+                focusTransport(episodes)
+                remote.press(.select)
+                XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+                select(successor, [.down, .down, .up, .down])
+            } else {
+                remote.press(.playPause)
+                _ = try await wait("Native Play must continue the selected Japanese rendition to its natural end.") {
+                    $0.events.dropFirst(beforeActivation.events.count).contains { progress($0, in: surviving) && $0.paused == false }
+                }
+                _ = try await wait("The replacement really ends and sends its exact source-clock Stop.", timeout: .seconds(40)) {
+                    $0.events.contains { $0.event == "stopPending" && $0.session == surviving }
+                }
+                let playNext = app.buttons["playback.next-up.play"].firstMatch
+                XCTAssertTrue(playNext.waitForExistence(timeout: 10), app.debugDescription)
+                XCTAssertTrue(playNext.label.contains(next.title), playNext.label)
+                XCTAssertTrue(playNext.hasFocus, app.debugDescription)
+                remote.press(.select)
             }
-            let terminal = try await wait("The replacement really ends and sends its exact source-clock Stop.", timeout: .seconds(40)) {
+            let held = try await wait("The exact Japanese session must send Stop before the Episode can open.") {
                 $0.events.contains { $0.event == "stopPending" && $0.session == surviving }
             }
-            XCTAssertEqual(terminal.events.last { $0.event == "stopPending" }?.ticks, next.originalEnd)
-            let playNext = app.buttons["playback.next-up.play"].firstMatch
-            XCTAssertTrue(playNext.waitForExistence(timeout: 10), app.debugDescription)
-            XCTAssertTrue(playNext.label.contains(next.title), playNext.label)
-            XCTAssertTrue(playNext.hasFocus, app.debugDescription)
-            remote.press(.select)
-            let held = try await receipt()
-            XCTAssertFalse(held.events.contains { $0.item == next.item
-                || $0.event == "encoderRelease" && $0.session == surviving })
+            XCTAssertEqual(held.events.last { $0.event == "stopPending" }?.ticks,
+                           usesEpisodePicker ? pausedOriginal?.ticks : next.originalEnd)
+            let confirmingReads = held.events.filter { $0.item == next.item }
+            XCTAssertEqual(confirmingReads.count, usesEpisodePicker ? 1 : 0)
+            XCTAssertTrue(confirmingReads.allSatisfy { $0.event == "metadata" && $0.authorized && $0.status == 200 })
+            XCTAssertFalse(held.events.contains { $0.event == "encoderRelease" && $0.session == surviving })
+            if closesHeldPick {
+                for _ in 0..<3 where close.exists { remote.press(.menu) }
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+                let closing = try await receipt()
+                XCTAssertFalse(closing.events.contains { $0.event == "stop" && $0.session == surviving })
+            }
             _ = try await receipt("release-next")
-            if refusesNextStop || refusesNextRelease {
-                let refusedEvent = refusesNextStop ? "stop" : "encoderRelease"
-                _ = try await wait("The relay must refuse the exact terminal Japanese session’s \(refusedEvent).") {
+            if closesHeldPick {
+                _ = try await wait("Closing during Stop must release the exact old encoder.") {
+                    $0.events.contains { $0.event == "stop" && $0.session == surviving && $0.status == 204 }
+                        && $0.events.contains { $0.event == "encoderRelease" && $0.session == surviving && $0.status == 204 }
+                }
+                try await Task.sleep(for: .milliseconds(800))
+                let closed = try await receipt()
+                XCTAssertEqual(closed.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event), ["metadata"])
+                XCTAssertEqual(closed.events.filter { $0.event == "start" }.compactMap(\.session), [original, surviving])
+                XCTAssertEqual(closed.events.filter { $0.event == "stop" }.compactMap(\.session), [original, surviving])
+                XCTAssertEqual(closed.events.filter { $0.event == "encoderRelease" }.compactMap(\.session), [original, surviving])
+                XCTAssertEqual(closed.viewerConfigurationWrites, 0)
+                return
+            }
+            if refusesSuccessorStop || refusesSuccessorRelease {
+                let refusedEvent = refusesSuccessorStop ? "stop" : "encoderRelease"
+                _ = try await wait("The relay must refuse the exact transitioning Japanese session’s \(refusedEvent).") {
                     $0.events.contains { $0.event == refusedEvent && $0.session == surviving && $0.status == 409 }
                 }
+                let retainOriginal = usesEpisodePicker && refusesSuccessorStop
                 let error = app.alerts.firstMatch
                 XCTAssertTrue(error.waitForExistence(timeout: 10), app.debugDescription)
-                let exit = error.buttons["Close Player"].firstMatch
+                let exit = error.buttons[retainOriginal ? "OK" : "Close Player"].firstMatch
                 XCTAssertTrue(exit.exists && exit.hasFocus, app.debugDescription)
                 remote.press(.select)
+                if retainOriginal {
+                    XCTAssertTrue(error.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                    let retained = try await receipt()
+                    XCTAssertTrue(signal(880, in: retained, session: surviving))
+                    XCTAssertEqual(retained.events.last { progress($0, in: surviving) }?.ticks, pausedOriginal?.ticks)
+                    XCTAssertFalse(retained.events.contains { $0.event == "encoderRelease" && $0.session == surviving })
+                    for _ in 0..<3 where close.exists { remote.press(.menu) }
+                }
                 XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
-                let refused = try await receipt()
-                XCTAssertFalse(refused.events.contains { $0.item == next.item || $0.source == next.source })
+                let refused: Receipt
+                if retainOriginal {
+                    refused = try await wait("Explicit Close retires the still-active original after refusal.") {
+                        $0.events.contains { $0.event == "stop" && $0.session == surviving && $0.status == 204 }
+                            && $0.events.contains { $0.event == "encoderRelease" && $0.session == surviving && $0.status == 204 }
+                    }
+                } else {
+                    refused = try await receipt()
+                }
+                XCTAssertEqual(refused.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event),
+                               usesEpisodePicker ? ["metadata"] : [])
                 XCTAssertEqual(refused.events.filter { $0.event == "start" }.count, 2)
                 XCTAssertEqual(refused.events.filter { $0.event == "stop" && $0.session == surviving }.map(\.status),
-                               [refusesNextStop ? 409 : 204])
+                               retainOriginal ? [409, 204] : [refusesSuccessorStop ? 409 : 204])
                 XCTAssertEqual(refused.events.filter { $0.event == "encoderRelease" && $0.session == surviving }.map(\.status),
-                               [refusesNextRelease ? 409 : 204])
+                               [refusesSuccessorRelease ? 409 : 204])
                 XCTAssertEqual(refused.viewerConfigurationWrites, 0)
                 return
             }
@@ -7027,7 +7095,9 @@ final class PlaybackInformationUITests: XCTestCase {
             let release = try XCTUnwrap(changed.events.firstIndex {
                 $0.event == "encoderRelease" && $0.session == surviving && $0.status == 204
             })
-            let firstNext = try XCTUnwrap(changed.events.firstIndex { $0.item == next.item })
+            let firstNext = try XCTUnwrap(changed.events.firstIndex {
+                $0.item == next.item && (!usesEpisodePicker || $0.event != "metadata")
+            })
             XCTAssertLessThan(stop, release)
             XCTAssertLessThan(release, firstNext)
             XCTAssertTrue(changed.events.contains { $0.event == "metadata" && $0.item == next.item

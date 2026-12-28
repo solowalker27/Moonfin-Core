@@ -2168,9 +2168,21 @@ final class NativePlayerSession {
         player.pause()
         reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: true, releaseAfterStop: !requiresAcceptedEncoderRelease)
         startedReporting = false
+        if requiresAcceptedEncoderRelease {
+            // This handoff owns the encoder until Stop resolves, including a concurrent Close.
+            self.stream = nil
+        }
         let accepted = await reportTask?.value == true
-        guard generation == attempt, player.currentItem === item, !isFinished else { return .stopRejected }
+        guard generation == attempt, player.currentItem === item, !isFinished else {
+            if requiresAcceptedEncoderRelease {
+                // Dismissing the picker can cancel the transition task before cleanup begins.
+                let cleanup = Task { await server.release(stream) }
+                _ = await cleanup.value
+            }
+            return .stopRejected
+        }
         guard accepted else {
+            if requiresAcceptedEncoderRelease { self.stream = stream }
             seeking = false
             startedReporting = true
             if wasPlaying { player.playImmediately(atRate: rate) }
@@ -2216,13 +2228,20 @@ final class NativePlayerSession {
                 subtitle: finishedReport?.jellyfinPrimarySubtitle
                     ?? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: true)
             )
-            #if os(iOS)
+            #if os(tvOS)
+            let hlsAudio = activeJellyfinHLSAudioForHandoff()
+            let requiresEncoderRelease = hlsAudio != nil
+            #elseif os(iOS)
             let requiresEncoderRelease = embedded != nil
             #else
             let requiresEncoderRelease = false
             #endif
             switch await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: requiresEncoderRelease) {
-            case .stopped: return .ordinary(tracks)
+            case .stopped:
+                #if os(tvOS)
+                if let hlsAudio { return .jellyfinHLSAudio(hlsAudio, fallback: tracks) }
+                #endif
+                return .ordinary(tracks)
             case .stopRejected: return .unconfirmedJellyfinStop
             case .encoderReleaseRejected: return .unconfirmedJellyfinEncoderRelease
             }
@@ -4374,7 +4393,7 @@ final class NativePlayerSession {
         finishedJellyfinEmbeddedTracks = carriesJellyfinNextUpTracks ? activeJellyfinEmbeddedPGSTracks() : nil
         #if os(iOS) || os(tvOS)
         finishedJellyfinHLSAudio = trigger == .playbackEnd && carriesJellyfinNextUpTracks
-            ? activeJellyfinHLSAudioForNextUp() : nil
+            ? activeJellyfinHLSAudioForHandoff() : nil
         #endif
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
@@ -4412,7 +4431,7 @@ final class NativePlayerSession {
     }
 
     #if os(iOS) || os(tvOS)
-    private func activeJellyfinHLSAudioForNextUp() -> PlaybackEpisodeTrackIdentity? {
+    private func activeJellyfinHLSAudioForHandoff() -> PlaybackEpisodeTrackIdentity? {
         guard startedReporting, request.trackSelection?.subtitles == .off,
               let chosen = chosenJellyfinHLSAudio, let stream, stream.sessionID == chosen.session,
               let item = player.currentItem, let menu = server?.jellyfinHLSAudio(in: stream),

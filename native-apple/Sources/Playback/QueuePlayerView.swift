@@ -709,9 +709,21 @@ struct QueuePlayerView: View {
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
                   !confirmsJellyfinStop || authorizesAutomation() else { return }
             switch result {
-            case .ordinary(var tracks):
+            case .ordinary(var tracks), .jellyfinHLSAudio(_, var tracks):
                 var restoresSeriesTracks = confirmsJellyfinStop
-                if confirmsJellyfinStop, case .jellyfinEmbeddedPGS(let subtitle) = tracks.subtitle {
+                #if os(tvOS)
+                if confirmsJellyfinStop, picked.trackSelection?.isExplicit != true,
+                   case .jellyfinHLSAudio(let audio, _) = result,
+                   let selection = JellyfinSeriesAudioChoices.hlsEpisodeSelection(
+                       audio, episode: choice.episodes[choice.index], sourceID: picked.mediaSourceID
+                   ) {
+                    requests[choice.index].mediaSourceID = selection.sourceID
+                    requests[choice.index].trackSelection = selection
+                    restoresSeriesTracks = false
+                    tracks = PlaybackEpisodeTrackSelection()
+                }
+                #endif
+                if restoresSeriesTracks, case .jellyfinEmbeddedPGS(let subtitle) = tracks.subtitle {
                     let selection = JellyfinSeriesPrimarySubtitleChoices.embeddedPGSEpisodeSelection(
                         subtitle: subtitle, audio: tracks.audio, episode: choice.episodes[choice.index],
                         sourceID: picked.mediaSourceID
