@@ -3023,6 +3023,17 @@ final class MoonfinUITests: XCTestCase {
     @MainActor
     // The pinned audiobook expiry dialog lets the viewer choose a new timer before resuming the same book.
     func testAppleTVJellyfinAudiobookElapsedSleepCanChooseAnotherTimer() async throws {
+        try await exerciseAppleTVJellyfinElapsedAudiobookSleep(dismissesReplacement: false)
+    }
+
+    @MainActor
+    // Back from the pinned sleep sheet leaves the expired timer off and the current book paused.
+    func testAppleTVJellyfinAudiobookElapsedSleepCanDismissReplacement() async throws {
+        try await exerciseAppleTVJellyfinElapsedAudiobookSleep(dismissesReplacement: true)
+    }
+
+    @MainActor
+    private func exerciseAppleTVJellyfinElapsedAudiobookSleep(dismissesReplacement: Bool) async throws {
         let fixture = try AppleTVAudiobookControlsFixture()
         let book = try await fixture.receipt().book
         guard book.runtimeTicks >= 4_000_000_000 else {
@@ -3083,8 +3094,20 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(badge.value as? String, "0:05:00", "An elapsed sleep timer must wait while the audiobook is paused.")
         XCTAssertEqual(play.label, "Play")
 
-        remote.press(.down)
-        remote.press(.playPause)
+        if dismissesReplacement {
+            let rewind = app.buttons["playback.audio.transport.back"].firstMatch
+            let forward = app.buttons["playback.audio.transport.forward"].firstMatch
+            let transport = [rewind, play, forward]
+            for direction in Array(repeating: XCUIRemote.Button.up, count: 8) + Array(repeating: .down, count: 8)
+                where !transport.contains(where: \.hasFocus) { remote.press(direction) }
+            if rewind.hasFocus { remote.press(.right) }
+            if forward.hasFocus { remote.press(.left) }
+            XCTAssertTrue(play.hasFocus, app.debugDescription)
+            remote.press(.select)
+        } else {
+            remote.press(.down)
+            remote.press(.playPause)
+        }
         let resumed = try await fixture.waitForReceipt {
             $0.transport.dropFirst(paused.transport.count).contains { $0.event == "progress" && $0.paused == false }
         }
@@ -3118,12 +3141,34 @@ final class MoonfinUITests: XCTestCase {
         let deciding = try await fixture.receipt()
         XCTAssertEqual(deciding.transport.last { $0.event == "progress" }?.position, atExpiry.position)
         XCTAssertFalse(deciding.transport.dropFirst(held.transport.count).contains { $0.event == "progress" && $0.paused == false })
-        selectSetting("15 min", in: app)
-        XCTAssertTrue(replacement.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(play.wait(for: \.label, toEqual: "Pause", timeout: 8), app.debugDescription)
-        XCTAssertTrue(badge.waitForExistence(timeout: 8), app.debugDescription)
-        let remaining = try XCTUnwrap(badge.value as? String)
-        XCTAssertTrue(remaining == "0:15:00" || remaining.hasPrefix("0:14:"), "The explicit choice should start the new preset: \(remaining)")
+        if dismissesReplacement {
+            remote.press(.menu)
+            XCTAssertTrue(replacement.waitForNonExistence(timeout: 8), "One Back must close the replacement chooser.")
+            XCTAssertTrue(play.wait(for: \.label, toEqual: "Play", timeout: 8), app.debugDescription)
+            XCTAssertFalse(expired.exists, "Back must finish the expiry prompt and return to the audiobook.")
+            XCTAssertFalse(badge.exists, "Leaving the chooser without a preset must keep the timer off.")
+            XCTAssertTrue(play.wait(for: \.hasFocus, toEqual: true, timeout: 8),
+                          "The native player should restore focus to the original Play control. \(app.debugDescription)")
+            try await Task.sleep(for: .seconds(3))
+            let dismissed = try await fixture.receipt()
+            XCTAssertEqual(dismissed.transport.last { $0.event == "progress" }?.position, atExpiry.position)
+            XCTAssertFalse(dismissed.transport.dropFirst(deciding.transport.count).contains {
+                ($0.event == "progress" && $0.paused == false) || $0.event == "stopRequested"
+            })
+            XCTAssertEqual(play.label, "Play")
+            XCTAssertFalse(badge.exists)
+            remote.press(.select)
+            XCTAssertTrue(play.wait(for: \.label, toEqual: "Pause", timeout: 8), app.debugDescription)
+            XCTAssertFalse(badge.exists, "Explicit Play should leave the dismissed sleep timer off.")
+        } else {
+            selectSetting("15 min", in: app)
+            XCTAssertTrue(replacement.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(play.wait(for: \.label, toEqual: "Pause", timeout: 8), app.debugDescription)
+            XCTAssertTrue(badge.waitForExistence(timeout: 8), app.debugDescription)
+            let remaining = try XCTUnwrap(badge.value as? String)
+            XCTAssertTrue(remaining == "0:15:00" || remaining.hasPrefix("0:14:"),
+                          "The explicit choice should start the new preset: \(remaining)")
+        }
         let advancing = try await fixture.waitForReceipt(seconds: 16) {
             $0.transport.dropFirst(deciding.transport.count).contains {
                 $0.event == "progress" && $0.paused == false && ($0.position ?? 0) > (atExpiry.position ?? 0) + 5_000_000
@@ -3145,6 +3190,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(stopped.status, 204)
         XCTAssertEqual(exited.transport.filter { $0.event == "start" }.map(\.item), [item])
         XCTAssertEqual(exited.transport.filter { $0.event == "stop" }.map(\.item), [item])
+        XCTAssertEqual(exited.transport.filter { $0.event == "stopRequested" }.map(\.session), [start.session])
         XCTAssertTrue(exited.transport.allSatisfy { $0.item == item && $0.viewer == book.viewer })
     }
 

@@ -1199,6 +1199,8 @@ Run `python3 native-apple/Integration/run-audiobook-chapters-fixture.py jellyfin
 
 For Apple TV elapsed audiobook Sleep Timer, run `python3 native-apple/Integration/run-tvos-audiobook-siblings-stock.py --inline-chapters --elapsed-sleep`. Set `TEST_RUNNER_MOONFIN_TV_JELLYFIN_AUDIOBOOK_CONTROLS_FIXTURE` to the printed loopback address. Run the hosted `LiveTVChannelPickerTests/testSeedAppleTVJellyfinAudiobookControlsViewer` and `MoonfinUITests/testAppleTVJellyfinAudiobookElapsedSleepCanChooseAnotherTimer` in the `MoonfinNativeTV` scheme on the same dedicated simulator. The test waits for the real first five minutes of active playback, verifies the paused source and chooses a new 15-minute timer from the expiry prompt. It verifies that the exact original session resumes only after the preset is selected and ends once on Back.
 
+Use the same elapsed fixture and seed with `MoonfinUITests/testAppleTVJellyfinAudiobookElapsedSleepCanDismissReplacement` in a fresh result bundle. This variation lets the full five-minute preset expire, opens the replacement chooser, and presses Siri Remote Back once. The timer stays off and the exact audiobook stays paused at its expiry position. Native Play focus returns, and one deliberate Select resumes that same source and session. The test then closes playback with one accepted Jellyfin Stop.
+
 The existing audiobook Now Playing test can run with `--saved-places` for an explicit book and with `--legacy-audio --saved-places` for chaptered audio with album tags and no Music library ancestor. Both use the printed `TEST_RUNNER_MOONFIN_AUDIOBOOK_FIXTURE_URL`.
 
 ## Native audio and subtitle tracks
