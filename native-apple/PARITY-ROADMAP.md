@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Studio row visibility and native edit access | Audit the pinned Display Studio Row and its retained configuration | Verify conditional native Studio options, exact authorized stock shelf, save and restore with per-viewer settings, and independent genre rows. |
 | Jellyfin iPhone Live TV portrait player controls | Fix the measured overflow when the rolling window and live actions become available | Verify touch-reachable Timeline, Guide, AirPlay and Close at compact widths, normal hide and reveal, and exact stock tuner lifecycle. |
-| Jellyfin Apple TV playlist playback Next | The pinned Apple TV video player exposes Next and Previous. Its Queue editing is limited to the mobile and desktop audio player. | Verify Next steps the next chapter on the current session first, then advances the exact queued occurrence after accepted Stop. |
+| Jellyfin Apple TV playlist playback Previous | Audit the pinned chapter grace threshold and exact previous occurrence | Verify restart or previous chapter on the same session and an authorized previous playlist occurrence when appropriate. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV playlist Next, `f1a7a10d4`. Signed stock stepped the exact 64-second chapter before any Stop, then waited for accepted Stop before opening the authorized queued finale. Refusal retained the original source, same playback session and exact repeated row. Existing Queue and signed iPhone regressions passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV secondary timing ruler, `b118a3210`. Signed stock verified the 100 and 500 ms controls, Reset and Off at the exact same EDL pause, fixed independent primary delay and caption geometry, native controls and one accepted Stop. Twelve model cases, original primary Delay and PGS and the signed iPhone build passed. Dedicated resources were retired.
 
