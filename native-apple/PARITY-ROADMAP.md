@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Studio row visibility and native edit access | Audit the pinned Display Studio Row and its retained configuration | Verify conditional native Studio options, exact authorized stock shelf, save and restore with per-viewer settings, and independent genre rows. |
+| Jellyfin Apple TV Studio selection Save and Cancel | Audit the pinned draft selection, Select All and Clear All behavior | Verify pure Back and Cancel, exact selected stock IDs on Save and native focus, independent of peer and genre settings. |
 | Jellyfin iPhone Live TV quality changes | Audit the pinned mobile quality control and shared live replan | Verify the exact channel, rewind position or live edge, safe failure and one stock tuner lifecycle per logical reference. |
 | Jellyfin Apple TV playlist playback Previous | Audit the pinned chapter grace threshold and exact previous occurrence | Verify restart or previous chapter on the same session and an authorized previous playlist occurrence when appropriate. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Display Studio Row, `2471175c0`. Thirty-five signed checks verified the master gate, reachability of Home Options on sparse Home, the exact persisted selections after re-enable, scoped stock playback and Back to the same Studio card. Peer, Genre paging and signed iPhone regressions passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Live TV portrait controls, `383d75223`. Signed stock verified nine distinct accessible touch targets at 402 and 375 points, optical hide and one-tap reveal, exact Timeline, Go Live, moving Guide and Close with one tuner. Three signed VOD regressions and a signed Apple TV build passed. Dedicated resources were retired.
 
