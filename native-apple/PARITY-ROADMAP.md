@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Studio row visibility and native edit access | Audit the pinned Display Studio Row and its retained configuration | Verify conditional native Studio options, exact authorized stock shelf, save and restore with per-viewer settings, and independent genre rows. |
-| Jellyfin iPhone Live TV portrait player controls | Fix the measured overflow when the rolling window and live actions become available | Verify touch-reachable Timeline, Guide, AirPlay and Close at compact widths, normal hide and reveal, and exact stock tuner lifecycle. |
+| Jellyfin iPhone Live TV quality changes | Audit the pinned mobile quality control and shared live replan | Verify the exact channel, rewind position or live edge, safe failure and one stock tuner lifecycle per logical reference. |
 | Jellyfin Apple TV playlist playback Previous | Audit the pinned chapter grace threshold and exact previous occurrence | Verify restart or previous chapter on the same session and an authorized previous playlist occurrence when appropriate. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,13 +21,15 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone Live TV portrait controls, `383d75223`. Signed stock verified nine distinct accessible touch targets at 402 and 375 points, optical hide and one-tap reveal, exact Timeline, Go Live, moving Guide and Close with one tuner. Three signed VOD regressions and a signed Apple TV build passed. Dedicated resources were retired.
+
 - Jellyfin Apple TV playlist Next, `f1a7a10d4`. Signed stock stepped the exact 64-second chapter before any Stop, then waited for accepted Stop before opening the authorized queued finale. Refusal retained the original source, same playback session and exact repeated row. Existing Queue and signed iPhone regressions passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV secondary timing ruler, `b118a3210`. Signed stock verified the 100 and 500 ms controls, Reset and Off at the exact same EDL pause, fixed independent primary delay and caption geometry, native controls and one accepted Stop. Twelve model cases, original primary Delay and PGS and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV discovered genre shelf paging, `96e2f5672`. Thirty-seven signed checks verified stock 0, 15 and 30 offsets, exact page-two bookmark playback and focus after Back, held former-sort isolation, and stock denial after access changed. Media-scope transition and Series continuation were checked in signed models. Relevant Home regressions and the signed iPhone build passed. Dedicated resources were retired.
 
-- Jellyfin iPhone Live TV recovery and named Retry, `c1686187d`. Six signed stock and hosted checks verified the exact failed channel, deliberate Retry before and after retune, same-tuner recovery behind live after one HLS interruption, Go Live, moving Guide and one Stop and tuner Close per logical session. Both dedicated devices were retired. The stock replay exposed separate portrait control overflow, tracked above.
+- Jellyfin iPhone Live TV recovery and named Retry, `c1686187d`. Six signed stock and hosted checks verified the exact failed channel, deliberate Retry before and after retune, same-tuner recovery behind live after one HLS interruption, Go Live, moving Guide and one Stop and tuner Close per logical session. Both dedicated devices were retired. A separate signed slice fixed the portrait control overflow.
 
 - Jellyfin Apple TV secondary subtitle spacing, `a07c63e2f`. Signed stock measured directional normalization, both bounds, unchanged primary placement and fills, and two viewers’ independent restored settings. Native transport and four exact accepted Stops, twelve model cases, primary offset, PGS and relative-size regressions and signed iPhone passed. Dedicated resources were retired.
 
