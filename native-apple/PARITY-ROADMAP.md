@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV linked-server collection shelves | Audit the pinned authorized discovery across connected Jellyfin servers | Verify exact server-scoped identities, native edit and Back, and bookmark playback from the owning server. |
-| Jellyfin iPhone DVR recording status and playback actions | Audit the pinned same-recording transition from In Progress to completed | Verify the first missing ordinary status or source action on stock Jellyfin without retuning, inventing metadata or changing administration. |
+| Jellyfin iPhone offline download completion recovery | Audit the pinned completion notices and durable download batch state | Verify restoring a completed authorized batch across relaunch, with a single exact notice and playable local files. |
 | Jellyfin Apple TV secondary subtitle appearance | Audit the pinned secondary text appearance settings and viewer scope | Verify the first real gap with stock dual captions, measured appearance or spacing, native transport and an unchanged primary cue. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone DVR completion during playback, `af7109063`. Signed stock verified exact authorized recording refresh immediately after the growing session’s accepted Stop, completed title, episode context, duration and actions, then finite playback from the same recording without reopening the tuner. Existing growing and completed playback and the signed Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV elapsed audiobook sleep timer, `613122c6a`. Signed stock waited a real five minutes of play, kept the exact source paused while choosing a replacement 15-minute timer, and resumed and stopped the same session. Chapter-end, speed, Playback Info and nine signed iPhone transport checks passed. Closing the replacement chooser without choosing remains unverified on stock. Dedicated resources were retired.
 
