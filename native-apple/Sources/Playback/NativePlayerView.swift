@@ -37,7 +37,7 @@ struct NativePlayerView: View {
     #endif
     @State private var approvedSubtitleSearch: ApprovedSubtitleSearch?
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
-    @State private var showsPrimarySubtitleDelay = false
+    @State private var activeSubtitleDelayTrack: SubtitleDelayPanel.Track?
     @State private var showsAudiobookControls = false
     @State private var showsLiveChannels = false
     @State private var showsLiveGuide = false
@@ -217,7 +217,7 @@ struct NativePlayerView: View {
         return UIDevice.current.userInterfaceIdiom == .phone && request.serverKind == .jellyfin
             && request.localURL == nil && !request.isLive && request.cinemaPreroll == nil
             && nativeVideoReady && !session.isLoading && !session.isFinished && session.prompt == nil
-            && !showsPlaybackInformation && !showsNavigation && !showsPrimarySubtitleDelay && !isPresentingNextUp
+            && !showsPlaybackInformation && !showsNavigation && !showsSubtitleDelay && !isPresentingNextUp
             && castReceiver == nil && !session.player.isExternalPlaybackActive
     }
     #endif
@@ -233,7 +233,7 @@ struct NativePlayerView: View {
             && !(controlsLock.ownsTransport && showsPlayerActions)
             && session.liveRecoveryAttempt == nil && channelSwitch == nil
             && session.subtitleError == nil && session.audioTrackError == nil
-            && session.streamingQualityError == nil && !showsPrimarySubtitleDelay
+            && session.streamingQualityError == nil && !showsSubtitleDelay
             && !VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).isEnabled
         #else
         false
@@ -380,6 +380,53 @@ struct NativePlayerView: View {
     }
     #endif
 
+    private struct SecondarySubtitleTimingTarget: Equatable {
+        let item: ObjectIdentifier
+        let track: Int?
+    }
+
+    private var secondarySubtitleTimingTarget: SecondarySubtitleTimingTarget? {
+        #if os(iOS)
+        guard jellyfinIPhoneCaptionAccountID != nil, !offeredSecondarySubtitles.isEmpty,
+              !session.offersDownloadedSubtitleOff, !session.isLoading, !session.isFinished, session.prompt == nil,
+              let item = session.player.currentItem else { return nil }
+        return SecondarySubtitleTimingTarget(item: ObjectIdentifier(item), track: session.selectedSecondaryExternalSubtitle)
+        #else
+        return nil
+        #endif
+    }
+
+    private var showsSubtitleDelay: Bool { activeSubtitleDelayTrack != nil }
+
+    private func subtitleDelayPanel(for track: SubtitleDelayPanel.Track) -> some View {
+        let target = secondarySubtitleTimingTarget
+        return SubtitleDelayPanel(milliseconds: Binding(
+            get: {
+                switch track {
+                case .primary: session.primarySubtitleDelayMilliseconds
+                case .secondary: session.secondarySubtitleDelayMilliseconds
+                }
+            },
+            set: { value in
+                switch track {
+                case .primary:
+                    session.setPrimarySubtitleDelay(value)
+                case .secondary:
+                    guard let target, secondarySubtitleTimingTarget == target else { return }
+                    session.setSecondarySubtitleDelay(Double(value) / 1_000)
+                }
+            }
+        ), track: track, preview: {
+            switch track {
+            case .primary: session.primarySubtitlePreview
+            case .secondary: target == secondarySubtitleTimingTarget ? session.secondarySubtitlePreview : nil
+            }
+        }) {
+            activeSubtitleDelayTrack = nil
+            if track == .secondary { revealPlayerActions() }
+        }
+    }
+
     private var captionVideoGravity: AVLayerVideoGravity {
         #if os(iOS)
         videoFitMode.gravity
@@ -434,7 +481,10 @@ struct NativePlayerView: View {
                 } catch {}
             }
             .onChange(of: session.offersPrimarySubtitleDelay) { _, available in
-                if !available { showsPrimarySubtitleDelay = false }
+                if !available && activeSubtitleDelayTrack == .primary { activeSubtitleDelayTrack = nil }
+            }
+            .onChange(of: secondarySubtitleTimingTarget) { _, _ in
+                if activeSubtitleDelayTrack == .secondary { activeSubtitleDelayTrack = nil }
             }
             .onChange(of: PlaybackNextUpPreview.Position(window: nextUpWindow,
                                                          plexSplitChild: session.verifiedPlexNextUpSplitChild)) { _, position in
@@ -646,7 +696,9 @@ struct NativePlayerView: View {
                     NativeSubtitleMenu(
                         session: session, secondaryTracks: session.offersDownloadedSubtitleOff ? [] : offeredSecondarySubtitles,
                         download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
-                        adjustPrimaryDelay: { showsPrimarySubtitleDelay = true }, onInteraction: revealPlayerActions,
+                        adjustPrimaryDelay: { activeSubtitleDelayTrack = .primary },
+                        adjustSecondaryDelay: secondarySubtitleTimingTarget != nil ? { activeSubtitleDelayTrack = .secondary } : nil,
+                        onInteraction: revealPlayerActions,
                         onPrimarySeriesChoice: standalonePhoneSubtitleMemory
                     )
                 }
@@ -698,14 +750,14 @@ struct NativePlayerView: View {
                 #endif
             }
             #if os(iOS)
-            .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsPrimarySubtitleDelay,
+            .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsSubtitleDelay,
                                                    usesCompatibilityPlayback: hasCompatibilityPlayback))
             .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() },
                                  including: usesPictureInPictureSurface ? .all : .none)
             #else
-            .opacity(showsPrimarySubtitleDelay ? 0 : 1)
-            .allowsHitTesting(!showsPrimarySubtitleDelay)
-            .accessibilityHidden(showsPrimarySubtitleDelay)
+            .opacity(showsSubtitleDelay ? 0 : 1)
+            .allowsHitTesting(!showsSubtitleDelay)
+            .accessibilityHidden(showsSubtitleDelay)
             #endif
 
             let trailingActions = HStack {
@@ -719,7 +771,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.queue")
                 }
                 #if os(iOS)
-                if !synchronized, !showsPrimarySubtitleDelay, session.offersVideoPlaybackSpeed {
+                if !synchronized, !showsSubtitleDelay, session.offersVideoPlaybackSpeed {
                     PlaybackVideoSpeedMenu(options: session.videoPlaybackSpeedOptions, speed: session.videoPlaybackSpeed,
                                            onSelect: { speed in
                         revealPlayerActions()
@@ -854,7 +906,7 @@ struct NativePlayerView: View {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }
             #if os(iOS)
-            if showsPlayerActions, !session.isLoading, !session.isFinished, session.prompt == nil, !showsPrimarySubtitleDelay {
+            if showsPlayerActions, !session.isLoading, !session.isFinished, session.prompt == nil, !showsSubtitleDelay {
                 if controlsLock.ownsTransport {
                     supplementalTransport(isPaused: transportStatus == .paused, actionID: "playback.controlsLock.transport")
                 } else if usesPausedDescriptionTransport {
@@ -883,11 +935,8 @@ struct NativePlayerView: View {
             #endif
         }
         .overlay(alignment: .top) {
-            if showsPrimarySubtitleDelay {
-                SubtitleDelayPanel(milliseconds: Binding(
-                    get: { session.primarySubtitleDelayMilliseconds },
-                    set: session.setPrimarySubtitleDelay
-                ), preview: { session.primarySubtitlePreview }) { showsPrimarySubtitleDelay = false }
+            if let track = activeSubtitleDelayTrack {
+                subtitleDelayPanel(for: track)
                     .padding(.horizontal)
                     .padding(.top, usesPictureInPictureSurface ? 48 : 4)
             }
@@ -981,7 +1030,7 @@ struct NativePlayerView: View {
         }.onExitCommand {
             if showsAudiobookSleepReplacement { cancelTVAudiobookSleepReplacement() }
             else if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
-            else if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
+            else if showsSubtitleDelay { activeSubtitleDelayTrack = nil }
             else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
             else if let marker = visibleTVMarker { dismissTVMarker(marker) }
             else if onDismissPlaybackPrompt?() != true { close() }
@@ -1991,7 +2040,7 @@ struct NativePlayerView: View {
         (!usesPictureInPictureSurface && !hasCompatibilityPlayback) || voiceOverEnabled || session.isLoading || session.isFinished
             || session.prompt != nil || session.subtitleError != nil || session.audioTrackError != nil
             || session.liveRecoveryAttempt != nil
-            || showsNavigation || showsPlaybackInformation || showsPrimarySubtitleDelay || showsLiveChannels
+            || showsNavigation || showsPlaybackInformation || showsSubtitleDelay || showsLiveChannels
             || showsLiveGuide || subtitleDownload != nil || channelSwitch != nil || channelError != nil
             || isPresentingNextUp || session.request.cinemaPreroll != nil
     }
@@ -2044,7 +2093,7 @@ struct NativePlayerView: View {
     private var showsVideoTimeline: Bool {
         (usesPictureInPictureSurface || hasCompatibilityPlayback) && !session.request.isLive && !session.isLoading && !session.isFinished
             && session.prompt == nil && session.request.cinemaPreroll == nil
-            && showsPlayerActions && !showsPrimarySubtitleDelay
+            && showsPlayerActions && !showsSubtitleDelay
     }
 
     private func videoTimelineSample() -> VideoPlaybackTimelineSample? {
@@ -2243,7 +2292,7 @@ struct NativePlayerView: View {
 
         switch action {
         case .close:
-            if showsPrimarySubtitleDelay { showsPrimarySubtitleDelay = false }
+            if showsSubtitleDelay { activeSubtitleDelayTrack = nil }
             else { dismissPlaybackPromptOrClose() }
         case .information:
             guard session.playbackInformation != nil else { return .ignored }
@@ -2417,7 +2466,7 @@ struct NativePlayerView: View {
         guard allowsCreditsNextUp, !dismissedNextUpPreview, !synchronized,
               let item = session.creditsNextUpPlayerItem else { return nil }
         #if os(iOS)
-        guard !controlsLock.isLocked, !showsPrimarySubtitleDelay, !showsNavigation,
+        guard !controlsLock.isLocked, !showsSubtitleDelay, !showsNavigation,
               !showsPlaybackInformation, castReceiver == nil else { return nil }
         let marker = session.marker
         #else
@@ -2446,7 +2495,7 @@ struct NativePlayerView: View {
     private var ordinaryTVMarkerTransportAvailable: Bool {
         isStandaloneJellyfinVideo && !session.isLoading && !session.isFinished && session.prompt == nil && !isPresentingNextUp
             && !showsNavigation && !showsPlaybackInformation && !isTVExternalSubtitlesFocused
-            && !showsTVStreamingQuality && !showsPrimarySubtitleDelay
+            && !showsTVStreamingQuality && !showsSubtitleDelay
     }
 
     private var tvMarkerTransportCommand: (() -> Void)? {

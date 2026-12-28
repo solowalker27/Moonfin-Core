@@ -55,6 +55,7 @@ struct NativeSubtitleMenu: View {
     let secondaryTracks: [PlaybackSubtitleTrack]
     var download: (() -> Void)? = nil
     var adjustPrimaryDelay: (() -> Void)? = nil
+    var adjustSecondaryDelay: (() -> Void)? = nil
     var onInteraction: () -> Void = {}
     var onPrimarySeriesChoice: ((PrimarySeriesSubtitleAction) -> Void)?
     @State private var showsSecondarySettings = false
@@ -65,6 +66,13 @@ struct NativeSubtitleMenu: View {
             if !secondaryTracks.isEmpty {
                 Menu("Secondary Subtitle", systemImage: "text.line.2.alt") {
                     SecondarySubtitlePicker(session: session, tracks: secondaryTracks, onInteraction: onInteraction)
+                    if let adjustSecondaryDelay {
+                        Button("Subtitle Delay", systemImage: "timer") {
+                            onInteraction()
+                            adjustSecondaryDelay()
+                        }
+                        .accessibilityIdentifier("playback.secondarySubtitleDelay.open")
+                    }
                     Button("Secondary Subtitle Settings", systemImage: "slider.horizontal.3") {
                         onInteraction()
                         showsSecondarySettings = true
@@ -89,7 +97,7 @@ struct NativeSubtitleMenu: View {
         .accessibilityIdentifier("playback.externalSubtitles")
         .disabled(session.isSwitchingBurnedSubtitle)
         .sheet(isPresented: $showsSecondarySettings, onDismiss: onInteraction) {
-            SecondarySubtitleSettingsPresentation(session: session)
+            SecondarySubtitleSettingsPresentation(session: session, adjustDelay: adjustSecondaryDelay)
         }
     }
 
@@ -730,11 +738,20 @@ struct NativeSubtitleOverlay: View {
 
 private struct SecondarySubtitleSettingsPresentation: View {
     let session: NativePlayerSession
+    var adjustDelay: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
+
+    private var openDelay: (() -> Void)? {
+        guard let adjustDelay else { return nil }
+        return {
+            dismiss()
+            adjustDelay()
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            SecondarySubtitleSettingsView(session: session)
+            SecondarySubtitleSettingsView(session: session, adjustDelay: openDelay)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
                 }
@@ -748,6 +765,7 @@ private struct SecondarySubtitleSettingsView: View {
     var scopedColor: Binding<JellyfinTVSecondaryCaptionColors.Choice>? = nil
     var scopedSize: Binding<Double>? = nil
     var scopedSpacing: Binding<Double>? = nil
+    var adjustDelay: (() -> Void)? = nil
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
     #if os(tvOS)
     @AppStorage(SecondarySubtitleRules.enabledPreferenceKey) private var isEnabled = false
@@ -774,7 +792,14 @@ private struct SecondarySubtitleSettingsView: View {
                     legacyTimingControls
                 }
                 #else
-                legacyTimingControls
+                if let adjustDelay {
+                    Button(action: adjustDelay) {
+                        LabeledContent("Delay", value: delayLabel)
+                    }
+                    .accessibilityIdentifier("playback.secondarySubtitleDelay.open")
+                } else {
+                    legacyTimingControls
+                }
                 #endif
             }
             Section("Appearance") {

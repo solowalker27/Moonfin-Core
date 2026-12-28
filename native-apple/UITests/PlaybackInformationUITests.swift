@@ -893,6 +893,221 @@ final class PlaybackInformationUITests: XCTestCase {
         return (matching, other, glyphHeight)
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneSecondaryDelayUsesThePausedCueRuler() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let supplied = fixture["MOONFIN_IPHONE_SECONDARY_TIMING"], !supplied.isEmpty,
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"], let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone secondary timing fixture.")
+        }
+        struct Tracks: Decodable {
+            let primary: Int
+            let primaryName: String
+            let secondary: Int
+            let secondaryName: String
+        }
+        let tracks = try JSONDecoder().decode(Tracks.self, from: Data(supplied.utf8))
+        continueAfterFailure = false
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+
+        let title = "Playback Diagnostics Fixture"
+        openStockResultFromSearch(title, item: item, in: app)
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<4 where !version.isHittable { app.swipeUp() }
+        func tap(_ control: XCUIElement) {
+            XCTAssertTrue(control.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
+        }
+        tap(version)
+        tap(app.buttons[edition].firstMatch)
+        let selection = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition),
+            object: version)
+        XCTAssertEqual(XCTWaiter.wait(for: [selection], timeout: 6), .completed)
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+
+        func reports() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func waitForReport(file: StaticString = #filePath, line: UInt = #line,
+                           matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(10)
+            repeat {
+                if let event = try await reports().first(where: predicate) { return event }
+                try await Task.sleep(for: .milliseconds(120))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, "The expected stock Jellyfin receipt did not arrive.", file: file, line: line)
+        }
+        openPlayback(in: app)
+        let start = try await waitForReport { $0.event == "start" && $0.status == 204 }
+        let session = try XCTUnwrap(start.session)
+        func isCurrent(_ event: SubtitleReport) -> Bool {
+            event.item == item && event.source == source && event.session == session && event.authorized
+        }
+        XCTAssertTrue(isCurrent(start))
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(Double(try XCTUnwrap(start.ticks)) / 10_000_000, 8, accuracy: 0.8)
+
+        let pause = nativeTransport(in: app, paused: false).firstMatch
+        let playControl = nativeTransport(in: app, paused: true).firstMatch
+        PlaybackChromeUITests.tapNativeTransport(pause, until: playControl, in: app)
+        XCTAssertTrue(playControl.isHittable, app.debugDescription)
+        let held = try await waitForReport { $0.event == "progress" && $0.paused == true && isCurrent($0) }
+        let originalTicks = try XCTUnwrap(held.ticks)
+        let originalIndex = Int(floor((Double(originalTicks) / 10_000 - 8_017) / 100))
+        XCTAssertGreaterThan(originalIndex, 2)
+
+        let primary = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondary = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        let captions = app.buttons["playback.externalSubtitles"].firstMatch
+        let primaryPrefix = "playback.primarySubtitleDelay"
+        let secondaryPrefix = "playback.secondarySubtitleDelay"
+        func openCaptions() {
+            if !captions.isHittable { tapPicture(in: app) }
+            tap(captions)
+        }
+        func openSecondaryMenu() {
+            openCaptions()
+            tap(app.buttons["playback.secondarySubtitle"].firstMatch)
+        }
+        func pickTrack(_ name: String) {
+            let row = app.buttons[name].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 5), app.debugDescription)
+            for _ in 0..<3 where row.isHittable {
+                row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if row.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertFalse(row.exists, "The chosen native menu row should close.")
+        }
+        func cue(_ name: String, index: Int) -> String {
+            "\(name) cue \(String(format: "%03d", index))"
+        }
+        func assertCue(_ element: XCUIElement, _ label: String) {
+            XCTAssertTrue(element.wait(for: \.label, toEqual: label, timeout: 8), app.debugDescription)
+        }
+        func rulerValue(_ prefix: String) -> XCUIElement {
+            app.descendants(matching: .any)["\(prefix).timeline"].firstMatch
+        }
+        func waitForRuler(_ prefix: String, cue: String) {
+            let ruler = rulerValue(prefix)
+            let expected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", cue), object: ruler)
+            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 6), .completed, app.debugDescription)
+        }
+        func assertDelay(_ prefix: String, label: String) {
+            XCTAssertTrue(app.staticTexts["\(prefix).value"].firstMatch.wait(for: \.label, toEqual: label, timeout: 6),
+                          app.debugDescription)
+        }
+        func openSecondaryDelay() {
+            openSecondaryMenu()
+            let delay = app.buttons["Subtitle Delay"].firstMatch
+            XCTAssertTrue(delay.waitForExistence(timeout: 5),
+                          "The iPhone secondary picker must open the native timing ruler. \(app.debugDescription)")
+            tap(delay)
+        }
+        func dismissDelay(_ prefix: String) {
+            tap(app.buttons["\(prefix).done"].firstMatch)
+            XCTAssertTrue(captions.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+        }
+
+        openCaptions()
+        pickTrack(tracks.primaryName)
+        openSecondaryMenu()
+        pickTrack(tracks.secondaryName)
+        assertCue(primary, cue("Primary", index: originalIndex))
+        assertCue(secondary, cue("Secondary", index: originalIndex))
+
+        openCaptions()
+        tap(app.buttons["\(primaryPrefix).open"].firstMatch)
+        tap(app.buttons["\(primaryPrefix).later"].firstMatch)
+        assertDelay(primaryPrefix, label: "+100 ms")
+        dismissDelay(primaryPrefix)
+        let independentPrimary = cue("Primary", index: originalIndex - 1)
+        assertCue(primary, independentPrimary)
+        assertCue(secondary, cue("Secondary", index: originalIndex))
+        attach(XCUIScreen.main.screenshot(), named: "Paused original primary +100 and secondary zero")
+
+        openSecondaryDelay()
+        let cases: [(String?, Int)] = [(nil, 0), ("later", 100), ("earlier", 0), ("earlier", -100), ("reset", 0)]
+        for (action, milliseconds) in cases {
+            if let action {
+                let target = app.buttons["\(secondaryPrefix).\(action)"].firstMatch
+                XCTAssertTrue(target.waitForExistence(timeout: 5))
+                XCTAssertGreaterThanOrEqual(target.frame.height, 44, "The native timing control must be touch-sized.")
+                tap(target)
+            }
+            let visible = cue("Secondary", index: originalIndex - milliseconds / 100)
+            assertDelay(secondaryPrefix, label: (milliseconds > 0 ? "+" : "") + "\(milliseconds) ms")
+            waitForRuler(secondaryPrefix, cue: visible)
+            assertCue(primary, independentPrimary)
+            assertCue(secondary, visible)
+            if action == "later" {
+                let primaryPixels = try measureIPhoneCaptionFill(primary, in: app, as: .white, background: nil)
+                let secondaryPixels = try measureIPhoneCaptionFill(secondary, in: app, as: .white, background: nil)
+                XCTAssertGreaterThan(primaryPixels.matching, 100)
+                XCTAssertGreaterThan(secondaryPixels.matching, 100)
+            }
+            attach(XCUIScreen.main.screenshot(), named: "Paused secondary timing \(milliseconds) ms")
+        }
+        tap(app.buttons["\(secondaryPrefix).later"].firstMatch)
+        waitForRuler(secondaryPrefix, cue: cue("Secondary", index: originalIndex - 1))
+        dismissDelay(secondaryPrefix)
+
+        openSecondaryMenu()
+        pickTrack("Off")
+        XCTAssertTrue(secondary.waitForNonExistence(timeout: 6))
+        assertCue(primary, independentPrimary)
+        openSecondaryMenu()
+        tap(app.buttons["Secondary Subtitle Settings"].firstMatch)
+        let settings = app.navigationBars["Secondary Subtitle"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.buttons["\(secondaryPrefix).open"].firstMatch)
+        XCTAssertTrue(settings.waitForNonExistence(timeout: 6), app.debugDescription)
+        assertDelay(secondaryPrefix, label: "+100 ms")
+        XCTAssertFalse(rulerValue(secondaryPrefix).exists, "Off has no authored cue to preview.")
+        tap(app.buttons["\(secondaryPrefix).reset"].firstMatch)
+        assertDelay(secondaryPrefix, label: "0 ms")
+        dismissDelay(secondaryPrefix)
+
+        openSecondaryMenu()
+        pickTrack(tracks.secondaryName)
+        assertCue(primary, independentPrimary)
+        assertCue(secondary, cue("Secondary", index: originalIndex))
+        openCaptions()
+        tap(app.buttons["\(primaryPrefix).open"].firstMatch)
+        assertDelay(primaryPrefix, label: "+100 ms")
+        dismissDelay(primaryPrefix)
+
+        let beforeClose = try await reports()
+        XCTAssertEqual(beforeClose.last { $0.event == "progress" }?.ticks, originalTicks)
+        XCTAssertEqual(beforeClose.last { $0.event == "progress" }?.paused, true)
+        XCTAssertFalse(beforeClose.contains { $0.event == "stop" })
+        await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
+        let stop = try await waitForReport { $0.event == "stop" && $0.status == 204 && isCurrent($0) }
+        XCTAssertEqual(stop.ticks, originalTicks)
+        let ended = try await reports()
+        XCTAssertEqual(ended.filter { $0.event == "start" }.map(\.session), [session])
+        XCTAssertEqual(ended.filter { $0.event == "stop" }.map(\.session), [session])
+        XCTAssertEqual(ended.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertEqual(ended.filter { $0.event == "edl" && $0.status == 200 }.count, 1)
+        let reads = ended.filter { $0.event == "subtitle" }
+        XCTAssertEqual(reads.compactMap(\.subtitleIndex).sorted(), [tracks.primary, tracks.secondary, tracks.secondary].sorted())
+        XCTAssertTrue(reads.allSatisfy { $0.item == item && $0.source == source && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(ended.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(isCurrent))
+        XCTAssertFalse(ended.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+    }
+
     private struct SubtitleReport: Decodable {
         let event: String
         let item: String

@@ -25,9 +25,12 @@ struct SubtitleDelayPanel: View {
                 Spacer()
                 Text(delayLabel).monospacedDigit()
                     .accessibilityIdentifier("\(track.accessibilityPrefix).value")
-                Button("Done", systemImage: "xmark", action: dismiss)
-                    .labelStyle(.iconOnly)
-                    .accessibilityIdentifier("\(track.accessibilityPrefix).done")
+                Button(action: dismiss) {
+                    Label("Done", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: touchTargetSize, minHeight: touchTargetSize)
+                }
+                .accessibilityIdentifier("\(track.accessibilityPrefix).done")
             }
             HStack {
                 #if os(tvOS)
@@ -35,8 +38,12 @@ struct SubtitleDelayPanel: View {
                 #endif
                 adjustment("Show Earlier", symbol: "minus.circle", delta: -100, id: "earlier")
                 Spacer()
-                Button("Reset") { milliseconds = 0 }
-                    .accessibilityIdentifier("\(track.accessibilityPrefix).reset")
+                Button {
+                    milliseconds = 0
+                } label: {
+                    Text("Reset").frame(minWidth: touchTargetSize, minHeight: touchTargetSize)
+                }
+                .accessibilityIdentifier("\(track.accessibilityPrefix).reset")
                 Spacer()
                 adjustment("Show Later", symbol: "plus.circle", delta: 100, id: "later")
                 #if os(tvOS)
@@ -59,6 +66,14 @@ struct SubtitleDelayPanel: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
     }
 
+    private var touchTargetSize: CGFloat? {
+        #if os(iOS)
+        track == .secondary ? 44 : nil
+        #else
+        nil
+        #endif
+    }
+
     private var delayLabel: String {
         (milliseconds > 0 ? "+" : "") + "\(milliseconds) ms"
     }
@@ -69,6 +84,7 @@ struct SubtitleDelayPanel: View {
             if !overflow { milliseconds = offset }
         } label: {
             Label((delta > 0 ? "+" : "") + "\(delta) ms", systemImage: symbol)
+                .frame(minWidth: touchTargetSize, minHeight: touchTargetSize)
         }
         .disabled(track == .secondary && (delta < 0 ? milliseconds <= -SecondarySubtitleRules.maximumDelayMilliseconds
                                                     : milliseconds >= SecondarySubtitleRules.maximumDelayMilliseconds))

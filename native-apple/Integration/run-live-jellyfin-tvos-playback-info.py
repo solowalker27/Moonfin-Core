@@ -38,6 +38,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_SECONDARY_TIMING_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                                "testStockJellyfinIPhoneSecondaryDelayUsesThePausedCueRuler")
 IPHONE_CAPTION_SIZE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                             "testStockJellyfinIPhonePrimarySubtitleSizeScalesTheOriginalCue")
 IPHONE_CAPTION_POSITION_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -663,6 +665,8 @@ def main():
                           help="Verify iPhone Details PGS, native audio, Cancel, and Off on the selected edition.")
     scenario.add_argument("--iphone-pip", choices=("foreground", "manual", "automatic"),
                           help="Check the exact iPhone Direct Play session through foregrounding or Picture in Picture.")
+    scenario.add_argument("--iphone-secondary-timing", action="store_true",
+                          help="Verify the native iPhone secondary cue ruler on the original stock EDL source.")
     scenario.add_argument("--iphone-caption-size", action="store_true",
                           help="Measure the real viewport-scaled glyphs from the stock iPhone SRT size controls.")
     scenario.add_argument("--iphone-caption-position", action="store_true",
@@ -728,13 +732,15 @@ def main():
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch
     stable_primary_text = framing or caption_peer or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
-    secondary_timing = arguments.tv_player_sheet == "subtitles-secondary-timing-paused"
+    secondary_timing = (arguments.tv_player_sheet == "subtitles-secondary-timing-paused"
+                        or arguments.iphone_secondary_timing)
     primary_text = stable_primary_text or secondary_timing or arguments.tv_player_sheet == "subtitles-delay-paused"
     iphone_preplay_pgs = arguments.iphone_preplay_pgs
     preplay_pgs = arguments.tv_preplay_pgs or iphone_preplay_pgs
     iphone_pgs = arguments.iphone_external_pgs or iphone_preplay_pgs
     external_pgs = arguments.tv_player_sheet == "subtitles-pgs-paused" or preplay_pgs or iphone_pgs
-    player_sheet = bool(arguments.tv_player_sheet) or preplay_pgs or iphone_pgs or iphone_caption
+    player_sheet = (bool(arguments.tv_player_sheet) or preplay_pgs or iphone_pgs or iphone_caption
+                    or arguments.iphone_secondary_timing)
     iphone_size = arguments.iphone_preview_size
     iphone_placement = arguments.iphone_preview_placement
     iphone_compact = iphone_size or iphone_placement
@@ -851,6 +857,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_TEXT_TRACKS": json.dumps(delay_tracks),
                     "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_TIMING": json.dumps(delay_tracks) if arguments.iphone_secondary_timing else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_SIZE": "1" if arguments.iphone_caption_size else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_POSITION": "1" if arguments.iphone_caption_position else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_BACKGROUND": "1" if arguments.iphone_caption_background else "",
@@ -878,8 +885,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption else "MoonfinNativeTV"
-                if arguments.iphone_caption_size:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing else "MoonfinNativeTV"
+                if arguments.iphone_secondary_timing:
+                    tests = [IPHONE_SECONDARY_TIMING_TEST]
+                elif arguments.iphone_caption_size:
                     tests = [IPHONE_CAPTION_SIZE_TEST]
                 elif arguments.iphone_caption_position:
                     tests = [IPHONE_CAPTION_POSITION_TEST]
