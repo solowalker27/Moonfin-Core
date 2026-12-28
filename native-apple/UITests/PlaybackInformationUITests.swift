@@ -3,6 +3,7 @@ import XCTest
 
 #if os(iOS)
 import AVKit
+import UIKit
 
 final class PlaybackInformationUITests: XCTestCase {
     private struct TouchChrome {
@@ -470,7 +471,12 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinIPhoneCaptionProfiles(.position)
     }
 
-    private enum IPhoneCaptionProfileCheck: String { case fill, background, position }
+    @MainActor
+    func testStockJellyfinIPhonePrimarySubtitleSizeScalesTheOriginalCue() async throws {
+        try await verifyStockJellyfinIPhoneCaptionProfiles(.size)
+    }
+
+    private enum IPhoneCaptionProfileCheck: String { case fill, background, position, size }
 
     // The reference saves subtitle appearance and position for each viewer and output.
     @MainActor
@@ -479,6 +485,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let mode = "MOONFIN_IPHONE_CAPTION_" + check.rawValue.uppercased()
         let checksBackground = check == .background
         let checksPosition = check == .position
+        let checksSize = check == .size
         guard fixture[mode] == "1",
               let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
@@ -511,6 +518,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let fill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Text Fill Color' OR label BEGINSWITH 'Text Color'")).firstMatch
         let background = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Background Color'")).firstMatch
         let position = app.descendants(matching: .any)["settings.captions.verticalOffset"].firstMatch
+        let size = app.descendants(matching: .any)["settings.captions.textSize"].firstMatch
         let separate = app.switches["captions.hdr.toggle"].firstMatch
         func tap(_ element: XCUIElement) {
             XCTAssertTrue(element.waitForExistence(timeout: 5), app.debugDescription)
@@ -564,7 +572,7 @@ final class PlaybackInformationUITests: XCTestCase {
         @discardableResult
         func playAndVerifyFill(_ expected: IPhoneCaptionFillColor, viewer expectedViewer: String,
                                background expectedBackground: IPhoneCaptionBackground? = nil) async throws
-            -> (primaryY: CGFloat, secondaryGap: CGFloat?, pictureHeight: CGFloat) {
+            -> (primaryY: CGFloat, secondaryGap: CGFloat?, pictureHeight: CGFloat, glyphHeight: CGFloat, captionBottom: CGFloat) {
             openRootSettings()
             let title = "Playback Diagnostics Fixture"
             openStockResultFromSearch(title, item: item, in: app)
@@ -603,7 +611,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             let cue = app.staticTexts["playback.subtitleText"].firstMatch
             XCTAssertTrue(cue.waitForExistence(timeout: 18), app.debugDescription)
-            XCTAssertEqual(cue.label, "Original primary glyphs")
+            XCTAssertEqual(cue.label, checksSize ? "SIZE SAMPLE" : "Original primary glyphs")
             let pause = nativeTransport(in: app, paused: false).firstMatch
             let resume = nativeTransport(in: app, paused: true).firstMatch
             PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
@@ -611,6 +619,11 @@ final class PlaybackInformationUITests: XCTestCase {
             let ink = try measureIPhoneCaptionFill(cue, in: app, as: expected, background: expectedBackground)
             XCTAssertGreaterThan(ink.matching, 100, "Expected real \(expected.rawValue) glyphs, found \(ink).")
             let primaryY = cue.frame.midY
+            let captionBottom = cue.frame.maxY
+            if checksSize {
+                attach(XCUIScreen.main.screenshot(),
+                       named: "Stock iPhone size sample glyph height \(ink.glyphHeight)pt, caption bottom \(captionBottom)pt")
+            }
             var secondaryGap: CGFloat?
             // The position fixture is a 640 × 360 movie, aspect-fit into portrait.
             let pictureHeight = app.frame.width * 9 / 16
@@ -655,7 +668,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(reads.allSatisfy { $0.status == 200 })
             XCTAssertEqual(events.filter { $0.event == "edl" && $0.status == 200 }.count, 1)
             XCTAssertFalse(events.contains { $0.event == "hls" || $0.event == "encoderRelease" })
-            return (primaryY, secondaryGap, pictureHeight)
+            return (primaryY, secondaryGap, pictureHeight, ink.glyphHeight, captionBottom)
         }
 
         func relaunch(as name: String) {
@@ -681,6 +694,56 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         openAppearance()
+        if checksSize {
+            func showSize() {
+                for _ in 0..<4 where !size.isHittable { app.swipeUp(velocity: .slow) }
+            }
+            showSize()
+            assertChoice("20", in: size, message: "An unsaved SDR slot has the pinned size of 20.")
+            choose("Yellow", from: fill)
+            choose("Red", from: background)
+            choosePosition("12%")
+            let standard = try await playAndVerifyFill(.yellow, viewer: viewer, background: .red)
+
+            relaunch(as: username)
+            openAppearance()
+            showSize()
+            choose("26", from: size)
+            let larger = try await playAndVerifyFill(.yellow, viewer: viewer, background: .red)
+
+            // The pinned renderer scales the nominal font against its safe-area viewport.
+            // The full app frame brackets that viewport on this portrait simulator.
+            let referenceFont = app.frame.height * 0.85 / 1080 * 55 * 20 / 24
+            let minimumGlyphHeight = UIFont.systemFont(ofSize: referenceFont).capHeight - 1
+            XCTAssertGreaterThan(standard.glyphHeight, minimumGlyphHeight,
+                                 "The authored capital glyphs should use the pinned viewport scale.")
+            XCTAssertGreaterThan(larger.glyphHeight, standard.glyphHeight * 1.2)
+            XCTAssertLessThan(larger.glyphHeight, standard.glyphHeight * 1.4)
+            XCTAssertEqual(larger.captionBottom, standard.captionBottom, accuracy: 2,
+                           "Changing text size keeps the selected picture-relative caption baseline.")
+
+            switchToPeer()
+            openAppearance()
+            showSize()
+            assertChoice("20", in: size, message: "A separate viewer starts at the pinned size of 20.")
+            let peerSize = try await playAndVerifyFill(.white, viewer: peerID)
+            XCTAssertEqual(peerSize.glyphHeight, standard.glyphHeight, accuracy: 2)
+
+            relaunch(as: username)
+            openAppearance()
+            showSize()
+            assertChoice("26", in: size, message: "The first viewer's size persists across relaunch.")
+            enableSeparateHDR()
+            chooseOutput("HDR")
+            showSize()
+            assertChoice("20", in: size, message: "A new HDR slot starts at 20 independently.")
+            choose("22", from: size)
+            chooseOutput("Standard")
+            showSize()
+            assertChoice("26", in: size, message: "Editing HDR preserves SDR size.")
+            assertChoice("12%", in: position, message: "Changing size preserves the picture-relative position.")
+            return
+        }
         if checksPosition {
             choose("Yellow", from: fill)
             choose("Red", from: background)
@@ -768,7 +831,8 @@ final class PlaybackInformationUITests: XCTestCase {
     @MainActor
     private func measureIPhoneCaptionFill(_ cue: XCUIElement, in app: XCUIApplication,
                                           as expected: IPhoneCaptionFillColor,
-                                          background: IPhoneCaptionBackground?) throws -> (matching: Int, other: Int) {
+                                          background: IPhoneCaptionBackground?) throws
+        -> (matching: Int, other: Int, glyphHeight: CGFloat) {
         let screenshot = XCUIScreen.main.screenshot()
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let frame = cue.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
@@ -789,11 +853,23 @@ final class PlaybackInformationUITests: XCTestCase {
         var counts: [IPhoneCaptionFillColor: Int] = [:]
         var redBacking = 0
         var navyPicture = 0
+        var firstGlyphRow = crop.height
+        var lastGlyphRow = -1
         for index in stride(from: 0, to: pixels.count, by: 4) {
             let r = pixels[index], g = pixels[index + 1], b = pixels[index + 2]
-            if r > 180 && g > 155 && b < 90 { counts[.yellow, default: 0] += 1 }
-            if r > 190 && g > 190 && b > 190 { counts[.white, default: 0] += 1 }
-            if r < 90 && g > 155 && b > 170 { counts[.cyan, default: 0] += 1 }
+            let ink: IPhoneCaptionFillColor?
+            if r > 180 && g > 155 && b < 90 { ink = .yellow }
+            else if r > 190 && g > 190 && b > 190 { ink = .white }
+            else if r < 90 && g > 155 && b > 170 { ink = .cyan }
+            else { ink = nil }
+            if let ink {
+                counts[ink, default: 0] += 1
+                if ink == expected {
+                    let row = index / (4 * crop.width)
+                    firstGlyphRow = min(firstGlyphRow, row)
+                    lastGlyphRow = max(lastGlyphRow, row)
+                }
+            }
             if r > 180 && g < 85 && b < 85 { redBacking += 1 }
             if r < 38 && g < 38 && b > 70 && b < 165 { navyPicture += 1 }
         }
@@ -813,7 +889,8 @@ final class PlaybackInformationUITests: XCTestCase {
             attach(screenshot, named: name)
         }
         XCTAssertLessThan(other, matching / 3, "The other viewers' previous fill must not be visible in this glyph crop.")
-        return (matching, other)
+        let glyphHeight = CGFloat(max(0, lastGlyphRow - firstGlyphRow + 1)) / y
+        return (matching, other, glyphHeight)
     }
 
     private struct SubtitleReport: Decodable {

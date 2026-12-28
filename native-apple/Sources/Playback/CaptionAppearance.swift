@@ -76,11 +76,12 @@ struct CaptionAppearance: Codable, Equatable {
     }
 
     static let storageKey = "nativeCaptionAppearance"
+    static let defaultTextSize = 20.0
     static let minimumTextSize = 12.0
     static let maximumTextSize = 48.0
     static let maximumVerticalOffset = 0.36
 
-    var textSize = 20.0
+    var textSize = CaptionAppearance.defaultTextSize
     var foreground = Foreground.white
     var emphasis = false
     var backgroundOpacity = 0.78
@@ -128,19 +129,22 @@ struct CaptionProfiles {
     var separateHDR: Bool
     private let storedStandard: LegacyAppearance?
     private let storedHDR: LegacyAppearance?
+    fileprivate let hasSavedHDRTextSize: Bool
     fileprivate let hasSavedHDRFill: Bool
     fileprivate let hasSavedHDRBackground: Bool
     fileprivate let hasSavedHDROffset: Bool
 
     private struct LegacyAppearance: Decodable {
+        let textSize: Double?
         let verticalOffset: Double?
         let foreground: CaptionAppearance.Foreground?
         let backgroundOpacity: Double?
 
-        private enum CodingKeys: String, CodingKey { case verticalOffset, foreground, backgroundOpacity }
+        private enum CodingKeys: String, CodingKey { case textSize, verticalOffset, foreground, backgroundOpacity }
 
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
+            textSize = try? values.decode(Double.self, forKey: .textSize)
             verticalOffset = try? values.decode(Double.self, forKey: .verticalOffset)
             foreground = try? values.decode(CaptionAppearance.Foreground.self, forKey: .foreground)
             backgroundOpacity = try? values.decode(Double.self, forKey: .backgroundOpacity)
@@ -155,6 +159,7 @@ struct CaptionProfiles {
         storedStandard = try? decoder.decode(LegacyAppearance.self, from: standard)
         let dedicatedHDR = try? decoder.decode(LegacyAppearance.self, from: alternate)
         storedHDR = alternate.isEmpty ? storedStandard : dedicatedHDR
+        hasSavedHDRTextSize = dedicatedHDR?.textSize != nil
         hasSavedHDRFill = dedicatedHDR?.foreground != nil
         hasSavedHDRBackground = dedicatedHDR?.backgroundOpacity != nil
         hasSavedHDROffset = dedicatedHDR?.verticalOffset != nil
@@ -191,6 +196,19 @@ struct JellyfinIPhoneCaptionProfiles {
     static let defaultBackground = CaptionPaletteColor.transparent
     static let defaultVerticalOffset = 0.04
 
+    static func textSizeChoices(including current: Double) -> [Double] {
+        let minimum = Int(CaptionAppearance.minimumTextSize)
+        let maximum = Int(CaptionAppearance.maximumTextSize)
+        let choices = stride(from: minimum, through: maximum, by: 2).map { Double($0) }
+        return Array(Set(choices + [current])).sorted()
+    }
+
+    static func playbackTextScale(viewportHeight: CGFloat) -> CGFloat {
+        guard viewportHeight.isFinite, viewportHeight > 0 else { return 1 }
+        // The reference iOS overlay renders size 24 at 55 points on a 1080-point viewport.
+        return viewportHeight / 1080 * 55 / 24
+    }
+
     private struct Profile: Codable {
         var standard: CaptionAppearance?
         var hdr: CaptionAppearance?
@@ -214,6 +232,7 @@ struct JellyfinIPhoneCaptionProfiles {
         let profile = profiles[accountID]
         if let saved = usesHDR ? profile?.hdr : profile?.standard { return saved }
         var appearance = usesHDR ? legacy.highDynamicRange : legacy.standard
+        if usesHDR && !legacy.hasSavedHDRTextSize { appearance.textSize = CaptionAppearance.defaultTextSize }
         if usesHDR && !legacy.hasSavedHDRFill { appearance.paletteForeground = .gray }
         let hasLegacyBackground = usesHDR ? legacy.hasSavedHDRBackground : legacy.savedBackgroundOpacity(isHDR: false) != nil
         if !hasLegacyBackground { appearance.paletteBackground = Self.defaultBackground }
@@ -335,11 +354,12 @@ struct JellyfinTVCaptionPreferences {
 struct NativeCaptionText: View {
     let text: String
     let appearance: CaptionAppearance
+    var textSizeScale: CGFloat = 1
     @ScaledMetric(relativeTo: .title3) private var baseSize = 20.0
 
     var body: some View {
         Text(verbatim: text)
-            .font(.system(size: baseSize * appearance.renderedTextSize / 20,
+            .font(.system(size: baseSize * appearance.renderedTextSize / 20 * textSizeScale,
                           weight: appearance.emphasis ? .semibold : .regular))
             .multilineTextAlignment(.center)
             .foregroundStyle(appearance.renderedForeground)
@@ -593,6 +613,10 @@ struct CaptionSettingsView: View {
         let presets: [Double] = [14, 17, 20, 23, 26, 32, 40, 48]
         #if os(tvOS)
         if jellyfinTVAccountID != nil { return Array(Set(presets + [style.renderedTextSize])).sorted() }
+        #elseif os(iOS)
+        if jellyfinIPhoneAccountID != nil {
+            return JellyfinIPhoneCaptionProfiles.textSizeChoices(including: style.renderedTextSize)
+        }
         #endif
         return presets
     }

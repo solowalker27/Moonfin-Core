@@ -40,7 +40,7 @@ final class CaptionAppearanceTests: XCTestCase {
         let missingHDR = CaptionProfiles(standard: legacy.standard.data, separateHDR: true)
         let newHDR = fresh.appearance(for: "viewer", isHDR: true, legacy: missingHDR)
         XCTAssertEqual(newHDR.paletteForeground, .gray)
-        XCTAssertEqual(newHDR.textSize, 26)
+        XCTAssertEqual(newHDR.textSize, 20)
         XCTAssertTrue(newHDR.emphasis)
     }
 
@@ -153,5 +153,38 @@ final class CaptionAppearanceTests: XCTestCase {
         XCTAssertEqual(restored.appearance(for: "viewer", isHDR: false, legacy: legacy).verticalOffset, 0)
         XCTAssertEqual(restored.appearance(for: "viewer", isHDR: true, legacy: legacy).verticalOffset, 0.24)
         XCTAssertEqual(restored.appearance(for: "peer", isHDR: false, legacy: CaptionProfiles()).verticalOffset, 0.04)
+    }
+
+    func testJellyfinPhoneSizeUsesPinnedStepsAndKeepsOffGridProfileValues() {
+        let choices = JellyfinIPhoneCaptionProfiles.textSizeChoices(including: 23.5)
+        XCTAssertEqual(choices.filter { $0 != 23.5 }, stride(from: 12, through: 48, by: 2).map { Double($0) })
+        XCTAssertTrue(choices.contains(23.5))
+        XCTAssertEqual(JellyfinIPhoneCaptionProfiles.textSizeChoices(including: 20).count, 19)
+
+        let legacy = CaptionProfiles(standard: Data(#"{"textSize":23.5}"#.utf8),
+                                     alternate: Data(#"{"textSize":17}"#.utf8), separateHDR: true)
+        var profiles = JellyfinIPhoneCaptionProfiles(data: Data())
+        XCTAssertEqual(profiles.appearance(for: "viewer", isHDR: false, legacy: legacy).textSize, 23.5)
+        XCTAssertEqual(profiles.appearance(for: "viewer", isHDR: true, legacy: legacy).textSize, 17)
+        let noLegacyHDRSize = CaptionProfiles(standard: legacy.standard.data, separateHDR: true)
+        XCTAssertEqual(profiles.appearance(for: "viewer", isHDR: true, legacy: noLegacyHDRSize).textSize, 20)
+
+        var standard = CaptionAppearance()
+        standard.textSize = 26
+        profiles.save(standard, for: "viewer", isHDR: false)
+        var hdr = CaptionAppearance()
+        hdr.textSize = 22
+        profiles.save(hdr, for: "viewer", isHDR: true)
+        profiles.setSeparatesHDR(true, for: "viewer")
+        let restored = JellyfinIPhoneCaptionProfiles(data: profiles.data)
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: false, legacy: legacy).textSize, 26)
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: true, legacy: legacy).textSize, 22)
+        XCTAssertEqual(restored.appearance(for: "peer", isHDR: false, legacy: CaptionProfiles()).textSize, 20)
+    }
+
+    func testJellyfinPhoneTextScaleUsesViewportHeightAndThePinnedReference() {
+        XCTAssertEqual(JellyfinIPhoneCaptionProfiles.playbackTextScale(viewportHeight: 1080) * 24, 55, accuracy: 0.001)
+        XCTAssertEqual(JellyfinIPhoneCaptionProfiles.playbackTextScale(viewportHeight: 540) * 24, 27.5, accuracy: 0.001)
+        XCTAssertEqual(JellyfinIPhoneCaptionProfiles.playbackTextScale(viewportHeight: 0), 1)
     }
 }

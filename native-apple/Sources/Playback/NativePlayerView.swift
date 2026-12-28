@@ -879,7 +879,7 @@ struct NativePlayerView: View {
                                   secondarySpacing: tvSecondaryCaptionSpacing)
             #elseif os(iOS)
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
-                                  usesPictureRelativeTextOffset: jellyfinIPhoneCaptionAccountID != nil)
+                                  usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil)
             #endif
         }
         .overlay(alignment: .top) {

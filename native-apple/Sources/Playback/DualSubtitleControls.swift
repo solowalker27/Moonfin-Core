@@ -620,7 +620,7 @@ struct NativeSubtitleOverlay: View {
     var secondaryColor: JellyfinTVSecondaryCaptionColors.Choice? = nil
     var secondarySizeAdjustment: Double? = nil
     var secondarySpacing: Double? = nil
-    var usesPictureRelativeTextOffset = false
+    var usesJellyfinIPhoneTextLayout = false
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -629,10 +629,11 @@ struct NativeSubtitleOverlay: View {
             if session.subtitleText != nil || session.secondarySubtitleText != nil {
                 let appearance = SecondarySubtitleAppearance(data: stored)
                 GeometryReader { geometry in
+                    let scale = textSizeScale(forHeight: geometry.size.height)
                     if let secondary = session.secondarySubtitleText,
                        session.selectedExternalSubtitle == nil || session.subtitleBitmap != nil {
                         // Native and image captions have their own positioning.
-                        secondaryText(secondary, appearance: appearance)
+                        secondaryText(secondary, appearance: appearance, scale: scale)
                             .padding(.top, 68 + geometry.size.height * JellyfinTVSecondaryCaptionSpacing.rendered(
                                 secondarySpacing ?? appearance.separation
                             ))
@@ -641,10 +642,10 @@ struct NativeSubtitleOverlay: View {
                     } else {
                         VStack(spacing: appearance.spacing(forHeight: geometry.size.height, adjustment: secondarySpacing)) {
                             if let secondary = session.secondarySubtitleText {
-                                secondaryText(secondary, appearance: appearance)
+                                secondaryText(secondary, appearance: appearance, scale: scale)
                             }
                             if let primary = session.subtitleText {
-                                NativeCaptionText(text: primary, appearance: primaryAppearance)
+                                NativeCaptionText(text: primary, appearance: primaryAppearance, textSizeScale: scale)
                                     .accessibilityIdentifier("playback.subtitleText")
                             }
                         }
@@ -661,13 +662,22 @@ struct NativeSubtitleOverlay: View {
 
     private func textInset(in size: CGSize) -> CGFloat {
         guard previewsTextAboveControls else {
-            let height = usesPictureRelativeTextOffset ? visiblePictureHeight(in: size) : size.height
+            let height = usesJellyfinIPhoneTextLayout ? visiblePictureHeight(in: size) : size.height
             return 44 + height * primaryAppearance.renderedOffset
         }
         guard previewsPrimaryPosition else { return 68 }
         // Keep the real cue above AVKit's tab while previewing the same upward movement.
         let distanceFromHighest = CaptionAppearance.maximumVerticalOffset - primaryAppearance.renderedOffset
         return 68 + size.height * 0.75 * distanceFromHighest
+    }
+
+    private func textSizeScale(forHeight height: CGFloat) -> CGFloat {
+        #if os(iOS)
+        if usesJellyfinIPhoneTextLayout {
+            return JellyfinIPhoneCaptionProfiles.playbackTextScale(viewportHeight: height)
+        }
+        #endif
+        return 1
     }
 
     private func visiblePictureHeight(in size: CGSize) -> CGFloat {
@@ -710,9 +720,10 @@ struct NativeSubtitleOverlay: View {
         }
     }
 
-    private func secondaryText(_ cue: String, appearance: SecondarySubtitleAppearance) -> some View {
+    private func secondaryText(_ cue: String, appearance: SecondarySubtitleAppearance, scale: CGFloat) -> some View {
         NativeCaptionText(text: cue, appearance: appearance.style(basedOn: primaryAppearance, color: secondaryColor,
-                                                                 sizeAdjustment: secondarySizeAdjustment))
+                                                                 sizeAdjustment: secondarySizeAdjustment),
+                          textSizeScale: scale)
             .accessibilityIdentifier("playback.secondarySubtitleText")
     }
 }
