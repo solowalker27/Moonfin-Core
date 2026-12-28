@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Favorites shelf sorting | Audit pinned Favorites Row Sorting and typed stock requests | Verify rendered movie and series order, exact viewer scope and native focus, while preserving the separate Favorites library. |
+| Jellyfin Apple TV Favorites Home shelf continuation | Audit pinned typed paging past each shelf preview | Verify later authorized Favorites, existing sort/filter and viewer scope, exact saved playback and Back, and pinned exhaustion. |
 | Jellyfin iPhone Still Watching on stock playback | Audit the pinned continuation prompt after the configured number of episodes | Verify accepted original Stop, no successor before Continue, exact successor EDL clock, and safe Stop and Back. |
 | Jellyfin Apple TV standalone video chapter controls | Audit pinned Next and Previous outside an active playlist | Verify the exact chapter seek or ordinary completion on the original stock source, preserving native remote focus and playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Favorites shelf sorting, `857383997`. Forty-four signed checks verified the actual stock Movie and Series orders, exact saved bookmark playback and Back, relaunch, independent peer and Favorites Library order, and unrelated Genre and visibility regressions. Signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV terminal playlist Next, `685bfec34`. Eighteen signed checks verified a later chapter on the same final video, exact runtime completion when a true queue is exhausted, the chapterless singleton, and existing accepted and refused queue advancement. The signed iPhone build passed. Dedicated resources were retired.
 
