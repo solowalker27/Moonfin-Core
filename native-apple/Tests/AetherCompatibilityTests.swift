@@ -1,4 +1,6 @@
 import AVFoundation
+import AetherEngine
+import CryptoKit
 import Foundation
 import SwiftUI
 import UIKit
@@ -36,9 +38,19 @@ final class AetherCompatibilityTests: XCTestCase {
     // lib/playback/local_first_media_stream_resolver.dart resolves the already saved exact edition locally.
     @MainActor
     func testSeedStockDownloadedMatroskaOriginal() async throws {
+        try await seedStockDownloadedOriginal(fileExtension: "mkv")
+    }
+
+    @MainActor
+    func testSeedStockDownloadedM2TSOriginal() async throws {
+        try await seedStockDownloadedOriginal(fileExtension: "m2ts")
+    }
+
+    @MainActor
+    private func seedStockDownloadedOriginal(fileExtension expectedExtension: String) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LOCAL_AETHER_URL"], let url = URL(string: address), url.host() == "127.0.0.1" else {
-            throw XCTSkip("Run the authorized offline Matroska fixture with the optional Aether project.")
+            throw XCTSkip("Run the authorized offline Original fixture with the optional Aether project.")
         }
         continueAfterFailure = false
         let account = try await MediaServer.signIn(
@@ -62,11 +74,27 @@ final class AetherCompatibilityTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(100))
         }
         let downloaded = try XCTUnwrap(library.items(for: account.accountID).first,
-                                      library.error ?? "The ordinary viewer's exact Matroska Original must download.")
+                                      library.error ?? "The ordinary viewer's exact Original must download.")
         XCTAssertEqual(downloaded.itemID, itemID)
         XCTAssertEqual(downloaded.mediaSourceID, sourceID)
         XCTAssertEqual(downloaded.quality ?? .original, .original)
-        XCTAssertEqual(library.file(for: downloaded).pathExtension, "mkv")
+        let file = library.file(for: downloaded)
+        XCTAssertEqual(file.pathExtension, expectedExtension)
+        if expectedExtension == "m2ts" {
+            let digest = SHA256.hash(data: try Data(contentsOf: file)).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(digest, try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_M2TS_SHA"]))
+            let nativePlayable = try? await AVURLAsset(url: file).load(.isPlayable)
+            XCTAssertNotEqual(nativePlayable, true, "AVKit must decline the exact authored local M2TS on this device.")
+            try await verifyExactM2TSDecoderAudio(file)
+            let stockTrack = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_M2TS_PGS"].flatMap(Int.init))
+            await library.restoreOfflineSubtitles(session: account)
+            let repaired = try XCTUnwrap(library.items(for: account.accountID).first)
+            let track = try XCTUnwrap(library.offlineSubtitles(for: repaired).first { $0.id == stockTrack },
+                                      "The exact saved M2TS must recover its stock-extracted embedded PGS.")
+            XCTAssertTrue(track.isExtractedEmbeddedPGS)
+            let subtitle = try XCTUnwrap(track.localFile)
+            XCTAssertTrue(try Data(contentsOf: subtitle).starts(with: Data("PG".utf8)))
+        }
         if let textID = environment["MOONFIN_LOCAL_AETHER_TEXT"].flatMap(Int.init) {
             let bitmap = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PGS"].flatMap(Int.init))
             let flagged = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_PGS_DEFAULT"].flatMap(Int.init))
@@ -84,6 +112,32 @@ final class AetherCompatibilityTests: XCTestCase {
         library.savePosition(40_000_000, for: downloaded)
         await library.refreshOfflinePlaybackProgress(session: account, includeSynced: false)
         XCTAssertEqual(library.items(for: account.accountID).first?.resumeTicks, 40_000_000)
+    }
+
+    @MainActor
+    private func verifyExactM2TSDecoderAudio(_ file: URL) async throws {
+        let playback = try AetherCompatibilityPlayback()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.windows.first(where: \.isKeyWindow)
+        let surface = UIWindow(windowScene: scene)
+        surface.rootViewController = UIHostingController(rootView: AetherPlayerSurface(engine: playback.engine))
+        surface.makeKeyAndVisible()
+        defer {
+            playback.engine.stop()
+            surface.isHidden = true
+            previousWindow?.makeKey()
+        }
+        try await playback.open(url: file, position: 4)
+        try await wait("The pinned existing engine must decode the unmodified M2TS at its nonzero source offset.") {
+            playback.sample()
+            return playback.hasFirstFrame && playback.isPlaying && playback.position > 4.35
+        }
+        let tracks = playback.engine.audioTracks
+        let languages = Set(tracks.compactMap { $0.language.map(SecondarySubtitleRules.canonicalLanguage) })
+        XCTAssertEqual(languages, ["jpn", "eng"])
+        let audio = try XCTUnwrap(tracks.first { $0.id == playback.engine.activeAudioTrackIndex })
+        XCTAssertEqual(audio.language.map(SecondarySubtitleRules.canonicalLanguage), "jpn")
+        print("The pinned decoder played the actual saved M2TS from Resume with its Japanese AC-3 stream active.")
     }
 
     @MainActor

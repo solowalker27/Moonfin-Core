@@ -6,21 +6,26 @@ import XCTest
 final class AetherCompatibilityUITests: XCTestCase {
     @MainActor
     func testStockDownloadedMatroskaResumesAndSeeksThroughLocalCompatibility() async throws {
-        try await verifyStockDownloadedMatroska(embeddedPGS: false)
+        try await verifyStockDownloadedOriginal(embeddedPGS: false)
     }
 
     // The local resolver exposes embedded original tracks and separately saved sidecars from the same edition.
     @MainActor
     func testStockDownloadedMatroskaEmbeddedPGSAndOffStayLocal() async throws {
-        try await verifyStockDownloadedMatroska(embeddedPGS: true)
+        try await verifyStockDownloadedOriginal(embeddedPGS: true)
     }
 
     @MainActor
-    private func verifyStockDownloadedMatroska(embeddedPGS: Bool) async throws {
+    func testStockDownloadedM2TSResumesSeeksAndShowsExactEmbeddedPGSOffline() async throws {
+        try await verifyStockDownloadedOriginal(embeddedPGS: false, m2ts: true)
+    }
+
+    @MainActor
+    private func verifyStockDownloadedOriginal(embeddedPGS: Bool, m2ts: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LOCAL_AETHER_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
               let key = environment["MOONFIN_LOCAL_AETHER_GATE"] else {
-            throw XCTSkip("Run the authorized stock offline Matroska fixture with the signed optional project.")
+            throw XCTSkip("Run the authorized stock offline Original fixture with the signed optional project.")
         }
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -55,6 +60,7 @@ final class AetherCompatibilityUITests: XCTestCase {
             let offline: Bool
             let episodeReads: Int
             let videoReads: Int
+            let bookmarkReads: Int
         }
         func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
             var request = URLRequest(url: url.appending(path: "fixture/" + route))
@@ -70,7 +76,7 @@ final class AetherCompatibilityUITests: XCTestCase {
         let alert = app.alerts["Playback Unavailable"]
         XCTAssertTrue(alert.waitForExistence(timeout: 10))
         let fallback = alert.buttons["Try Compatibility Playback"]
-        XCTAssertTrue(fallback.waitForExistence(timeout: 5), "The optional player must offer compatibility for the exact authorized local Matroska Original.")
+        XCTAssertTrue(fallback.waitForExistence(timeout: 5), "The optional player must offer compatibility for the exact authorized local \(m2ts ? "M2TS" : "Matroska") Original.")
         tap(fallback, in: app)
 
         let toggle = app.buttons["playback.compatibility.toggle"]
@@ -80,8 +86,12 @@ final class AetherCompatibilityUITests: XCTestCase {
             XCTAssertTrue(control.isHittable, app.debugDescription)
             control.tap()
         }
-        XCTAssertTrue(toggle.waitForExistence(timeout: 12), "The selected local Matroska must open in Aether.")
+        XCTAssertTrue(toggle.waitForExistence(timeout: 12), "The selected exact local Original must open in Aether.")
         XCTAssertEqual(toggle.label, "Pause")
+        if m2ts {
+            let movingPicture = try await waitsForM2TSMotion()
+            XCTAssertTrue(movingPicture, "The actual local M2TS picture must render its moving authored video pixels.")
+        }
         tapPlayer(toggle)
         XCTAssertTrue(toggle.wait(for: \.label, toEqual: "Play", timeout: 5))
         let slider = app.sliders["playback.videoTimeline.slider"]
@@ -122,6 +132,18 @@ final class AetherCompatibilityUITests: XCTestCase {
             XCTAssertTrue(externalPixels, "Switching to the exact repaired text must clear the embedded image.")
             tapPlayer(captionMenu)
             tap(yellow(), in: app)
+        } else if m2ts {
+            let selectedID = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_M2TS_PGS"])
+            let stockTitle = try XCTUnwrap(environment["MOONFIN_LOCAL_AETHER_M2TS_PGS_TITLE"])
+            tapPlayer(app.buttons["playback.externalSubtitles"])
+            let exact = app.buttons["playback.captions.primary.aether.\(selectedID)"].firstMatch
+            let selected = exact.exists ? exact
+                : app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", stockTitle)).firstMatch
+            XCTAssertTrue(selected.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(selected.isHittable, app.debugDescription)
+            selected.tap()
+            let pixels = try await waitsForCompatibilityBitmap(.yellow)
+            XCTAssertTrue(pixels, "The exact stock-extracted M2TS caption must render in the paused local picture.")
         }
         slider.adjust(toNormalizedSliderPosition: 0.61)
         let sought = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
@@ -133,7 +155,7 @@ final class AetherCompatibilityUITests: XCTestCase {
         XCTAssertEqual(assetSeconds(), held)
         XCTAssertEqual(toggle.label, "Play")
 
-        if embeddedPGS {
+        if embeddedPGS || m2ts {
             let pausedPixels = try await waitsForCompatibilityBitmap(.yellow)
             XCTAssertTrue(pausedPixels, "The selected embedded pixels must follow the paused source seek.")
             tapPlayer(app.buttons["playback.externalSubtitles"])
@@ -143,16 +165,60 @@ final class AetherCompatibilityUITests: XCTestCase {
             XCTAssertTrue(app.staticTexts["playback.subtitleText"].waitForNonExistence(timeout: 3))
             XCTAssertEqual(assetSeconds(), held)
             XCTAssertEqual(toggle.label, "Play")
-            print("Exact decoded default and selected embedded PGS, repaired local text and paused Off passed.")
+            if m2ts {
+                print("The exact saved M2TS PGS appeared after selection and cleared with Off while paused.")
+            } else {
+                print("Exact decoded default and selected embedded PGS, repaired local text and paused Off passed.")
+            }
         }
 
         let offline = try await receipt("details-receipt")
         XCTAssertTrue(offline.offline)
         XCTAssertEqual(offline.episodeReads, 0)
         XCTAssertEqual(offline.videoReads, 0)
-        print("Local Matroska compatibility Resume and paused seek used zero item or media requests.")
+        print("Local \(m2ts ? "M2TS" : "Matroska") compatibility Resume and paused seek used zero item or media requests.")
         tapPlayer(app.buttons["playback-close"])
         XCTAssertTrue(saved.waitForExistence(timeout: 8))
+        if m2ts {
+            let closed = try await receipt("details-receipt")
+            XCTAssertEqual(closed.videoReads, 0)
+            XCTAssertEqual(closed.episodeReads, closed.bookmarkReads)
+        }
+    }
+
+    @MainActor
+    private func waitsForM2TSMotion() async throws -> Bool {
+        let width = 160, height = 320
+        var initial: Double?
+        for _ in 0..<10 {
+            let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            var pixels = [UInt8](repeating: 0, count: width * height * 4)
+            let drew = pixels.withUnsafeMutableBytes { bytes -> Bool in
+                let info = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                guard let context = CGContext(data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info)
+                else { return false }
+                context.interpolationQuality = .none
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            XCTAssertTrue(drew)
+            var points = 0, center = 0
+            for y in 110..<212 {
+                for x in 7..<153 {
+                    let index = (y * width + x) * 4
+                    let r = Int(pixels[index]), g = Int(pixels[index + 1]), b = Int(pixels[index + 2])
+                    if b > g + 60, b > r + 80, g > 55 { points += 1; center += x }
+                }
+            }
+            if points >= 24 {
+                let position = Double(center) / Double(points)
+                if let initial, abs(initial - position) >= 7 { return true }
+                if initial == nil { initial = position }
+            }
+            try await Task.sleep(for: .milliseconds(220))
+        }
+        return false
     }
 
     private enum CompatibilityBitmap { case magenta, yellow, none }

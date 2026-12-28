@@ -269,6 +269,8 @@ Run `MoonfinNativeUITests/PictureInPictureUITests` with `TEST_RUNNER_MOONFIN_RUN
 
 Prepare the optional iPhone and iPad project with `python3 native-apple/Integration/prepare-aether-build.py`. Run `python3 native-apple/Integration/run-aether-compatibility-fixture.py` and set `TEST_RUNNER_MOONFIN_AETHER_COMPATIBILITY_FIXTURE_URL` to the printed loopback address for `AetherCompatibilityTests` and `AetherCompatibilityUITests` in the generated project. The fixture uses FFmpeg to create a Matroska clip from the demo video and verifies selection of the original provider playback session, pause and seek, and native playback for a version with cuts and mutes.
 
+Run `python3 native-apple/Integration/run-offline-aether-fixture.py --m2ts --device SIMULATOR_ID --xctestrun SIGNED_XCTESTRUN --seed-result SEED_RESULT --result UI_RESULT` for a Jellyfin M2TS Original in the optional iPhone build. The fixture verifies the exact downloaded alternate, Japanese audio selection in the pinned engine, and the stock-extracted embedded subtitle. With Jellyfin blocked, Downloads verifies the moving local picture, Resume, paused seek, subtitle selection and Off, and Close back to the saved item. The same runner with `--embedded-pgs` checks the MKV path.
+
 ## Live TV time shifting
 
 Live TV Timeline appears when AVPlayer reports a contiguous seekable range of at least one minute. Rewind, forward, and Go Live use that range on the player's media clock. Go Live seeks within the latest playable segment and resumes a paused player.

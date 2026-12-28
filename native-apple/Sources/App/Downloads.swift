@@ -83,7 +83,7 @@ struct DownloadedMedia: Codable, Identifiable {
         itemID?.isEmpty == false && mediaSourceID?.isEmpty != true
             && ["Movie", "Episode", "Video", "MusicVideo"].contains(mediaType ?? "")
             && (quality ?? .original) == .original && folder.isFileURL
-            && folder.appendingPathComponent(fileName).pathExtension.lowercased() == "mkv"
+            && ["mkv", "m2ts"].contains(folder.appendingPathComponent(fileName).pathExtension.lowercased())
             && localFileSize(in: folder) != nil
     }
     #endif
