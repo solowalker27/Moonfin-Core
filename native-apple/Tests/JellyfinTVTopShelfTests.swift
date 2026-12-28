@@ -271,6 +271,68 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         XCTAssertFalse(relaunched.isEnabled(row: album, accountID: viewer))
         XCTAssertFalse(relaunched.displaysFavoriteRows(accountID: "peer"))
     }
+
+    func testTheFavoritesSortIsIndependentOfTheMasterAndOtherViewerSettings() {
+        let viewer = "viewer"
+        let peer = "peer"
+        var layout = HomeLayout()
+        XCTAssertEqual(layout.favoriteRowOptions(accountID: viewer), .init(sort: .name, descending: false))
+        let selected = HomeFavoriteRowOptions(sort: .dateAdded, descending: true)
+        layout.setFavoriteRowOptions(selected, accountID: viewer)
+        layout.setDisplaysFavoriteRows(false, accountID: viewer)
+        layout = HomeLayout(data: layout.data)
+        XCTAssertFalse(layout.displaysFavoriteRows(accountID: viewer))
+        XCTAssertEqual(layout.favoriteRowOptions(accountID: viewer), selected)
+        XCTAssertEqual(layout.favoriteRowOptions(accountID: peer), .init(sort: .name, descending: false))
+        layout.setDisplaysFavoriteRows(true, accountID: viewer)
+        XCTAssertEqual(layout.favoriteRowOptions(accountID: viewer), selected)
+        XCTAssertEqual(layout.genreOptions(accountID: viewer).rowSort, .name)
+        XCTAssertEqual(layout.collectionRowOptions(accountID: viewer).sort, .playlistOrder)
+        XCTAssertEqual(layout.playlistRowOptions(accountID: viewer).sort, .playlistOrder)
+    }
+
+    func testTheFavoritesItemsAPISortKeepsExactViewerAndTypedRequestBoundaries() throws {
+        XCTAssertEqual(HomeStudioShelf.Sort.allCases.map(\.rawValue), [
+            "SortName", "DateCreated,SortName", "DateLastContentAdded,SortName", "PremiereDate,SortName",
+            "OfficialRating,SortName", "Runtime,SortName", "Random", "CriticRating,SortName",
+            "CommunityRating,SortName", "DatePlayed,SortName", "PlayCount,SortName", "AlbumArtist,Album,SortName",
+            "Album,SortName", "Artist,Album,SortName", "IndexNumber,SortName", "Genre,SortName", "IsFolder,SortName",
+        ])
+        func server(_ kind: ServerKind) -> MediaServer {
+            MediaServer(session: .init(
+                baseURL: URL(string: "http://localhost:8096")!, serverName: "Fixture", kind: kind, userID: "viewer", userName: "Viewer",
+                token: "scoped-fixture", deviceID: "favorite-sort-test"))
+        }
+        func query(_ request: URLRequest) throws -> [String: String] {
+            let url = try XCTUnwrap(request.url)
+            let parts = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+            return Dictionary(uniqueKeysWithValues: (parts.queryItems ?? []).compactMap { item in
+                item.value.map { (item.name, $0) }
+            })
+        }
+
+        let jellyfin = server(.jellyfin)
+        let options = HomeFavoriteRowOptions(sort: .dateAdded, descending: true)
+        let types: [HomeSupplement: String] = [
+            .favoriteMovies: "Movie", .favoriteShows: "Series", .favoriteAlbums: "MusicAlbum", .favoriteSongs: "Audio",
+        ]
+        for (section, type) in types {
+            let request = try section.favoriteRequest(server: jellyfin, favoriteOptions: options)
+            XCTAssertEqual(request.url?.path, "/Users/viewer/Items")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("scoped-fixture") == true)
+            XCTAssertEqual(try query(request), [
+                "IncludeItemTypes": type, "Recursive": "true", "Filters": "IsFavorite",
+                "SortBy": "DateCreated,SortName", "SortOrder": "Descending", "Limit": "18", "Fields": "Overview,Genres",
+            ])
+        }
+        let defaultJellyfin = try HomeSupplement.favoriteMovies.favoriteRequest(server: jellyfin)
+        XCTAssertEqual(try query(defaultJellyfin)["SortBy"], "SortName")
+        XCTAssertNil(try query(defaultJellyfin)["SortOrder"])
+        let emby = try HomeSupplement.favoriteMovies.favoriteRequest(server: server(.emby), favoriteOptions: options)
+        XCTAssertEqual(try query(emby)["SortBy"], "SortName")
+        XCTAssertNil(try query(emby)["SortOrder"])
+        XCTAssertThrowsError(try HomeSupplement.collections.favoriteRequest(server: jellyfin, favoriteOptions: options))
+    }
 }
 
 final class AppleTVStudioRowTests: XCTestCase {
@@ -1224,6 +1286,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let genre: String
             let peerGenre: String
             let hiddenLibraries: [String]
+            let orders: [String: [String: [String]]]?
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         func signIn(_ name: String, passwordKey: String, expectedID: String) async throws -> ServerSession {
@@ -1253,6 +1316,14 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             layout.setDiscoversGenreRows(true, accountID: session.accountID)
             layout.setEnabled(true, row: "home-discovered-genre:\(genre.lowercased())", accountID: session.accountID)
             layout.setGenreOptions(.init(scope: .movies), accountID: session.accountID)
+            if stock.orders != nil {
+                layout.setDisplaysFavoriteRows(true, accountID: session.accountID)
+                layout.setEnabled(true, row: HomeSupplement.favoriteMovies.id, accountID: session.accountID)
+                layout.setEnabled(true, row: HomeSupplement.favoriteShows.id, accountID: session.accountID)
+                let anchor = "home-discovered-genre:\(genre.lowercased())"
+                let rowOrder = [anchor, HomeSupplement.favoriteMovies.id, HomeSupplement.favoriteShows.id]
+                layout.move(row: anchor, aheadOf: HomeSupplement.favoriteMovies.id, defaults: rowOrder, accountID: session.accountID)
+            }
         }
         defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
         defaults.set(layout.data, forKey: HomeLayout.storageKey)

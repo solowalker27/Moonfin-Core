@@ -60,6 +60,12 @@ struct HomeView: View {
         let owners: [ServerSession]
     }
 
+    private struct SupplementLoad: Equatable {
+        let session: ServerSession
+        let sections: Set<HomeSupplement>
+        let favoriteOptions: HomeFavoriteRowOptions?
+    }
+
     private struct LibraryListShelfLoad: Equatable {
         let kind: LibraryListKind
         let session: ServerSession
@@ -1080,8 +1086,13 @@ struct HomeView: View {
         })
     }
 
-    private var supplementLoadSections: Set<HomeSupplement> {
-        allowsLibraryListDiscovery ? enabledSupplements.subtracting([.collections, .playlists]) : enabledSupplements
+    private var supplementLoad: SupplementLoad? {
+        guard let session = catalog.server?.session else { return nil }
+        let enabled = enabledSupplements
+        let sections = allowsLibraryListDiscovery ? enabled.subtracting([.collections, .playlists]) : enabled
+        let options = allowsLibraryListDiscovery && sections.contains(where: \.isFavorite)
+            ? layout.favoriteRowOptions(accountID: accountID) : nil
+        return .init(session: session, sections: sections, favoriteOptions: options)
     }
 
     private func libraryListShelfLoad(_ kind: LibraryListKind) -> LibraryListShelfLoad? {
@@ -1522,7 +1533,7 @@ struct HomeView: View {
         .task(id: gameLoad) {
             if let load = gameLoad, let client = gamesClient(for: load.context) { await gamesHome.load(load.shelves, client: client) }
         }
-        .task(id: supplementLoadSections) { await loadSupplements(supplementLoadSections) }
+        .task(id: supplementLoad) { await loadSupplements(supplementLoad) }
         .task(id: libraryListShelfLoad(.collection)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.collection)) }
         .task(id: libraryListShelfLoad(.playlist)) { await loadSortedLibraryListShelf(libraryListShelfLoad(.playlist)) }
         .task(id: libraryListDiscoveryLoad(.collection)) { await discoverLibraryLists(libraryListDiscoveryLoad(.collection)) }
@@ -1777,17 +1788,19 @@ struct HomeView: View {
         open(item)
     }
 
-    private func loadSupplements(_ sections: Set<HomeSupplement>) async {
-        guard let server = catalog.server else { return }
+    private func loadSupplements(_ load: SupplementLoad?) async {
+        guard !Task.isCancelled, let load, load == supplementLoad, let server = catalog.server else { return }
         let results = await withTaskGroup(of: (HomeSupplement, [MediaItem]).self) { group in
-            for section in sections {
-                group.addTask { (section, (try? await section.load(server: server)) ?? []) }
+            for section in load.sections {
+                group.addTask {
+                    (section, (try? await section.load(server: server, favoriteOptions: load.favoriteOptions)) ?? [])
+                }
             }
             var result: [HomeSupplement: [MediaItem]] = [:]
             for await (section, items) in group { result[section] = items }
             return result
         }
-        if !Task.isCancelled, sections == supplementLoadSections { supplements = results }
+        if !Task.isCancelled, load == supplementLoad { supplements = results }
     }
 
     private func loadSortedLibraryListShelf(_ load: LibraryListShelfLoad?) async {
@@ -1992,7 +2005,7 @@ struct HomeView: View {
 
         await catalog.loadHome(force: true)
         guard !Task.isCancelled, owner == nil || owner == accounts.active else { return }
-        await loadSupplements(supplementLoadSections)
+        await loadSupplements(supplementLoad)
         await loadSeerrHome(seerrHomeContext)
         await externalCharts.discover(context: discoverContext)
         await externalCharts.load(chartQuery, refresh: true)
@@ -2469,13 +2482,15 @@ struct HomeLayoutEditor: View {
 
     private enum LibraryListSortRoute: Hashable {
         case field(LibraryListKind), direction(LibraryListKind), genreField, genreDirection
+        case favoriteField, favoriteDirection
 
         var title: LocalizedStringResource {
             switch self {
             case .field(.collection): LocalizedStringResource("Collections Row Sorting")
             case .field(.playlist): LocalizedStringResource("Playlist Row Sorting")
             case .genreField: LocalizedStringResource("Genres Row Sorting")
-            case .direction, .genreDirection: LocalizedStringResource("Sort Order")
+            case .favoriteField: LocalizedStringResource("Favorites Row Sorting")
+            case .direction, .genreDirection, .favoriteDirection: LocalizedStringResource("Sort Order")
             }
         }
 
@@ -2487,6 +2502,8 @@ struct HomeLayoutEditor: View {
                 return kind == .playlist ? "home.playlists.sort-order" : "home.collections.sort-order"
             case .genreField: return "home.genres.sort"
             case .genreDirection: return "home.genres.sort-order"
+            case .favoriteField: return "home.favorites.sort"
+            case .favoriteDirection: return "home.favorites.sort-order"
             }
         }
     }
@@ -2850,6 +2867,14 @@ struct HomeLayoutEditor: View {
                             #if os(tvOS)
                             .focused($rowFocus, equals: .favoriteRowsDisplay)
                             .id(RowFocus.favoriteRowsDisplay)
+                            #endif
+                            #if os(tvOS)
+                            if layout.displaysFavoriteRows(accountID: accountID) {
+                                let options = layout.favoriteRowOptions(accountID: accountID)
+                                libraryListSortLink(.favoriteField, value: options.sort.title)
+                                libraryListSortLink(.favoriteDirection, value: options.descending
+                                    ? String(localized: "Descending") : String(localized: "Ascending"))
+                            }
                             #endif
                             Toggle("Display Collections Rows", isOn: Binding(
                                 get: { layout.discoversCollectionRows(accountID: accountID) },
@@ -3247,6 +3272,17 @@ struct HomeLayoutEditor: View {
                 libraryListSortDirections(descending: libraryListOptions(kind).descending) { descending in
                     updateLibraryListRowOption(kind, \.descending, value: descending)
                 }
+            case .favoriteField:
+                let options = layout.favoriteRowOptions(accountID: accountID)
+                ForEach(HomeStudioShelf.Sort.allCases) { sort in
+                    libraryListSortChoice(sort.title, selected: options.sort == sort) {
+                        updateFavoriteRowOption(\.sort, value: sort)
+                    }
+                }
+            case .favoriteDirection:
+                libraryListSortDirections(descending: layout.favoriteRowOptions(accountID: accountID).descending) { descending in
+                    updateFavoriteRowOption(\.descending, value: descending)
+                }
             case .genreField:
                 let options = layout.genreOptions(accountID: accountID)
                 ForEach(HomeStudioShelf.Sort.allCases) { sort in
@@ -3280,6 +3316,15 @@ struct HomeLayoutEditor: View {
             }
         }
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func updateFavoriteRowOption<Value>(_ keyPath: WritableKeyPath<HomeFavoriteRowOptions, Value>, value: Value) {
+        update { layout in
+            var options = layout.favoriteRowOptions(accountID: accountID)
+            options[keyPath: keyPath] = value
+            layout.setFavoriteRowOptions(options, accountID: accountID)
+        }
+        libraryListSortRoute = nil
     }
 
     private func updateLibraryListRowOption<Value>(_ kind: LibraryListKind, _ keyPath: WritableKeyPath<HomeLibraryListRowOptions, Value>,

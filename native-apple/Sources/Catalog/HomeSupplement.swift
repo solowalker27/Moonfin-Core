@@ -36,6 +36,13 @@ struct HomeLibraryListRowOptions: Codable, Equatable, Sendable {
     var sortOrder: String { descending ? "Descending" : "Ascending" }
 }
 
+struct HomeFavoriteRowOptions: Codable, Equatable, Sendable {
+    var sort: HomeStudioShelf.Sort = .name
+    var descending = false
+
+    var sortOrder: String { descending ? "Descending" : "Ascending" }
+}
+
 enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
     case favoriteMovies, favoriteShows, favoriteAlbums, favoriteSongs, playlists, collections
 
@@ -65,11 +72,11 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         }
     }
 
-    func load(server: MediaServer) async throws -> [MediaItem] {
+    func load(server: MediaServer, favoriteOptions: HomeFavoriteRowOptions? = nil) async throws -> [MediaItem] {
         if self == .playlists || self == .collections {
             return Array(try await LibraryListsClient(server: server).lists(self == .playlists ? .playlist : .collection).prefix(18))
         }
-        let request = try favoriteRequest(server: server)
+        let request = try favoriteRequest(server: server, favoriteOptions: favoriteOptions)
         let data = try await server.send(request)
         if server.session.kind == .plex {
             let page = try PlexCatalog.decodePage(data, endpoint: .items(parentID: nil, startIndex: 0, sort: .title, filter: .favorite))
@@ -79,7 +86,7 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
         return Array(page.items.prefix(18))
     }
 
-    func favoriteRequest(server: MediaServer) throws -> URLRequest {
+    func favoriteRequest(server: MediaServer, favoriteOptions: HomeFavoriteRowOptions? = nil) throws -> URLRequest {
         guard self != .playlists && self != .collections else { throw MediaServerError.invalidURL }
         if server.session.kind == .plex {
             let plexType = switch self {
@@ -97,13 +104,16 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
             server.authorize(&request)
             return request
         }
-        return try server.request(path: ["Users", server.session.userID, "Items"], query: [
+        let options = server.session.kind == .jellyfin ? favoriteOptions : nil
+        var query = [
             URLQueryItem(name: "IncludeItemTypes", value: mediaType),
             URLQueryItem(name: "Recursive", value: "true"),
             URLQueryItem(name: "Filters", value: "IsFavorite"),
-            URLQueryItem(name: "SortBy", value: "SortName"),
+            URLQueryItem(name: "SortBy", value: options?.sort.rawValue ?? "SortName"),
             URLQueryItem(name: "Limit", value: "18"),
             URLQueryItem(name: "Fields", value: "Overview,Genres")
-        ])
+        ]
+        if let options { query.append(URLQueryItem(name: "SortOrder", value: options.sortOrder)) }
+        return try server.request(path: ["Users", server.session.userID, "Items"], query: query)
     }
 }

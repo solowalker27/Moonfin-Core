@@ -86,6 +86,7 @@ struct HomeLayout {
         var studioOptions: HomeStudioShelf.Options?
         var displaysStudioRow: Bool?
         var displaysFavoriteRows: Bool?
+        var favoriteRowOptions: HomeFavoriteRowOptions?
         var seasonalHomePreferences: SeasonalHomePreferences?
         var syncsSeasonalPreferences: Bool?
         var pendingSeasonalPreferences: MoonbaseSeasonalPreferences?
@@ -179,6 +180,14 @@ struct HomeLayout {
 
     mutating func setGenreOptions(_ options: FederatedHomeGenres.Options, accountID: String) {
         accounts[accountID, default: AccountLayout()].genreOptions = options
+    }
+
+    func favoriteRowOptions(accountID: String) -> HomeFavoriteRowOptions {
+        accounts[accountID]?.favoriteRowOptions ?? .init()
+    }
+
+    mutating func setFavoriteRowOptions(_ options: HomeFavoriteRowOptions, accountID: String) {
+        accounts[accountID, default: AccountLayout()].favoriteRowOptions = options
     }
 
     func displaysFavoriteRows(accountID: String) -> Bool {
