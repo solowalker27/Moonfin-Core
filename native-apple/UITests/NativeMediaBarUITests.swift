@@ -1359,6 +1359,171 @@ final class NativeMediaBarUITests: XCTestCase {
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinEditHomeGroupsStartCollapsedAndPreserveEnabledOrder() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin Edit Home groups fixture.")
+        }
+        struct Stock: Decodable {
+            struct Rows: Decodable { let movieID: String; let episodeID: String }
+            let editOrder: Rows
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable { let offset: Int; let authorized: Bool; let status: Int }
+            struct Activity: Decodable {}
+            let pages: [Page]
+            let transport: [Activity]
+            let otherPaging: [Activity]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8)).editOrder
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let resumeHeading = app.staticTexts["catalog.shelf.heading.builtin:resume"].firstMatch
+        let nextHeading = app.staticTexts["catalog.shelf.heading.builtin:next"].firstMatch
+        let pinnedHeading = app.staticTexts["Pinned Libraries"].firstMatch
+        let movie = app.buttons["catalog.item.\(stock.movieID)"].firstMatch
+        let episode = app.buttons["catalog.item.\(stock.episodeID)"].firstMatch
+        let resume = app.switches["home.row.builtin:resume"].firstMatch
+        let nextUp = app.switches["home.row.builtin:next"].firstMatch
+        let pinned = app.switches["home.row.builtin:pinned"].firstMatch
+        let latest = app.switches["home.row.builtin:latest"].firstMatch
+        let favorite = app.switches["home.row.supplement:favoriteMovies"].firstMatch
+        let general = app.descendants(matching: .any).matching(identifier: "home.rows.group.general").firstMatch
+        let favorites = app.descendants(matching: .any).matching(identifier: "home.rows.group.favorites").firstMatch
+        let editorRowIDs = ["home.row.builtin:resume", "home.row.builtin:next", "home.row.builtin:pinned"]
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: { $0.hasFocus }) {
+                return true
+            }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && cell.hasFocus
+        }
+        func waitForFocus(_ element: XCUIElement, message: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while !focused(element), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(focused(element), message + "\n" + app.debugDescription)
+        }
+        func reach(_ element: XCUIElement, using direction: XCUIRemote.Button) {
+            for _ in 0..<20 {
+                if focused(element) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func openEditor() {
+            reach(options, using: .down)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Edit Home")).firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func assertHome(pinned expected: Bool) {
+            XCTAssertTrue(home.waitForExistence(timeout: 10), app.debugDescription)
+            for _ in 0..<8 where !resumeHeading.exists || !nextHeading.exists { remote.press(.up) }
+            XCTAssertTrue(resumeHeading.exists && nextHeading.exists, app.debugDescription)
+            XCTAssertLessThan(resumeHeading.frame.minY, nextHeading.frame.minY, app.debugDescription)
+            XCTAssertTrue(movie.exists && episode.exists, app.debugDescription)
+            if expected {
+                for _ in 0..<8 where !pinnedHeading.exists { remote.press(.down) }
+                XCTAssertTrue(pinnedHeading.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertLessThan(nextHeading.frame.minY, pinnedHeading.frame.minY, app.debugDescription)
+            } else {
+                XCTAssertFalse(pinnedHeading.exists, app.debugDescription)
+            }
+        }
+        func assertEnabledOrder(pinned expected: Bool) {
+            let order = app.switches.matching(NSPredicate(format: "identifier IN %@", editorRowIDs))
+                .allElementsBoundByIndex.filter { $0.value as? String == "1" }.map(\.identifier)
+            XCTAssertEqual(order, expected ? editorRowIDs : Array(editorRowIDs.prefix(2)), app.debugDescription)
+        }
+        func assertInitiallyCollapsed(pinned expected: Bool) async throws {
+            XCTAssertEqual(pinned.exists, expected, "A disabled Pinned Libraries toggle must wait inside its closed group.\n" + app.debugDescription)
+            XCTAssertFalse(latest.exists, app.debugDescription)
+            XCTAssertFalse(favorite.exists, app.debugDescription)
+            XCTAssertTrue(general.exists && favorites.exists, app.debugDescription)
+            try await waitForFocus(resume, message: "Edit Home should initially focus its first enabled row.")
+            assertEnabledOrder(pinned: expected)
+        }
+        func closeEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        assertHome(pinned: false)
+        openEditor()
+        try await assertInitiallyCollapsed(pinned: false)
+        reach(general, using: .down)
+        remote.press(.select)
+        XCTAssertTrue(pinned.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(pinned.value as? String, "0")
+        XCTAssertEqual(latest.value as? String, "0")
+        XCTAssertFalse(favorite.exists, app.debugDescription)
+        reach(pinned, using: .down)
+        remote.press(.select)
+        try await waitForFocus(latest, message: "Enabling Pinned Libraries keeps focus with the next disabled row in General.")
+        XCTAssertEqual(pinned.value as? String, "1")
+        XCTAssertEqual(latest.value as? String, "0")
+        assertEnabledOrder(pinned: true)
+        reach(general, using: .up)
+        remote.press(.select)
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(pinned.value as? String, "1")
+        closeEditor()
+        assertHome(pinned: true)
+
+        app.terminate()
+        app.launch()
+        assertHome(pinned: true)
+        openEditor()
+        try await assertInitiallyCollapsed(pinned: true)
+        reach(favorites, using: .down)
+        remote.press(.select)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(favorite.value as? String, "0")
+        XCTAssertFalse(latest.exists, app.debugDescription)
+        reach(favorites, using: .up)
+        remote.press(.select)
+        XCTAssertTrue(favorite.waitForNonExistence(timeout: 8), app.debugDescription)
+        reach(pinned, using: .up)
+        remote.press(.select)
+        try await waitForFocus(nextUp, message: "Disabling the last enabled row returns focus to its enabled neighbor.")
+        XCTAssertTrue(pinned.waitForNonExistence(timeout: 8), app.debugDescription)
+        assertEnabledOrder(pinned: false)
+        reach(general, using: .down)
+        remote.press(.select)
+        XCTAssertTrue(pinned.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(pinned.value as? String, "0")
+        XCTAssertEqual(latest.value as? String, "0")
+        XCTAssertTrue(focused(general), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(pinned.waitForNonExistence(timeout: 8), app.debugDescription)
+        closeEditor()
+        assertHome(pinned: false)
+        app.terminate()
+        app.launch()
+        assertHome(pinned: false)
+
+        var request = URLRequest(url: address.appending(path: "fixture/state"))
+        request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertTrue(receipt.transport.isEmpty && receipt.otherPaging.isEmpty)
+        XCTAssertTrue(receipt.pages.allSatisfy { $0.offset == 0 && $0.authorized && $0.status == 200 })
+    }
+
+    @MainActor
     func testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
@@ -1434,6 +1599,7 @@ final class NativeMediaBarUITests: XCTestCase {
         let resumeToggle = toggle("resume")
         let pinnedToggle = toggle("pinned")
         let nextToggle = toggle("next")
+        let general = app.descendants(matching: .any).matching(identifier: "home.rows.group.general").firstMatch
         let nextCell = app.cells.containing(.switch, identifier: "home.row.builtin:next").firstMatch
         func moveControl(_ direction: String, label: String) -> XCUIElement {
             let control = app.buttons["home.row.move-\(direction).builtin:next"].firstMatch
@@ -1442,13 +1608,17 @@ final class NativeMediaBarUITests: XCTestCase {
         var moveUp: XCUIElement { moveControl("up", label: "Move Up") }
         var moveDown: XCUIElement { moveControl("down", label: "Move Down") }
         func editorOrder() -> [String] {
-            let identifiers = ["resume", "pinned", "next"].map { "home.row.builtin:" + $0 }
+            let identifiers = ["resume", "next"].map { "home.row.builtin:" + $0 }
             return app.switches.matching(NSPredicate(format: "identifier IN %@", identifiers))
                 .allElementsBoundByIndex.map(\.identifier)
         }
         func focused(_ element: XCUIElement?) -> Bool {
             guard let element, element.exists else { return false }
-            return element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains { $0.hasFocus }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: { $0.hasFocus }) {
+                return true
+            }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && cell.hasFocus
         }
         func reaches(_ destination: XCUIElement, direction: XCUIRemote.Button, moves: Int) {
             for _ in 0..<moves where !focused(destination) { remote.press(direction) }
@@ -1481,8 +1651,8 @@ final class NativeMediaBarUITests: XCTestCase {
             remote.press(.down)
         }
         XCTAssertTrue(focused(nextCell) || focused(nextToggle) || focused(moveUp) || focused(moveDown), app.debugDescription)
-        XCTAssertEqual(editorOrder(), ["home.row.builtin:resume", "home.row.builtin:pinned", "home.row.builtin:next"], app.debugDescription)
-        assertPinnedOff()
+        XCTAssertEqual(editorOrder(), ["home.row.builtin:resume", "home.row.builtin:next"], app.debugDescription)
+        XCTAssertFalse(pinnedToggle.exists, app.debugDescription)
         XCTAssertEqual(nextToggle.value as? String, "1")
         XCTAssertEqual(resumeToggle.value as? String, "1")
         if !focused(moveUp), focused(nextToggle) || focused(nextCell) { remote.press(.down) }
@@ -1490,18 +1660,30 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(focused(moveUp), "The Siri Remote must focus Next Up’s own Move Up without selecting its Toggle.\n\(app.debugDescription)")
         XCTAssertTrue(moveUp.isEnabled, app.debugDescription)
         remote.press(.select)
-        let expectedOrder = ["home.row.builtin:next", "home.row.builtin:resume", "home.row.builtin:pinned"]
+        let expectedOrder = ["home.row.builtin:next", "home.row.builtin:resume"]
         let deadline = ContinuousClock.now + .seconds(6)
         while editorOrder() != expectedOrder, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(150))
         }
         XCTAssertEqual(editorOrder(), expectedOrder,
                        "One Move Up must place Next Up ahead of the previous enabled Home row.")
-        assertPinnedOff()
         XCTAssertEqual(nextToggle.value as? String, "1")
         XCTAssertEqual(resumeToggle.value as? String, "1")
         XCTAssertTrue(moveDown.isEnabled)
-        XCTAssertTrue(focused(nextToggle) || focused(moveDown), app.debugDescription)
+        let focusDeadline = ContinuousClock.now + .seconds(6)
+        while !focused(moveDown), ContinuousClock.now < focusDeadline { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertTrue(focused(moveDown), app.debugDescription)
+        XCTAssertFalse(pinnedToggle.exists, app.debugDescription)
+        for _ in 0..<12 {
+            if focused(general) { break }
+            remote.press(.down)
+        }
+        XCTAssertTrue(focused(general), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(pinnedToggle.waitForExistence(timeout: 8), app.debugDescription)
+        assertPinnedOff()
+        remote.press(.select)
+        XCTAssertTrue(pinnedToggle.waitForNonExistence(timeout: 8), app.debugDescription)
 
         remote.press(.menu)
         XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
