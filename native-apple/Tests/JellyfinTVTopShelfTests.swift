@@ -315,7 +315,7 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         let options = HomeFavoriteRowOptions(sort: .dateAdded, descending: true)
         let types: [HomeSupplement: String] = [
             .favoriteMovies: "Movie", .favoriteShows: "Series", .favoriteEpisodes: "Episode",
-            .favoriteAlbums: "MusicAlbum", .favoriteSongs: "Audio",
+            .favoritePeople: "Person", .favoriteAlbums: "MusicAlbum", .favoriteSongs: "Audio",
         ]
         for (section, type) in types {
             let request = try section.favoriteRequest(server: jellyfin, favoriteOptions: options)
@@ -335,6 +335,8 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         XCTAssertThrowsError(try HomeSupplement.collections.favoriteRequest(server: jellyfin, favoriteOptions: options))
         XCTAssertThrowsError(try HomeSupplement.favoriteEpisodes.favoriteRequest(server: server(.emby)))
         XCTAssertThrowsError(try HomeSupplement.favoriteEpisodes.favoriteRequest(server: server(.plex)))
+        XCTAssertThrowsError(try HomeSupplement.favoritePeople.favoriteRequest(server: server(.emby)))
+        XCTAssertThrowsError(try HomeSupplement.favoritePeople.favoriteRequest(server: server(.plex)))
     }
 
     func testTypedFavoritePagingUsesTheRawCursorAndBoundsTheVisibleShelf() throws {
@@ -386,7 +388,7 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         let server = MediaServer(session: session)
         let options = HomeFavoriteRowOptions(sort: .dateAdded, descending: true)
         for (section, type) in [(HomeSupplement.favoriteMovies, "Movie"), (.favoriteShows, "Series"),
-                                (.favoriteEpisodes, "Episode")] {
+                                (.favoriteEpisodes, "Episode"), (.favoritePeople, "Person")] {
             let request = try section.favoriteRequest(server: server, favoriteOptions: options, pageOffset: 15)
             let url = try XCTUnwrap(request.url)
             XCTAssertEqual(url.path, "/Users/viewer/Items")
@@ -424,6 +426,30 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         XCTAssertTrue(layout.isEnabled(row: episodes, accountID: viewer))
         XCTAssertTrue(HomeSupplement.favoriteEpisodes.supportsFavoritePaging)
         XCTAssertEqual(HomeSupplement.favoriteEpisodes.mediaType, "Episode")
+    }
+
+    func testFavoritePeopleAreIndividuallyDisabledAndRemainNonplayable() {
+        let viewer = "viewer"
+        let peer = "peer"
+        let people = HomeSupplement.favoritePeople.id
+        let episodes = HomeSupplement.favoriteEpisodes.id
+        var layout = HomeLayout()
+        layout.setDisplaysFavoriteRows(true, accountID: viewer)
+        XCTAssertFalse(layout.isEnabled(row: people, accountID: viewer))
+        layout.setFavoriteRowEnabledInLayout(true, row: people, accountID: viewer)
+        layout.setDisplaysFavoriteRows(false, accountID: viewer)
+        layout = HomeLayout(data: layout.data)
+
+        XCTAssertFalse(layout.displaysFavoriteRows(accountID: viewer))
+        XCTAssertTrue(layout.isEnabled(row: people, accountID: viewer))
+        XCTAssertFalse(layout.isEnabled(row: people, accountID: peer))
+        XCTAssertFalse(layout.isEnabled(row: episodes, accountID: viewer))
+        XCTAssertTrue(HomeSupplement.favoritePeople.isJellyfinTVOnly)
+        XCTAssertTrue(HomeSupplement.favoritePeople.supportsFavoritePaging)
+        XCTAssertEqual(HomeSupplement.favoritePeople.mediaType, "Person")
+        let person = MediaItem(id: "person", name: "Synthetic Person", type: "Person")
+        XCTAssertFalse(person.isPlayable)
+        XCTAssertTrue(person.hasChildren)
     }
 }
 
@@ -1380,9 +1406,10 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let hiddenLibraries: [String]
             let orders: [String: [String: [String]]]?
             let pages: [String: [String: [String]]]?
-            let episodes: Episodes?
+            let episodes: FavoriteSeedItem?
+            let people: FavoriteSeedItem?
 
-            struct Episodes: Decodable { let target: String }
+            struct FavoriteSeedItem: Decodable { let target: String }
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         func signIn(_ name: String, passwordKey: String, expectedID: String) async throws -> ServerSession {
@@ -1412,22 +1439,22 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             layout.setDiscoversGenreRows(true, accountID: session.accountID)
             layout.setEnabled(true, row: "home-discovered-genre:\(genre.lowercased())", accountID: session.accountID)
             layout.setGenreOptions(.init(scope: .movies), accountID: session.accountID)
-            if stock.episodes != nil || stock.orders != nil || stock.pages != nil {
+            if stock.episodes != nil || stock.people != nil || stock.orders != nil || stock.pages != nil {
                 layout.setDisplaysFavoriteRows(true, accountID: session.accountID)
                 layout.setEnabled(true, row: HomeSupplement.favoriteMovies.id, accountID: session.accountID)
                 layout.setEnabled(true, row: HomeSupplement.favoriteShows.id, accountID: session.accountID)
                 let anchor = "home-discovered-genre:\(genre.lowercased())"
                 let rowOrder = [anchor, HomeSupplement.favoriteMovies.id, HomeSupplement.favoriteShows.id]
                 layout.move(row: anchor, aheadOf: HomeSupplement.favoriteMovies.id, defaults: rowOrder, accountID: session.accountID)
-                if stock.episodes != nil {
+                if stock.episodes != nil || stock.people != nil {
                     let isActor = session.accountID == viewer.accountID
                     layout.setDisplaysFavoriteRows(!isActor, accountID: session.accountID)
-                    if isActor {
+                    if isActor && stock.episodes != nil {
                         layout.setFavoriteRowOptions(.init(sort: .dateAdded), accountID: session.accountID)
-                    } else {
-                        let episode = "supplement:favoriteEpisodes"
-                        layout.setEnabled(true, row: episode, accountID: session.accountID)
-                        layout.move(row: episode, after: HomeSupplement.favoriteShows.id, defaults: rowOrder + [episode],
+                    } else if !isActor {
+                        let row = stock.episodes != nil ? "supplement:favoriteEpisodes" : "supplement:favoritePeople"
+                        layout.setEnabled(true, row: row, accountID: session.accountID)
+                        layout.move(row: row, after: HomeSupplement.favoriteShows.id, defaults: rowOrder + [row],
                                     accountID: session.accountID)
                     }
                 }

@@ -1082,7 +1082,7 @@ struct HomeView: View {
     }
 
     private var availableSupplements: [HomeSupplement] {
-        HomeSupplement.allCases.filter { $0 != .favoriteEpisodes || allowsLibraryListDiscovery }
+        HomeSupplement.allCases.filter { !$0.isJellyfinTVOnly || allowsLibraryListDiscovery }
     }
 
     private var enabledSupplements: Set<HomeSupplement> {
