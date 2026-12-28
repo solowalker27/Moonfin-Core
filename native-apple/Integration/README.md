@@ -1557,6 +1557,17 @@ Add `--keyboard-back` with a fresh result bundle for the native keyboard lifecyc
 
 Run the signed iPhone hosted `LiveSyncPlayTests` against stock Jellyfin with the `Moonfin Plain Fixture` catalog item. Give the existing `MOONFIN_LIVE_JELLYFIN_USER` account group creation and join permission. Set `MOONFIN_LIVE_SYNCPLAY_GUEST` and `MOONFIN_LIVE_SYNCPLAY_GUEST_PASSWORD` for a separate join-only viewer, and set `MOONFIN_LIVE_SYNCPLAY_OUTSIDER` and `MOONFIN_LIVE_SYNCPLAY_OUTSIDER_PASSWORD` for a viewer without SyncPlay permission. Supply these in the hosted test environment alongside the stock Jellyfin URL and owner password. Check the result bundle for an executed pass for the separate-viewer case.
 
+## Jellyfin Latest library See All on Apple TV
+
+```sh
+TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-latest-see-all.py SIMULATOR_ID \
+  --derived-data /private/tmp/MoonfinLatestSeeAllDerived \
+  --result-bundle /private/tmp/MoonfinLatestSeeAll.xcresult \
+  --receipt /private/tmp/MoonfinLatestSeeAll.json
+```
+
+The stock fixture gives an ordinary viewer separate Movie and TV libraries and an empty library. A fourth library is outside the viewer's permissions. The signed Siri Remote test moves right from the last title to See All, opens the exact populated library, and checks that Back restores the same card. The Movie path plays an exact grid selection at its saved stock bookmark and verifies one accepted Stop. Selecting a normal title on the Latest shelf still opens its Details directly.
+
 ## Jellyfin Latest Media Top Shelf on Apple TV
 
 Run `python3 native-apple/Integration/run-tvos-top-shelf-fixture.py` and set `TEST_RUNNER_MOONFIN_TV_TOP_SHELF_FIXTURE` to its printed address. Run the signed `JellyfinTVTopShelfTests` and `MoonfinUITests/testAppleTVTopShelfDisplaysThePublishedJellyfinTitleAndOpensIt` on the same dedicated Apple TV simulator with parallel testing disabled. The fixture verifies authorized artwork delivered through a header-authenticated request. The system test leaves Moonfin, verifies the rendered artwork on the Apple TV Home Screen, and enters the tile with Siri Remote. The manifest and its artwork are local to the shared container.

@@ -1819,6 +1819,51 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         XCTAssertEqual(accounts.active, viewer)
     }
 
+    func testSeedStockJellyfinLatestSeeAllViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_LATEST_SEE_ALL_"
+        guard let data = environment[prefix + "STOCK"]?.data(using: .utf8),
+              let endpoint = environment[prefix + "URL"].flatMap(URL.init(string:)), endpoint.host == "127.0.0.1",
+              let password = environment[prefix + "PASSWORD"] else {
+            throw XCTSkip("Seed only the disposable stock Jellyfin Latest shelf viewer.")
+        }
+        struct Library: Decodable { let id: String }
+        struct Stock: Decodable {
+            let viewer: String
+            let username: String
+            let library: [String: Library]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        defaults.set(true, forKey: "resumePlayback")
+        defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let viewer = try await MediaServer.signIn(baseURL: endpoint, kind: .jellyfin, username: stock.username,
+                                                  password: password, deviceID: accounts.deviceID)
+        XCTAssertEqual(viewer.userID, stock.viewer)
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && saved.userName == viewer.userName {
+            accounts.remove(saved)
+        }
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+        var bar = NativeMediaBarPreferences(data: Data())
+        bar.set(.off, for: viewer.accountID)
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        var layout = HomeLayout()
+        for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest, HomeLayout.resume,
+                    HomeLayout.nextUp, HomeLayout.recentlyReleased, HomeLayout.rewatch] {
+            layout.setEnabled(false, row: row, accountID: viewer.accountID)
+        }
+        let movies = HomeLayout.latestInLibrary(try XCTUnwrap(stock.library["movies"]).id)
+        let shows = HomeLayout.latestInLibrary(try XCTUnwrap(stock.library["shows"]).id)
+        layout.move(row: shows, after: movies, defaults: [movies, shows], accountID: viewer.accountID)
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+    }
+
     func testSeedStockJellyfinLinkedFavoriteMovieViewers() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_LINKED_FAVORITES_"

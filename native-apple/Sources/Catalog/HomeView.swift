@@ -162,6 +162,12 @@ struct HomeView: View {
         var ready = false
     }
 
+    private struct LatestLibraryFocusReturn {
+        let row: String
+        let profileRevision: UUID
+        var ready = false
+    }
+
     private struct ReleaseLoad: Equatable {
         let context: MoonbaseFeatureContext
         let window: ReleaseCalendarWindow
@@ -287,6 +293,7 @@ struct HomeView: View {
     @State private var genrePage: Task<Void, Never>?
     @State private var studioResult: (StudioLoad, [HomeStudioShelf.Card])?
     @State private var studioFocusReturn: StudioFocusReturn?
+    @State private var latestLibraryFocusReturn: LatestLibraryFocusReturn?
     @State private var rowImageSyncRetry = 0
     @State private var seasonalSyncRetry = 0
 
@@ -1512,7 +1519,10 @@ struct HomeView: View {
             liveTVWatchUnavailable = false
         }
         .onChange(of: kidsModePolicy.enabled) { _, enabled in
-            if enabled { customGenre = nil }
+            if enabled {
+                customGenre = nil
+                latestLibraryFocusReturn = nil
+            }
         }
 
         return observeActivityPaging(content)
@@ -1530,6 +1540,7 @@ struct HomeView: View {
         .onChange(of: atCatalogRoot) { _, atRoot in
             if atRoot {
                 studioFocusReturn?.ready = true
+                latestLibraryFocusReturn?.ready = true
             } else {
                 cancelActivityPaging()
             }
@@ -2400,8 +2411,38 @@ struct HomeView: View {
             loadingMore: paging?.request != nil || (paging != nil && catalog.loadingHome),
             preservesPlaylistOccurrences: row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix),
             retryingMore: paging?.hasFailure == true,
-            loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore"
+            loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore",
+            seeAllCard: localLatestSeeAll(for: row)
         )
+    }
+
+    private func localLatestLibrary(for row: String) -> MediaItem? {
+        guard HomeLayout.isLatestInLibrary(row), allowsLibraryListDiscovery,
+              let session = catalog.server?.session, accounts.active == session,
+              federatedActivitySources.isEmpty, layout.latestOptions(accountID: accountID) == .init(),
+              layout.isEnabled(row: row, accountID: accountID),
+              catalog.shelves.contains(where: { $0.id == row && !$0.items.isEmpty }),
+              let library = catalog.libraries.first(where: { HomeLayout.latestInLibrary($0.id) == row }),
+              library.type == "CollectionFolder",
+              ["movies", "tvshows"].contains(library.collectionType?.lowercased() ?? "") else { return nil }
+        return library
+    }
+
+    private func localLatestSeeAll(for row: String) -> NativeHomeRowSeeAll? {
+        guard let library = localLatestLibrary(for: row) else { return nil }
+        let revision = accounts.activeProfileRevision
+        let returnFocus = Binding {
+            guard atCatalogRoot, let target = latestLibraryFocusReturn, target.ready else { return false }
+            return target.row == row && target.profileRevision == revision && accounts.activeProfileRevision == revision
+        } set: { ready in
+            if !ready, latestLibraryFocusReturn?.row == row { latestLibraryFocusReturn = nil }
+        }
+        return .init(libraryName: library.name, identifier: "home.latest.see-all.\(library.id)", returnFocus: returnFocus) {
+            guard atCatalogRoot, accounts.activeProfileRevision == revision,
+                  let current = localLatestLibrary(for: row), current.id == library.id else { return }
+            latestLibraryFocusReturn = .init(row: row, profileRevision: revision)
+            open(current)
+        }
     }
 
     private func playActivityItem(_ item: MediaItem) {

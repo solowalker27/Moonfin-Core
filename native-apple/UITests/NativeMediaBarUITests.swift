@@ -7361,6 +7361,238 @@ final class NativeMediaBarUITests: XCTestCase {
         leaveEditor()
     }
 
+    // row_see_all_test.dart gives a nonempty single-library Latest row its own trailing library action.
+    @MainActor
+    func testStockJellyfinLatestSeeAllOpensTheExactLibrary() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_LATEST_SEE_ALL_"
+        guard let stockData = environment[prefix + "STOCK"]?.data(using: .utf8),
+              let endpoint = environment[prefix + "URL"].flatMap(URL.init(string:)), endpoint.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run against the disposable stock Jellyfin Latest shelf viewer.")
+        }
+        struct Library: Decodable {
+            let id: String
+            let name: String
+        }
+        struct Stock: Decodable {
+            let library: [String: Library]
+            let latestMovies: [String]
+            let latestShows: [String]
+            let movieIDs: [String]
+            let showID: String
+            let target: String
+            let source: String
+            let synopsis: String
+            let ticks: Int64
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let event: String
+                let library: String
+                let authorized: Bool
+                let status: Int
+                let ids: [String]
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let source: String?
+                let position: Int64?
+                let session: String?
+                let method: String?
+                let status: Int
+            }
+            struct Write: Decodable {
+                let method: String
+            }
+            let catalog: [Read]
+            let transport: [Event]
+            let writes: [Write]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: endpoint.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ message: String, _ matches: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var state = try await receipt()
+            while !matches(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(160))
+                state = try await receipt()
+            }
+            XCTAssertTrue(matches(state), message)
+            return state
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let movies = try XCTUnwrap(stock.library["movies"])
+        let shows = try XCTUnwrap(stock.library["shows"])
+        let empty = try XCTUnwrap(stock.library["empty"])
+        let hidden = try XCTUnwrap(stock.library["private"])
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let title = app.staticTexts[stock.synopsis].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        let close = app.playerCloseControl
+        let options = app.buttons["home.options"].firstMatch
+        let movieBar = app.navigationBars[movies.name].firstMatch
+        let showBar = app.navigationBars[shows.name].firstMatch
+        func shelf(_ library: Library) -> XCUIElement {
+            app.staticTexts["catalog.shelf.heading.library:\(library.id)"].firstMatch
+        }
+        func seeAll(_ library: Library) -> XCUIElement {
+            app.buttons["home.latest.see-all.\(library.id)"].firstMatch
+        }
+        func card(_ id: String) -> XCUIElement {
+            app.buttons["catalog.item.\(id)"].firstMatch
+        }
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ item: XCUIElement) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(item) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+        func reach(_ item: XCUIElement, direction: XCUIRemote.Button, limit: Int = 8) {
+            for _ in 0..<limit where !focused(item) { remote.press(direction) }
+            expectFocus(item)
+        }
+        func focusHomeOptions() {
+            for _ in 0..<8 where !focused(options) {
+                remote.press(.left)
+                remote.press(.down)
+            }
+            expectFocus(options)
+        }
+        func latestTail(_ library: Library, ids: [String]) {
+            for id in ids.dropFirst() {
+                remote.press(.right)
+                expectFocus(card(id))
+            }
+            remote.press(.right)
+            expectFocus(seeAll(library))
+        }
+
+        XCTAssertTrue(shelf(movies).waitForExistence(timeout: 12), app.debugDescription)
+        let initial = try await received("The default local Latest preview must load exact stock libraries.") { state in
+            [(movies.id, stock.latestMovies), (shows.id, stock.latestShows)].allSatisfy { id, items in
+                state.catalog.contains { $0.event == "latest" && $0.library == id
+                    && $0.authorized && $0.status == 200 && $0.ids == items }
+            }
+        }
+        XCTAssertFalse(initial.catalog.contains { $0.library == hidden.id || $0.event == "browse" })
+        XCTAssertFalse(shelf(empty).exists || seeAll(empty).exists || shelf(hidden).exists || seeAll(hidden).exists)
+        XCTAssertTrue(seeAll(movies).waitForExistence(timeout: 8),
+                      "The default single-library Latest Movies shelf needs its own trailing See All card.")
+        XCTAssertEqual(seeAll(movies).label, "See All in \(movies.name)")
+        let firstMovie = card(try XCTUnwrap(stock.latestMovies.first))
+        let firstShow = card(try XCTUnwrap(stock.latestShows.first))
+        XCTAssertTrue(home.exists)
+        focusHomeOptions()
+        reach(firstShow, direction: .up)
+        reach(firstMovie, direction: .up)
+        latestTail(movies, ids: stock.latestMovies)
+        let focusedTail = try await receipt()
+        XCTAssertTrue(focusedTail.transport.isEmpty)
+        remote.press(.select)
+        XCTAssertTrue(movieBar.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(showBar.exists)
+        let grid = try await received("See All must read only the exact authorized Movies library grid.") { state in
+            state.catalog.contains { $0.event == "browse" && $0.library == movies.id && $0.authorized
+                && $0.status == 200 && Set($0.ids) == Set(stock.movieIDs) }
+        }
+        XCTAssertFalse(grid.catalog.contains { $0.event == "browse" && $0.library != movies.id })
+        XCTAssertTrue(grid.transport.isEmpty)
+        let picked = card(stock.target)
+        let other = card(try XCTUnwrap(stock.movieIDs.first { $0 != stock.target }))
+        XCTAssertTrue(picked.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(other.exists)
+        XCTAssertFalse(card(stock.showID).exists)
+        for _ in 0..<8 where !focused(picked) && !focused(other) { remote.press(.down) }
+        if focused(other) { remote.press(picked.frame.midX < other.frame.midX ? .left : .right) }
+        expectFocus(picked)
+        remote.press(.select)
+        XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(play.label, "Resume")
+        let openedDetails = try await receipt()
+        XCTAssertTrue(openedDetails.transport.isEmpty)
+        let actions = [play, app.buttons["detail.favorite"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<7 where !actions.contains(where: focused) { remote.press(.down) }
+        reach(play, direction: .left, limit: 6)
+        remote.press(.select)
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received("The exact library movie must resume and advance on its saved original.") { state in
+            state.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.position, stock.ticks)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertTrue(playing.transport.contains { $0.event == "stream" && $0.status == 206 })
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title.exists)
+        let stopped = try await received("Back must send one accepted Stop for the same exact original.") { state in
+            state.transport.contains { $0.event == "stop" && $0.session == session }
+        }
+        let stop = try XCTUnwrap(stopped.transport.first { $0.event == "stop" })
+        XCTAssertEqual(stop.status, 204)
+        XCTAssertEqual(stop.source, stock.source)
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.target && $0.authorized })
+        remote.press(.menu)
+        XCTAssertTrue(title.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(movieBar.exists)
+        expectFocus(picked)
+        remote.press(.menu)
+        XCTAssertTrue(movieBar.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(seeAll(movies))
+
+        remote.press(.left)
+        expectFocus(card(try XCTUnwrap(stock.latestMovies.last)))
+        remote.press(.select)
+        XCTAssertTrue(app.navigationBars["Details"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(movieBar.exists || close.exists)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Details"].firstMatch.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        focusHomeOptions()
+        reach(firstShow, direction: .up)
+        XCTAssertTrue(shelf(shows).exists)
+        latestTail(shows, ids: stock.latestShows)
+        remote.press(.select)
+        XCTAssertTrue(showBar.waitForExistence(timeout: 8), app.debugDescription)
+        let end = try await received("The separate Latest TV shelf must open only its own authorized Series grid.") { state in
+            state.catalog.contains { $0.event == "browse" && $0.library == shows.id && $0.authorized
+                && $0.status == 200 && $0.ids == [stock.showID] }
+        }
+        XCTAssertTrue(card(stock.showID).exists)
+        XCTAssertFalse(picked.exists)
+        remote.press(.menu)
+        XCTAssertTrue(showBar.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(seeAll(shows))
+        XCTAssertTrue(end.writes.isEmpty)
+        XCTAssertEqual(end.transport.filter { $0.event == "stop" }.count, 1)
+        XCTAssertFalse(end.catalog.contains { $0.library == hidden.id || ($0.event == "browse" && $0.library == empty.id) })
+        XCTAssertFalse(shelf(empty).exists || seeAll(empty).exists || shelf(hidden).exists || seeAll(hidden).exists)
+    }
+
     @MainActor
     func testStockJellyfinLinkedFavoriteMoviesPageAndOpenThroughTheirOwner() async throws {
         try await stockJellyfinLinkedFavorites(kind: "Movie")

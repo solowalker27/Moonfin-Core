@@ -154,6 +154,7 @@ struct MediaShelf: View {
     var loadMoreIdentifier = "home.activity.loadMore"
     var hideActionTitle: LocalizedStringKey = "Hide from Continue Watching"
     var onItemFocused: ((String) -> Void)? = nil
+    var seeAllCard: NativeHomeRowSeeAll? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -199,7 +200,7 @@ struct MediaShelf: View {
             } else {
                 NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
                     identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
-                    imageType: imageType, onItemFocused: onItemFocused) { item, wide, artwork in
+                    imageType: imageType, onItemFocused: onItemFocused, seeAll: seeAllCard) { item, wide, artwork in
                     tileWithMenu(item, wide: wide, artwork: artwork)
                 }
             }

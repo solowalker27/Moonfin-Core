@@ -41,6 +41,13 @@ enum NativeHomeRowsStyle: String, CaseIterable, Identifiable {
     }
 }
 
+struct NativeHomeRowSeeAll {
+    let libraryName: String
+    let identifier: String
+    let returnFocus: Binding<Bool>
+    let open: () -> Void
+}
+
 struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     let items: [Item]
     let style: NativeHomeRowsStyle
@@ -53,11 +60,13 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     var carouselDidScroll: (() -> Void)? = nil
     var returnFocus: Binding<Item.ID?>? = nil
     var onItemFocused: ((Item.ID) -> Void)? = nil
+    var seeAll: NativeHomeRowSeeAll? = nil
     @ViewBuilder let tile: (Item, Bool, NativeHomeRowImageType?) -> Tile
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visible: Item.ID?
     #if os(tvOS)
     @FocusState private var focused: Item.ID?
+    @FocusState private var seeAllFocused: Bool
     #endif
 
     var body: some View {
@@ -66,22 +75,23 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
         let artwork = style.effectiveImageType(imageType, isAudio: isAudio)
         let presentation = style.presentation(prefersWide: artwork.map { $0 != .poster } ?? prefersWide, isAudio: isAudio)
         VStack(alignment: .leading, spacing: 12) {
-            ScrollView(.horizontal) {
-                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
-                    ForEach(items) { item in
-                        card(item, presentation: presentation, artwork: artwork)
+            if let seeAll {
+                ScrollViewReader { scroll in
+                    rail(presentation: presentation, artwork: artwork)
+                    #if os(tvOS)
+                    .task(id: seeAll.returnFocus.wrappedValue) {
+                        guard seeAll.returnFocus.wrappedValue else { return }
+                        scroll.scrollTo(seeAll.identifier, anchor: .trailing)
+                        await Task.yield()
+                        guard !Task.isCancelled, seeAll.returnFocus.wrappedValue else { return }
+                        seeAllFocused = true
+                        seeAll.returnFocus.wrappedValue = false
                     }
+                    #endif
                 }
-                .scrollTargetLayout()
-                .padding(.horizontal, CatalogLayout.inset)
-                #if os(tvOS)
-                .padding(.vertical, 10)
-                #endif
+            } else {
+                rail(presentation: presentation, artwork: artwork)
             }
-            .scrollIndicators(.hidden)
-            .scrollTargetBehavior(.viewAligned)
-            .scrollPosition(id: presentation.showsDetails ? $visible : .constant(nil), anchor: .leading)
-            .onChange(of: visible) { _, _ in carouselDidScroll?() }
 
             if presentation.showsDetails, let item = selectedItem {
                 HomeCarouselTitlePanel(item: media(item), metadata: carouselMetadata?(item))
@@ -112,6 +122,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
 
     private var selectedItem: Item? {
         #if os(tvOS)
+        if seeAllFocused { return items.last }
         let selection = focused ?? selectedPanelID ?? visible
         #else
         let selection = selectedPanelID ?? visible
@@ -119,12 +130,62 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
         return items.first { $0.id == selection } ?? items.first
     }
 
+    private func rail(presentation: NativeHomeRowsStyle.Presentation, artwork: NativeHomeRowImageType?) -> some View {
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                ForEach(items) { item in
+                    card(item, presentation: presentation, artwork: artwork)
+                }
+                if let seeAll {
+                    seeAllCard(seeAll, presentation: presentation, artwork: artwork)
+                }
+            }
+            .scrollTargetLayout()
+            .padding(.horizontal, CatalogLayout.inset)
+            #if os(tvOS)
+            .padding(.vertical, 10)
+            #endif
+        }
+        .scrollIndicators(.hidden)
+        .scrollTargetBehavior(.viewAligned)
+        .scrollPosition(id: presentation.showsDetails ? $visible : .constant(nil), anchor: .leading)
+        .onChange(of: visible) { _, _ in carouselDidScroll?() }
+    }
+
+    private func seeAllCard(_ action: NativeHomeRowSeeAll, presentation: NativeHomeRowsStyle.Presentation,
+                            artwork: NativeHomeRowImageType?) -> some View {
+        let aspectRatio = artwork?.aspectRatio ?? (presentation.wide ? 16.0 / 9 : 2.0 / 3)
+        return Button(action: action.open) {
+            Color.clear
+                .aspectRatio(aspectRatio, contentMode: .fit)
+                .overlay {
+                    Label("See All", systemImage: "square.grid.2x2")
+                        .font(.headline)
+                }
+                .background(.quaternary)
+                .nativeThemeCardFrame(defaultCornerRadius: 13)
+                .frame(width: cardWidth(presentation: presentation, artwork: artwork))
+        }
+        #if os(tvOS)
+        .buttonStyle(.card)
+        .focused($seeAllFocused)
+        #else
+        .buttonStyle(.plain)
+        #endif
+        .accessibilityLabel("See All in \(action.libraryName)")
+        .accessibilityIdentifier(action.identifier)
+        .id(action.identifier)
+    }
+
+    private func cardWidth(presentation: NativeHomeRowsStyle.Presentation, artwork: NativeHomeRowImageType?) -> CGFloat {
+        let width = presentation.wide ? CatalogLayout.wideShelfWidth(sizeClass) : CatalogLayout.posterWidth(sizeClass)
+        return width * (artwork == .banner ? 1.4 : presentation.widthScale)
+    }
+
     @ViewBuilder
     private func card(_ item: Item, presentation: NativeHomeRowsStyle.Presentation,
                       artwork: NativeHomeRowImageType?) -> some View {
-        let width = presentation.wide ? CatalogLayout.wideShelfWidth(sizeClass) : CatalogLayout.posterWidth(sizeClass)
-        let widthScale = artwork == .banner ? 1.4 : presentation.widthScale
-        let content = tile(item, presentation.wide, artwork).frame(width: width * widthScale)
+        let content = tile(item, presentation.wide, artwork).frame(width: cardWidth(presentation: presentation, artwork: artwork))
         #if os(tvOS)
         if presentation.showsDetails || returnFocus != nil || onItemFocused != nil {
             content.focused($focused, equals: item.id)
