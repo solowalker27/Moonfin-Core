@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Home Refresh | Audit the explicit pinned Home refresh and reuse the current viewer-scoped native loader | Verify one deliberate refresh, current viewer and focus retention, updated Resume and safe transient failure. |
+| Jellyfin Apple TV active Home recovery | Audit the pinned unreachable-to-reachable event and existing native recovery controller | Verify resumed foreground Home updates after an exact server recovery with preserved rows, focus, and active-viewer scope. |
 | Jellyfin iPhone Playback Info visibility | Audit the pinned optional mobile diagnostics action and reuse viewer-scoped Player Buttons settings | Verify hide and restore per viewer, exact stock Direct Play and remux diagnostics, and native playback and Close. |
 | Jellyfin Apple TV in-player Cast & Crew | Audit the pinned cast panel and deliberate Person Details navigation from a playing movie | Verify native browse and Back keep the source, and selecting the exact authorized person waits for the original Stop. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Home Refresh, `2aeeb27e1`. Six signed stock checks verified zero reads on focus or Cancel, one controlled failure preserving visible rows, one explicit retry revealing the new Resume item, restored Home Options focus, and exact Direct Play from 18 seconds. Latest See All, Edit Home and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV in-player Favorite, `c710c6cb9`. Five signed stock Movie workflows verified native Add and Remove, viewer and edition isolation, hidden settings, safe refusal and Close during a held read. The original EDL player retained native chapters and one Stop. Three Live TV Favorite regressions and the signed iPhone build passed. Dedicated resources were retired.
 
