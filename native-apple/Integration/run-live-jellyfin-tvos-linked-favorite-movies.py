@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the Apple TV linked Favorite Movies row against two stock Jellyfin servers."""
+"""Verify Apple TV linked Favorite Movies or Series against two stock Jellyfin servers."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -22,15 +22,17 @@ NATIVE = Path(__file__).resolve().parents[1]
 PAGING = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-hidden-paging.py"))
 MERGED = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-merged-home.py"))
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinLinkedFavoriteMovieViewers"
-UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLinkedFavoriteMoviesPageAndOpenThroughTheirOwner"
+MOVIE_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLinkedFavoriteMoviesPageAndOpenThroughTheirOwner"
+SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinLinkedFavoriteSeriesOpenTheirOwnSeasonAndEpisode"
 LABEL = "stock-tv-linked-favorite-movies"
 MOVIES = 21
 TARGET_INDEX = 6
 
 
-def movie_title(role, index):
+def favorite_title(role, index, kind):
     number = 2 * index + (role == "linked")
-    return f"Favorite Film {number:02}"
+    media = "Series" if kind == "Series" else "Film"
+    return f"Favorite {media} {number:02}"
 
 
 class FavoritesRelay(MERGED["MergedRelay"]):
@@ -52,10 +54,21 @@ class FavoritesRelay(MERGED["MergedRelay"]):
                     "recursive": query.get("recursive"), "total": response.get("TotalRecordCount"),
                     "ids": [item["Id"] for item in response.get("Items", [])],
                 })
+        hierarchy = re.fullmatch(r"/Shows/([^/]+)/(Seasons|Episodes)", route.path)
+        if self.command == "GET" and hierarchy:
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            response = json.loads(body) if status == 200 else {}
+            with self.server.lock:
+                self.server.receipt["hierarchy"].append({
+                    "series": hierarchy[1], "event": hierarchy[2], "season": query.get("seasonid"),
+                    "status": status, "authorized": bool(token and token[1] in self.server.tokens
+                                                         and query.get("userid") == self.server.viewer_id),
+                    "ids": [item["Id"] for item in response.get("Items", [])],
+                })
         return super().reply(status, body, content_type, headers)
 
 
-def seed(role, address):
+def seed(role, address, kind):
     jellyfin = PAGING["DVR"]["Jellyfin"]
     admin = jellyfin(address)
     admin_id = PAGING["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
@@ -65,11 +78,14 @@ def seed(role, address):
     config.update(ServerName=name, MinResumeDurationSeconds=0)
     admin.request("/System/Configuration", "POST", config)
     admin.add_library("Fixture Movies", "movies", "/media/movies")
-    library, = admin.request(f"/Users/{admin_id}/Views")["Items"]
+    if kind == "Series":
+        admin.add_library("Fixture Shows", "tvshows", "/media/shows")
+    libraries = admin.request(f"/Users/{admin_id}/Views")["Items"]
+    library_ids = [library["Id"] for library in libraries]
     password = secrets.token_urlsafe(18)
     ordinary = admin.request("/Users/New", "POST", {"Name": username, "Password": password})
     policy = ordinary["Policy"]
-    policy.update(EnableAllFolders=False, EnabledFolders=[library["Id"]])
+    policy.update(EnableAllFolders=False, EnabledFolders=library_ids)
     admin.request(f"/Users/{ordinary['Id']}/Policy", "POST", policy)
     viewer = jellyfin(address)
     viewer.authorization = viewer.authorization.replace(
@@ -86,42 +102,66 @@ def seed(role, address):
         return viewer.request(f"/Users/{viewer_id}/Items?" + urlencode({"Recursive": "true", **options}))["Items"]
 
     admin.request("/Library/Refresh", "POST")
-    titles = {movie_title(role, index) for index in range(MOVIES + 1)}
+    titles = {favorite_title(role, index, kind) for index in range(MOVIES + 1)}
     for _ in range(45):
-        indexed = {entry["Name"]: entry["Id"] for entry in list_items(IncludeItemTypes="Movie", Limit=80)}
+        indexed = {entry["Name"]: entry["Id"] for entry in list_items(IncludeItemTypes=kind, Limit=80)}
         if titles == indexed.keys():
             break
         time.sleep(1)
     else:
-        raise RuntimeError("The disposable ordinary catalog did not index the exact generated movies.")
-    favorites = [indexed[movie_title(role, index)] for index in reversed(range(MOVIES))]
+        raise RuntimeError(f"The disposable ordinary catalog did not index the exact generated {kind} items.")
+    favorites = [indexed[favorite_title(role, index, kind)] for index in reversed(range(MOVIES))]
     for item in favorites:
         viewer.request(f"/UserFavoriteItems/{item}", "POST")
-    target = indexed[movie_title(role, TARGET_INDEX)]
+    target = indexed[favorite_title(role, TARGET_INDEX, kind)]
+    playback_item = target
+    synopsis = f"Exact {role} favorite movie at index {TARGET_INDEX}."
+    hierarchy = None
+    movie_sibling = None
+    if kind == "Series":
+        movie, = list_items(IncludeItemTypes="Movie")
+        movie_sibling = movie["Id"]
+        viewer.request(f"/UserFavoriteItems/{movie_sibling}", "POST")
+        seasons = viewer.request(f"/Shows/{target}/Seasons?" + urlencode({"UserId": viewer_id}))["Items"]
+        season, = seasons
+        episodes = viewer.request(f"/Shows/{target}/Episodes?" +
+                                  urlencode({"UserId": viewer_id, "SeasonId": season["Id"], "Fields": "Overview"}))["Items"]
+        assert [episode["IndexNumber"] for episode in episodes] == [1, 2]
+        first, selected = episodes
+        assert selected["Overview"] == f"Exact {role} episode synopsis at index {TARGET_INDEX}."
+        playback_item = selected["Id"]
+        synopsis = f"Exact {role} favorite series at index {TARGET_INDEX}."
+        hierarchy = {"season": season["Id"], "first": first["Id"], "episode": playback_item,
+                     "synopsis": selected["Overview"]}
     ticks = 360_000_000 if role == "primary" else 480_000_000
-    viewer.request(f"/UserItems/{target}/UserData", "POST", {
+    viewer.request(f"/UserItems/{playback_item}/UserData", "POST", {
         "PlaybackPositionTicks": ticks, "LastPlayedDate": datetime.now(timezone.utc).isoformat(),
     })
-    detail = viewer.request(f"/Users/{viewer_id}/Items/{target}?Fields=MediaSources")
-    source, = detail["MediaSources"]
-    assert detail["UserData"]["PlaybackPositionTicks"] == ticks
-    assert detail["Overview"] == f"Exact {role} favorite movie at index {TARGET_INDEX}."
-    favorites_data = list_items(IncludeItemTypes="Movie", Filters="IsFavorite", SortBy="SortName",
+    detail = viewer.request(f"/Users/{viewer_id}/Items/{target}")
+    playable = viewer.request(f"/Users/{viewer_id}/Items/{playback_item}?Fields=MediaSources")
+    source, = playable["MediaSources"]
+    assert playable["UserData"]["PlaybackPositionTicks"] == ticks
+    assert detail["Overview"] == synopsis
+    favorites_data = list_items(IncludeItemTypes=kind, Filters="IsFavorite", SortBy="SortName",
                                 SortOrder="Descending", Limit=60)
     assert [entry["Id"] for entry in favorites_data] == favorites
     profile = {
         "server": name, "viewer": viewer_id, "username": username, "version": version["Version"],
         "favorites": [{"id": item["Id"], "name": item["Name"]} for item in favorites_data],
         "ordinaryFavorites": [entry["Id"] for entry in list_items(Filters="IsFavorite", Limit=60)],
-        "excluded": indexed[movie_title(role, MOVIES)], "library": library["Id"],
+        "excluded": indexed[favorite_title(role, MOVIES, kind)], "libraries": library_ids,
         "target": target, "synopsis": detail["Overview"], "ticks": ticks, "source": source["Id"],
+        "hierarchy": hierarchy, "movieSibling": movie_sibling,
     }
 
     def readback():
-        existing = list_items(IncludeItemTypes="Movie", Filters="IsFavorite", SortBy="SortName",
+        existing = list_items(IncludeItemTypes=kind, Filters="IsFavorite", SortBy="SortName",
                               SortOrder="Descending", Limit=60)
         assert [entry["Id"] for entry in existing] == favorites
-        data = viewer.request(f"/UserItems/{target}/UserData")
+        if movie_sibling is not None:
+            movies = list_items(IncludeItemTypes="Movie", Filters="IsFavorite")
+            assert [movie["Id"] for movie in movies] == [movie_sibling]
+        data = viewer.request(f"/UserItems/{playback_item}/UserData")
         excluded = viewer.request(f"/UserItems/{profile['excluded']}/UserData")
         assert not data["Played"] and not excluded["IsFavorite"] and excluded["PlaybackPositionTicks"] == 0
         return {"bookmark": data["PlaybackPositionTicks"], "favoritesRetained": True, "excludedUnchanged": True}
@@ -130,15 +170,26 @@ def seed(role, address):
 
 
 @contextmanager
-def fixture(root, role, key):
+def fixture(root, role, key, kind):
     for part in ("media", "config", "cache"):
         (root / part).mkdir(parents=True)
-    PAGING["make_media"](root, MOVIES + 1, 0, False)
-    for index in range(MOVIES + 1):
-        directory = root / "media" / "movies" / f"Paging Resume Movie {index:02} (2025)"
-        nfo, = directory.glob("*.nfo")
-        nfo.write_text(f"<movie><title>{movie_title(role, index)}</title><year>2025</year>"
-                       f"<plot>Exact {role} favorite movie at index {index}.</plot></movie>\n")
+    if kind == "Series":
+        PAGING["make_media"](root, 1, MOVIES + 1, False)
+        for index in range(MOVIES + 1):
+            directory = root / "media" / "shows" / f"Paging Next Up Series {index:02} (2025)"
+            (directory / "tvshow.nfo").write_text(f"<tvshow><title>{favorite_title(role, index, kind)}</title>"
+                                                  f"<year>2025</year><plot>Exact {role} favorite series at index {index}.</plot></tvshow>\n")
+            episode, = directory.glob("Season 01/*S01E02.nfo")
+            episode.write_text(f"<episodedetails><title>{role.title()} Episode {index:02}</title><season>1</season>"
+                               f"<episode>2</episode><aired>2025-01-02</aired><plot>Exact {role} episode synopsis "
+                               f"at index {index}.</plot></episodedetails>\n")
+    else:
+        PAGING["make_media"](root, MOVIES + 1, 0, False)
+        for index in range(MOVIES + 1):
+            directory = root / "media" / "movies" / f"Paging Resume Movie {index:02} (2025)"
+            nfo, = directory.glob("*.nfo")
+            nfo.write_text(f"<movie><title>{favorite_title(role, index, kind)}</title><year>2025</year>"
+                           f"<plot>Exact {role} favorite movie at index {index}.</plot></movie>\n")
 
     container = subprocess.check_output([
         "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
@@ -150,14 +201,14 @@ def fixture(root, role, key):
     ], text=True).strip()
     try:
         upstream = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-        profile, password, readback = seed(role, upstream)
+        profile, password, readback = seed(role, upstream, kind)
         with ThreadingHTTPServer(("127.0.0.1", 0), FavoritesRelay) as relay:
             relay.upstream = urlsplit(upstream)
             relay.fixture_key = key
             relay.viewer_id = profile["viewer"]
             relay.tokens = set()
             relay.lock = Lock()
-            relay.receipt = {kind: [] for kind in ("favorites", "transport", "edl", "details", "shelves", "writes")}
+            relay.receipt = {kind: [] for kind in ("favorites", "transport", "edl", "details", "hierarchy", "shelves", "writes")}
             relay.released = Event()
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
@@ -174,19 +225,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("linked", "merge-off"), required=True)
+    parser.add_argument("--kind", choices=("movie", "series"), default="movie")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
-    with TemporaryDirectory(prefix="moonfin-stock-tv-linked-favorite-movies-") as temporary, ExitStack() as stack:
+    kind = "Series" if args.kind == "series" else "Movie"
+    test = SERIES_UI if kind == "Series" else MOVIE_UI
+    with TemporaryDirectory(prefix="moonfin-stock-tv-linked-favorites-") as temporary, ExitStack() as stack:
         key = secrets.token_urlsafe(24)
-        roles = {role: stack.enter_context(fixture(Path(temporary) / role, role, key)) for role in ("primary", "linked")}
+        roles = {role: stack.enter_context(fixture(Path(temporary) / role, role, key, kind)) for role in ("primary", "linked")}
         stock = {role: values[1] for role, values in roles.items()}
         assert stock["primary"]["viewer"] != stock["linked"]["viewer"]
         assert stock["primary"]["target"] == stock["linked"]["target"]
         assert [item["id"] for item in stock["primary"]["favorites"]] == [item["id"] for item in stock["linked"]["favorites"]]
+        if kind == "Series":
+            assert stock["primary"]["hierarchy"]["season"] == stock["linked"]["hierarchy"]["season"]
+            assert stock["primary"]["hierarchy"]["episode"] == stock["linked"]["hierarchy"]["episode"]
         environment = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_TV_LINKED_FAVORITES_CASE": args.case,
+            "TEST_RUNNER_MOONFIN_TV_LINKED_FAVORITES_KIND": kind,
             "TEST_RUNNER_MOONFIN_TV_LINKED_FAVORITES_KEY": key,
             "TEST_RUNNER_MOONFIN_TV_LINKED_FAVORITES_STOCK": json.dumps(stock),
         })
@@ -200,7 +258,7 @@ def main():
                 "-scheme", "MoonfinNativeTV", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()),
                 "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST, "-only-testing:" + UI,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST, "-only-testing:" + test,
             ], env=environment).returncode
             if status == 0:
                 summary = json.loads(subprocess.check_output([

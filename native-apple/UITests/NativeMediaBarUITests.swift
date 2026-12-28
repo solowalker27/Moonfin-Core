@@ -7363,20 +7363,36 @@ final class NativeMediaBarUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinLinkedFavoriteMoviesPageAndOpenThroughTheirOwner() async throws {
+        try await stockJellyfinLinkedFavorites(kind: "Movie")
+    }
+
+    @MainActor
+    func testStockJellyfinLinkedFavoriteSeriesOpenTheirOwnSeasonAndEpisode() async throws {
+        try await stockJellyfinLinkedFavorites(kind: "Series")
+    }
+
+    @MainActor
+    private func stockJellyfinLinkedFavorites(kind: String) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_LINKED_FAVORITES_"
-        guard let scenario = environment[prefix + "CASE"],
+        guard let scenario = environment[prefix + "CASE"], environment[prefix + "KIND"] == kind,
               let fixture = environment[prefix + "STOCK"],
               let key = environment[prefix + "KEY"],
               let primaryURL = environment[prefix + "PRIMARY_URL"].flatMap(URL.init(string:)),
               let linkedURL = environment[prefix + "LINKED_URL"].flatMap(URL.init(string:)),
               primaryURL.host == "127.0.0.1", linkedURL.host == "127.0.0.1", primaryURL.port != linkedURL.port else {
-            throw XCTSkip("Run against two disposable stock Jellyfin Favorite Movie viewers.")
+            throw XCTSkip("Run against two disposable stock Jellyfin Favorite viewers.")
         }
 
         struct Movie: Decodable {
             let id: String
             let name: String
+        }
+        struct Scope: Decodable {
+            let season: String
+            let first: String
+            let episode: String
+            let synopsis: String
         }
         struct Profile: Decodable {
             let server: String
@@ -7387,6 +7403,8 @@ final class NativeMediaBarUITests: XCTestCase {
             let synopsis: String
             let ticks: Int64
             let source: String
+            let hierarchy: Scope?
+            let movieSibling: String?
         }
         struct Receipt: Decodable {
             struct Read: Decodable {
@@ -7410,8 +7428,17 @@ final class NativeMediaBarUITests: XCTestCase {
                 let position: Int64?
                 let method: String?
             }
+            struct Hierarchy: Decodable {
+                let series: String
+                let event: String
+                let season: String?
+                let status: Int
+                let authorized: Bool
+                let ids: [String]
+            }
             let favorites: [Read]
             let details: [Event]
+            let hierarchy: [Hierarchy]
             let transport: [Event]
             let writes: [Event]
         }
@@ -7432,8 +7459,8 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertTrue(predicate(value), message)
             return value
         }
-        func movieReads(_ value: Receipt) -> [Receipt.Read] {
-            value.favorites.filter { $0.types == "Movie" }
+        func typedReads(_ value: Receipt) -> [Receipt.Read] {
+            value.favorites.filter { $0.types == kind }
         }
         func expectPages(_ reads: [Receipt.Read], expected: Profile, offsets: [Int]) {
             XCTAssertEqual(reads.map(\.offset), offsets)
@@ -7453,6 +7480,13 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertEqual(primary.target, linked.target)
         XCTAssertNotEqual(primary.synopsis, linked.synopsis)
         XCTAssertNotEqual(primary.ticks, linked.ticks)
+        if kind == "Series" {
+            let primaryScope = try XCTUnwrap(primary.hierarchy)
+            let linkedScope = try XCTUnwrap(linked.hierarchy)
+            XCTAssertEqual(primaryScope.season, linkedScope.season)
+            XCTAssertEqual(primaryScope.episode, linkedScope.episode)
+            XCTAssertNotEqual(primaryScope.synopsis, linkedScope.synopsis)
+        }
         let ordered = (primary.favorites + linked.favorites).sorted { $0.name > $1.name }
         let selected = try XCTUnwrap(linked.favorites.first { $0.id == linked.target })
         XCTAssertEqual(ordered.firstIndex { $0.name == selected.name }, 28)
@@ -7466,7 +7500,9 @@ final class NativeMediaBarUITests: XCTestCase {
         let home = app.tabBars.buttons["Home"].firstMatch
         let libraries = app.tabBars.buttons["Libraries"].firstMatch
         let settings = app.tabBars.buttons["Settings"].firstMatch
-        let header = app.staticTexts["catalog.shelf.heading.supplement:favoriteMovies"].firstMatch
+        let row = kind == "Series" ? "favoriteShows" : "favoriteMovies"
+        let rowName = kind == "Series" ? "Favorite Series" : "Favorite Movies"
+        let header = app.staticTexts["catalog.shelf.heading.supplement:\(row)"].firstMatch
         let options = app.buttons["home.options"].firstMatch
         let confirm = app.buttons["Open on \(linked.server)"].firstMatch
         let player = app.playerCloseControl
@@ -7540,44 +7576,52 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
         }
 
-        let initiallyPrimary = try await received(primaryURL, "The ordinary primary viewer must read their local Favorite Movies.") {
-            !movieReads($0).isEmpty
+        let initiallyPrimary = try await received(primaryURL, "The ordinary primary viewer must read their local \(rowName).") {
+            !typedReads($0).isEmpty
         }
-        expectPages(movieReads(initiallyPrimary), expected: primary, offsets: [0])
+        expectPages(typedReads(initiallyPrimary), expected: primary, offsets: [0])
         let unopened = try await receipt(linkedURL)
-        XCTAssertTrue(unopened.favorites.isEmpty && unopened.details.isEmpty && unopened.transport.isEmpty)
+        XCTAssertTrue(unopened.favorites.isEmpty && unopened.details.isEmpty && unopened.hierarchy.isEmpty && unopened.transport.isEmpty)
         XCTAssertTrue(card(primary.favorites[0]).waitForExistence(timeout: 8), app.debugDescription)
 
         switchTo(linked)
-        let opened = try await received(linkedURL, "Opening the saved linked profile authorizes its own local Video Favorites.") {
-            !movieReads($0).isEmpty
+        let opened = try await received(linkedURL, "Opening the saved linked profile authorizes its own local typed Favorites.") {
+            !typedReads($0).isEmpty
         }
         let primaryBeforeSwitch = try await receipt(primaryURL)
         switchTo(primary)
         let back = try await received(primaryURL, "The origin viewer must read its exact Favorites on return.") {
-            movieReads($0).count > movieReads(primaryBeforeSwitch).count
+            typedReads($0).count > typedReads(primaryBeforeSwitch).count
         }
         if scenario == "merge-off" {
             firstCard(primary.favorites[0])
             reach(card(primary.favorites[7]), .right)
             let paged = try await received(primaryURL, "Merge Off must still permit the primary viewer's local continuation.") {
-                movieReads($0).dropFirst(movieReads(primaryBeforeSwitch).count).contains { $0.offset == 15 }
+                typedReads($0).dropFirst(typedReads(primaryBeforeSwitch).count).contains { $0.offset == 15 }
             }
-            expectPages(Array(movieReads(paged).dropFirst(movieReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0, 15])
+            expectPages(Array(typedReads(paged).dropFirst(typedReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0, 15])
             XCTAssertFalse(card(linked.favorites[0]).exists)
             let off = try await receipt(linkedURL)
-            XCTAssertEqual(movieReads(off).count, movieReads(opened).count)
+            XCTAssertEqual(typedReads(off).count, typedReads(opened).count)
             XCTAssertFalse(off.details.contains { $0.item != "Latest" })
-            XCTAssertTrue(off.transport.isEmpty && off.writes.isEmpty)
+            XCTAssertTrue(off.hierarchy.isEmpty && off.transport.isEmpty && off.writes.isEmpty)
             try await checkOrdinaryLibrary(primary, address: primaryURL, otherAddress: linkedURL)
             return
         }
 
-        let mergedLinked = try await received(linkedURL, "The linked Favorite Movies row must read the authorized linked source when Merge is on.") {
-            movieReads($0).count > movieReads(opened).count
+        let mergedLinked = try await received(linkedURL, "The linked \(rowName) row must read the authorized linked source when Merge is on.") {
+            typedReads($0).count > typedReads(opened).count
         }
-        expectPages(Array(movieReads(back).dropFirst(movieReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0])
-        expectPages(Array(movieReads(mergedLinked).dropFirst(movieReads(opened).count)), expected: linked, offsets: [0])
+        expectPages(Array(typedReads(back).dropFirst(typedReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0])
+        expectPages(Array(typedReads(mergedLinked).dropFirst(typedReads(opened).count)), expected: linked, offsets: [0])
+        if kind == "Series" {
+            let otherRow = app.staticTexts["catalog.shelf.heading.supplement:favoriteMovies"].firstMatch
+            XCTAssertTrue(otherRow.waitForExistence(timeout: 8), app.debugDescription)
+            let movie = try XCTUnwrap(linked.movieSibling)
+            _ = try await received(linkedURL, "The separate linked Favorite Movies row must keep its own typed result.") {
+                $0.favorites.contains { $0.types == "Movie" && $0.authorized && $0.limit == 15 && $0.ids == [movie] }
+            }
+        }
         firstCard(ordered[0])
         for movie in ordered[1...6] {
             remote.press(.right)
@@ -7585,18 +7629,18 @@ final class NativeMediaBarUITests: XCTestCase {
         }
         let beforeTailPrimary = try await receipt(primaryURL)
         let beforeTailLinked = try await receipt(linkedURL)
-        XCTAssertEqual(movieReads(beforeTailPrimary).count, movieReads(back).count)
-        XCTAssertEqual(movieReads(beforeTailLinked).count, movieReads(mergedLinked).count)
+        XCTAssertEqual(typedReads(beforeTailPrimary).count, typedReads(back).count)
+        XCTAssertEqual(typedReads(beforeTailLinked).count, typedReads(mergedLinked).count)
         remote.press(.right)
         XCTAssertTrue(card(ordered[7]).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
         let secondPrimary = try await received(primaryURL, "The primary cursor must advance once at the visible row tail.") {
-            movieReads($0).dropFirst(movieReads(primaryBeforeSwitch).count).contains { $0.offset == 15 }
+            typedReads($0).dropFirst(typedReads(primaryBeforeSwitch).count).contains { $0.offset == 15 }
         }
         let secondLinked = try await received(linkedURL, "The linked cursor must advance once at its own raw offset.") {
-            movieReads($0).dropFirst(movieReads(opened).count).contains { $0.offset == 15 }
+            typedReads($0).dropFirst(typedReads(opened).count).contains { $0.offset == 15 }
         }
-        expectPages(Array(movieReads(secondPrimary).dropFirst(movieReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0, 15])
-        expectPages(Array(movieReads(secondLinked).dropFirst(movieReads(opened).count)), expected: linked, offsets: [0, 15])
+        expectPages(Array(typedReads(secondPrimary).dropFirst(typedReads(primaryBeforeSwitch).count)), expected: primary, offsets: [0, 15])
+        expectPages(Array(typedReads(secondLinked).dropFirst(typedReads(opened).count)), expected: linked, offsets: [0, 15])
         for movie in ordered[8...28] {
             remote.press(.right)
             XCTAssertTrue(card(movie).wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
@@ -7612,7 +7656,8 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(selectedCard.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         let cancelled = try await receipt(linkedURL)
         XCTAssertEqual(cancelled.details.count, beforeCancel.details.count)
-        XCTAssertEqual(movieReads(cancelled).count, movieReads(beforeCancel).count)
+        XCTAssertEqual(cancelled.hierarchy.count, beforeCancel.hierarchy.count)
+        XCTAssertEqual(typedReads(cancelled).count, typedReads(beforeCancel).count)
         XCTAssertTrue(cancelled.transport.isEmpty && cancelled.writes.isEmpty)
 
         remote.press(.select)
@@ -7621,6 +7666,36 @@ final class NativeMediaBarUITests: XCTestCase {
         let ownerDetails = app.staticTexts.matching(NSPredicate(format: "label == %@", linked.synopsis)).firstMatch
         XCTAssertTrue(ownerDetails.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(app.staticTexts[primary.synopsis].exists)
+        var playableID = linked.target
+        var playbackDetails = ownerDetails
+        let seasonHeading = app.staticTexts["Seasons"].firstMatch
+        let episodeHeading = app.staticTexts["Episodes"].firstMatch
+        if let hierarchy = linked.hierarchy {
+            let season = app.buttons["catalog.item.\(hierarchy.season)"].firstMatch
+            XCTAssertTrue(seasonHeading.waitForExistence(timeout: 8), app.debugDescription)
+            reach(season, .down, moves: 10)
+            remote.press(.select)
+            XCTAssertTrue(episodeHeading.waitForExistence(timeout: 8), app.debugDescription)
+            let first = app.buttons["catalog.item.\(hierarchy.first)"].firstMatch
+            let episode = app.buttons["catalog.item.\(hierarchy.episode)"].firstMatch
+            reach(first, .down, moves: 8)
+            reach(episode, .right, moves: 3)
+            remote.press(.select)
+            playableID = hierarchy.episode
+            playbackDetails = app.staticTexts.matching(NSPredicate(format: "label == %@", hierarchy.synopsis)).firstMatch
+            XCTAssertTrue(playbackDetails.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.staticTexts[try XCTUnwrap(primary.hierarchy).synopsis].exists)
+            let browsed = try await received(linkedURL, "Linked Season and Episode reads must use the exact authorized Series.") {
+                $0.hierarchy.contains {
+                    $0.event == "Seasons" && $0.series == linked.target && $0.authorized
+                        && $0.status == 200 && $0.ids.contains(hierarchy.season)
+                } && $0.hierarchy.contains {
+                    $0.event == "Episodes" && $0.series == linked.target && $0.season == hierarchy.season
+                        && $0.authorized && $0.status == 200 && $0.ids == [hierarchy.first, hierarchy.episode]
+                }
+            }
+            XCTAssertTrue(browsed.transport.isEmpty)
+        }
         XCTAssertEqual(play.label, "Resume")
         let actions = [play, app.buttons["detail.favorite"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
         for _ in 0..<6 where !actions.contains(where: focused) { remote.press(.down) }
@@ -7631,28 +7706,39 @@ final class NativeMediaBarUITests: XCTestCase {
             $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > linked.ticks + 5_000_000 }
         }
         let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
-        XCTAssertEqual(start.item, linked.target)
+        XCTAssertEqual(start.item, playableID)
         XCTAssertEqual(start.source, linked.source)
         XCTAssertEqual(start.position, linked.ticks)
         XCTAssertEqual(start.method, "DirectPlay")
         let session = try XCTUnwrap(start.session)
         remote.press(.menu)
         XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(ownerDetails.exists)
+        XCTAssertTrue(playbackDetails.exists)
         let stopped = try await received(linkedURL, "The linked owner must accept exactly one Stop.") {
             $0.transport.contains { $0.event == "stop" && $0.session == session }
         }
         XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
                        ["negotiate", "start", "stop"])
-        XCTAssertTrue(stopped.transport.allSatisfy { $0.authorized && $0.item == linked.target && (200..<300).contains($0.status) })
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.authorized && $0.item == playableID && (200..<300).contains($0.status) })
         XCTAssertTrue(stopped.details.contains { $0.item == linked.target && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(stopped.details.contains { $0.item == playableID && $0.authorized && $0.status == 200 })
         XCTAssertTrue(stopped.writes.isEmpty)
+        if linked.hierarchy != nil {
+            remote.press(.menu)
+            XCTAssertTrue(playbackDetails.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(episodeHeading.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(episodeHeading.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(seasonHeading.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(ownerDetails.exists)
+        }
         remote.press(.menu)
         XCTAssertTrue(ownerDetails.waitForNonExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
         try await checkOrdinaryLibrary(linked, address: linkedURL, otherAddress: primaryURL)
         let inactive = try await receipt(primaryURL)
-        XCTAssertFalse(inactive.details.contains { $0.item == primary.target })
+        XCTAssertFalse(inactive.details.contains { $0.item == primary.target || $0.item == primary.hierarchy?.episode })
+        XCTAssertFalse(inactive.hierarchy.contains { $0.series == primary.target })
         XCTAssertTrue(inactive.transport.isEmpty && inactive.writes.isEmpty)
 
         switchTo(primary)

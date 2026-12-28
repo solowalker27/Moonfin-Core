@@ -406,9 +406,9 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         }
 
         let sources = linkedFavoriteMovieSessions()
-        let scope = LinkedFavoriteMovies.Scope(sources: sources, profileRevision: UUID(), options: .init(descending: true))
+        let scope = LinkedFavorites.Scope(section: .favoriteMovies, sources: sources, profileRevision: UUID(), options: .init(descending: true))
         let requests = Requests()
-        let loader = LinkedFavoriteMovies(load: { source, options, offset in
+        let loader = LinkedFavorites(load: { source, _, options, offset in
             await requests.page(owner: source.userID, descending: options.descending, offset: offset)
         })
         let initial = try await loader.firstPage(scope)
@@ -444,9 +444,9 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         }
 
         let sources = linkedFavoriteMovieSessions()
-        let scope = LinkedFavoriteMovies.Scope(sources: sources, profileRevision: UUID(), options: .init())
+        let scope = LinkedFavorites.Scope(section: .favoriteMovies, sources: sources, profileRevision: UUID(), options: .init())
         let requests = Requests()
-        let loader = LinkedFavoriteMovies(load: { source, _, offset in
+        let loader = LinkedFavorites(load: { source, _, _, offset in
             try await requests.page(owner: source.userID, offset: offset)
         })
         let partial = try await loader.firstPage(scope)
@@ -460,6 +460,50 @@ final class AppleTVFavoriteRowsTests: XCTestCase {
         XCTAssertFalse(retried.canLoadMore)
         let counts = await requests.counts
         XCTAssertEqual(counts, ["primary": 1, "linked": 2])
+    }
+
+    func testLinkedFavoriteSeriesAndMoviesKeepIndependentTypedPages() async throws {
+        struct Request: Equatable {
+            let section: HomeSupplement
+            let owner: String
+            let offset: Int
+        }
+        actor Pages {
+            var requests: [Request] = []
+
+            func read(_ source: ServerSession, section: HomeSupplement, offset: Int) -> MediaPage {
+                requests.append(.init(section: section, owner: source.userID, offset: offset))
+                let member = source.userID == "primary" ? 0 : 1
+                let items = (offset..<min(offset + 15, 21)).map { index in
+                    MediaItem(id: "title-\(index)", name: String(format: "%@ %02d", section.mediaType, index * 2 + member),
+                              type: section.mediaType)
+                }
+                return .init(items: items, total: 21)
+            }
+        }
+
+        let sources = linkedFavoriteMovieSessions()
+        let revision = UUID()
+        let movies = LinkedFavorites.Scope(section: .favoriteMovies, sources: sources, profileRevision: revision, options: .init())
+        let series = LinkedFavorites.Scope(section: .favoriteShows, sources: sources, profileRevision: revision, options: .init())
+        let pages = Pages()
+        let loader = LinkedFavorites(load: { source, section, _, offset in
+            await pages.read(source, section: section, offset: offset)
+        })
+        let moviePage = try await loader.firstPage(movies)
+        let seriesPage = try await loader.firstPage(series)
+        let extendedSeries = try await loader.nextPage(seriesPage)
+        XCTAssertEqual(moviePage.hits.count, 15)
+        XCTAssertEqual(extendedSeries.hits.count, 30)
+        XCTAssertEqual(Set(moviePage.hits.map(\.item.type)), ["Movie"])
+        XCTAssertEqual(Set(extendedSeries.hits.map(\.item.type)), ["Series"])
+        XCTAssertEqual(extendedSeries.hits.prefix(2).map(\.item.id), ["title-0", "title-0"])
+        XCTAssertNotEqual(extendedSeries.hits[0].id, extendedSeries.hits[1].id)
+        let requests = await pages.requests
+        for owner in ["primary", "linked"] {
+            XCTAssertEqual(requests.filter { $0.section == .favoriteMovies && $0.owner == owner }.map(\.offset), [0])
+            XCTAssertEqual(requests.filter { $0.section == .favoriteShows && $0.owner == owner }.map(\.offset), [0, 15])
+        }
     }
 
     private func linkedFavoriteMovieSessions() -> [ServerSession] {
@@ -1779,14 +1823,15 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_LINKED_FAVORITES_"
         guard let scenario = environment[prefix + "CASE"],
+              let kind = environment[prefix + "KIND"],
               let data = environment[prefix + "STOCK"]?.data(using: .utf8) else {
-            throw XCTSkip("Seed only the two disposable stock Jellyfin Favorite Movie viewers.")
+            throw XCTSkip("Seed only the two disposable stock Jellyfin Favorite viewers.")
         }
         struct Profile: Decodable {
             let server: String
             let viewer: String
             let username: String
-            let library: String
+            let libraries: [String]
         }
         let profiles = try JSONDecoder().decode([String: Profile].self, from: data)
         func signIn(_ role: String) async throws -> ServerSession {
@@ -1815,12 +1860,17 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let profile = try XCTUnwrap(profiles[role])
             bar.set(.off, for: viewer.accountID)
             for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest,
-                        HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.resume, HomeLayout.nextUp,
-                        HomeLayout.latestInLibrary(profile.library)] {
+                        HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.resume, HomeLayout.nextUp] + profile.libraries.map(HomeLayout.latestInLibrary) {
                 layout.setEnabled(false, row: row, accountID: viewer.accountID)
             }
             layout.setDisplaysFavoriteRows(true, accountID: viewer.accountID)
-            layout.setEnabled(true, row: HomeSupplement.favoriteMovies.id, accountID: viewer.accountID)
+            let movies = HomeSupplement.favoriteMovies.id
+            layout.setEnabled(true, row: movies, accountID: viewer.accountID)
+            if kind == "Series" {
+                let series = HomeSupplement.favoriteShows.id
+                layout.setEnabled(true, row: series, accountID: viewer.accountID)
+                layout.move(row: series, after: movies, defaults: [movies, series], accountID: viewer.accountID)
+            }
             layout.setFavoriteRowOptions(.init(descending: true), accountID: viewer.accountID)
         }
         defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)

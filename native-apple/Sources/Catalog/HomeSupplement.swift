@@ -162,12 +162,14 @@ enum HomeSupplement: String, CaseIterable, Hashable, Identifiable, Sendable {
     }
 }
 
-struct LinkedFavoriteMovies: Sendable {
+struct LinkedFavorites: Sendable {
+    static let sections: [HomeSupplement] = [.favoriteMovies, .favoriteShows]
     static let pageSize = HomeSupplement.favoritePageSize
     private static let itemLimit = 100
     private static let focusLookAhead = 8
 
     struct Scope: Equatable, Sendable {
+        let section: HomeSupplement
         let sources: [ServerSession]
         let profileRevision: UUID
         let options: HomeFavoriteRowOptions
@@ -179,20 +181,20 @@ struct LinkedFavoriteMovies: Sendable {
         fileprivate(set) var hits: [FederatedSearch.Hit] = []
 
         var canLoadMore: Bool {
-            hits.count < LinkedFavoriteMovies.itemLimit
+            hits.count < LinkedFavorites.itemLimit
                 && origins.contains { !$0.pending.isEmpty || $0.nextOffset != nil }
         }
 
         var hasFailure: Bool { origins.contains(where: \.failed) }
 
         func shouldLoad(near focused: FederatedSearch.Hit.ID) -> Bool {
-            !hasFailure && hits.suffix(LinkedFavoriteMovies.focusLookAhead).contains { $0.id == focused }
+            !hasFailure && hits.suffix(LinkedFavorites.focusLookAhead).contains { $0.id == focused }
         }
     }
 
     fileprivate struct Origin: Sendable {
         let source: ServerSession
-        var cursor = HomeShelfPageCursor(pageSize: LinkedFavoriteMovies.pageSize, firstPage: nil)
+        var cursor = HomeShelfPageCursor(pageSize: LinkedFavorites.pageSize, firstPage: nil)
         var pending: [FederatedSearch.Hit] = []
         var rawIDs: Set<String> = []
         var stoppedOnDuplicates = false
@@ -200,11 +202,11 @@ struct LinkedFavoriteMovies: Sendable {
 
         var nextOffset: Int? { stoppedOnDuplicates ? nil : cursor.nextOffset }
 
-        mutating func consume(_ page: MediaPage, offset: Int) {
+        mutating func consume(_ page: MediaPage, offset: Int, mediaType: String) {
             var advanced = false
             for item in page.items where rawIDs.insert(item.id).inserted {
                 advanced = true
-                if item.type == "Movie", item.userData?.isFavorite != false {
+                if item.type == mediaType, item.userData?.isFavorite != false {
                     pending.append(.init(session: source, item: item))
                 }
             }
@@ -213,14 +215,15 @@ struct LinkedFavoriteMovies: Sendable {
         }
     }
 
-    typealias Loader = @Sendable (ServerSession, HomeFavoriteRowOptions, Int) async throws -> MediaPage
-    var load: Loader = { source, options, offset in
-        try await HomeSupplement.favoriteMovies.favoritePage(server: MediaServer(session: source), options: options,
-                                                              offset: offset, additionalFields: ["DateCreated"])
+    typealias Loader = @Sendable (ServerSession, HomeSupplement, HomeFavoriteRowOptions, Int) async throws -> MediaPage
+    var load: Loader = { source, section, options, offset in
+        try await section.favoritePage(server: MediaServer(session: source), options: options,
+                                       offset: offset, additionalFields: ["DateCreated"])
     }
 
     func firstPage(_ scope: Scope) async throws -> Snapshot {
-        try await nextPage(.init(scope: scope, origins: scope.sources.map { Origin(source: $0) }))
+        guard Self.sections.contains(scope.section) else { throw MediaServerError.invalidURL }
+        return try await nextPage(.init(scope: scope, origins: scope.sources.map { Origin(source: $0) }))
     }
 
     func nextPage(_ snapshot: Snapshot) async throws -> Snapshot {
@@ -229,13 +232,15 @@ struct LinkedFavoriteMovies: Sendable {
             for (index, origin) in snapshot.origins.enumerated() {
                 guard let offset = origin.nextOffset, origin.pending.count < Self.pageSize else { continue }
                 group.addTask {
-                    (index, offset, try? await load(origin.source, snapshot.scope.options, offset))
+                    (index, offset, try? await load(origin.source, snapshot.scope.section, snapshot.scope.options, offset))
                 }
             }
             var next = snapshot
             for await (index, offset, page) in group {
                 next.origins[index].failed = page == nil
-                if let page { next.origins[index].consume(page, offset: offset) }
+                if let page {
+                    next.origins[index].consume(page, offset: offset, mediaType: snapshot.scope.section.mediaType)
+                }
             }
             return next
         }
