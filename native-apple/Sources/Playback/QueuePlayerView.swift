@@ -274,6 +274,7 @@ struct QueuePlayerView: View {
                    playlistQueueStop = stop.map { (playbackID, $0) }
                    showsQueue = true
                } : nil,
+           onAdvanceTVPlaylistItem: tvPlaylistNextHandler(for: request, playbackID: playbackID),
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },
@@ -826,6 +827,27 @@ struct QueuePlayerView: View {
         }
     }
 
+    private func tvPlaylistNextHandler(for request: PlaybackRequest, playbackID: UUID)
+        -> ((@escaping NativePlayerView.QueueSelectionStop) -> Void)? {
+        #if os(tvOS)
+        guard allowRepeats, finishedLoadingQueue, stillWatching.pending == nil,
+              request.serverKind == .jellyfin, request.serverURL != nil, request.localURL == nil,
+              !request.isLive, !request.isAudio, authorizesAutomation(),
+              let occurrence = queue.nextOccurrenceID, let next = queue.upcoming.first,
+              next.serverKind == .jellyfin, next.serverURL == request.serverURL,
+              next.userID == request.userID, next.accountID == request.accountID, !next.isLive, next.localURL == nil else { return nil }
+        return { stop in
+            confirmQueueSelection(playbackID: playbackID, stop: stop, stillEligible: {
+                !showsQueue && !showsEpisodes && stillWatching.pending == nil && queue.nextOccurrenceID == occurrence
+            }) {
+                queue.playNextOccurrence(occurrence)
+            }
+        }
+        #else
+        nil
+        #endif
+    }
+
     private func selectQueueEntry(_ select: @escaping () -> Bool) {
         guard let stop = playlistQueueStop else {
             if select() {
@@ -834,15 +856,21 @@ struct QueuePlayerView: View {
             }
             return
         }
-        guard stop.playbackID == queue.playbackID, episodeTransition == nil, nextUpTransition == nil,
-              !isClosing, authorizesAutomation() else { return }
-        let current = stop.playbackID
+        confirmQueueSelection(playbackID: stop.playbackID, stop: stop.perform, select: select)
+    }
+
+    private func confirmQueueSelection(playbackID: UUID, stop: @escaping NativePlayerView.QueueSelectionStop,
+                                       stillEligible: @escaping () -> Bool = { true }, select: @escaping () -> Bool) {
+        func isCurrent() -> Bool {
+            queue.playbackID == playbackID && !isClosing && authorizesAutomation() && stillEligible()
+        }
+        guard episodeTransition == nil, nextUpTransition == nil, isCurrent() else { return }
         showsQueue = false
         episodeTransition = Task {
             defer { episodeTransition = nil }
-            guard !Task.isCancelled, !isClosing, queue.playbackID == current, authorizesAutomation() else { return }
-            let accepted = await stop.perform()
-            guard !Task.isCancelled, !isClosing, queue.playbackID == current, authorizesAutomation() else { return }
+            guard !Task.isCancelled, isCurrent() else { return }
+            let accepted = await stop()
+            guard !Task.isCancelled, isCurrent() else { return }
             guard accepted else {
                 queueSelectionStopRejected = true
                 return

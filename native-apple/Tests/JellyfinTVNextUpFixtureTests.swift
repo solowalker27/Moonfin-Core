@@ -955,6 +955,26 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
         XCTAssertEqual(finished.unexpectedWrites, 0)
     }
 
+    func testAppleTVJellyfinManualPlaylistNextKeepsRepeatedOccurrencesSeparate() throws {
+        let repeated = PlaybackRequest(title: "Repeat", itemID: "repeat", serverURL: nil, userID: "",
+                                       authorization: "", accessToken: "", usesJellyfinEDL: false)
+        let finale = PlaybackRequest(title: "Finale", itemID: "finale", serverURL: nil, userID: "",
+                                     authorization: "", accessToken: "", usesJellyfinEDL: false)
+        var queue = PlaybackQueue(request: repeated)
+        queue.append([repeated, repeated, finale], allowRepeats: true)
+        let currentPlayback = queue.playbackID
+        let oldTarget = try XCTUnwrap(queue.nextOccurrenceID)
+        queue.removeUpcoming(at: IndexSet(integer: 0))
+        let currentTarget = try XCTUnwrap(queue.nextOccurrenceID)
+        XCTAssertNotEqual(oldTarget, currentTarget)
+        XCTAssertFalse(queue.playNextOccurrence(oldTarget))
+        XCTAssertEqual(queue.playbackID, currentPlayback)
+        XCTAssertTrue(queue.playNextOccurrence(currentTarget))
+        XCTAssertEqual(queue.current.itemID, repeated.itemID)
+        XCTAssertNotEqual(queue.playbackID, currentPlayback)
+        XCTAssertEqual(queue.upcoming.map(\.itemID), [finale.itemID])
+    }
+
     @MainActor
     func testAppleTVJellyfinPlaylistShufflePlanKeepsExactAuthorizedEntries() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_PLAYLIST_WATCHED_PREFIX"] == "1" else {

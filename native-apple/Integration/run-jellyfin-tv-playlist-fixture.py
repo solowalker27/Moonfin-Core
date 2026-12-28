@@ -330,6 +330,7 @@ def main():
             server.events, server.event_lock = [], Lock()
             server.edl = None
             server.preview_windows = server.tv_secondary_captions = False
+            server.tv_primary_next_up = False
             server.track_carry = server.different_audio_default = False
             server.records_progress = True
             stop_item = SECOND if audio_first else FIRST

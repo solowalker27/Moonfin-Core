@@ -245,6 +245,7 @@ struct PlaybackQueue {
     var preceding: [PlaybackRequest] { items.prefix(position).map(\.request) }
     var previous: PlaybackRequest? { position > 0 ? items[position - 1].request : nil }
     var upcoming: [PlaybackRequest] { upcomingEntries.map(\.request) }
+    var nextOccurrenceID: UUID? { upcomingEntries.first?.id }
 
     private var upcomingEntries: ArraySlice<Entry> { items.dropFirst(position + 1) }
 
@@ -455,6 +456,11 @@ struct PlaybackQueue {
         position += 1 + offset
         restartCurrent()
         return true
+    }
+
+    mutating func playNextOccurrence(_ id: UUID) -> Bool {
+        guard nextOccurrenceID == id else { return false }
+        return playUpcoming(at: 0)
     }
 
     @discardableResult

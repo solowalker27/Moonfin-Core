@@ -5414,7 +5414,7 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
-    private func openTVPlaylistPlaybackQueue(_ app: XCUIApplication, remote: XCUIRemote) -> XCUIElement {
+    private func openTVPlaylistTransportOptions(_ app: XCUIApplication, remote: XCUIRemote) {
         let options = app.cells["Playback Options"].firstMatch
         let speed = app.cells["Playback Speed"].firstMatch
         if !speed.exists { remote.press(.up) }
@@ -5423,15 +5423,30 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(app.buttons["playback.queue"].exists, "The unavailable floating Queue button should not be duplicated.")
         let transport = [app.cells["Episodes"].firstMatch, options, speed, app.cells["AVAudibleSettings"].firstMatch,
                          app.cells["AVLegibleSettings"].firstMatch]
-        if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.up) }
-        if !transport.contains(where: { $0.exists && $0.hasFocus }) { remote.press(.down) }
-        for _ in 0..<6 where !options.hasFocus {
-            guard let focused = transport.first(where: { $0.exists && $0.hasFocus }) else { break }
-            remote.press(focused.frame.midX < options.frame.midX ? .right : .left)
+        func focused(_ element: XCUIElement) -> Bool {
+            element.exists && (element.hasFocus || element.otherElements.firstMatch.exists && element.otherElements.firstMatch.hasFocus)
         }
-        XCTAssertTrue(options.hasFocus, app.debugDescription)
+        func reachTransport() {
+            for direction in [XCUIRemote.Button.up, .up, .down, .up, .up] where !transport.contains(where: focused) {
+                remote.press(direction)
+            }
+        }
+        reachTransport()
+        if !transport.contains(where: focused) {
+            XCTAssertTrue(speed.waitForNonExistence(timeout: 12), "The native transport must return to its idle state. \(app.debugDescription)")
+            reachTransport()
+        }
+        for _ in 0..<6 where !focused(options) {
+            guard let current = transport.first(where: focused) else { break }
+            remote.press(current.frame.midX < options.frame.midX ? .right : .left)
+        }
+        XCTAssertTrue(focused(options), app.debugDescription)
         remote.press(.select)
+    }
 
+    @MainActor
+    private func openTVPlaylistPlaybackQueue(_ app: XCUIApplication, remote: XCUIRemote) -> XCUIElement {
+        openTVPlaylistTransportOptions(app, remote: remote)
         let queueChoices = app.cells.containing(.staticText, identifier: "Playback Queue")
         XCTAssertTrue(queueChoices.firstMatch.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertTrue(app.cells["Playback Timeline"].exists, app.debugDescription)
@@ -5442,6 +5457,206 @@ final class MoonfinUITests: XCTestCase {
         let queue = app.navigationBars["Playback Queue"]
         XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
         return queue
+    }
+
+    @MainActor
+    // Translates chapter_steps_test.dart and the pinned Apple TV host's deliberate Next action.
+    func testAppleTVStockJellyfinPlaylistNextStepsItsChapterBeforeTheExactQueueOccurrence() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let raw = fixture["MOONFIN_BROWSE_SEARCH_URL"], let endpoint = URL(string: raw), endpoint.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let mode = fixture["MOONFIN_BROWSE_SEARCH_PLAYLIST_NEXT_STOP"],
+              let currentItem = fixture["MOONFIN_BROWSE_SEARCH_RESUME"], let currentSource = fixture["MOONFIN_BROWSE_SEARCH_RESUME_SOURCE"],
+              let separator = fixture["MOONFIN_BROWSE_SEARCH_FRESH"], let finale = fixture["MOONFIN_BROWSE_SEARCH_DECOY"],
+              let finaleSource = fixture["MOONFIN_BROWSE_SEARCH_PLAYBACK_FINALE_SOURCE"],
+              let chapterTicks = fixture["MOONFIN_BROWSE_SEARCH_PLAYLIST_CHAPTER_TICKS"].flatMap(Int64.init) else {
+            throw XCTSkip("Run with the disposable stock Apple TV Jellyfin playlist Next fixture.")
+        }
+        continueAfterFailure = false
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let paused: Bool?
+                let method: String?
+            }
+            let transport: [Event]
+            let displayedOrder: [String]
+            let playlistWrites: [String]
+            let wrongViewer: Int
+        }
+        func fixtureRequest(_ path: String, method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: endpoint.appending(path: path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            try JSONDecoder().decode(Receipt.self, from: await fixtureRequest("fixture/state"))
+        }
+        func waitForTransport(_ description: String, after count: Int = 0,
+                              matching predicate: (Receipt.Event) -> Bool) async throws -> (Receipt.Event, Receipt) {
+            let deadline = ContinuousClock.now + .seconds(19)
+            var state = try await receipt()
+            while state.transport.dropFirst(count).first(where: predicate) == nil && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                state = try await receipt()
+            }
+            return (try XCTUnwrap(state.transport.dropFirst(count).first(where: predicate), description), state)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        _ = openTVSavedTitleList("Playlists", named: "Row Playback Queue", in: app, remote: remote)
+        defer { app.terminate() }
+        let repeated = app.buttons.matching(NSPredicate(format: "label == %@", "Amber Matinee"))
+        let first = repeated.firstMatch
+        let second = repeated.element(boundBy: 1)
+        let separatorRow = app.buttons["Amber Preview"].firstMatch
+        func waitForFocus(_ element: XCUIElement) {
+            let condition = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.hasTVPlaylistFocus(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: timeout), .completed, app.debugDescription)
+        }
+        XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<8 where !hasTVPlaylistFocus(first) { remote.press(.down) }
+        waitForFocus(first)
+        remote.press(.down)
+        waitForFocus(separatorRow)
+        remote.press(.down)
+        XCTAssertTrue(second.waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertEqual(repeated.count, 2)
+        waitForFocus(second)
+        let initial = try await receipt()
+        XCTAssertEqual(initial.displayedOrder, [currentItem, separator, currentItem, finale])
+        XCTAssertTrue(initial.transport.isEmpty)
+        remote.press(.select)
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+        let (start, _) = try await waitForTransport("Start the second repeat's authorized original video.") { $0.event == "start" }
+        XCTAssertEqual(start.item, currentItem)
+        XCTAssertEqual(start.source, currentSource)
+        XCTAssertEqual(start.position, 0)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        let active = try XCTUnwrap(start.session)
+        let nextChoices = app.cells.containing(.staticText, identifier: "Next")
+        openTVPlaylistTransportOptions(app, remote: remote)
+        XCTAssertTrue(nextChoices.firstMatch.waitForExistence(timeout: 8),
+                      "Native Playback Options must offer the reference's deliberate Next for a Jellyfin playlist.")
+        remote.press(.menu)
+        XCTAssertTrue(nextChoices.firstMatch.waitForNonExistence(timeout: 6) && close.exists, app.debugDescription)
+        func currentClock(_ event: Receipt.Event) -> Bool {
+            event.event == "progress" && event.item == currentItem && event.source == currentSource
+                && event.session == active && event.status == 204 && event.authorized && event.paused == false
+        }
+
+        let queue = openTVPlaylistPlaybackQueue(app, remote: remote)
+        XCTAssertTrue(app.buttons["Previous: Amber Preview"].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.queue.item.\(finale)"].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["playback.queue.item.\(currentItem)"].exists)
+        XCTAssertFalse(app.buttons["playback.queue.item.\(separator)"].exists)
+        let opened = try await receipt()
+        let queueEntryClock = opened.transport.last(where: currentClock)?.position ?? 0
+        let (inside, inspected) = try await waitForTransport("The same exact video clock must keep moving while Queue is open.",
+                                                             after: opened.transport.count) {
+            currentClock($0) && ($0.position ?? 0) > queueEntryClock
+        }
+        XCTAssertTrue(queue.exists, app.debugDescription)
+        XCTAssertEqual(inspected.transport.filter { $0.event == "start" }.map(\.item), [currentItem])
+        XCTAssertFalse(inspected.transport.contains { $0.event.hasPrefix("stop") })
+        remote.press(.menu)
+        XCTAssertTrue(queue.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+
+        func selectNext() {
+            openTVPlaylistTransportOptions(app, remote: remote)
+            let choices = nextChoices
+            XCTAssertTrue(choices.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in [XCUIRemote.Button.up, .up, .down, .down, .down, .down, .down, .down]
+                where !choices.allElementsBoundByIndex.contains(where: \.hasFocus) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(choices.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(choices.firstMatch.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        XCTAssertLessThan(try XCTUnwrap(inside.position), chapterTicks - 180_000_000)
+        selectNext()
+        let (chapterPosition, afterChapter) = try await waitForTransport("Next must first seek to the actual source chapter.",
+                                                                        after: inspected.transport.count) {
+            currentClock($0) && abs(($0.position ?? 0) - chapterTicks) < 9_000_000
+        }
+        XCTAssertEqual(chapterPosition.session, active)
+        XCTAssertEqual(afterChapter.transport.filter { $0.event == "negotiate" }.map(\.item), [currentItem])
+        XCTAssertFalse(afterChapter.transport.contains { $0.event.hasPrefix("stop") })
+        XCTAssertTrue(close.exists, app.debugDescription)
+
+        selectNext()
+        let (pending, _) = try await waitForTransport("The second deliberate Next must request the exact old Stop.",
+                                                       after: afterChapter.transport.count) {
+            $0.event == (mode == "rejected" ? "stop-refused" : "stop-pending")
+        }
+        XCTAssertEqual(pending.item, currentItem)
+        XCTAssertEqual(pending.source, currentSource)
+        XCTAssertEqual(pending.session, active)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(pending.position), chapterTicks)
+        var expected: Receipt.Event = start
+        if mode == "rejected" {
+            let alert = app.alerts["Playback Unavailable"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(pending.status, 503)
+            remote.press(.select)
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            let refusalClock = try XCTUnwrap(pending.position)
+            let (_, resumed) = try await waitForTransport("A refused Stop must resume the original video in the same session.") {
+                currentClock($0) && ($0.position ?? 0) > refusalClock
+            }
+            XCTAssertEqual(resumed.transport.filter { $0.event == "negotiate" }.map(\.item), [currentItem])
+            XCTAssertFalse(resumed.transport.contains { $0.item == finale })
+        } else {
+            try await Task.sleep(for: .seconds(2))
+            let waiting = try await receipt()
+            XCTAssertEqual(waiting.transport.filter { $0.event == "negotiate" }.map(\.item), [currentItem])
+            XCTAssertFalse(waiting.transport.contains { $0.event == "stop" || $0.item == finale })
+            _ = try await fixtureRequest("fixture/release", method: "POST")
+            let (started, advanced) = try await waitForTransport("Only the distinct finale after the second repeat may start.") {
+                $0.event == "start" && $0.item == finale
+            }
+            expected = started
+            XCTAssertEqual(started.source, finaleSource)
+            XCTAssertEqual(started.method, "DirectPlay")
+            XCTAssertEqual(started.position, 0)
+            XCTAssertNotEqual(started.session, active)
+            let retired = try XCTUnwrap(advanced.transport.firstIndex { $0.event == "stop" && $0.session == active && $0.status == 204 })
+            let replacement = try XCTUnwrap(advanced.transport.firstIndex { $0.event == "negotiate" && $0.item == finale })
+            XCTAssertLessThan(retired, replacement)
+            XCTAssertEqual(advanced.transport.filter { $0.event == "negotiate" }.map(\.item), [currentItem, finale])
+        }
+        let speed = app.cells["Playback Speed"].firstMatch
+        let controlsWereVisible = speed.exists
+        remote.press(.menu)
+        if controlsWereVisible && close.exists {
+            XCTAssertTrue(speed.waitForNonExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+        }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        waitForFocus(second)
+        let (lastStop, final) = try await waitForTransport("Back must stop only the active title and restore its exact playlist occurrence.") {
+            $0.event == "stop" && $0.session == expected.session
+        }
+        XCTAssertEqual(lastStop.item, expected.item)
+        XCTAssertEqual(lastStop.source, expected.source)
+        XCTAssertEqual(lastStop.status, 204)
+        XCTAssertEqual(final.transport.filter { $0.event == "stop" }.map(\.item), mode == "rejected" ? [currentItem] : [currentItem, finale])
+        XCTAssertTrue(final.transport.allSatisfy(\.authorized))
+        XCTAssertTrue(final.playlistWrites.isEmpty)
+        XCTAssertEqual(final.wrongViewer, 0)
     }
 
     // The pinned Flutter playback manager stops the current session before a manual queue jump.

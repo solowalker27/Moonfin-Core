@@ -46,6 +46,8 @@ TV_LIBRARY_CARD_PLAYLIST_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                  "testAppleTVJellyfinMovieCardAddsToAnExistingPrivatePlaylist")
 TV_PLAYLIST_ROW_PLAY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                              "testAppleTVStockJellyfinPlaylistRowPlaysTheExactOccurrenceAndKeepsItsQueue")
+TV_PLAYLIST_NEXT_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                         "testAppleTVStockJellyfinPlaylistNextStepsItsChapterBeforeTheExactQueueOccurrence")
 TV_TYPED_FOLDER_DEFAULTS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinMixedAndHomeVideosDefaultToFoldersAndSaveOwnFlatOverrides")
 TV_TYPED_FOLDER_DEFAULTS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -381,14 +383,30 @@ def arrange_tv_clear_filters(root, administrator, viewer, viewer_id):
     raise RuntimeError("Stock Jellyfin did not expose the scoped Year and Tags combination.")
 
 
-def arrange_library_card_play(root, administrator, viewer, viewer_id):
+PLAYLIST_CHAPTER_TICKS = 640_000_000
+
+
+def arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=False):
     template = root / "playback-template.mp4"
+    picture = "testsrc2=s=320x180:r=24:d=100" if chapters else "color=c=navy:s=320x180:r=24:d=60"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-        "color=c=navy:s=320x180:r=24:d=60", "-f", "lavfi", "-i",
+        picture, "-f", "lavfi", "-i",
         "anullsrc=channel_layout=stereo:sample_rate=48000", "-shortest", "-c:v", "libx264",
         "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(template),
     ], check=True)
+    chapter_movie = None
+    if chapters:
+        chapter_ms = PLAYLIST_CHAPTER_TICKS // 10_000
+        metadata = root / "playback-chapters.txt"
+        metadata.write_text(
+            f";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND={chapter_ms}\ntitle=Opening\n"
+            f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={chapter_ms}\nEND=100000\ntitle=Last Chapter\n")
+        chapter_movie = root / "playback-chapter-template.mp4"
+        subprocess.run([
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-i", str(template), "-i", str(metadata),
+            "-map", "0", "-map_chapters", "1", "-c", "copy", "-movflags", "+faststart", str(chapter_movie),
+        ], check=True)
     resume_title, play_title, outside_title = "Amber Matinee", "Amber Preview", "Amber Outside"
     for key, library, titles in (
         ("playback", "Playback Archive", (resume_title, play_title)),
@@ -397,7 +415,7 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id):
         for title in titles:
             path = root / "media" / key / f"{title} (2025)"
             path.mkdir(parents=True)
-            os.link(template, path / f"{path.name}.mp4")
+            os.link(chapter_movie if title == resume_title and chapter_movie else template, path / f"{path.name}.mp4")
             (path / f"{path.name}.nfo").write_text(
                 f"<movie><title>{title}</title><year>2025</year></movie>\n"
             )
@@ -415,9 +433,12 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id):
         if owned and other:
             movies, outside = films(owned), films(other)
             if movies.keys() == {resume_title, play_title} and outside.keys() == {outside_title}:
-                resume, play = [viewer.request(f"/Users/{viewer_id}/Items/{movies[name]}?Fields=MediaSources")
+                resume, play = [viewer.request(f"/Users/{viewer_id}/Items/{movies[name]}?Fields=MediaSources,Chapters")
                                 for name in (resume_title, play_title)]
                 if resume.get("MediaSources") and play.get("MediaSources"):
+                    if chapters and [row["StartPositionTicks"] for row in resume.get("Chapters", [])] != [0, PLAYLIST_CHAPTER_TICKS]:
+                        time.sleep(1)
+                        continue
                     bookmark = f"/UserItems/{resume['Id']}/UserData"
                     viewer.request(bookmark, "POST", {"PlaybackPositionTicks": 180_000_000})
                     stored = viewer.request(bookmark)["PlaybackPositionTicks"]
@@ -653,6 +674,38 @@ class TVPlaylistRowPlayRelay(TVLibraryCardPlaybackRelay):
                 ))
 
 
+class TVPlaylistNextRelay(TVPlaylistRowPlayRelay):
+    do_DELETE = LibraryRelay.exchange
+    do_PUT = LibraryRelay.exchange
+
+    def request_rejection(self, path, query, body):
+        server = self.server
+        if path.startswith("/Playlists") and self.command not in {"GET", "HEAD"}:
+            with server.lock:
+                server.receipt["playlistWrites"].append(self.command)
+            return 403
+        if path != "/Sessions/Playing/Stopped" or self.command != "POST" or not body:
+            return None
+        payload = json.loads(body)
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        with server.lock:
+            original = next((entry for entry in server.receipt["transport"]
+                             if entry["event"] == "start" and entry["item"] == server.stop_item and entry["authorized"]), None)
+            if (server.intercepted or not original or not token or token[1] not in server.tokens
+                    or payload.get("ItemId") != server.stop_item or payload.get("MediaSourceId") != server.stop_source
+                    or payload.get("PlaySessionId") != original["session"]):
+                return None
+            server.intercepted = True
+            event = "stop-refused" if server.stop_mode == "rejected" else "stop-pending"
+            server.receipt["transport"].append(dict(event=event, item=server.stop_item, source=server.stop_source,
+                                                   session=original["session"], authorized=True,
+                                                   status=503 if event == "stop-refused" else 0,
+                                                   position=payload["PositionTicks"], paused=payload.get("IsPaused")))
+        if server.stop_mode == "rejected":
+            return 503
+        return None if server.released.wait(timeout=15) else 504
+
+
 class TVLibraryCardPlaylistRelay(TVLibraryCardPlaybackRelay):
     do_DELETE = LibraryRelay.exchange
 
@@ -764,10 +817,13 @@ def main():
     mode.add_argument("--tv-library-card-favorite", action="store_true", help="Exercise Apple TV Movie card Favorites.")
     mode.add_argument("--tv-library-card-playlist", action="store_true", help="Exercise Apple TV Movie card Add to Playlist.")
     mode.add_argument("--tv-playlist-row-play", action="store_true", help="Exercise Apple TV playlist row playback and queue.")
+    mode.add_argument("--tv-playlist-next", choices=("held", "rejected"),
+                      help="Exercise real Apple TV playlist Next through stock chapters and exact old Stop.")
     options = parser.parse_args()
+    uses_row_playlist = bool(options.tv_playlist_row_play or options.tv_playlist_next)
     card_mutation = options.tv_library_card_watched or options.tv_library_card_favorite
     uses_playlist_movies = (options.tv_library_card_play or options.tv_library_card_playlist
-                            or options.tv_playlist_row_play or card_mutation)
+                            or uses_row_playlist or card_mutation)
     uses_playback_movies = uses_playlist_movies or options.iphone_info_touch
     result = options.result_bundle.resolve()
     if result.exists():
@@ -785,6 +841,8 @@ def main():
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
     elif options.iphone_info_touch:
         fixture, test, handler = "iphone-info-touch", IPHONE_INFO_TOUCH_TEST, TVLibraryCardPlaybackRelay
+    elif options.tv_playlist_next:
+        fixture, test, handler = "tv-playlist-next", TV_PLAYLIST_NEXT_TEST, TVPlaylistNextRelay
     elif options.tv_playlist_row_play:
         fixture, test, handler = "tv-playlist-row-play", TV_PLAYLIST_ROW_PLAY_TEST, TVPlaylistRowPlayRelay
     elif options.tv_library_card_playlist:
@@ -832,10 +890,17 @@ def main():
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif uses_playback_movies:
-                fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id)
-                if options.tv_playlist_row_play:
+                fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id, chapters=bool(options.tv_playlist_next))
+                if uses_row_playlist:
                     playlist, row_order = arrange_playlist_row_play(viewer, viewer_id, fixture_values)
                     fixture_values.update(playlist)
+                if options.tv_playlist_next:
+                    fixture_values["PLAYLIST_NEXT_STOP"] = options.tv_playlist_next
+                    fixture_values["PLAYLIST_CHAPTER_TICKS"] = str(PLAYLIST_CHAPTER_TICKS)
+                    playlist_items_path = f"/Playlists/{fixture_values['PLAYBACK_PLAYLIST']}/Items?" + urlencode({"UserId": viewer_id})
+                    def playlist_occurrences():
+                        return [[entry["Id"], entry["PlaylistItemId"]] for entry in viewer.request(playlist_items_path)["Items"]]
+                    initial_occurrences = playlist_occurrences()
                 if options.tv_library_card_playlist:
                     playlists, initial_membership, playlist_readback = arrange_library_card_playlists(
                         address, administrator, viewer, viewer_id, fixture_values)
@@ -898,8 +963,16 @@ def main():
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["transport"] = []
                     relay.released.set()
-                    if options.tv_playlist_row_play:
+                    if uses_row_playlist:
                         relay.receipt.update(playlistRequests=[], displayedOrder=row_order)
+                    if options.tv_playlist_next:
+                        relay.released.clear()
+                        relay.stop_mode = options.tv_playlist_next
+                        relay.stop_item = fixture_values["RESUME"]
+                        relay.stop_source = fixture_values["RESUME_SOURCE"]
+                        relay.intercepted = False
+                        relay.receipt.update(playlistWrites=[], initialOccurrences=initial_occurrences,
+                                             chapterTicks=PLAYLIST_CHAPTER_TICKS)
                     if options.tv_library_card_playlist:
                         relay.playlist_readback = playlist_readback
                         relay.receipt.update(writes=[], lists=[], playlistReads=[], initialMembership=initial_membership)
@@ -920,6 +993,8 @@ def main():
                 print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
                 if options.tv_letter_index or options.tv_library_search:
                     print("Stock ordinary-viewer browse proved two full pages and the eligible Zulu title at offset 120.", flush=True)
+                elif options.tv_playlist_next:
+                    print("Stock Jellyfin verified the 64-second chapter, repeated movie occurrences, and the exact 18-second bookmark.", flush=True)
                 elif options.tv_playlist_row_play:
                     print("Stock Jellyfin verified both repeated occurrences, their order, and the original bookmark.", flush=True)
                 elif options.tv_library_card_playlist:
@@ -987,10 +1062,14 @@ def main():
                     relay.released.set()
                     relay.shutdown()
                     thread.join()
+                    if options.tv_playlist_next:
+                        relay.receipt["finalOccurrences"] = playlist_occurrences()
                     snapshot = json.dumps(relay.receipt, sort_keys=True)
                     if options.receipt:
                         options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
                     print(snapshot, flush=True)
+                    if options.tv_playlist_next and relay.receipt["finalOccurrences"] != initial_occurrences:
+                        raise RuntimeError("In-player Next must leave every stock playlist occurrence unchanged.")
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 

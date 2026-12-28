@@ -242,6 +242,7 @@ struct NativePlayerView: View {
     let audiobookFileStopRejected: Bool
     typealias QueueSelectionStop = @MainActor () async -> Bool
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
+    let onAdvanceTVPlaylistItem: ((@escaping QueueSelectionStop) -> Void)?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
@@ -278,6 +279,7 @@ struct NativePlayerView: View {
         requiresCollectionAudioQueueStop: Bool = false,
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
+        onAdvanceTVPlaylistItem: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
@@ -322,6 +324,7 @@ struct NativePlayerView: View {
         self.requiresCollectionAudioQueueStop = requiresCollectionAudioQueueStop
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
+        self.onAdvanceTVPlaylistItem = onAdvanceTVPlaylistItem
         self.onShowEpisodes = onShowEpisodes
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
@@ -1487,6 +1490,7 @@ struct NativePlayerView: View {
                                               isTVExternalSubtitlesFocused = $0 && canOpenTVExternalSubtitles
                                           }) : nil,
                                       onOpenQueue: tvPlaylistQueueAction,
+                                      onNextPlaylistItem: tvPlaylistNextAction,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation
                                         ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: usesTVNativeStreamingQuality && !session.isChangingStreamingQuality
@@ -1647,6 +1651,19 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private var tvPlaylistNextAction: (() -> Void)? {
+        guard isPlaylistQueue, isStandaloneJellyfinVideo, session.request.cinemaPreroll == nil,
+              !isPresentingNextUp, session.canStepPlaylistVideo, let onAdvanceTVPlaylistItem else { return nil }
+        return {
+            guard session.canStepPlaylistVideo else { return }
+            if let chapter = session.navigation.nextChapter(after: session.navigationPosition) {
+                Task { await session.seekFromNavigation(to: chapter.start) }
+            } else {
+                onAdvanceTVPlaylistItem { await session.confirmJellyfinStopForQueueSelection() }
+            }
+        }
+    }
+
     private var tvPlaylistQueueAction: (() -> Void)? {
         guard usesTVPlaylistQueue, !session.isLoading, !session.isFinished,
               !isPresentingNextUp, session.prompt == nil, onShowQueue != nil else { return nil }

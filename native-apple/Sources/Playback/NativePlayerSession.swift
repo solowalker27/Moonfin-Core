@@ -130,6 +130,7 @@ final class NativePlayerSession {
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
+    private var navigationLoaded = false
     private(set) var currentAudioChapter: PlaybackChapter?
     private var confirmedMusicLibrary = false
     private(set) var audiobookPlaybackState = AudiobookPlaybackState()
@@ -1113,6 +1114,13 @@ final class NativePlayerSession {
         await seek(to: target)
     }
 
+    #if os(tvOS)
+    var canStepPlaylistVideo: Bool {
+        navigationLoaded && !isLoading && !seeking && !isFinished && prompt == nil
+            && player.currentItem?.status == .readyToPlay
+    }
+    #endif
+
     @discardableResult
     func skipAudioChapter(forward: Bool) async -> Bool {
         guard request.isAudio, offersNavigation, !seeking, player.currentItem != nil else { return false }
@@ -2071,6 +2079,7 @@ final class NativePlayerSession {
         jellyfinTimelineSheets.removeAll()
         #endif
         navigation = PlaybackNavigationMetadata()
+        navigationLoaded = false
         currentAudioChapter = nil
         confirmedMusicLibrary = false
         audiobookPlaybackState = AudiobookPlaybackState()
@@ -3810,6 +3819,7 @@ final class NativePlayerSession {
 
     private func loadNavigation(for asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {
         guard !request.isLive else { return }
+        navigationLoaded = false
         if request.localURL != nil, !request.offlineChapters.isEmpty {
             let saved = PlaybackNavigationMetadata(chapters: request.offlineChapters, runtime: navigationDuration)
             if !saved.chapters.isEmpty {
@@ -3866,6 +3876,7 @@ final class NativePlayerSession {
 
     private func setNavigation(_ metadata: PlaybackNavigationMetadata) {
         navigation = metadata
+        navigationLoaded = true
         updateAudioChapter(at: navigationPosition)
     }
 

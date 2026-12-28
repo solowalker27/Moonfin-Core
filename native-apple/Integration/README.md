@@ -1325,6 +1325,10 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-double-ta
 
 A disposable Jellyfin 12.4 instance bookmarks a synthetic movie for an ordinary viewer. The signed iPhone test checks the exact source clock for both saved skip intervals, normal single-tap controls, the hidden controls during a skip, Controls Lock, and return to details.
 
+## Apple TV Jellyfin playlist Next
+
+Run `run-live-jellyfin-library-browse-search.py` on a dedicated Apple TV simulator with `--tv-playlist-next held` and `--tv-playlist-next rejected`, using a separate result bundle for each run. The stock fixture puts a real 64-second chapter in a movie that appears twice in the same saved playlist. The signed Siri Remote opens the second occurrence, verifies that the original video keeps playing while it inspects Queue, and selects Next in Playback Options. The first Next seeks to the exact chapter on the current source. The second waits for the same session's Stop before opening the actual final playlist member. The rejected command resumes the current video. The fixture reads back both repeated entries and their exact stored order.
+
 ## Watch an active Jellyfin recording
 
 ```sh
