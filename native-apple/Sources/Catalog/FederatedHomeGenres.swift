@@ -203,6 +203,15 @@ struct HomeFocusedShelfPaging<Owner: Equatable & Sendable> {
 
     mutating func cancel() { request = nil }
 
+    mutating func removeLoadedItem(_ id: String) -> String? {
+        guard let index = items.firstIndex(where: { $0.id == id }) else { return nil }
+        cancel()
+        if items.count == Self.itemLimit { sawNoNewItems = true }
+        items.remove(at: index)
+        cursor.removeConsumedItem(id)
+        return items.isEmpty ? nil : items[min(index, items.count - 1)].id
+    }
+
     mutating func finish(_ request: Request, page: MediaPage?, currentScope: Scope?) {
         guard self.request == request, scope == currentScope else { return }
         self.request = nil

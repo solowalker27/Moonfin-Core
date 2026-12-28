@@ -217,7 +217,7 @@ struct QueuePlayerView: View {
             updatingTitleFavorites.insert(playbackID)
             Task {
                 defer { updatingTitleFavorites.remove(playbackID) }
-                try? await catalog.updatePlaybackFavorite(itemID: request.itemID, type: request.isEpisode ? "Episode" : "Movie",
+                try? await catalog.updateJellyfinFavorite(itemID: request.itemID, type: request.isEpisode ? "Episode" : "Movie",
                                                           enabled: !expected, isCurrent: isCurrent)
             }
         }

@@ -155,6 +155,8 @@ struct MediaShelf: View {
     var hideActionTitle: LocalizedStringKey = "Hide from Continue Watching"
     var onItemFocused: ((String) -> Void)? = nil
     var seeAllCard: NativeHomeRowSeeAll? = nil
+    var removeFromFavorites: ((MediaItem) -> Void)? = nil
+    var returnFocus: Binding<String?>? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -200,7 +202,7 @@ struct MediaShelf: View {
             } else {
                 NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
                     identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
-                    imageType: imageType, onItemFocused: onItemFocused, seeAll: seeAllCard) { item, wide, artwork in
+                    imageType: imageType, returnFocus: returnFocus, onItemFocused: onItemFocused, seeAll: seeAllCard) { item, wide, artwork in
                     tileWithMenu(item, wide: wide, artwork: artwork)
                 }
             }
@@ -245,6 +247,9 @@ struct MediaShelf: View {
             if let hideFromNextUp, HomeVisibility.canHideFromNextUp(item) {
                 Button("Hide from Next Up", systemImage: "eye.slash") { hideFromNextUp(item) }
                     .accessibilityIdentifier("home.activity.hide-next-up")
+            }
+            if let removeFromFavorites, catalog.resolved(item).userData?.isFavorite == true {
+                Button("Remove from Favorites", systemImage: "heart.slash") { removeFromFavorites(item) }
             }
         }
     }

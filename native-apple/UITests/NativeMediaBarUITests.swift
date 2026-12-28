@@ -4766,6 +4766,12 @@ final class NativeMediaBarUITests: XCTestCase {
         try await stockJellyfinFavoriteRows(sortsRows: false, pagesRows: true)
     }
 
+    // The pinned Home card context menu exposes the exact local title’s Favorite action.
+    @MainActor
+    func testStockJellyfinLocalFavoriteMovieRemovalKeepsOwnerAndFocus() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, checksRemoval: true)
+    }
+
     @MainActor
     func testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange() async throws {
         try await stockJellyfinFavoriteRows(sortsRows: false, pagesRows: true, holdsPage: true)
@@ -4805,7 +4811,8 @@ final class NativeMediaBarUITests: XCTestCase {
     private func stockJellyfinFavoriteRows(sortsRows: Bool, pagesRows: Bool = false, holdsPage: Bool = false,
                                           checksEpisodes: Bool = false, checksPeople: Bool = false,
                                           checksMusicVideos: Bool = false, checksArtists: Bool = false,
-                                          checksAlbums: Bool = false, checksSongs: Bool = false) async throws {
+                                          checksAlbums: Bool = false, checksSongs: Bool = false,
+                                          checksRemoval: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_FAVORITE_ROWS_"
         guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -4874,6 +4881,13 @@ final class NativeMediaBarUITests: XCTestCase {
             let peerLibrary: [String]
         }
         struct Stock: Decodable {
+            struct Removal: Decodable {
+                let target: String
+                let peer: String
+                let series: String
+                let name: String
+                let refused: Bool
+            }
             let genre: String
             let peerGenre: String
             let target: String
@@ -4895,6 +4909,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let artists: FavoriteArtists?
             let albums: FavoriteAudioItems?
             let songs: FavoriteAudioItems?
+            let removal: Removal?
         }
         struct Receipt: Decodable {
             struct Query: Decodable {
@@ -4942,12 +4957,19 @@ final class NativeMediaBarUITests: XCTestCase {
                 let authorized: Bool
                 let status: Int
             }
+            struct FavoriteChange: Decodable {
+                let method: String
+                let status: Int
+                let authorized: Bool
+                let favorite: Bool?
+            }
             let favorites: [Query]
             let people: [Person]
             let artists: [Artist]
             let catalog: [Catalog]
             let transport: [Event]
             let writes: [Event]
+            let removalFlow: [FavoriteChange]
             let held: Bool
             let heldChunks: Int
             let released: Bool
@@ -5092,7 +5114,8 @@ final class NativeMediaBarUITests: XCTestCase {
         }
 
         func playExactTitle(id: String, source: String, overview: String, heading: XCUIElement,
-                            card: XCUIElement, ticks: Int64, verifyPicture: (() async throws -> Void)? = nil) async throws {
+                            card: XCUIElement, ticks: Int64, expectedWrites: Int = 0,
+                            verifyPicture: (() async throws -> Void)? = nil) async throws {
             let details = app.staticTexts.matching(NSPredicate(format: "label == %@", overview)).firstMatch
             remote.press(.select)
             XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
@@ -5127,12 +5150,12 @@ final class NativeMediaBarUITests: XCTestCase {
             XCTAssertTrue(stopped.transport.allSatisfy { $0.item == id && $0.authorized && (200..<300).contains($0.status) })
             XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
                            ["negotiate", "start", "stop"])
-            XCTAssertTrue(stopped.writes.isEmpty)
+            XCTAssertEqual(stopped.writes.count, expectedWrites)
         }
 
-        func playExactMovie() async throws {
+        func playExactMovie(expectedWrites: Int = 0) async throws {
             try await playExactTitle(id: stock.target, source: stock.source, overview: stock.synopsis,
-                                    heading: movieHeading, card: movie, ticks: stock.ticks)
+                                    heading: movieHeading, card: movie, ticks: stock.ticks, expectedWrites: expectedWrites)
         }
 
         func switchToPeer() {
@@ -5147,6 +5170,123 @@ final class NativeMediaBarUITests: XCTestCase {
             reach(peer, .down, moves: 9)
             remote.press(.select)
             XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        }
+
+        if checksRemoval {
+            let removal = try XCTUnwrap(stock.removal)
+            let movies = try XCTUnwrap(stock.pages?["Movie"]?["name"])
+            let index = try XCTUnwrap(movies.firstIndex(of: removal.target))
+            XCTAssertEqual(index, 16)
+            XCTAssertNotEqual(removal.target, removal.peer)
+            XCTAssertNotEqual(removal.target, removal.series)
+            XCTAssertNotEqual(removal.target, stock.target)
+            func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+            func movieReads(_ state: Receipt) -> [Receipt.Query] {
+                shelfReads(state).filter { $0.types == "Movie" }
+            }
+            func traverseRight(_ ids: ArraySlice<String>) async throws {
+                for id in ids {
+                    remote.press(.right)
+                    try await waitUntilFocused(card(id))
+                }
+            }
+            let selected = card(removal.target)
+            let neighbor = card(movies[index + 1])
+            let remove = app.descendants(matching: .any)["Remove from Favorites"].firstMatch
+            let refusal = app.alerts["Could Not Update Favorites"].firstMatch
+            XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+            let initial = try await received("The local typed Movie and Series shelves must load before context actions.") {
+                !movieReads($0).isEmpty && shelfReads($0).contains { $0.types == "Series" && $0.ids.contains(removal.series) }
+            }
+            XCTAssertEqual(movieReads(initial).map(\.offset), [0])
+            XCTAssertTrue(initial.writes.isEmpty && initial.transport.isEmpty && initial.favorites.allSatisfy { $0.role == "primary" })
+            focusHomeOptions()
+            reach(card(removal.series), .up, moves: 5)
+            reach(card(movies[0]), .up, moves: 5)
+            try await traverseRight(movies[1...index])
+            XCTAssertEqual(selected.label, removal.name)
+            let paged = try await received("The removal target must be on a genuine second typed Movie page.") {
+                movieReads($0).contains { $0.offset == 15 && $0.ids.contains(removal.target) }
+            }
+            XCTAssertEqual(movieReads(paged).map(\.offset), [0, 15])
+            XCTAssertTrue(movieReads(paged).allSatisfy { $0.authorized && $0.limit == 15 && $0.total == movies.count && $0.status == 200 })
+            XCTAssertTrue(paged.writes.isEmpty && paged.transport.isEmpty)
+
+            func openRemoveMenu() async throws {
+                try await waitUntilFocused(selected)
+                remote.press(.select, forDuration: 1)
+                XCTAssertTrue(remove.waitForExistence(timeout: 8),
+                              "The Apple TV local Favorite Movies card must offer Remove from Favorites.")
+                reach(remove, .down, moves: 7)
+            }
+            try await openRemoveMenu()
+            let focusedOnly = try await receipt()
+            XCTAssertTrue(focusedOnly.removalFlow.isEmpty && focusedOnly.writes.isEmpty && focusedOnly.transport.isEmpty)
+            XCTAssertEqual(focusedOnly.favorites.count, paged.favorites.count)
+            remote.press(.menu)
+            XCTAssertTrue(remove.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitUntilFocused(selected)
+            let cancelled = try await receipt()
+            XCTAssertTrue(cancelled.removalFlow.isEmpty && cancelled.writes.isEmpty && cancelled.transport.isEmpty)
+            XCTAssertEqual(cancelled.favorites.count, paged.favorites.count)
+
+            if removal.refused {
+                try await openRemoveMenu()
+                remote.press(.select)
+                XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+                let rejected = try await received("The deliberate refused removal must leave the exact authorized title intact.") {
+                    $0.writes.count == 1
+                }
+                XCTAssertEqual(rejected.removalFlow.map(\.method), ["GET", "DELETE"])
+                XCTAssertEqual(rejected.removalFlow.map(\.status), [200, 403])
+                XCTAssertEqual(rejected.removalFlow.map(\.favorite), [true, nil])
+                XCTAssertTrue(rejected.removalFlow.allSatisfy(\.authorized))
+                XCTAssertEqual(rejected.writes.map(\.status), [403])
+                XCTAssertTrue(rejected.writes.allSatisfy { $0.authorized && $0.item == removal.target })
+                XCTAssertTrue(selected.exists && rejected.transport.isEmpty)
+                remote.press(.select)
+                XCTAssertTrue(refusal.waitForNonExistence(timeout: 8), app.debugDescription)
+                try await waitUntilFocused(selected)
+            }
+
+            try await openRemoveMenu()
+            remote.press(.select)
+            let accepted = try await received("One deliberate removal must be accepted for the exact authorized Movie.") {
+                $0.removalFlow.last?.favorite == false
+            }
+            let expectedMethods = ["GET", "DELETE", "GET"]
+            let allMethods = removal.refused ? ["GET", "DELETE"] + expectedMethods : expectedMethods
+            let change = accepted.removalFlow.suffix(3)
+            XCTAssertEqual(accepted.removalFlow.map(\.method), allMethods)
+            XCTAssertEqual(change.map(\.favorite), [true, nil, false])
+            XCTAssertTrue(change.allSatisfy { $0.authorized && (200..<300).contains($0.status) })
+            XCTAssertTrue(selected.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitUntilFocused(neighbor)
+            XCTAssertEqual(accepted.writes.filter { (200..<300).contains($0.status) }.count, 1)
+            XCTAssertTrue(accepted.writes.allSatisfy { $0.authorized && $0.item == removal.target })
+            XCTAssertTrue(accepted.transport.isEmpty)
+            XCTAssertEqual(movieReads(accepted).map(\.offset), [0, 15])
+            XCTAssertEqual(shelfReads(accepted).filter { $0.types == "Series" }.map(\.offset), [0])
+
+            try await traverseRight(movies[(index + 2)...])
+            let continued = try await received("The exact surviving Favorite Movies must fill the remainder of the local cursor.") {
+                movieReads($0).contains { $0.offset == 29 && $0.ids == Array(movies[30...]) }
+            }
+            XCTAssertEqual(movieReads(continued).map(\.offset), [0, 15, 29])
+            let tail = try XCTUnwrap(movieReads(continued).last)
+            XCTAssertEqual(tail.total, movies.count - 1)
+            XCTAssertTrue(tail.authorized && tail.status == 200 && tail.limit == 15)
+            try await playExactMovie(expectedWrites: accepted.writes.count)
+            let saved = stock.primaryFavorites.filter { $0 != removal.target }
+            try await checkLibrary(saved, role: "primary", visibleIDs: [movies[0]])
+            switchToPeer()
+            let peerState = try await received("The ordinary peer must still see its separate same-named favorite movie.") {
+                shelfReads($0, role: "peer").contains { $0.types == "Movie" && $0.ids.contains(removal.peer) }
+            }
+            XCTAssertFalse(card(removal.target).exists)
+            XCTAssertTrue(peerState.writes.allSatisfy { $0.authorized && $0.item == removal.target })
+            try await checkLibrary(stock.peerFavorites, role: "peer", visibleIDs: [removal.peer])
+            return
         }
 
         if checksAlbums || checksSongs {

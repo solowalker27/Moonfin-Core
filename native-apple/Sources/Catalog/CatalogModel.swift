@@ -700,7 +700,7 @@ final class CatalogModel {
         favorites[itemID] ?? initial
     }
 
-    func updatePlaybackFavorite(itemID: String, type: String, enabled: Bool, isCurrent: () -> Bool) async throws {
+    func updateJellyfinFavorite(itemID: String, type: String, enabled: Bool, isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readFavorite() async throws -> Bool {
             guard isCurrent() else { throw CancellationError() }

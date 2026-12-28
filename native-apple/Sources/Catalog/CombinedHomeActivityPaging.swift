@@ -152,4 +152,9 @@ struct HomeShelfPageCursor: Sendable {
         nextOffset = page.items.isEmpty || reachesEnd || overflow ? nil : advanced
         previousIDs = rawIDs
     }
+
+    mutating func removeConsumedItem(_ id: String) {
+        previousIDs.remove(id)
+        if let nextOffset { self.nextOffset = max(0, nextOffset - 1) }
+    }
 }
