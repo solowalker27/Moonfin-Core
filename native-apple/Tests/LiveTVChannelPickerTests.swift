@@ -119,7 +119,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
                                                   password: password, deviceID: accounts.deviceID)
         let sheet = fixture["MOONFIN_TV_PLAYER_SHEET"]
-        if ["subtitles-colors-paused", "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused", "framing-relaunch-paused"]
+        if ["subtitles-colors-paused", "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused",
+            "subtitles-secondary-spacing-paused", "framing-relaunch-paused"]
             .contains(sheet ?? "") {
             let peerPrefix = sheet == "framing-relaunch-paused" ? "MOONFIN_TV_PLAYBACK_INFO_PEER" : "MOONFIN_TV_CAPTION_PEER"
             let peerName = try XCTUnwrap(fixture[peerPrefix + "_NAME"])
@@ -160,6 +161,25 @@ final class LiveTVChannelPickerTests: XCTestCase {
             var colors = JellyfinTVSecondaryCaptionColors()
             colors.set(.green, for: viewer.accountID)
             defaults.set(colors.data, forKey: JellyfinTVSecondaryCaptionColors.storageKey)
+        } else if sheet == "subtitles-secondary-spacing-paused" {
+            var captions = JellyfinTVCaptionPreferences(data: Data())
+            captions.setSize(24, for: viewer.accountID, isHDR: false, separatesHDR: false)
+            captions.setOffset(0.12, for: viewer.accountID, isHDR: false, separatesHDR: false)
+            defaults.set(captions.data, forKey: JellyfinTVCaptionPreferences.storageKey)
+            defaults.removeObject(forKey: CaptionAppearance.storageKey)
+            defaults.removeObject(forKey: CaptionProfiles.alternateKey)
+            defaults.set(false, forKey: CaptionProfiles.separateHDRKey)
+            var legacy = SecondarySubtitleAppearance()
+            legacy.separation = 0.05
+            defaults.set(legacy.data, forKey: SecondarySubtitleAppearance.storageKey)
+            var colors = JellyfinTVSecondaryCaptionColors()
+            colors.set(.green, for: viewer.accountID)
+            defaults.set(colors.data, forKey: JellyfinTVSecondaryCaptionColors.storageKey)
+            var sizes = JellyfinTVSecondaryCaptionSizes()
+            sizes.setAdjustment(20, for: viewer.accountID)
+            defaults.set(sizes.data, forKey: JellyfinTVSecondaryCaptionSizes.storageKey)
+        } else if sheet == "subtitles-offset-paused" {
+            defaults.removeObject(forKey: SecondarySubtitleAppearance.storageKey)
         } else if sheet == "subtitles-pgs-paused" {
             var captions = JellyfinTVCaptionPreferences(data: Data())
             captions.setForeground(.red, for: viewer.accountID, isHDR: false, separatesHDR: false)

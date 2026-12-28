@@ -557,6 +557,7 @@ def main():
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
                                                           "subtitles-pgs-paused", "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused",
                                                           "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused",
+                                                          "subtitles-secondary-spacing-paused",
                                    "framing-paused", "framing-relaunch-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
@@ -609,7 +610,9 @@ def main():
     if not (arguments.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file():
         parser.error("--plugin-build must point to a compiled local EDL plugin.")
     primary_colors = arguments.tv_player_sheet == "subtitles-colors-paused"
-    secondary_appearance = arguments.tv_player_sheet in {"subtitles-secondary-colors-paused", "subtitles-secondary-size-paused"}
+    secondary_appearance = arguments.tv_player_sheet in {
+        "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused", "subtitles-secondary-spacing-paused",
+    }
     caption_peer = primary_colors or secondary_appearance
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch

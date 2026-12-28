@@ -258,9 +258,10 @@ struct JellyfinTVCaptionPreferences {
 
     static func defaultForeground(isHDR: Bool) -> CaptionPaletteColor { isHDR ? .gray : .white }
 
-    static func steppedOffset(from stored: Double, raising: Bool) -> Double {
-        guard stored.isFinite else { return defaultOffset }
-        let maximum = CaptionAppearance.maximumVerticalOffset
+    static func steppedOffset(from stored: Double, raising: Bool,
+                              maximum: Double = CaptionAppearance.maximumVerticalOffset,
+                              fallback: Double = JellyfinTVCaptionPreferences.defaultOffset) -> Double {
+        guard stored.isFinite else { return fallback }
         guard (0...maximum).contains(stored) else { return min(maximum, max(0, stored)) }
         let step = stored * offsetStepsPerScreen
         let nearest = step.rounded()

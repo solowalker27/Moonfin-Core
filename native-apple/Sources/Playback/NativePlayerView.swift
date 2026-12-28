@@ -21,6 +21,7 @@ struct NativePlayerView: View {
     @AppStorage(JellyfinTVCaptionPreferences.storageKey) private var jellyfinTVCaptionPreferences = Data()
     @AppStorage(JellyfinTVSecondaryCaptionColors.storageKey) private var jellyfinTVSecondaryCaptionColors = Data()
     @AppStorage(JellyfinTVSecondaryCaptionSizes.storageKey) private var jellyfinTVSecondaryCaptionSizes = Data()
+    @AppStorage(JellyfinTVSecondaryCaptionSpacing.storageKey) private var jellyfinTVSecondaryCaptionSpacing = Data()
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var legacySecondarySubtitleAppearance = Data()
     @State private var fullTVTimelinePreview: CGImage?
     @State private var tvVideoFitOverride: PlaybackVideoFit?
@@ -804,7 +805,8 @@ struct NativePlayerView: View {
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity,
                                   previewsTextAboveControls: isTVExternalSubtitlesFocused,
                                   previewsPrimaryPosition: showsTVPrimaryCaptionPositionPreview,
-                                  secondaryColor: tvSecondaryCaptionColor, secondarySizeAdjustment: tvSecondaryCaptionSizeAdjustment)
+                                  secondaryColor: tvSecondaryCaptionColor, secondarySizeAdjustment: tvSecondaryCaptionSizeAdjustment,
+                                  secondarySpacing: tvSecondaryCaptionSpacing)
             #else
             NativeSubtitleOverlay(session: session, primaryAppearance: primaryCaptionAppearance, videoGravity: captionVideoGravity)
             #endif
@@ -1474,6 +1476,7 @@ struct NativePlayerView: View {
                                           primaryOffset: tvJellyfinPrimaryCaptionOffset,
                                           secondaryColor: tvSecondaryCaptionColorBinding,
                                           secondarySize: tvSecondaryCaptionSizeBinding,
+                                          secondarySpacing: tvSecondaryCaptionSpacingBinding,
                                           onPositionPreview: { showsTVPrimaryCaptionPositionPreview = $0 && canOpenTVExternalSubtitles },
                                           isDownloadCurrent: { canDownloadSubtitles && subtitleSource == $0 },
                                           onPrimarySeriesChoice: rememberTVPrimarySeriesSubtitle,
@@ -1721,6 +1724,21 @@ struct NativePlayerView: View {
             var preferences = JellyfinTVSecondaryCaptionSizes(data: jellyfinTVSecondaryCaptionSizes)
             preferences.setAdjustment(adjustment, for: accountID)
             jellyfinTVSecondaryCaptionSizes = preferences.data
+        }
+    }
+
+    private var tvSecondaryCaptionSpacing: Double? {
+        guard let accountID = jellyfinTVCaptionAccountID else { return nil }
+        return JellyfinTVSecondaryCaptionSpacing(data: jellyfinTVSecondaryCaptionSpacing).offset(
+            for: accountID, legacy: SecondarySubtitleAppearance(data: legacySecondarySubtitleAppearance).separation
+        )
+    }
+
+    private var tvSecondaryCaptionSpacingBinding: Binding<Double>? {
+        tvSecondaryCaptionBinding(read: { tvSecondaryCaptionSpacing ?? 0 }) { accountID, offset in
+            var preferences = JellyfinTVSecondaryCaptionSpacing(data: jellyfinTVSecondaryCaptionSpacing)
+            preferences.setOffset(offset, for: accountID)
+            jellyfinTVSecondaryCaptionSpacing = preferences.data
         }
     }
 

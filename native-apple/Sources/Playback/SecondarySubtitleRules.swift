@@ -178,10 +178,10 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
     }
 
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
-    var renderedSeparation: Double { separation.isFinite ? min(0.06, max(0, separation)) : 0 }
+    var renderedSeparation: Double { JellyfinTVSecondaryCaptionSpacing.rendered(separation) }
 
-    func spacing(forHeight height: Double) -> Double {
-        8 + max(0, height) * renderedSeparation
+    func spacing(forHeight height: Double, adjustment: Double? = nil) -> Double {
+        8 + max(0, height) * JellyfinTVSecondaryCaptionSpacing.rendered(adjustment ?? separation)
     }
 
     func style(basedOn primary: CaptionAppearance, color: JellyfinTVSecondaryCaptionColors.Choice? = nil,
@@ -199,6 +199,36 @@ struct SecondarySubtitleAppearance: Codable, Equatable {
             style.textSize = textSize
         }
         return style
+    }
+}
+
+struct JellyfinTVSecondaryCaptionSpacing {
+    static let storageKey = "nativeTVJellyfinSecondaryCaptionSpacing"
+    static let maximumOffset = 0.06
+    private var saved: [String: Double]
+
+    init(data: Data = Data()) {
+        saved = (try? JSONDecoder().decode([String: Double].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
+
+    func offset(for accountID: String, legacy: Double) -> Double {
+        let value = saved[accountID] ?? legacy
+        return value.isFinite ? value : 0
+    }
+
+    mutating func setOffset(_ value: Double, for accountID: String) {
+        guard !accountID.isEmpty, value.isFinite else { return }
+        saved[accountID] = Self.rendered(value)
+    }
+
+    static func rendered(_ value: Double) -> Double {
+        value.isFinite ? min(maximumOffset, max(0, value)) : 0
+    }
+
+    static func steppedOffset(from value: Double, raising: Bool) -> Double {
+        JellyfinTVCaptionPreferences.steppedOffset(from: value, raising: raising, maximum: maximumOffset, fallback: 0)
     }
 }
 

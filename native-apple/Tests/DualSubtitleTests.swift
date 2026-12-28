@@ -245,6 +245,56 @@ final class DualSubtitleTests: XCTestCase {
         XCTAssertEqual(legacy.style(basedOn: primary, sizeAdjustment: preferences.adjustment(for: "first")).renderedTextSize, 20)
     }
 
+    func testAppleTVJellyfinSecondarySpacingNormalizesLegacyValuesInThePressedDirection() {
+        let spacing = JellyfinTVSecondaryCaptionSpacing.self
+        XCTAssertEqual(spacing.steppedOffset(from: 0.05, raising: false), 0.04)
+        XCTAssertEqual(spacing.steppedOffset(from: 0.05, raising: true), 0.06)
+        XCTAssertEqual(spacing.steppedOffset(from: 0.03, raising: false), 0.02)
+        XCTAssertEqual(spacing.steppedOffset(from: 0.03, raising: true), 0.04)
+        XCTAssertEqual(spacing.steppedOffset(from: 0.04, raising: false), 0.02)
+        XCTAssertEqual(spacing.steppedOffset(from: 0.04, raising: true), 0.06)
+        XCTAssertEqual(spacing.steppedOffset(from: 0, raising: false), 0)
+        XCTAssertEqual(spacing.steppedOffset(from: 0.06, raising: true), 0.06)
+        for raising in [false, true] {
+            XCTAssertEqual(spacing.steppedOffset(from: 0.12, raising: raising), 0.06)
+            XCTAssertEqual(spacing.steppedOffset(from: -0.02, raising: raising), 0)
+            XCTAssertEqual(spacing.steppedOffset(from: .nan, raising: raising), 0)
+        }
+        XCTAssertEqual(spacing.steppedOffset(from: spacing.steppedOffset(from: 0.12, raising: false), raising: false), 0.04)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: 0.34, raising: true), 0.36)
+        XCTAssertEqual(JellyfinTVCaptionPreferences.steppedOffset(from: .nan, raising: true), 0.04)
+    }
+
+    func testAppleTVJellyfinSecondarySpacingPersistsPerViewerAndKeepsLegacyFallback() {
+        let spacing = JellyfinTVSecondaryCaptionSpacing.self
+        var preferences = spacing.init()
+        let legacy = 0.05
+        XCTAssertEqual(preferences.offset(for: "first", legacy: legacy), legacy)
+        XCTAssertEqual(preferences.offset(for: "peer", legacy: .infinity), 0)
+        preferences.setOffset(spacing.steppedOffset(from: legacy, raising: true), for: "first")
+        preferences.setOffset(0, for: "peer")
+        preferences.setOffset(-0.5, for: "directional-test")
+        preferences.setOffset(.nan, for: "unrelated")
+        let restored = spacing.init(data: preferences.data)
+        XCTAssertEqual(restored.offset(for: "first", legacy: legacy), 0.06)
+        XCTAssertEqual(restored.offset(for: "peer", legacy: legacy), 0)
+        XCTAssertEqual(restored.offset(for: "directional-test", legacy: legacy), 0)
+        XCTAssertEqual(restored.offset(for: "unrelated", legacy: legacy), legacy)
+
+        var appearance = SecondarySubtitleAppearance()
+        appearance.separation = legacy
+        appearance.foreground = .cyan
+        appearance.textSize = 26
+        XCTAssertEqual(appearance.spacing(forHeight: 1_000), 58, accuracy: 0.0001)
+        XCTAssertEqual(appearance.spacing(forHeight: 1_000, adjustment: restored.offset(for: "first", legacy: legacy)),
+                       68, accuracy: 0.0001)
+        XCTAssertEqual(appearance.spacing(forHeight: 1_000, adjustment: restored.offset(for: "peer", legacy: legacy)),
+                       8, accuracy: 0.0001)
+        XCTAssertEqual(appearance.separation, legacy)
+        XCTAssertEqual(appearance.foreground, .cyan)
+        XCTAssertEqual(appearance.textSize, 26)
+    }
+
     @MainActor
     func testOfflineTracksStayIndependentAndShareTheEditedMediaTimeline() async throws {
         let media = try XCTUnwrap(Bundle.main.url(forResource: "Demo", withExtension: "mp4"))

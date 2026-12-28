@@ -2061,7 +2061,7 @@ final class PlaybackInformationUITests: XCTestCase {
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
               ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "subtitles-pgs-paused",
                "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused", "subtitles-secondary-colors-paused",
-               "subtitles-secondary-size-paused", "framing-paused",
+               "subtitles-secondary-size-paused", "subtitles-secondary-spacing-paused", "framing-paused",
                "framing-relaunch-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
@@ -2073,7 +2073,8 @@ final class PlaybackInformationUITests: XCTestCase {
         let testsPrimaryColors = scenario == "subtitles-colors-paused"
         let testsSecondaryColors = scenario == "subtitles-secondary-colors-paused"
         let testsSecondarySize = scenario == "subtitles-secondary-size-paused"
-        let testsScopedSecondaryAppearance = testsSecondaryColors || testsSecondarySize
+        let testsSecondarySpacing = scenario == "subtitles-secondary-spacing-paused"
+        let testsScopedSecondaryAppearance = testsSecondaryColors || testsSecondarySize || testsSecondarySpacing
         let testsFramingRelaunch = scenario == "framing-relaunch-paused"
         let testsFraming = scenario == "framing-paused" || testsFramingRelaunch
         let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset || testsPrimaryColors || testsScopedSecondaryAppearance || testsFraming
@@ -2152,12 +2153,26 @@ final class PlaybackInformationUITests: XCTestCase {
         if testsPrimaryColors { try prepareCaptionColorsForStockViewer(in: app, remote: remote, address: address, environment: environment) }
         let featured = element("catalog.featured")
         let version = app.buttons["detail.version"].firstMatch
+        let spacingLibraryID = testsSecondarySpacing ? try XCTUnwrap(environment["MOONFIN_BROWSE_SEARCH_OWNED"]) : nil
         func playSelectedEdition(fromHome: Bool = true) {
             if fromHome {
-                XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
-                let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
-                    ? featured : element("catalog.item.\(item)")
-                select(card, moving: Array(repeating: .down, count: 7))
+                if let spacingLibraryID {
+                    let home = element("Home")
+                    let libraries = element("Libraries")
+                    XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+                    for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+                    if !libraries.hasFocus { remote.press(.right) }
+                    let library = element("catalog.library.\(spacingLibraryID)")
+                    if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+                    selectCaptionPaneControl(library, in: app, remote: remote, moving: [.down, .down, .up, .up, .down])
+                    selectCaptionPaneControl(element("catalog.item.\(item)"), in: app, remote: remote,
+                                             moving: [.down, .down, .right, .left, .left, .down, .up])
+                } else {
+                    XCTAssertTrue(featured.waitForExistence(timeout: 12), app.debugDescription)
+                    let card = featured.label.contains("Playback Diagnostics Fixture") && !featured.label.contains("Unplayed")
+                        ? featured : element("catalog.item.\(item)")
+                    select(card, moving: Array(repeating: .down, count: 7))
+                }
                 select(version, moving: Array(repeating: .down, count: 7))
                 let selectedCut = app.buttons[cut].firstMatch
                 select(selectedCut, moving: Array(repeating: .down, count: 6))
@@ -2215,6 +2230,7 @@ final class PlaybackInformationUITests: XCTestCase {
         var exactTextIndexes: [Int]?
         var raisedVideoPosition: (primary: Double, secondary: Double)?
         var relativeSizeSamples: (initial: StockDualGlyphs, final: StockDualGlyphs)?
+        var originalViewerSpacing: StockCaptionSpacing?
         if testsPrimaryText {
             let encoded = try XCTUnwrap(environment["MOONFIN_TV_PRIMARY_TEXT_TRACKS"])
             let tracks = try JSONDecoder().decode([String: Int].self, from: Data(encoded.utf8))
@@ -2251,6 +2267,8 @@ final class PlaybackInformationUITests: XCTestCase {
                     try verifyStockSecondaryCaptionPalette(in: app, remote: remote)
                 } else if testsSecondarySize {
                     relativeSizeSamples = try verifyStockSecondaryCaptionSize(in: app, remote: remote)
+                } else if testsSecondarySpacing {
+                    originalViewerSpacing = try verifyStockSecondaryCaptionSpacing(in: app, remote: remote, isPeer: false)
                 }
                 exactTextIndexes = [primary, secondary]
             }
@@ -2397,8 +2415,11 @@ final class PlaybackInformationUITests: XCTestCase {
             let initialArguments = app.launchArguments
             var checkpoint = ended.count
             var sessions = [session]
-            for viewer in [(id: peerID, name: peerName, foreground: "white", secondary: "white"),
-                           (id: firstViewer, name: firstName, foreground: "yellow", secondary: "green")] {
+            let peer = (id: peerID, name: peerName, foreground: "white", secondary: "white")
+            let original = (id: firstViewer, name: firstName, foreground: "yellow", secondary: "green")
+            let viewers = testsSecondarySpacing ? [peer, original, peer] : [peer, original]
+            var peerSpacing: StockCaptionSpacing?
+            for (index, viewer) in viewers.enumerated() {
                 app.terminate()
                 app.launchArguments = initialArguments + ["-preferredStartupAccount", "jellyfin|\(address.absoluteString)|\(viewer.id)"]
                 app.launch()
@@ -2424,14 +2445,29 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertTrue((155_000_000..<235_000_000).contains(try XCTUnwrap(paused.ticks)))
                 app.openTVExternalSubtitles(with: remote)
                 try await selectPrimaryCaptionPair(in: app, remote: remote, primaryIndex: textIndexes[0],
-                                                   secondaryIndex: textIndexes[1], restoresSecondary: viewer.id == firstViewer) { index in
+                                                   secondaryIndex: textIndexes[1], restoresSecondary: index > 0) { index in
                     _ = try await waitForEvent(after: checkpoint, message: "Read the two exact caption tracks for \(viewer.name).") {
                         $0.event == "subtitle" && $0.subtitleIndex == index && $0.captionViewer == viewer.id && $0.source == source
                             && $0.status == 200 && $0.authorized
                     }
                 }
                 let isPeer = viewer.id == peerID
-                if testsSecondarySize {
+                if testsSecondarySpacing {
+                    if index == 0 {
+                        peerSpacing = try verifyStockSecondaryCaptionSpacing(in: app, remote: remote, isPeer: true)
+                    } else {
+                        let expected = try XCTUnwrap(isPeer ? peerSpacing : originalViewerSpacing)
+                        remote.press(.menu)
+                        XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+                        let captured = try captureStockSecondarySpacing(isPeer ? "Peer restored Default" : "Original viewer restored +6%",
+                                                                       in: app, greenSecondary: !isPeer)
+                        XCTAssertEqual(captured.gap, expected.gap, accuracy: 3)
+                        XCTAssertEqual(captured.primaryY, expected.primaryY, accuracy: 3)
+                        XCTAssertEqual(captured.primaryPixels, expected.primaryPixels, accuracy: 65)
+                        XCTAssertEqual(captured.secondaryPixels, expected.secondaryPixels, accuracy: 85)
+                        app.openTVExternalSubtitles(with: remote)
+                    }
+                } else if testsSecondarySize {
                     let expected = try XCTUnwrap(relativeSizeSamples)
                     let captured = try captureStockDualGlyphs(isPeer ? "Peer default" : "Original viewer restored", in: app, greenSecondary: !isPeer)
                     let match = isPeer ? expected.initial : expected.final
@@ -2444,8 +2480,9 @@ final class PlaybackInformationUITests: XCTestCase {
                 }
                 let settings = element("playback.captions.secondary.settings")
                 selectCaptionPaneControl(settings, in: app, remote: remote, moving: Array(repeating: .down, count: 10) + Array(repeating: .up, count: 10))
-                let preference = element(testsSecondarySize ? "playback.captions.secondary.size.open" : "playback.captions.secondary.foreground")
-                let expectedValue = isPeer ? "Default" : testsSecondarySize ? "+50%" : "Green"
+                let preference = element(testsSecondarySpacing ? "playback.captions.secondary.offset"
+                    : testsSecondarySize ? "playback.captions.secondary.size.open" : "playback.captions.secondary.foreground")
+                let expectedValue = isPeer ? "Default" : testsSecondarySpacing ? "+6%" : testsSecondarySize ? "+50%" : "Green"
                 XCTAssertTrue(preference.waitForExistence(timeout: 8), app.debugDescription)
                 XCTAssertTrue(preference.label.contains(expectedValue) || preference.value as? String == expectedValue,
                               "The native settings must display the current authenticated viewer's saved value.")
@@ -3725,8 +3762,11 @@ final class PlaybackInformationUITests: XCTestCase {
         let secondaryOffset = element("playback.captions.secondary.offset")
         select(secondarySettings, down + up)
         select(secondaryOffset, down + up)
-        select(element("playback.captions.secondary.offset.4"), down + up)
-        if !secondaryOffset.waitForExistence(timeout: 2) { remote.press(.menu) }
+        let increaseSpacing = element("playback.captions.secondary.offset.increase")
+        select(increaseSpacing, down + up)
+        remote.press(.select)
+        XCTAssertTrue(element("playback.captions.secondary.offset.value").wait(for: \.label, toEqual: "+4%", timeout: 8))
+        remote.press(.menu)
         XCTAssertTrue(secondaryOffset.waitForExistence(timeout: 8))
         XCTAssertTrue(secondaryOffset.label.contains("4%") || secondaryOffset.value as? String == "+4%", app.debugDescription)
         remote.press(.menu)
@@ -3996,6 +4036,103 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(fit.isSelected, "The native session’s Zoom to Fill must leave the saved Fit default in Settings.")
         selectCaptionPaneControl(stretch, in: app, remote: remote, moving: [.down, .down, .down, .up])
         XCTAssertTrue(app.buttons["Stretch"].firstMatch.isSelected, app.debugDescription)
+    }
+
+    @MainActor
+    private func verifyStockSecondaryCaptionSpacing(in app: XCUIApplication, remote: XCUIRemote, isPeer: Bool) throws
+        -> StockCaptionSpacing {
+        func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        let root = element("playback.captions.primary")
+        let settings = element("playback.captions.secondary.settings")
+        let spacing = element("playback.captions.secondary.offset")
+        let value = element("playback.captions.secondary.offset.value")
+        let increase = element("playback.captions.secondary.offset.increase")
+        let decrease = element("playback.captions.secondary.offset.decrease")
+        let directions = Array(repeating: XCUIRemote.Button.down, count: 12) + Array(repeating: .up, count: 12)
+        let name = isPeer ? "Peer" : "Original viewer"
+        func captureOrdinaryVideo(_ label: String) throws -> StockCaptionSpacing {
+            remote.press(.menu)
+            XCTAssertTrue(root.waitForNonExistence(timeout: 8) && app.playerCloseControl.exists, app.debugDescription)
+            return try captureStockSecondarySpacing(label, in: app, greenSecondary: !isPeer)
+        }
+        func edit(from: String, raising: Bool, to steps: [String]) throws -> StockCaptionSpacing {
+            app.openTVExternalSubtitles(with: remote)
+            selectCaptionPaneControl(settings, in: app, remote: remote, moving: directions)
+            selectCaptionPaneControl(spacing, in: app, remote: remote, moving: directions)
+            XCTAssertTrue(value.waitForExistence(timeout: 8),
+                          "The native secondary Vertical Offset must offer the pinned directional controls. \(app.debugDescription)")
+            XCTAssertTrue(value.wait(for: \.label, toEqual: from, timeout: 6), app.debugDescription)
+            let action = raising ? increase : decrease
+            for (index, expected) in steps.enumerated() {
+                if index == 0 { selectCaptionPaneControl(action, in: app, remote: remote, moving: directions) }
+                else { remote.press(.select) }
+                XCTAssertTrue(value.wait(for: \.label, toEqual: expected, timeout: 8), app.debugDescription)
+            }
+            let last = try XCTUnwrap(steps.last)
+            if last == "+6%" { XCTAssertFalse(increase.isEnabled) }
+            if last == "Default" { XCTAssertFalse(decrease.isEnabled) }
+            remote.press(.menu)
+            XCTAssertTrue(spacing.waitForExistence(timeout: 8) && !value.exists, "One Back restores the same secondary settings.")
+            XCTAssertTrue(spacing.label.contains(last) || spacing.value as? String == last, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(root.waitForExistence(timeout: 8), "One Back restores the same native subtitle tab.")
+            return try captureOrdinaryVideo("\(name) \(last)")
+        }
+        let legacy = try captureOrdinaryVideo("\(name) legacy +5%")
+        func assertOptics(_ sample: StockCaptionSpacing, at fraction: Double) {
+            // The caption overlay uses the tvOS safe area, with 60 points reserved at each vertical edge.
+            let captionViewportHeight = app.frame.height - 120
+            let delta = captionViewportHeight * (fraction - 0.05)
+            XCTAssertEqual(sample.primaryY, legacy.primaryY, accuracy: 3)
+            XCTAssertEqual(sample.primaryPixels, legacy.primaryPixels, accuracy: 65)
+            XCTAssertEqual(sample.secondaryPixels, legacy.secondaryPixels, accuracy: 85)
+            XCTAssertEqual(sample.gap - legacy.gap, delta, accuracy: 4)
+            XCTAssertEqual(legacy.secondaryY - sample.secondaryY, delta, accuracy: 4,
+                           "Only the secondary glyphs should move by the selected fraction of player height.")
+        }
+        let final: StockCaptionSpacing
+        if isPeer {
+            let upper = try edit(from: "+5%", raising: true, to: ["+6%"])
+            assertOptics(upper, at: 0.06)
+            final = try edit(from: "+6%", raising: false, to: ["+4%", "+2%", "Default"])
+            assertOptics(final, at: 0)
+        } else {
+            let rounded = try edit(from: "+5%", raising: false, to: ["+4%"])
+            assertOptics(rounded, at: 0.04)
+            let zero = try edit(from: "+4%", raising: false, to: ["+2%", "Default"])
+            assertOptics(zero, at: 0)
+            final = try edit(from: "Default", raising: true, to: ["+2%", "+4%", "+6%"])
+            assertOptics(final, at: 0.06)
+        }
+        app.openTVExternalSubtitles(with: remote)
+        return final
+    }
+
+    private struct StockCaptionSpacing {
+        let primaryPixels: Int
+        let primaryY: Double
+        let secondaryPixels: Int
+        let secondaryY: Double
+        let gap: CGFloat
+    }
+
+    @MainActor
+    private func captureStockSecondarySpacing(_ name: String, in app: XCUIApplication, greenSecondary: Bool) throws -> StockCaptionSpacing {
+        let primary = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondary = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        XCTAssertEqual(primary.label, "Original primary glyphs")
+        XCTAssertEqual(secondary.label, "Independent secondary cue")
+        XCTAssertGreaterThan(primary.frame.midY, app.frame.midY, "Measure actual bottom captions after leaving the AVKit preview.")
+        let screenshot = XCUIScreen.main.screenshot()
+        let first = try measureCaptionGlyphs(primary, screenshot: screenshot, in: app)
+        let second = try measureCaptionGlyphs(secondary, screenshot: screenshot, in: app, green: greenSecondary)
+        let gap = primary.frame.minY - secondary.frame.maxY
+        let attachment = XCTAttachment(screenshot: screenshot)
+        attachment.name = "Secondary spacing \(name): primary \(first.pixels) y=\(Int(first.centerY.rounded())), secondary \(second.pixels) y=\(Int(second.centerY.rounded())), gap \(Int(gap.rounded()))"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        return StockCaptionSpacing(primaryPixels: first.pixels, primaryY: first.centerY, secondaryPixels: second.pixels,
+                                   secondaryY: second.centerY, gap: gap)
     }
 
     @MainActor
