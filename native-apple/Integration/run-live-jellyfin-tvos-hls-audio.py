@@ -38,18 +38,22 @@ SIBLING = "HLS Audio Stock Neighbor"
 SEED = DIAGNOSTICS["LIBRARY"]["TV_LIBRARY_CARD_PLAY_SEED"]
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVChoosesCurrentJellyfinHLSServerAudio"
 IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSwitchesHLSAudioOnTheSelectedEdition"
+ENGLISH = ("eng", "English", "default")
+JAPANESE = ("jpn", "Japanese", "0")
 
 
-def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000"):
+def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *, seconds=96, tracks=(ENGLISH, JAPANESE)):
+    assert len(tones) == len(tracks)
     subprocess.run([
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
-        "-f", "lavfi", "-i", "color=c=navy:s=640x360:r=24:d=96",
-        "-f", "lavfi", "-i", f"sine=frequency={tones[0]}:duration=96",
-        "-f", "lavfi", "-i", f"sine=frequency={tones[1]}:duration=96",
-        "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
-        "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "title=English Signal",
-        "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "title=Japanese Signal",
-        "-disposition:a:0", "default", "-disposition:a:1", "0",
+        "-f", "lavfi", "-i", f"color=c=navy:s=640x360:r=24:d={seconds}",
+        *(value for tone in tones for value in ("-f", "lavfi", "-i", f"sine=frequency={tone}:duration={seconds}")),
+        "-map", "0:v:0",
+        *(value for number in range(1, len(tones) + 1) for value in ("-map", f"{number}:a:0")),
+        *(value for index, (language, name, disposition) in enumerate(tracks) for value in (
+            f"-metadata:s:a:{index}", f"language={language}", f"-metadata:s:a:{index}", f"title={name} Signal",
+            f"-disposition:a:{index}", disposition,
+        )),
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-c:a", "aac",
         str(stem.with_suffix(".mkv")),
     ], check=True)
@@ -68,7 +72,7 @@ def create_media(root, with_srt=False):
                   f"<movie><title>{TITLE}</title><year>2025</year></movie>", EDL, text, end)
 
 
-def create_episode_media(root):
+def create_episode_media(root, *, next_episode=False, ambiguous=False):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -81,7 +85,13 @@ def create_episode_media(root):
     ):
         stem = season / f"{SERIES} S01E{number:02d} - {cut}"
         nfo = f"<episodedetails><title>{title}</title><season>1</season><episode>{number}</episode></episodedetails>"
-        write_cut(stem, tones, nfo, edl)
+        successor = next_episode and number == 2
+        if successor:
+            tones = (960, 1040, 520) if ambiguous else (960, 520)
+            tracks = (JAPANESE, JAPANESE, ENGLISH) if ambiguous else (JAPANESE, ENGLISH)
+            write_cut(stem, tones, nfo, "0 9 0\n", tracks=tracks)
+        else:
+            write_cut(stem, tones, nfo, edl, seconds=30 if next_episode else 96)
 
 
 def exact_episode(viewer, owner, admin):
@@ -118,7 +128,7 @@ def exact_episode(viewer, owner, admin):
     raise RuntimeError("Stock did not index the two exact Episode 1 versions and its same-season sibling.")
 
 
-def prepare(address, with_srt=False, *, episode=False):
+def prepare(address, with_srt=False, *, episode=False, next_episode=False, ambiguous=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -165,6 +175,20 @@ def prepare(address, with_srt=False, *, episode=False):
     assert source["Container"] == decoy["Container"] == "mkv" and source["Id"] != decoy["Id"]
     expected_edl = EPISODE_EDL if episode else EDL
     assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().splitlines() == expected_edl.splitlines()
+    if next_episode:
+        successor = viewer.request(f"/Users/{owner}/Items/{scope['sibling']}?Fields=MediaSources")
+        next_source, = successor["MediaSources"]
+        next_audio = sorted((row for row in next_source["MediaStreams"] if row["Type"] == "Audio"),
+                            key=lambda track: track["Index"])
+        expected = [("jpn", "Japanese Signal", False)] * (2 if ambiguous else 1) + [("eng", "English Signal", True)]
+        assert [(row["Language"], row["Title"], row["IsDefault"]) for row in next_audio] == expected
+        assert next_audio[0]["Index"] != audio[1]["Index"]
+        assert viewer.request(
+            f"/Plugins/Edl/ByItem/{successor['Id']}?mediaSourceId={next_source['Id']}"
+        ).decode().splitlines() == ["0 9 0"]
+        scope["next"] = {"item": successor["Id"], "title": successor["Name"], "source": next_source["Id"],
+                         "audioIndex": None if ambiguous else next_audio[0]["Index"], "startTicks": 90_000_000,
+                         "originalEnd": source["RunTimeTicks"]}
     caption = None
     decoy_caption_path = None
     if with_srt:
@@ -204,6 +228,18 @@ def frequency(segment):
 
 
 class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
+    def exchange(self):
+        if urlsplit(self.path).path == "/fixture/release-next":
+            if self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            self.server.released_next.set()
+            with self.server.lock:
+                body = json.dumps(self.server.receipt).encode()
+            return self.reply(200, body)
+        return super().exchange()
+
+    do_GET = do_POST = exchange
+
     def viewer_token(self, query):
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
         return token[1] if token else query.get("api_key") or query.get("apikey")
@@ -215,7 +251,15 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
         exact_plan = self.command == "POST" and path == f"/Items/{self.server.fixture_item}/PlaybackInfo"
         self.mismatches_caption = (self.server.mode == "mismatched-caption" and exact_plan and body and self.authorized(query)
                                    and json.loads(body).get("AudioStreamIndex") == self.server.stock["audio"][1])
-        if (self.server.mode in {"held", "refused"} and path == "/Sessions/Playing/Stopped"
+        if (self.server.mode == "release-refused" and self.command == "DELETE"
+                and path == "/Videos/ActiveEncodings" and self.authorized(query)):
+            with self.server.lock:
+                terminal_session = self.server.next_stop_session
+            refuses_release = terminal_session is not None and terminal_session == query.get("playsessionid")
+            if refuses_release:
+                self.observe_response(path, query, body, 409)
+                return 409
+        if (self.server.mode in {"held", "refused", "release-refused", "ambiguous"} and path == "/Sessions/Playing/Stopped"
                 and body and self.authorized(query)):
             report = json.loads(body)
             with self.server.lock:
@@ -227,15 +271,40 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
                 if held:
                     self.server.intercepted = True
                     self.server.receipt["events"].append(dict(first, event="stopPending", ticks=report["PositionTicks"]))
-            if held and (self.server.mode == "refused" or not self.server.released.wait(timeout=20)):
+            if held and (self.server.mode == "refused" and not self.server.stock.get("next")
+                         or not self.server.released.wait(timeout=20)):
                 self.observe_response(path, query, body, 409)
                 return 409
+            if self.server.stock.get("next"):
+                with self.server.lock:
+                    active = next((row for row in self.server.receipt["events"]
+                                   if first and row["event"] == "start" and row["session"] != first["session"]
+                                   and row["source"] == first["source"]), None)
+                    waits_for_next = (active and self.server.next_stop_session is None
+                                      and report.get("ItemId") == active["item"]
+                                      and report.get("MediaSourceId") == active["source"]
+                                      and report.get("PlaySessionId") == active["session"])
+                    if waits_for_next:
+                        self.server.next_stop_session = active["session"]
+                        self.server.receipt["events"].append(dict(active, event="stopPending", ticks=report["PositionTicks"]))
+                if waits_for_next:
+                    self.server.released_next.wait(timeout=40)
+                    if self.server.mode == "refused" or not self.server.released_next.is_set():
+                        self.observe_response(path, query, body, 409)
+                        return 409
         return super().request_rejection(path, query, body)
 
     def observe_response(self, path, query, body, status):
         if self.command in {"POST", "PATCH"} and path.lower().startswith("/users/") and path.lower().endswith("/configuration"):
             with self.server.lock:
                 self.server.receipt["viewerConfigurationWrites"] += 1
+        if (successor := self.server.stock.get("next")) and self.command == "GET":
+            if path == f"/Users/{self.server.viewer_id}/Items/{successor['item']}":
+                with self.server.lock:
+                    self.server.receipt["events"].append({
+                        "event": "metadata", "item": successor["item"], "status": status,
+                        "authorized": self.authorized(query),
+                    })
         return super().observe_response(path, query, body, status)
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
@@ -275,7 +344,8 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
                         media.append((elapsed, line))
                         elapsed += duration
                         duration = None
-                if (source == server.stock["source"] and media and session not in server.sampled and not server.closing):
+                authorized_sources = {server.stock["source"], server.stock.get("next", {}).get("source")}
+                if (source in authorized_sources and source and media and session not in server.sampled and not server.closing):
                     server.sampled.add(session)
                     init = next((match[1] for line in lines if line.startswith("#EXT-X-MAP:")
                                  and (match := re.search(r'URI="([^"]+)"', line))), None)
@@ -348,10 +418,11 @@ def main():
     parser.add_argument("--platform", choices=("tvos", "iphone"), default="tvos")
     parser.add_argument("--iphone-episode", action="store_true", help="Use an exact iPhone Episode, alternate version and sibling.")
     parser.add_argument("--tv-episode", action="store_true", help="Use an exact Apple TV Episode, alternate version and sibling.")
+    parser.add_argument("--tv-next-episode", action="store_true", help="Verify Episode HLS audio carries through Apple TV Next Up.")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
-    parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption"), default="held")
+    parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
     args = parser.parse_args()
     if args.caption_srt and args.iphone_episode:
@@ -362,13 +433,18 @@ def main():
         parser.error("--iphone-episode requires --platform iphone")
     if args.tv_episode and (args.platform != "tvos" or args.caption_srt):
         parser.error("--tv-episode requires tvos and subtitles Off")
-    episode = args.iphone_episode or args.tv_episode
+    if args.tv_next_episode and (args.platform != "tvos" or args.caption_srt or args.tv_episode):
+        parser.error("--tv-next-episode requires tvos and subtitles Off in place of --tv-episode")
+    if args.mode in {"release-refused", "ambiguous"} and not args.tv_next_episode:
+        parser.error(f"{args.mode} requires --tv-next-episode")
+    ambiguous = args.mode == "ambiguous"
+    episode = args.iphone_episode or args.tv_episode or args.tv_next_episode
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
         root = Path(temp)
         if episode:
-            create_episode_media(root)
+            create_episode_media(root, next_episode=args.tv_next_episode, ambiguous=ambiguous)
         else:
             create_media(root, args.caption_srt)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
@@ -381,7 +457,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, args.caption_srt, episode=episode)
+            stock, password = prepare(address, args.caption_srt, episode=episode, next_episode=args.tv_next_episode, ambiguous=ambiguous)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
@@ -389,14 +465,17 @@ def main():
                   ThreadPoolExecutor(max_workers=2) as samples):
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
                 relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
-                relay.lock, relay.released = Lock(), Event()
+                relay.lock, relay.released, relay.released_next = Lock(), Event(), Event()
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None
+                if args.tv_next_episode:
+                    episode_scope["next"] = stock["next"]
                 relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
                                  "audioIndices": stock["audio"], "caption": stock["caption"], "episode": episode_scope, "mismatchedCaptions": 0,
                                  "viewerConfigurationWrites": 0}
                 relay.tokens, relay.intercepted, relay.closing = set(), False, False
+                relay.next_stop_session = None
                 relay.quality_stop = relay.inline_scrub = relay.inline_capture = None
                 relay.recognizes_subtitle_reads = True
                 thread = Thread(target=relay.serve_forever, daemon=True)
@@ -408,7 +487,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": "hls-audio-" + (
-                        "episode-" if args.tv_episode else "srt-" if args.caption_srt else ""
+                        "episode-next-" if args.tv_next_episode else "episode-" if args.tv_episode
+                        else "srt-" if args.caption_srt else ""
                     ) + args.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_ITEM": stock["item"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": stock["source"],
@@ -439,6 +519,7 @@ def main():
                     with relay.lock:
                         relay.closing = True
                     relay.released.set()
+                    relay.released_next.set()
                     relay.shutdown()
                     thread.join()
                     samples.shutdown(wait=True)

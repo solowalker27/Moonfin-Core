@@ -344,7 +344,25 @@ struct JellyfinSeriesAudioChoices {
         return matched.count == 1 ? matched.first : nil
     }
 
-    private static func identity(of track: PlaybackInformation.Track) -> PlaybackEpisodeTrackIdentity? {
+    #if os(tvOS)
+    static func hlsEpisodeSelection(_ identity: PlaybackEpisodeTrackIdentity, episode: MediaItem,
+                                    sourceID: String?) -> PlaybackTrackSelection? {
+        let sources = episode.mediaSources ?? []
+        let expectedID = sourceID ?? episode.id
+        let matchingSources = sources.filter { $0.id.caseInsensitiveCompare(expectedID) == .orderedSame }
+        let source = matchingSources.count == 1 ? matchingSources.first
+            : (sourceID == nil && sources.count == 1 ? sources.first : nil)
+        guard let source, !source.id.isEmpty, source.container?.caseInsensitiveCompare("mkv") == .orderedSame,
+              let information = source.mediaInformation else { return nil }
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: source.id)
+        selection.audioIndex = match(identity, in: information.tracks)?.id
+        selection.subtitles = .off
+        return selection
+    }
+    #endif
+
+    static func identity(of track: PlaybackInformation.Track) -> PlaybackEpisodeTrackIdentity? {
         PlaybackEpisodeTrackIdentity(language: track.language, title: track.title ?? track.displayTitle)
     }
 }

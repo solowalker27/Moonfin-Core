@@ -124,7 +124,8 @@ final class NativePlayerSession {
         return PlaybackFinishReport(stop: reportTask, plexFile: finishedPlexNextUpFile, plexTracks: finishedPlexNextUpTracks,
                                     plexSplitChild: finishedPlexNextUpSplitChild,
                                     jellyfinPrimarySubtitle: finishedJellyfinPrimarySubtitle,
-                                    jellyfinEmbeddedTracks: finishedJellyfinEmbeddedTracks)
+                                    jellyfinEmbeddedTracks: finishedJellyfinEmbeddedTracks,
+                                    jellyfinHLSAudio: finishedJellyfinHLSAudio)
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -386,7 +387,7 @@ final class NativePlayerSession {
     let request: PlaybackRequest
     private let startsPaused: Bool
     private let observesNextUp: Bool
-    private let canCarryJellyfinEmbeddedPGS: () -> Bool
+    private let canCarryJellyfinNextUpTracks: () -> Bool
     private let videoSpeedSelection: PlaybackVideoSpeedSelection
     private let markerPreferences: PlaybackMarkerPreferences
     private let serverFactory: ServerFactory
@@ -478,6 +479,10 @@ final class NativePlayerSession {
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
     @ObservationIgnored private var finishedJellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle?
     @ObservationIgnored private var finishedJellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection?
+    @ObservationIgnored private var finishedJellyfinHLSAudio: PlaybackEpisodeTrackIdentity?
+    #if os(tvOS)
+    @ObservationIgnored private var chosenJellyfinHLSAudio: (session: String, track: PlaybackEpisodeTrackIdentity)?
+    #endif
     @ObservationIgnored private var pendingEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var pendingPlexEpisodeTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var keepsDirectSplitPrimarySubtitlesOff = false
@@ -589,7 +594,7 @@ final class NativePlayerSession {
         onCreditsSkipped: (() -> Void)? = nil,
         startsPaused: Bool = false,
         observesNextUp: Bool = false,
-        canCarryJellyfinEmbeddedPGS: @escaping () -> Bool = { false },
+        canCarryJellyfinNextUpTracks: @escaping () -> Bool = { false },
         videoSpeedSelection: PlaybackVideoSpeedSelection? = nil,
         serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits,
@@ -606,7 +611,7 @@ final class NativePlayerSession {
         self.secondarySubtitleDefaults = secondarySubtitleDefaults
         self.startsPaused = startsPaused
         self.observesNextUp = observesNextUp
-        self.canCarryJellyfinEmbeddedPGS = canCarryJellyfinEmbeddedPGS
+        self.canCarryJellyfinNextUpTracks = canCarryJellyfinNextUpTracks
         self.videoSpeedSelection = videoSpeedSelection ?? .shared
         markerPreferences = PlaybackMarkerPreferences(
             raw: UserDefaults.standard.string(forKey: PlaybackMarkerPreferences.storageKey) ?? PlaybackMarkerPreferences.defaultValue
@@ -2057,6 +2062,10 @@ final class NativePlayerSession {
         finishedPlexNextUpTracks = nil
         finishedJellyfinPrimarySubtitle = nil
         finishedJellyfinEmbeddedTracks = nil
+        finishedJellyfinHLSAudio = nil
+        #if os(tvOS)
+        chosenJellyfinHLSAudio = nil
+        #endif
         keepsDirectSplitPrimarySubtitlesOff = false
         recordedCappedPlexAudio = nil
         recordedCappedPlexSubtitle = nil
@@ -3334,6 +3343,14 @@ final class NativePlayerSession {
                 }
                 try await adoptJellyfinHLSAudio(replacement, replacing: previous, using: server, prepared: prepared,
                                                  item: item, attempt: attempt, retainsSubtitle: subtitle != nil)
+                #if os(tvOS)
+                if request.isEpisode, generation == attempt, player.currentItem === prepared.playerItem,
+                   let session = replacement.sessionID,
+                   let track = replacement.information?.audio.first(where: { $0.id == id }),
+                   let identity = JellyfinSeriesAudioChoices.identity(of: track) {
+                    chosenJellyfinHLSAudio = (session, identity)
+                }
+                #endif
             } catch {
                 await server.release(replacement)
                 throw error
@@ -4353,8 +4370,12 @@ final class NativePlayerSession {
         let includesEligibleIPhonePGS = carriesEpisodePGS && request.supportsTimedNextUpPreview
         finishedJellyfinPrimarySubtitle = observesNextUp
             ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesEligibleIPhonePGS) : nil
-        finishedJellyfinEmbeddedTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinEmbeddedPGS()
-            ? activeJellyfinEmbeddedPGSTracks() : nil
+        let carriesJellyfinNextUpTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinNextUpTracks()
+        finishedJellyfinEmbeddedTracks = carriesJellyfinNextUpTracks ? activeJellyfinEmbeddedPGSTracks() : nil
+        #if os(tvOS)
+        finishedJellyfinHLSAudio = trigger == .playbackEnd && carriesJellyfinNextUpTracks
+            ? activeJellyfinHLSAudioForNextUp() : nil
+        #endif
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {
@@ -4376,7 +4397,8 @@ final class NativePlayerSession {
             let confirmsCappedEncoder = observesNextUp && request.maxStreamingBitrate != nil
                 && (finishedPlexNextUpFile != nil || finishedPlexNextUpSplitChild?.isCapped == true)
             reportProgress(.stop, at: time, confirmsPlexEncoderRelease: confirmsCappedEncoder,
-                           requiresAcceptedJellyfinEncoderRelease: finishedJellyfinEmbeddedTracks != nil)
+                           requiresAcceptedJellyfinEncoderRelease: finishedJellyfinEmbeddedTracks != nil
+                               || finishedJellyfinHLSAudio != nil)
         } else if let server, let stream {
             release(stream: stream, from: server)
         }
@@ -4388,6 +4410,20 @@ final class NativePlayerSession {
         isLoading = false
         marker = nil
     }
+
+    #if os(tvOS)
+    private func activeJellyfinHLSAudioForNextUp() -> PlaybackEpisodeTrackIdentity? {
+        guard startedReporting, request.trackSelection?.subtitles == .off,
+              let chosen = chosenJellyfinHLSAudio, let stream, stream.sessionID == chosen.session,
+              let item = player.currentItem, let menu = server?.jellyfinHLSAudio(in: stream),
+              let active = menu.tracks.first(where: { $0.id == menu.selected }),
+              JellyfinSeriesAudioChoices.identity(of: active) == chosen.track else { return nil }
+        mediaTracks.synchronizeSelection(for: item)
+        guard selectedEmbeddedSubtitle == nil, selectedExternalSubtitle == nil,
+              selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil else { return nil }
+        return chosen.track
+    }
+    #endif
 
     private func activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: Bool)
         -> PlaybackEpisodeTrackSelection.Subtitle? {

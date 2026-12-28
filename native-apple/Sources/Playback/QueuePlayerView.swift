@@ -376,9 +376,9 @@ struct QueuePlayerView: View {
         }, onNextUpPreview: { preview in
             guard queue.playbackID == playbackID, authorizesAutomation() else { return }
             nextUpPreview = preview.window == .outside ? nil : (playbackID, preview)
-        }, canCarryJellyfinEmbeddedPGS: {
+        }, canCarryJellyfinNextUpTracks: {
             guard queue.playbackID == playbackID, let successor = queue.upcoming.first else { return false }
-            return jellyfinEmbeddedPGSNextUpScope(for: successor) != nil
+            return jellyfinNextUpTrackScope(for: successor) != nil
         }, isPresentingNextUp: displayedNextUp != nil || displayedUpcomingEpisode != nil,
            allowsCreditsNextUp: allowsCreditsNextUp, dismissedNextUpPreview: dismissedPreview, onPosition: { ticks in
             guard request.cinemaPreroll == nil, authorizesAutomation() else { return }
@@ -1390,6 +1390,19 @@ struct QueuePlayerView: View {
                     return
                 }
             }
+            #if os(tvOS)
+            if let audio = stopReport.report.jellyfinHLSAudio {
+                let successor = await verifiedNextUpEpisode()
+                guard !Task.isCancelled, !isClosing, authorizesAutomation(), queue.nextUp == prompt else { return }
+                if let successor, let selection = JellyfinSeriesAudioChoices.hlsEpisodeSelection(
+                    audio, episode: successor.item, sourceID: successor.sourceID
+                ) {
+                    guard queue.advance(prompt, applyingJellyfinTracks: selection) else { return }
+                    episodeSeriesStartup = nil
+                    return
+                }
+            }
+            #endif
             if let mixed {
                 queue.advance(prompt, requiringMixedPlexTarget: mixed)
             } else {
@@ -1402,7 +1415,7 @@ struct QueuePlayerView: View {
         })
     }
 
-    private func jellyfinEmbeddedPGSNextUpScope(for successor: PlaybackRequest) -> JellyfinSeriesPrimarySubtitleChoices.Scope? {
+    private func jellyfinNextUpTrackScope(for successor: PlaybackRequest) -> JellyfinSeriesPrimarySubtitleChoices.Scope? {
         guard requiresJellyfinEpisodeStop, !isClosing, !kidsModePolicy.enabled,
               authorizesAutomation(), episodeBrowserAccess(), let profile = episodeBrowserProfile,
               successor.trackSelection?.isExplicit != true else { return nil }
@@ -1411,13 +1424,18 @@ struct QueuePlayerView: View {
 
     private func restoredNextUpEmbeddedPGS(_ tracks: PlaybackEpisodeTrackSelection) async -> PlaybackTrackSelection? {
         guard case .jellyfinEmbeddedPGS(let subtitle) = tracks.subtitle,
-              let profile = episodeBrowserProfile, let successor = queue.upcoming.first,
-              let scope = jellyfinEmbeddedPGSNextUpScope(for: successor),
-              let episode = try? await MediaServer(session: profile).item(successor.itemID),
-              jellyfinEmbeddedPGSNextUpScope(for: successor) == scope, episode.id == successor.itemID, episode.type == "Episode",
-              episode.seriesID == scope.seriesID else { return nil }
+              let successor = await verifiedNextUpEpisode() else { return nil }
         return JellyfinSeriesPrimarySubtitleChoices.embeddedPGSEpisodeSelection(subtitle: subtitle, audio: tracks.audio,
-                                                                                 episode: episode, sourceID: successor.mediaSourceID)
+                                                                                 episode: successor.item, sourceID: successor.sourceID)
+    }
+
+    private func verifiedNextUpEpisode() async -> (item: MediaItem, sourceID: String?)? {
+        guard let profile = episodeBrowserProfile, let successor = queue.upcoming.first,
+              let scope = jellyfinNextUpTrackScope(for: successor),
+              let episode = try? await MediaServer(session: profile).item(successor.itemID),
+              jellyfinNextUpTrackScope(for: successor) == scope, episode.id == successor.itemID, episode.type == "Episode",
+              episode.seriesID == scope.seriesID else { return nil }
+        return (episode, successor.mediaSourceID)
     }
 
     private var requiresJellyfinEpisodeStop: Bool {
