@@ -1636,6 +1636,8 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-tvos-home
 
 Repeat with `--case next-up` and `--case play-on-select` and fresh result and receipt paths. Each run signs in as an ordinary viewer in disposable stock Jellyfin 12.4 and verifies the authored EDL for the indexed episode. Select opens Details in the default mode. Hold Select to reach Resume in Continue Watching or Play in Next Up. The Play preference opens Details with autoplay on Select and puts Go to Details in the context menu. The signed test checks the exact EDL source clock, one start and Stop on the same authorized session, and the return through Episode Details to the focused Home card.
 
+Pass `--go-to-series accept` to the local Home episode runner with separate result and receipt paths for `--case resume` and `--case next-up`. The signed test holds Select and backs out without requesting the Series Details or its Seasons. Selecting Go to Series verifies the ordinary viewer’s exact Series ID against a different Series containing a same-named Episode. The route opens the authorized parent’s Seasons, and one Back returns focus to the original Home Episode. The existing explicit Resume or Play still advances on the exact EDL source and sends one accepted Stop. Use `--go-to-series denied` for the controlled parent denial and native return-focus check.
+
 ## Merged Jellyfin Home episode actions on Apple TV
 
 ```sh

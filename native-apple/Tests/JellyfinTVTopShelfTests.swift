@@ -2140,6 +2140,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
         defaults.set(true, forKey: "resumePlayback")
         defaults.removeObject(forKey: PlaybackRewindPreferences.resumeStorageKey)
         var bar = NativeMediaBarPreferences(data: Data())
@@ -2147,6 +2148,17 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
         var layout = HomeLayout()
         layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: viewer.accountID)
+        struct FixtureEpisode: Decodable {
+            struct Parent: Decodable { let id: String }
+            let parent: Parent?
+        }
+        if let encoded = environment["MOONFIN_TV_HOME_ACTIVITY_EPISODE"],
+           try JSONDecoder().decode(FixtureEpisode.self, from: Data(encoded.utf8)).parent != nil {
+            layout.setMergesContinueWatchingAndNextUp(false, accountID: viewer.accountID)
+            if scenario != "next-up" {
+                layout.setEnabled(false, row: HomeLayout.nextUp, accountID: viewer.accountID)
+            }
+        }
         if scenario == "play-on-select" {
             layout.setActivityDefaultAction(.play, accountID: viewer.accountID)
         }

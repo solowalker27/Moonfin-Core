@@ -162,13 +162,14 @@ struct MediaShelf: View {
     var seeAllCard: NativeHomeRowSeeAll? = nil
     var removeFromFavorites: ((MediaItem) -> Void)? = nil
     var addToFavorites: ((MediaItem) -> Void)? = nil
+    var openSeries: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var remotePlaybackFocus: String?
     @State private var remotePlaybackReturnID: String?
-    @State private var latestFavoriteCardFocus: String?
+    @State private var contextualCardFocus: String?
     #endif
 
     var body: some View {
@@ -234,9 +235,9 @@ struct MediaShelf: View {
 
     private var rowItemFocused: ((String) -> Void)? {
         #if os(tvOS)
-        if addToFavorites != nil {
+        if addToFavorites != nil || openSeries != nil {
             return { id in
-                latestFavoriteCardFocus = id
+                contextualCardFocus = id
                 onItemFocused?(id)
             }
         }
@@ -271,14 +272,22 @@ struct MediaShelf: View {
                 Button("Remove from Favorites", systemImage: "heart.slash") { removeFromFavorites(item) }
             }
             #if os(tvOS)
-            if let addToFavorites, latestFavoriteCardFocus == item.id,
+            if let addToFavorites, contextualCardFocus == item.id,
                item.type == "Movie", catalog.resolved(item).userData?.isFavorite == false {
                 Section(item.name) {
                     Button("Add to Favorites", systemImage: "heart") {
-                        guard latestFavoriteCardFocus == item.id else { return }
+                        guard contextualCardFocus == item.id else { return }
                         addToFavorites(item)
                     }
                 }
+            }
+            if let openSeries, contextualCardFocus == item.id, item.type == "Episode",
+               let seriesID = item.seriesID, !seriesID.isEmpty, seriesID != item.id {
+                Button("Go to Series", systemImage: "tv") {
+                    guard contextualCardFocus == item.id else { return }
+                    openSeries(item)
+                }
+                .accessibilityIdentifier("home.activity.open-series")
             }
             #endif
         }
@@ -287,7 +296,7 @@ struct MediaShelf: View {
     @ViewBuilder
     private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?) -> some View {
         let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork,
-                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: addToFavorites != nil,
+                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: addToFavorites != nil || openSeries != nil,
                              open: open)
         #if os(tvOS)
         if let play = remotePlaybackAction?(item) {

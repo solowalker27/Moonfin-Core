@@ -68,6 +68,7 @@ TRANSLATION_KEYS = {
     "Play next unwatched": "savedMediaPlayNextUnwatched",
     "Mark Watched": "contextMenuMarkWatched",
     "Mark Unwatched": "contextMenuMarkUnwatched",
+    "Go to Series": "contextMenuGoToSeries",
     "Add to Favorites": "contextMenuAddToFavorites",
     "Remove from Favorites": "contextMenuRemoveFromFavorites",
     "View Details": "trackActionViewDetails",

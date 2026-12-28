@@ -14,7 +14,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 import time
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -23,13 +23,16 @@ DVR = runpy.run_path(str(SCRIPTS / "run-live-jellyfin-dvr.py"))
 LIBRARY = runpy.run_path(str(SCRIPTS / "run-live-jellyfin-library-browse-search.py"))
 HOST = "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinHomeActivityViewer"
 UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHomeActivityUsesTheExactEpisodeAndSourceClock"
+PARENT_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinHomeEpisodeOpensOnlyItsExactSeries"
+DECOY_SERIES = "Other Activity Series"
+PARENT_OVERVIEW = "Exact parent series for the selected Home Activity episode."
 USERNAME = "home-activity-viewer"
 SERIES = "Home Activity Series"
 SYNOPSIS = "Exact selected Home Activity episode synopsis."
 BOOKMARK = 240_000_000
 
 
-def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=SYNOPSIS):
+def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=SYNOPSIS, go_to_series=False):
     clip = root / "episode.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -41,7 +44,8 @@ def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=
     series = root / "media" / f"{SERIES} (2025)"
     season = series / "Season 01"
     season.mkdir(parents=True)
-    (series / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title><year>2025</year></tvshow>\n")
+    overview = f"<plot>{PARENT_OVERVIEW}</plot>" if go_to_series else ""
+    (series / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title><year>2025</year>{overview}</tvshow>\n")
     for number, title in enumerate(("Previous Lantern", selected_title, "Next Lantern"), 1):
         stem = season / f"{SERIES} S01E{number:02d}"
         os.link(clip, stem.with_suffix(".mp4"))
@@ -53,10 +57,20 @@ def make_media(root, cut_length, *, selected_title="Selected Lantern", synopsis=
     sidecar = season / "edl"
     sidecar.mkdir()
     (sidecar / f"{SERIES} S01E02.edl").write_text(f"0 {cut_length} 0\n")
+    if go_to_series:
+        decoy = root / "media" / f"{DECOY_SERIES} (2025)" / "Season 01"
+        decoy.mkdir(parents=True)
+        (decoy.parent / "tvshow.nfo").write_text(
+            f"<tvshow><title>{DECOY_SERIES}</title><year>2025</year><plot>Independent stock series.</plot></tvshow>\n")
+        stem = decoy / f"{DECOY_SERIES} S01E01"
+        os.link(clip, stem.with_suffix(".mp4"))
+        stem.with_suffix(".nfo").write_text(
+            f"<episodedetails><title>{selected_title}</title><season>1</season><episode>1</episode>"
+            "<aired>2025-01-01</aired><plot>Same episode title in a different Series.</plot></episodedetails>\n")
 
 
 def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=None, synopsis=SYNOPSIS,
-            bookmark_ticks=BOOKMARK):
+            bookmark_ticks=BOOKMARK, go_to_series=None):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -85,7 +99,9 @@ def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=Non
         )["Items"]
         episodes = {episode["IndexNumber"]: episode for episode in indexed
                     if episode.get("SeriesName") == SERIES and episode.get("ParentIndexNumber") == 1}
-        if set(episodes) == {1, 2, 3} and episodes[2].get("Overview") == synopsis and episodes[2].get("MediaSources"):
+        decoys = [episode for episode in indexed if episode.get("SeriesName") == DECOY_SERIES]
+        if set(episodes) == {1, 2, 3} and episodes[2].get("Overview") == synopsis and episodes[2].get("MediaSources") \
+                and (not go_to_series or len(decoys) == 1):
             break
         time.sleep(1)
     else:
@@ -97,6 +113,10 @@ def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=Non
     if export.decode().splitlines() != [f"0 {cut_length} 0"]:
         raise RuntimeError("The ordinary viewer did not receive the exact stock episode EDL.")
     viewer.request("/UserPlayedItems/" + episodes[1]["Id"], "POST")
+    if go_to_series:
+        decoy, = decoys
+        assert decoy["Name"] == episodes[2]["Name"] and decoy["SeriesId"] != episodes[2]["SeriesId"]
+        viewer.request("/UserPlayedItems/" + decoy["Id"], "POST")
     next_up = scenario == "next-up"
     user_data = f"/UserItems/{item}/UserData"
     if not next_up:
@@ -112,6 +132,18 @@ def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=Non
     episode = {"id": item, "source": source["Id"], "title": episodes[2]["Name"], "synopsis": synopsis,
                "action": "Play" if next_up else "Resume",
                "startTicks": cut_length * 10_000_000 if next_up else bookmark_ticks}
+    if go_to_series:
+        if next_up:
+            assert not viewer.request("/UserItems/Resume?MediaTypes=Video")["Items"]
+        parent_id = episodes[2]["SeriesId"]
+        parent = viewer.request(f"/Users/{viewer_id}/Items/{parent_id}?Fields=Overview")
+        seasons = viewer.request(f"/Shows/{parent_id}/Seasons?" + urlencode({"UserId": viewer_id}))["Items"]
+        season, = seasons
+        assert parent["Id"] == parent_id and parent["Type"] == "Series" and parent["Overview"] == PARENT_OVERVIEW
+        episode["parent"] = {
+            "id": parent_id, "overview": PARENT_OVERVIEW, "season": season["Id"], "denied": go_to_series == "denied",
+            "decoyID": decoy["SeriesId"],
+        }
     return {"version": version, "viewer": viewer_id, "episode": episode, "edlCutSeconds": cut_length,
             "bookmarkedTicks": bookmark, "case": scenario}, password
 
@@ -119,6 +151,40 @@ def prepare(address, scenario, cut_length, *, username=USERNAME, server_name=Non
 class ActivityRelay(LIBRARY["TVLibraryCardPlaybackRelay"]):
     def catalog_rejection(self, path, query):
         return None
+
+    def request_rejection(self, path, query, body):
+        parent = getattr(self.server, "go_to_series", None)
+        if parent and parent["denied"] and self.command == "GET" \
+                and path == f"/Users/{self.server.viewer_id}/Items/{parent['id']}":
+            return 403
+        return super().request_rejection(path, query, body)
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        parent = getattr(self.server, "go_to_series", None)
+        if parent:
+            route = urlsplit(self.path)
+            query = {name.lower(): values[0] for name, values in parse_qs(route.query).items()}
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            authorized = bool(token and token[1] in self.server.tokens)
+            with self.server.lock:
+                match = re.fullmatch(r"/Users/([^/]+)/Items/([^/]+)", route.path)
+                if self.command == "GET" and match and match[2] in {parent["id"], parent["decoyID"]}:
+                    self.server.receipt["parents"].append(dict(
+                        event="series", item=match[2], status=status, authorized=authorized and match[1] == self.server.viewer_id,
+                    ))
+                hierarchy = re.fullmatch(r"/Shows/([^/]+)/(Seasons|Episodes)", route.path)
+                if self.command == "GET" and hierarchy:
+                    ids = [item["Id"] for item in json.loads(body)["Items"]] if status == 200 else []
+                    self.server.receipt["hierarchy"].append(dict(
+                        event=hierarchy[2], item=hierarchy[1], status=status, ids=ids,
+                        authorized=authorized and query.get("userid") == self.server.viewer_id,
+                    ))
+                if self.command in {"POST", "DELETE"} and (
+                    route.path.startswith(("/UserFavoriteItems/", "/UserPlayedItems/")) or route.path.endswith("/UserData")
+                ):
+                    item = route.path.split("/")[-2 if route.path.endswith("/UserData") else -1]
+                    self.server.receipt["writes"].append(dict(event=self.command, item=item, status=status, authorized=authorized))
+        return super().reply(status, body, content_type, headers)
 
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
@@ -142,6 +208,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("resume", "next-up", "play-on-select"), required=True)
+    parser.add_argument("--go-to-series", choices=("accept", "denied"), help="Verify the locally authorized parent-Series context action.")
     parser.add_argument("--plugin-build", type=Path, required=True, help="Compiled compatible Jellyfin EDL plugin directory.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -153,7 +220,7 @@ def main():
             (root / name).mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         cut_seconds = 9 if args.case == "next-up" else 7
-        make_media(root, cut_seconds)
+        make_media(root, cut_seconds, go_to_series=bool(args.go_to_series))
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--label", "org.moonfin.fixture=stock-tv-home-activity",
@@ -164,14 +231,15 @@ def main():
         ], text=True).strip()
         try:
             upstream = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(upstream, args.case, cut_seconds)
+            stock, password = prepare(upstream, args.case, cut_seconds, go_to_series=args.go_to_series)
             with ThreadingHTTPServer(("127.0.0.1", 0), ActivityRelay) as relay:
                 relay.upstream = urlsplit(upstream)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = stock["viewer"]
                 relay.tokens = set()
                 relay.lock = Lock()
-                relay.receipt = {"transport": [], "edl": [], "details": []}
+                relay.go_to_series = stock["episode"].get("parent")
+                relay.receipt = {key: [] for key in ("transport", "edl", "details", "parents", "hierarchy", "writes")}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{
@@ -190,7 +258,7 @@ def main():
                         "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath",
                         str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
                         "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST,
-                        "-only-testing:" + UI,
+                        "-only-testing:" + (PARENT_UI if args.go_to_series else UI),
                     ], env=environment).returncode
                     if status == 0:
                         summary = json.loads(subprocess.check_output([

@@ -163,6 +163,23 @@ struct HomeView: View {
     }
 
     #if os(tvOS)
+    private struct HomeEpisodeSeriesScope: Equatable {
+        let row: String
+        let session: ServerSession
+        let profileRevision: UUID
+    }
+
+    private struct HomeEpisodeSeriesSelection {
+        let scope: HomeEpisodeSeriesScope
+        let episodeID: String
+        let seriesID: String
+    }
+
+    private struct HomeEpisodeSeriesReturn {
+        let selection: HomeEpisodeSeriesSelection
+        var ready: Bool
+    }
+
     private struct LatestMovieFavoriteScope: Equatable {
         let row: String
         let session: ServerSession
@@ -281,6 +298,9 @@ struct HomeView: View {
     @State private var favoriteShelfPaging: [HomeSupplement: HomeFavoriteShelfPaging] = [:]
     @State private var favoriteShelfPageTasks: [HomeSupplement: Task<Void, Never>] = [:]
     #if os(tvOS)
+    @State private var openingEpisodeSeries = false
+    @State private var unavailableEpisodeSeries: HomeEpisodeSeriesSelection?
+    @State private var episodeSeriesReturn: HomeEpisodeSeriesReturn?
     @State private var pendingFavoriteChange: LocalFavoriteScope?
     @State private var failedFavoriteChange: LocalFavoriteCard?
     @State private var localFavoriteFocus: LocalFavoriteCard?
@@ -1545,6 +1565,9 @@ struct HomeView: View {
         .alert("Could Not Update Favorites", isPresented: favoriteChangeAlert) {
             Button("OK", role: .cancel) {}
         }
+        .alert("Series not found", isPresented: unavailableEpisodeSeriesAlert) {
+            Button("OK", role: .cancel) {}
+        }
         .onChange(of: supplementLoad?.favoriteScopes) { _, scopes in
             if case .shelf(let scope)? = failedFavoriteChange?.scope, scopes?[scope.section] != scope {
                 failedFavoriteChange = nil
@@ -1585,6 +1608,9 @@ struct HomeView: View {
             if atRoot {
                 studioFocusReturn?.ready = true
                 latestLibraryFocusReturn?.ready = true
+                #if os(tvOS)
+                episodeSeriesReturn?.ready = true
+                #endif
             } else {
                 cancelActivityPaging()
             }
@@ -2575,18 +2601,25 @@ struct HomeView: View {
         let offersAlternatePlayback = supportsActivityPlaybackMenu && isActivity && !playsOnSelect
             && allowsActivityAction && catalogPlayFromHome != nil && catalog.server?.session.kind == .jellyfin
         let addToFavorites: ((MediaItem) -> Void)?
-        let favoriteFocus: Binding<String?>?
+        let openSeries: ((MediaItem) -> Void)?
+        let returnFocus: Binding<String?>?
         #if os(tvOS)
+        if let seriesScope = homeEpisodeSeriesScope(for: row) {
+            openSeries = { openLocalEpisodeSeries($0, scope: seriesScope) }
+        } else {
+            openSeries = nil
+        }
         if let favoriteScope = latestMovieFavoriteScope(for: row) {
             addToFavorites = { changeLocalFavorite($0, scope: .latest(favoriteScope)) }
-            favoriteFocus = localFavoriteReturnFocus(.latest(favoriteScope))
+            returnFocus = localFavoriteReturnFocus(.latest(favoriteScope))
         } else {
             addToFavorites = nil
-            favoriteFocus = nil
+            returnFocus = openSeries == nil ? nil : episodeSeriesReturnFocus(for: row)
         }
         #else
         addToFavorites = nil
-        favoriteFocus = nil
+        openSeries = nil
+        returnFocus = nil
         #endif
         return MediaShelf(
             catalog: catalog, shelf: shelf, open: playsOnSelect ? playActivityItem : open,
@@ -2602,9 +2635,73 @@ struct HomeView: View {
             preservesPlaylistOccurrences: row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix),
             retryingMore: paging?.hasFailure == true,
             loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore",
-            seeAllCard: localLatestSeeAll(for: row), addToFavorites: addToFavorites, returnFocus: favoriteFocus
+            seeAllCard: localLatestSeeAll(for: row), addToFavorites: addToFavorites, openSeries: openSeries, returnFocus: returnFocus
         )
     }
+
+    #if os(tvOS)
+    private func homeEpisodeSeriesScope(for row: String) -> HomeEpisodeSeriesScope? {
+        guard row == HomeLayout.resume || row == HomeLayout.nextUp, allowsActivityAction,
+              federatedActivitySources.isEmpty, layout.isEnabled(row: row, accountID: accountID),
+              let session = catalog.server?.session, session.kind == .jellyfin, !session.token.isEmpty,
+              catalogOpenFullDetails != nil else { return nil }
+        return .init(row: row, session: session, profileRevision: accounts.activeProfileRevision)
+    }
+
+    private func isCurrentEpisodeSeries(_ selection: HomeEpisodeSeriesSelection) -> Bool {
+        let row = selection.scope.row
+        return homeEpisodeSeriesScope(for: row) == selection.scope &&
+            visibleShelves[row]?.items.contains {
+                $0.type == "Episode" && $0.id == selection.episodeID && $0.seriesID == selection.seriesID
+            } == true
+    }
+
+    private func openLocalEpisodeSeries(_ episode: MediaItem, scope: HomeEpisodeSeriesScope) {
+        guard atCatalogRoot, !openingEpisodeSeries, episode.type == "Episode",
+              let seriesID = episode.seriesID, !seriesID.isEmpty, seriesID != episode.id,
+              let openDetails = catalogOpenFullDetails else { return }
+        let selection = HomeEpisodeSeriesSelection(scope: scope, episodeID: episode.id, seriesID: seriesID)
+        guard isCurrentEpisodeSeries(selection) else { return }
+        openingEpisodeSeries = true
+        Task {
+            defer { openingEpisodeSeries = false }
+            do {
+                let series = try await catalog.details(for: MediaItem(id: seriesID, name: "", type: "Series"))
+                try Task.checkCancellation()
+                guard atCatalogRoot, isCurrentEpisodeSeries(selection) else { return }
+                guard series.type == "Series" else { throw MediaServerError.invalidResponse }
+                episodeSeriesReturn = HomeEpisodeSeriesReturn(selection: selection, ready: false)
+                openDetails(series)
+            } catch {
+                guard !Task.isCancelled, atCatalogRoot, isCurrentEpisodeSeries(selection) else { return }
+                unavailableEpisodeSeries = selection
+            }
+        }
+    }
+
+    private var unavailableEpisodeSeriesAlert: Binding<Bool> {
+        Binding {
+            guard atCatalogRoot, let unavailableEpisodeSeries else { return false }
+            return isCurrentEpisodeSeries(unavailableEpisodeSeries)
+        } set: { shown in
+            guard !shown, let unavailableEpisodeSeries else { return }
+            if atCatalogRoot, isCurrentEpisodeSeries(unavailableEpisodeSeries) {
+                episodeSeriesReturn = HomeEpisodeSeriesReturn(selection: unavailableEpisodeSeries, ready: true)
+            }
+            self.unavailableEpisodeSeries = nil
+        }
+    }
+
+    private func episodeSeriesReturnFocus(for row: String) -> Binding<String?> {
+        Binding {
+            guard atCatalogRoot, let target = episodeSeriesReturn, target.ready, target.selection.scope.row == row,
+                  isCurrentEpisodeSeries(target.selection) else { return nil }
+            return target.selection.episodeID
+        } set: { value in
+            if value == nil, episodeSeriesReturn?.selection.scope.row == row { episodeSeriesReturn = nil }
+        }
+    }
+    #endif
 
     private func localLatestLibrary(for row: String) -> MediaItem? {
         guard HomeLayout.isLatestInLibrary(row), allowsLibraryListDiscovery,
