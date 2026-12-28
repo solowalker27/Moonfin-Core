@@ -120,12 +120,12 @@ def configure_guide(administrator):
             raise
 
 
-def start_recording(administrator, user):
+def start_recording(administrator, user, *, title=TITLE):
     configure_guide(administrator)
     query = urlencode({"UserId": user})
     program = wait_for(
         lambda: next((row for row in administrator.request("/LiveTv/Programs?" + query)["Items"]
-                      if row.get("Name") == TITLE), None),
+                      if row.get("Name") == title), None),
         "Stock Jellyfin did not find the current synthetic program.",
     )
     timer = administrator.request("/LiveTv/Timers/Defaults?" + urlencode({"ProgramId": program["Id"]}))
@@ -133,7 +133,7 @@ def start_recording(administrator, user):
     administrator.request("/LiveTv/Timers", "POST", timer)
     return wait_for(
         lambda: next((row for row in administrator.request("/LiveTv/Recordings?" + query + "&IsInProgress=true")["Items"]
-                      if row.get("Name") == TITLE and row.get("TimerId")), None),
+                      if row.get("Name") == title and row.get("TimerId")), None),
         "The synthetic tuner did not produce an active Jellyfin recording.",
     )
 

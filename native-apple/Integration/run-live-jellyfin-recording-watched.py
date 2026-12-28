@@ -25,8 +25,8 @@ SERIES = "Harbor Workshop"
 EPISODE = "A Compass in Winter"
 
 
-def prepare_episode(media):
-    GUIDE["prepare_media"](media, archive_seconds=53)
+def prepare_episode(media, archive_seconds=53):
+    GUIDE["prepare_media"](media, archive_seconds=archive_seconds)
     path = media / "guide.xml"
     listing = ET.parse(path)
     programme = listing.find("programme")

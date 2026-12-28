@@ -349,19 +349,23 @@ private struct LiveTVSavedRecordingDetail: View {
     private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
     private var currentRecording: LiveTVRecordingDetails { confirmedRecording ?? recording }
+    private var displayedRecording: LiveTVRecordingDetails { refreshesIPhoneJellyfinDetails ? currentRecording : recording }
     private var canResume: Bool { resumeEnabled && currentRecording.bookmark != nil }
     private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? currentRecording.heroArtwork : nil }
     private var favorite: Bool? { currentRecording.item.userData?.isFavorite }
     private var actionPending: Bool { playbackRequest != nil || userDataRequest != nil }
 
-    private var watched: Bool? {
+    private var refreshesIPhoneJellyfinDetails: Bool {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, client.session.kind == .jellyfin,
-              kidsModePolicy.allows(.markWatched) else { return nil }
-        return currentRecording.completedWatched
+        UIDevice.current.userInterfaceIdiom == .phone && client.session.kind == .jellyfin
         #else
-        return nil
+        false
         #endif
+    }
+
+    private var watched: Bool? {
+        guard refreshesIPhoneJellyfinDetails, kidsModePolicy.allows(.markWatched) else { return nil }
+        return currentRecording.completedWatched
     }
 
     var body: some View {
@@ -431,7 +435,7 @@ private struct LiveTVSavedRecordingDetail: View {
                 metadata
             }
         }
-        .navigationTitle(recording.item.name)
+        .navigationTitle(displayedRecording.item.name)
         .task(id: artwork) {
             await loadHero(artwork)
         }
@@ -478,14 +482,12 @@ private struct LiveTVSavedRecordingDetail: View {
     }
 
     @ViewBuilder private var metadata: some View {
-        #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone, client.session.kind == .jellyfin,
-           let episodeContext = currentRecording.episodeContext {
+        let recording = displayedRecording
+        if refreshesIPhoneJellyfinDetails, let episodeContext = recording.episodeContext {
             Text(episodeContext)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("dvr.recording.episodeContext")
         }
-        #endif
         if let title = recording.episodeTitle, !title.isEmpty, title != recording.item.name {
             Text(title).font(.headline)
         }
@@ -546,7 +548,7 @@ private struct LiveTVSavedRecordingDetail: View {
             if let watchInPlayer {
                 try await watchInPlayer(item, resumeTicks)
             } else {
-                if watched != nil {
+                if watched != nil || (refreshesIPhoneJellyfinDetails && item.activeRecording != nil) {
                     let recordingReturn = LiveTVRecordingPlaybackReturn(scope: scope, recordingID: item.id)
                     item.recordingPlaybackReturn = recordingReturn
                     recordingPlaybackReturn = recordingReturn
@@ -563,7 +565,8 @@ private struct LiveTVSavedRecordingDetail: View {
         defer { if recordingPlaybackReturn === returned { recordingPlaybackReturn = nil } }
         func stillAuthorizes() -> Bool {
             isCurrent && returned.scope == scope && JellyfinActiveRecording.sameID(returned.recordingID, recording.item.id)
-                && recordingPlaybackReturn === returned && watched != nil && !actionPending
+                && recordingPlaybackReturn === returned && !actionPending
+                && (watched != nil || (refreshesIPhoneJellyfinDetails && currentRecording.status == "InProgress"))
         }
         guard !Task.isCancelled, stillAuthorizes(),
               let updated = try? await client.recordedItem(id: returned.recordingID),

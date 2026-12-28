@@ -1237,6 +1237,8 @@ Run `python3 native-apple/Integration/run-live-jellyfin-recording-watched.py SIM
 
 Use `--episode-metadata` with a fresh result bundle for a completed stock Jellyfin episode. The ordinary viewer’s Recording Details shows the file’s own title, series and paired episode numbers. The signed test verifies exact playback, an accepted Stop and the return to the same Details with current Watched state. The completed Movie and growing recording checks preserve their native presentation.
 
+Run `python3 native-apple/Integration/run-live-jellyfin-recording-finish.py SIMULATOR_ID --xctestrun SIGNED_XCTESTRUN --result-bundle RESULT` after a signed iPhone build for testing. The authored tuner recording finishes naturally during genuine playback. Close waits for the original session’s Stop report before rereading the exact Details. The iPhone shows the completed episode’s own title, duration and Watched state. Starting playback again uses the same recording’s finished file without a second tuner request.
+
 For Apple TV with Jellyfin, seed the same fixture with `LiveTVChannelPickerTests/testSeedAppleTVSavedRecordingFavoriteAccount` and run `LiveTVChannelPickerUITests/testSiriRemoteFavoritesTheExactSavedRecording` on that simulator. Siri Remote verifies that focusing the action changes no data and that selecting it twice adds and removes the exact recording without starting playback.
 
 ## Scheduled recordings
