@@ -231,7 +231,7 @@ final class AppleTVCollectionDiscoveryTests: XCTestCase {
         let secondPage = [first, second] + filtered
         var offsets: [Int] = []
 
-        let rows = try await LibraryListsClient.collectJellyfinCollectionRows { offset, size in
+        let rows = try await LibraryListsClient.collectJellyfinHomeListRows(.collection) { offset, size in
             XCTAssertEqual(size, 250)
             offsets.append(offset)
             switch offset {
@@ -251,7 +251,7 @@ final class AppleTVCollectionDiscoveryTests: XCTestCase {
     func testDiscoveryDiscardsAPageThatReturnsAfterCancellation() async throws {
         let row = MediaItem(id: "late", name: "Late Collection", type: "BoxSet")
         let work = Task {
-            try await LibraryListsClient.collectJellyfinCollectionRows { _, _ in
+            try await LibraryListsClient.collectJellyfinHomeListRows(.collection) { _, _ in
                 withUnsafeCurrentTask { $0?.cancel() }
                 return .init(items: [row], total: 1)
             }
@@ -328,6 +328,57 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
             expectedQuery["SortBy"] = expected
             XCTAssertEqual(Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") }), expectedQuery)
         }
+    }
+
+    func testPlaylistDiscoveryUsesTheExactOrdinaryViewerCatalogRequest() throws {
+        let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!,
+            serverName: "Fixture", kind: .jellyfin, userID: "active-viewer", userName: "Viewer",
+            token: "fixture-playlist-discovery-token", deviceID: "fixture-device"))
+        let request = try LibraryListsClient(server: server)
+            .jellyfinHomeListDiscoveryRequest(.playlist, offset: 250, limit: 250)
+        XCTAssertEqual(request.httpMethod, "GET")
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.path, "/prefix/Users/active-viewer/Items")
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") }), [
+            "IncludeItemTypes": "Playlist", "Recursive": "true", "SortBy": "SortName",
+            "SortOrder": "Ascending", "StartIndex": "250", "Limit": "250",
+        ])
+        XCTAssertNotNil(request.value(forHTTPHeaderField: "Authorization"))
+    }
+
+    func testPlaylistDiscoveryKeepsDistinctSameNameListsAndSeparatesManualAndCollectionIdentity() async throws {
+        let one = MediaItem(id: "First", name: "Same", type: "Playlist")
+        let two = MediaItem(id: "Second", name: "Same", type: "Playlist")
+        let decoy = MediaItem(id: "collection-only", name: "Same", type: "BoxSet")
+        let rows = try await LibraryListsClient.collectJellyfinHomeListRows(.playlist) { offset, size in
+            XCTAssertEqual(offset, 0)
+            XCTAssertEqual(size, 250)
+            return .init(items: [one, two, decoy], total: 3)
+        }
+        let manual = HomeCustomRow(source: .playlist("FIRST"), title: "Pinned")
+        let collection = HomeCustomRow(source: .collection("first"), title: "Pinned Collection")
+        XCTAssertEqual(rows.map(\.id), ["home-discovered-playlist:first", "home-discovered-playlist:second"])
+        XCTAssertEqual(rows.first?.libraryListSource, manual.libraryListSource)
+        XCTAssertNotEqual(rows.first?.libraryListSource, collection.libraryListSource)
+        XCTAssertNotEqual(rows.first?.libraryListSource, rows.last?.libraryListSource)
+    }
+
+    func testPlaylistDiscoveryAndIndividualRowsDefaultOffAndPersistIndependentlyPerViewer() {
+        let playlist = HomeCustomRow(source: .discoveredPlaylist("selected"), title: "Queue")
+        let collection = HomeCustomRow(source: .discoveredCollection("selected"), title: "Collection")
+        var layout = HomeLayout()
+        XCTAssertFalse(layout.discoversPlaylistRows(accountID: "active"))
+        XCTAssertFalse(layout.isEnabled(row: playlist.id, accountID: "active"))
+        layout.setDiscoversPlaylistRows(true, accountID: "active")
+        layout.setEnabled(true, row: playlist.id, accountID: "active")
+        let restored = HomeLayout(data: layout.data)
+        XCTAssertTrue(restored.discoversPlaylistRows(accountID: "active"))
+        XCTAssertTrue(restored.isEnabled(row: playlist.id, accountID: "active"))
+        XCTAssertFalse(restored.isEnabled(row: collection.id, accountID: "active"))
+        XCTAssertFalse(restored.discoversCollectionRows(accountID: "active"))
+        XCTAssertFalse(restored.discoversPlaylistRows(accountID: "peer"))
+        XCTAssertFalse(restored.isEnabled(row: playlist.id, accountID: "peer"))
     }
 
     func testDiscoveredCollectionEpisodePreferenceDefaultsOffAndPersistsForTheExactViewer() {
@@ -450,6 +501,13 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             }
             struct SortFixture: Decodable { let titleOrder: [String] }
             let editCollection: Collection?
+            struct Playlists: Decodable {
+                let manual: String
+                let manualTitle: String
+                let peer: String
+                let peerName: String
+            }
+            let editPlaylists: Playlists?
             let collectionSort: SortFixture?
             struct MemberFixture: Decodable { let series: String }
             let collectionMembers: MemberFixture?
@@ -500,6 +558,24 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                     layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: second.accountID)
                 }
             }
+            layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: second.accountID)
+            if let order = stock.editOrder {
+                for row in [HomeLayout.featured, HomeLayout.latest, HomeLayout.rewatch] + order.libraryIDs.map(HomeLayout.latestInLibrary) {
+                    layout.setEnabled(false, row: row, accountID: second.accountID)
+                }
+            }
+            peer = second
+            bar.set(.off, for: second.accountID)
+            defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+        }
+        if let playlists = stock.editPlaylists {
+            let second = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: playlists.peerName,
+                                                      password: XCTUnwrap(environment["MOONFIN_TV_HIDDEN_PAGING_PEER_PASSWORD"]),
+                                                      deviceID: "moonfin-stock-hidden-paging-tv")
+            XCTAssertEqual(second.userID, playlists.peer)
+            XCTAssertNotEqual(viewer.accountID, second.accountID)
+            layout.saveCustomRow(.init(source: .playlist(playlists.manual), title: playlists.manualTitle),
+                                 accountID: viewer.accountID)
             layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: second.accountID)
             if let order = stock.editOrder {
                 for row in [HomeLayout.featured, HomeLayout.latest, HomeLayout.rewatch] + order.libraryIDs.map(HomeLayout.latestInLibrary) {

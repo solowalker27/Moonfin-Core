@@ -211,20 +211,27 @@ struct LibraryListsClient {
         return try server.request(path: ["Users", server.session.userID, "Items"], query: fields)
     }
 
-    func discoveredJellyfinCollections() async throws -> [HomeCustomRow] {
+    func discoveredJellyfinHomeLists(_ kind: LibraryListKind) async throws -> [HomeCustomRow] {
         guard server.session.kind == .jellyfin else { return [] }
-        return try await Self.collectJellyfinCollectionRows { offset, limit in
-            let data = try await server.send(server.request(
-                path: ["Users", server.session.userID, "Items"],
-                query: query(("IncludeItemTypes", LibraryListKind.collection.itemType), ("Recursive", "true"),
-                             ("SortBy", "SortName"), ("SortOrder", "Ascending"),
-                             ("StartIndex", String(offset)), ("Limit", String(limit)))
-            ))
+        return try await Self.collectJellyfinHomeListRows(kind) { offset, limit in
+            let request = try jellyfinHomeListDiscoveryRequest(kind, offset: offset, limit: limit)
+            let data = try await server.send(request)
             return try JSONDecoder().decode(MediaPage.self, from: data)
         }
     }
 
-    static func collectJellyfinCollectionRows(fetch: (Int, Int) async throws -> MediaPage) async throws -> [HomeCustomRow] {
+    func jellyfinHomeListDiscoveryRequest(_ kind: LibraryListKind, offset: Int, limit: Int) throws -> URLRequest {
+        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        return try server.request(
+            path: ["Users", server.session.userID, "Items"],
+            query: query(("IncludeItemTypes", kind.itemType), ("Recursive", "true"),
+                         ("SortBy", "SortName"), ("SortOrder", "Ascending"),
+                         ("StartIndex", String(offset)), ("Limit", String(limit)))
+        )
+    }
+
+    static func collectJellyfinHomeListRows(_ kind: LibraryListKind,
+                                            fetch: (Int, Int) async throws -> MediaPage) async throws -> [HomeCustomRow] {
         let limit = 250
         var offset = 0
         var total: Int?
@@ -237,8 +244,9 @@ struct LibraryListsClient {
             if total == nil { total = page.total }
             let distinct = page.items.filter { seen.insert($0.id.lowercased()).inserted }
             for item in distinct where !item.id.isEmpty && !item.name.isEmpty &&
-                item.type == LibraryListKind.collection.itemType {
-                rows.append(.init(source: .discoveredCollection(item.id), title: item.name))
+                item.type == kind.itemType {
+                let source: HomeCustomRow.Source = kind == .playlist ? .discoveredPlaylist(item.id) : .discoveredCollection(item.id)
+                rows.append(.init(source: source, title: item.name))
             }
             let next = offset.addingReportingOverflow(page.items.count)
             guard page.items.count >= limit, !distinct.isEmpty, !next.overflow, next.partialValue > offset,

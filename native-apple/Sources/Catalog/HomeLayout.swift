@@ -64,6 +64,7 @@ struct HomeLayout {
         var rewatchOptions: RewatchOptions?
         var customRows: [HomeCustomRow]?
         var discoversCollectionRows: Bool?
+        var discoversPlaylistRows: Bool?
         var showsDiscoveredCollectionEpisodes: Bool?
         var collectionRowOptions: HomeCollectionRowOptions?
         var externalRows: [ExternalHomeRow]?
@@ -303,6 +304,14 @@ struct HomeLayout {
         accounts[accountID, default: AccountLayout()].discoversCollectionRows = enabled ? true : nil
     }
 
+    func discoversPlaylistRows(accountID: String) -> Bool {
+        accounts[accountID]?.discoversPlaylistRows ?? false
+    }
+
+    mutating func setDiscoversPlaylistRows(_ enabled: Bool, accountID: String) {
+        accounts[accountID, default: AccountLayout()].discoversPlaylistRows = enabled
+    }
+
     func customRows(accountID: String) -> [HomeCustomRow] {
         accounts[accountID]?.customRows ?? []
     }
@@ -533,7 +542,7 @@ struct HomeLayout {
     private func requiresOptIn(_ row: String) -> Bool {
         row == Self.resumeAudio || row == Self.genres || row == Self.studios || row == Self.recentlyReleased ||
             row == Self.seasonal || row == Self.onNow || row == Self.liveTV || row == SiloHomeRows.collectionsRowID || row.hasPrefix(SiloHomeRows.curatedPrefix) ||
-            row.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) ||
+            row.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) || row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) ||
             row.hasPrefix(SeerrManagedShelf.homeRowPrefix) ||
             row.hasPrefix(ExternalChart.homeRowPrefix) || HomeReleaseSection(rawValue: row) != nil || HomeGameShelf.containsRow(row) || HomeSupplement.allCases.contains { $0.id == row }
     }

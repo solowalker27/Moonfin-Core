@@ -2,11 +2,13 @@ import Foundation
 
 struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
     static let discoveredCollectionPrefix = "home-discovered-collection:"
+    static let discoveredPlaylistPrefix = "home-discovered-playlist:"
 
     enum Source: Codable, Hashable, Sendable {
         case playlist(String)
         case collection(String)
         case discoveredCollection(String)
+        case discoveredPlaylist(String)
         case genre(libraryID: String, genreID: String, scope: GenreScope)
     }
 
@@ -19,15 +21,24 @@ struct HomeCustomRow: Codable, Hashable, Identifiable, Sendable {
         case .playlist(let id): parts = ["playlist", id]
         case .collection(let id): parts = ["collection", id]
         case .discoveredCollection(let id): return Self.discoveredCollectionPrefix + id.lowercased()
+        case .discoveredPlaylist(let id): return Self.discoveredPlaylistPrefix + id.lowercased()
         case .genre(let libraryID, let genreID, let scope): parts = ["genre", libraryID, genreID, scope.rawValue]
         }
         return "home-custom:" + parts.map { "\($0.utf8.count):\($0)" }.joined()
     }
 
+    var libraryListSource: Source? {
+        switch source {
+        case .collection(let id), .discoveredCollection(let id): .collection(id.lowercased())
+        case .playlist(let id), .discoveredPlaylist(let id): .playlist(id.lowercased())
+        case .genre: nil
+        }
+    }
+
     func items(on server: MediaServer, discoveredOptions: HomeCollectionRowOptions = .init(),
                showsDiscoveredEpisodes: Bool = false) async throws -> [MediaItem] {
         switch source {
-        case .playlist(let id):
+        case .playlist(let id), .discoveredPlaylist(let id):
             return try await listEntries(.playlist, id: id, server: server)
         case .collection(let id):
             return try await listEntries(.collection, id: id, server: server)

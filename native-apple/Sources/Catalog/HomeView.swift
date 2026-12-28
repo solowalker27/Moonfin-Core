@@ -24,7 +24,8 @@ struct HomeView: View {
         let showsDiscoveredEpisodes: Bool
     }
 
-    private struct CollectionDiscoveryLoad: Equatable {
+    private struct LibraryListDiscoveryLoad: Equatable {
+        let kind: LibraryListKind
         let session: ServerSession
         let profileRevision: UUID
         let revision: Int
@@ -207,7 +208,7 @@ struct HomeView: View {
     @State private var customItems: [String: [MediaItem]] = [:]
     @State private var customItemsOwner: ServerSession?
     @State private var completedCustomLoad: CustomLoad?
-    @State private var discoveredCollections: (load: CollectionDiscoveryLoad, rows: [HomeCustomRow])?
+    @State private var discoveredLibraryLists: [LibraryListKind: (load: LibraryListDiscoveryLoad, rows: [HomeCustomRow])] = [:]
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
     @State private var externalCharts = ExternalChartHome()
@@ -847,7 +848,7 @@ struct HomeView: View {
         }.sorted { $0.precedes($1, calendar: window.calendar) }
     }
 
-    private var allowsCollectionDiscovery: Bool {
+    private var allowsLibraryListDiscovery: Bool {
         #if os(tvOS)
         catalog.server?.session.kind == .jellyfin && !kidsModePolicy.enabled
         #else
@@ -855,36 +856,40 @@ struct HomeView: View {
         #endif
     }
 
-    private var collectionDiscoveryLoad: CollectionDiscoveryLoad? {
-        guard allowsCollectionDiscovery, layout.discoversCollectionRows(accountID: accountID),
-              let session = catalog.server?.session, accounts.active == session, catalog.homeRevision > 0 else { return nil }
-        return .init(session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision)
+    private func libraryListDiscoveryLoad(_ kind: LibraryListKind) -> LibraryListDiscoveryLoad? {
+        let enabled = switch kind {
+        case .collection: layout.discoversCollectionRows(accountID: accountID)
+        case .playlist: layout.discoversPlaylistRows(accountID: accountID)
+        }
+        guard allowsLibraryListDiscovery, enabled, let session = catalog.server?.session,
+              accounts.active == session, catalog.homeRevision > 0 else { return nil }
+        return .init(kind: kind, session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision)
     }
 
     private var customRows: [HomeCustomRow] {
         guard !kidsModePolicy.enabled, catalog.server != nil else { return [] }
         let manual = layout.customRows(accountID: accountID)
-        guard let load = collectionDiscoveryLoad, let discoveredCollections,
-              discoveredCollections.load.session == load.session,
-              discoveredCollections.load.profileRevision == load.profileRevision else { return manual }
-
-        let manualCollectionIDs: Set<String> = Set(manual.compactMap { row in
-            guard case .collection(let id) = row.source else { return nil }
-            return id.lowercased()
-        })
-        return manual + discoveredCollections.rows.filter { row in
-            guard case .discoveredCollection(let id) = row.source else { return false }
-            return !manualCollectionIDs.contains(id.lowercased())
+        let manualLists = Set(manual.compactMap(\.libraryListSource))
+        let kinds: [LibraryListKind] = [.collection, .playlist]
+        let discovered = kinds.flatMap { kind -> [HomeCustomRow] in
+            guard let load = libraryListDiscoveryLoad(kind), let result = discoveredLibraryLists[kind],
+                  result.load.session == load.session, result.load.profileRevision == load.profileRevision else { return [] }
+            return result.rows.filter { row in
+                guard let source = row.libraryListSource else { return false }
+                return !manualLists.contains(source)
+            }
         }
+        return manual + discovered
     }
 
     private var customLoad: CustomLoad {
         let rows = customRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
-        let hasDiscoveredRows = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
+        let hasDiscoveredCollections = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
+        let hasDiscoveredLists = hasDiscoveredCollections || rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) }
         return CustomLoad(session: catalog.server?.session, rows: rows, revision: catalog.homeRevision,
-                          discoveredOptions: hasDiscoveredRows ? layout.collectionRowOptions(accountID: accountID) : nil,
-                          discoveredProfileRevision: hasDiscoveredRows ? accounts.activeProfileRevision : nil,
-                          showsDiscoveredEpisodes: hasDiscoveredRows && layout.showsDiscoveredCollectionEpisodes(accountID: accountID))
+                          discoveredOptions: hasDiscoveredCollections ? layout.collectionRowOptions(accountID: accountID) : nil,
+                          discoveredProfileRevision: hasDiscoveredLists ? accounts.activeProfileRevision : nil,
+                          showsDiscoveredEpisodes: hasDiscoveredCollections && layout.showsDiscoveredCollectionEpisodes(accountID: accountID))
     }
 
     private var recommendationLoad: RecommendationLoad {
@@ -946,11 +951,11 @@ struct HomeView: View {
     }
 
     private var supplementLoadSections: Set<HomeSupplement> {
-        allowsCollectionDiscovery ? enabledSupplements.subtracting([.collections]) : enabledSupplements
+        allowsLibraryListDiscovery ? enabledSupplements.subtracting([.collections]) : enabledSupplements
     }
 
     private var collectionShelfLoad: CollectionShelfLoad? {
-        guard allowsCollectionDiscovery, enabledSupplements.contains(.collections),
+        guard allowsLibraryListDiscovery, enabledSupplements.contains(.collections),
               let session = catalog.server?.session, accounts.active == session, catalog.homeRevision > 0 else { return nil }
         return .init(session: session, profileRevision: accounts.activeProfileRevision, revision: catalog.homeRevision,
                      options: layout.collectionRowOptions(accountID: accountID))
@@ -1023,7 +1028,7 @@ struct HomeView: View {
             }
         }
         for section in enabledSupplements {
-            let loaded = section == .collections && allowsCollectionDiscovery ? collectionShelfItems : supplements[section] ?? []
+            let loaded = section == .collections && allowsLibraryListDiscovery ? collectionShelfItems : supplements[section] ?? []
             let items = loaded.map(catalog.resolved).filter { item in
                 section == .playlists || section == .collections || item.userData?.isFavorite != false
             }
@@ -1256,7 +1261,7 @@ struct HomeView: View {
                              externalRowsFeature: externalRowsFeature,
                              moonbaseOrderEndpoint: moonbaseOrderEndpoint, includesLatestOptions: catalog.server != nil, includesSeasonalOptions: includesSeasonalOptions,
                              includesActivityMerge: true, includesActivityAction: allowsActivityAction,
-                             includesCollectionDiscovery: allowsCollectionDiscovery,
+                             includesLibraryListDiscovery: allowsLibraryListDiscovery,
                              imageTypeRows: imageTypeRows, allowsRowImageSync: homeSettingsSyncContext != nil,
                              retryRowImageSync: { rowImageSyncRetry += 1 },
                              allowsSeasonalSync: homeSettingsSyncContext != nil, retrySeasonalSync: { seasonalSyncRetry += 1 },
@@ -1352,7 +1357,8 @@ struct HomeView: View {
         }
         .task(id: supplementLoadSections) { await loadSupplements(supplementLoadSections) }
         .task(id: collectionShelfLoad) { await loadSortedCollections(collectionShelfLoad) }
-        .task(id: collectionDiscoveryLoad) { await discoverCollections(collectionDiscoveryLoad) }
+        .task(id: libraryListDiscoveryLoad(.collection)) { await discoverLibraryLists(libraryListDiscoveryLoad(.collection)) }
+        .task(id: libraryListDiscoveryLoad(.playlist)) { await discoverLibraryLists(libraryListDiscoveryLoad(.playlist)) }
         .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {
             let load = rewatchLoad
@@ -1402,7 +1408,8 @@ struct HomeView: View {
     private func customRowAction(_ row: HomeCustomRow) -> () -> Void {
         {
             switch row.source {
-            case .playlist(let id): open(MediaItem(id: id, name: row.title, type: LibraryListKind.playlist.itemType))
+            case .playlist(let id), .discoveredPlaylist(let id):
+                open(MediaItem(id: id, name: row.title, type: LibraryListKind.playlist.itemType))
             case .collection(let id), .discoveredCollection(let id):
                 open(MediaItem(id: id, name: row.title, type: LibraryListKind.collection.itemType))
             case .genre: customGenre = row
@@ -1617,11 +1624,11 @@ struct HomeView: View {
         sortedCollections = (load, items)
     }
 
-    private func discoverCollections(_ load: CollectionDiscoveryLoad?) async {
+    private func discoverLibraryLists(_ load: LibraryListDiscoveryLoad?) async {
         guard let load, let server = catalog.server, server.session == load.session else { return }
-        guard let rows = try? await LibraryListsClient(server: server).discoveredJellyfinCollections(),
-              !Task.isCancelled, load == collectionDiscoveryLoad else { return }
-        discoveredCollections = (load, rows)
+        guard let rows = try? await LibraryListsClient(server: server).discoveredJellyfinHomeLists(load.kind),
+              !Task.isCancelled, load == libraryListDiscoveryLoad(load.kind) else { return }
+        discoveredLibraryLists[load.kind] = (load, rows)
     }
 
     private func loadCustomRows(_ load: CustomLoad) async {
@@ -2118,7 +2125,7 @@ struct HomeLayoutEditor: View {
     var includesSeasonalOptions = false
     var includesActivityMerge = false
     var includesActivityAction = false
-    var includesCollectionDiscovery = false
+    var includesLibraryListDiscovery = false
     var imageTypeRows: [Row] = []
     var allowsRowImageSync = false
     var retryRowImageSync: () -> Void = {}
@@ -2134,7 +2141,7 @@ struct HomeLayoutEditor: View {
     #if os(tvOS)
     private enum RowFocus: Hashable {
         case visibility(String), up(String), down(String), group(DisabledRowGroup), addCustomRow, collectionDiscovery
-        case collectionEpisodes
+        case collectionEpisodes, playlistDiscovery
         case collectionSortField, collectionSortDirection
     }
 
@@ -2205,11 +2212,12 @@ struct HomeLayoutEditor: View {
         }
         if id == HomeLayout.genres || id == HomeLayout.studios { return .genresAndStudios }
         if id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) { return .collections }
+        if id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix) { return .playlists }
         if id.hasPrefix(SeerrManagedShelf.homeRowPrefix) || HomeReleaseSection(rawValue: id) != nil { return .seerr }
         if let custom = layout.customRows(accountID: accountID).first(where: { $0.id == id }) {
             switch custom.source {
             case .collection, .discoveredCollection: return .collections
-            case .playlist: return .playlists
+            case .playlist, .discoveredPlaylist: return .playlists
             case .genre: return .genresAndStudios
             }
         }
@@ -2481,7 +2489,7 @@ struct HomeLayoutEditor: View {
                 if usesTVJellyfinRows {
                     groupedRows(enabled: enabled, disabled: disabled, defaults: defaults,
                                 customIDs: customIDs, availability: availability)
-                    if includesCollectionDiscovery {
+                    if includesLibraryListDiscovery {
                         Section {
                             Toggle("Display Collections Rows", isOn: Binding(
                                 get: { layout.discoversCollectionRows(accountID: accountID) },
@@ -2504,6 +2512,20 @@ struct HomeLayoutEditor: View {
                             if layout.discoversCollectionRows(accountID: accountID) {
                                 collectionEpisodeControl
                             }
+                            Toggle("Display Playlists Rows", isOn: Binding(
+                                get: { layout.discoversPlaylistRows(accountID: accountID) },
+                                set: { enabled in
+                                    update { $0.setDiscoversPlaylistRows(enabled, accountID: accountID) }
+                                    #if os(tvOS)
+                                    visibilityFocusTarget = .playlistDiscovery
+                                    #endif
+                                }
+                            ))
+                            .accessibilityIdentifier("home.playlists.discovery")
+                            #if os(tvOS)
+                            .focused($rowFocus, equals: .playlistDiscovery)
+                            .id(RowFocus.playlistDiscovery)
+                            #endif
                         }
                     }
                 }
