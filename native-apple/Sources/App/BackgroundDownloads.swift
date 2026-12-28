@@ -127,6 +127,21 @@ extension BackgroundDownloadSession: BackgroundDownloadTransport {
 
 @MainActor
 final class MoonfinDownloadAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        guard #available(iOS 27.0, *), session.role == .windowApplication,
+              UIDevice.current.userInterfaceIdiom == .phone else { return session.configuration }
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        configuration.delegateClass = PlaybackOrientationSceneDelegate.self
+        return configuration
+    }
+
+    @available(iOS, deprecated: 27.0)
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?)
+        -> UIInterfaceOrientationMask {
+        PlaybackLandscapeLock.supportedOrientations(in: window?.windowScene)
+    }
+
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?)
         -> Bool {
         AutoDownloadBackgroundRefresh.shared.register()

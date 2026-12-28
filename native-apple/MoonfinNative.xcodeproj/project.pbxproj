@@ -306,6 +306,7 @@
 		3486807072DB353A629C7F7C /* CinemaModeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F32BDCD35A85226774ED6153 /* CinemaModeUITests.swift */; };
 		34DD4B9808CD1FDA48A89A31 /* PlaybackResumeRewindUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7AECB4BB3B6A714181A71A61 /* PlaybackResumeRewindUITests.swift */; };
 		34E294D49267812E29E460E0 /* HomeStudioViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3369E5A5C1D4FF3207C322 /* HomeStudioViews.swift */; };
+		34E30404BDD31DE1A2AA86CD /* PlaybackLandscapeLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B54CF355FF21AEDB0954F11 /* PlaybackLandscapeLock.swift */; };
 		34E30404BDD31DE1A2AA86CE /* NativePictureInPictureSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B54CF355FF21AEDB0954F10 /* NativePictureInPictureSurface.swift */; };
 		35869A89376EE5ED5408DEA4 /* PlaybackSkipPreferencesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FEACB25E94F6389DF7F80DDB /* PlaybackSkipPreferencesUITests.swift */; };
 		358DCFA2AD80A122BFC81858 /* ServerAdministrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 52DA75E9A50009A37B4BDEEC /* ServerAdministrationTests.swift */; };
@@ -2123,6 +2124,7 @@
 		9AB551006EE7AA5D96888639 /* AdministrationPlugins.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AdministrationPlugins.swift; sourceTree = "<group>"; };
 		9AE033670D94859AC28BB2A1 /* TitleStudioLinks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TitleStudioLinks.swift; sourceTree = "<group>"; };
 		9B2D5B0E9E424B56F7068BBE /* BookProgressTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BookProgressTests.swift; sourceTree = "<group>"; };
+		9B54CF355FF21AEDB0954F11 /* PlaybackLandscapeLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackLandscapeLock.swift; sourceTree = "<group>"; };
 		9B54CF355FF21AEDB0954F10 /* NativePictureInPictureSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativePictureInPictureSurface.swift; sourceTree = "<group>"; };
 		9B651550AA7F7549AF050FAB /* Orbitron-Regular.ttf */ = {isa = PBXFileReference; lastKnownFileType = file; path = "Orbitron-Regular.ttf"; sourceTree = "<group>"; };
 		9B75E5D3223834E99FD5A61C /* AudiobookChapterUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudiobookChapterUITests.swift; sourceTree = "<group>"; };
@@ -3081,6 +3083,7 @@
 				7747690D4BB000D4AC4FFD3E /* PlaybackTrackSelection.swift */,
 				A52E1ABE2CC4F66CA790A9C4 /* PlaybackUpcomingEpisode.swift */,
 				4029E71CA1B0DB7D14E0F4E0 /* PlaybackVideoFit.swift */,
+				9B54CF355FF21AEDB0954F11 /* PlaybackLandscapeLock.swift */,
 				AA414F3D792645ABBA803C7F /* PlaybackVideoSpeed.swift */,
 				1A7AD454D62AC38D21EA9F55 /* PlexStreamClient.swift */,
 				1F2229D84949B98521AEF9F0 /* PlexSubtitles.swift */,
@@ -4377,6 +4380,7 @@
 				60EBA1E069A43ED144C5E0F5 /* NativeMediaTracks.swift in Sources */,
 				97B9E96DB923B3B2561660D0 /* NativePDFReader.swift in Sources */,
 				34E30404BDD31DE1A2AA86CE /* NativePictureInPictureSurface.swift in Sources */,
+				34E30404BDD31DE1A2AA86CD /* PlaybackLandscapeLock.swift in Sources */,
 				3FEA4049321EF7E447416991 /* NativePlayerSession.swift in Sources */,
 				C1339640949E910CB056267B /* NativePlayerView.swift in Sources */,
 				DCA63716B27D3596B593779F /* NativePremiereMedia.swift in Sources */,

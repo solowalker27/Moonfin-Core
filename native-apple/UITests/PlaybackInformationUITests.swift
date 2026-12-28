@@ -2184,6 +2184,269 @@ final class PlaybackInformationUITests: XCTestCase {
         try await play(.restored, viewer: viewer)
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneLocksAndUnlocksLandscapeOnTheSamePlayback() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env["MOONFIN_IPHONE_LANDSCAPE_LOCK"], ["portrait", "landscape"].contains(origin),
+              let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let user = env["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"], let item = env["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = env["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = env["MOONFIN_TV_PLAYBACK_INFO_CUT"],
+              !edition.isEmpty else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Landscape Lock fixture.")
+        }
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        defer { device.orientation = .portrait }
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO", "-applyEDL", "YES",
+                               "-maximumBitrate", "0", "-playback.skipForwardSeconds", "10"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+
+        let title = "Playback Diagnostics Fixture"
+        let originIsLandscape = origin == "landscape"
+        let window = app.windows.firstMatch
+        let lock = app.buttons["playback.orientation.lock"].firstMatch
+        let pause = nativeTransport(in: app, paused: false).firstMatch
+        let resume = nativeTransport(in: app, paused: true).firstMatch
+        let info = app.buttons["playback.information.open"].firstMatch
+        let nativeClose = app.buttons["Close Button"].firstMatch
+
+        func tapVisible(_ control: XCUIElement) {
+            XCTAssertTrue(control.waitForExistence(timeout: 8) && control.isHittable, app.debugDescription)
+            control.tap()
+        }
+        func waitForOrientation(landscape: Bool, description: String) async {
+            let orientation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                let viewport = window.frame
+                guard !viewport.isEmpty else { return false }
+                return landscape ? viewport.width > viewport.height : viewport.height > viewport.width
+            }, object: nil)
+            let observed = await XCTWaiter.fulfillment(of: [orientation], timeout: 10)
+            XCTAssertEqual(observed, .completed, "\(description). Rendered frame: \(window.frame).")
+        }
+        func reports(route: String = "state") async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key, route: route)
+        }
+        func waitFor(_ description: String, after count: Int = 0,
+                     matching predicate: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(20)
+            repeat {
+                if let match = try await reports().dropFirst(count).first(where: predicate) { return match }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, description)
+        }
+        func isExact(_ event: SubtitleReport) -> Bool {
+            func normalized(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
+            return event.authorized && normalized(event.item) == normalized(item)
+                && event.source.map(normalized) == normalized(source)
+        }
+
+        openStockResultFromSearch(title, item: item, in: app)
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<5 where !version.isHittable { app.swipeUp() }
+        tapVisible(version)
+        tapVisible(app.buttons[edition].firstMatch)
+        let selected = NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: selected, object: version)], timeout: 6),
+                       .completed)
+        if originIsLandscape { device.orientation = .landscapeLeft }
+        await waitForOrientation(landscape: originIsLandscape, description: "Details should begin in the requested orientation")
+        let play = app.buttons["detail.play"].firstMatch
+        if originIsLandscape {
+            let detailsScroll = app.scrollViews.firstMatch
+            XCTAssertTrue(detailsScroll.exists, app.debugDescription)
+            let lower = detailsScroll.coordinate(withNormalizedOffset: CGVector(dx: 0.23, dy: 0.78))
+            let upper = detailsScroll.coordinate(withNormalizedOffset: CGVector(dx: 0.23, dy: 0.25))
+            for _ in 0..<5 where !play.isHittable {
+                if play.frame.midY > window.frame.midY {
+                    lower.press(forDuration: 0.05, thenDragTo: upper)
+                } else {
+                    upper.press(forDuration: 0.05, thenDragTo: lower)
+                }
+            }
+            if !play.isHittable {
+                attach(XCUIScreen.main.screenshot(), named: "Landscape Details before the native Play interaction")
+            }
+        } else {
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+        }
+        tapVisible(play)
+        let start = try await waitFor("Play the exact selected authorized edition.") { $0.event == "start" && isExact($0) }
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.ticks, 40_000_000)
+        await waitForOrientation(landscape: originIsLandscape, description: "Playback should keep the Details orientation")
+        func currentProgress(_ event: SubtitleReport) -> Bool {
+            event.event == "progress" && event.session == session && isExact(event)
+        }
+        let beforePause = try await reports().count
+        PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+        let paused = try await waitFor("Native Pause holds the exact original source.", after: beforePause) {
+            currentProgress($0) && $0.paused == true
+        }
+
+        if !info.isHittable { tapPicture(in: app) }
+        XCTAssertTrue(info.isHittable && nativeClose.isHittable, app.debugDescription)
+        XCTAssertTrue(lock.waitForExistence(timeout: 5), "The native iPhone Jellyfin player must offer Landscape Lock.")
+        XCTAssertEqual(lock.label, "Lock Landscape")
+        tapVisible(lock)
+        await waitForOrientation(landscape: true, description: "The lock action should display the player in landscape")
+        XCTAssertEqual(lock.label, "Allow Rotation")
+        let requestedLandscape = XCUIScreen.main.screenshot()
+        attach(requestedLandscape, named: "Full display after the explicit landscape request")
+        _ = try playbackOrientationFramebuffer(requestedLandscape.image, landscape: true)
+
+        // A portrait hardware request must reach the real, still-landscape viewport.
+        device.orientation = .landscapeRight
+        await waitForOrientation(landscape: true, description: "The landscape player should remain wide after turning the phone")
+        device.orientation = .portrait
+        for _ in 0..<8 {
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertGreaterThan(window.frame.width, window.frame.height, "A portrait offer must leave the locked scene in landscape.")
+        }
+        XCTAssertEqual(device.orientation, .portrait)
+        if !resume.isHittable { tapPicture(in: app) }
+        XCTAssertTrue(resume.isHittable && nativeClose.isHittable && lock.isHittable, app.debugDescription)
+        let landscapeFrame = window.frame
+        let shot = XCUIScreen.main.screenshot()
+        attach(shot, named: "Physical portrait framebuffer with the locked landscape scene")
+        let normalized = try playbackOrientationFramebuffer(shot.image, landscape: true)
+        let pixels = try XCTUnwrap(normalized.cgImage)
+        XCTAssertGreaterThan(pixels.width, pixels.height)
+        for control in [nativeClose, resume, lock] {
+            XCTAssertTrue(landscapeFrame.contains(control.frame), control.debugDescription)
+            XCTAssertTrue(app.showsPlaybackControl(in: control.frame, screenshot: pixels, appBounds: app.frame),
+                          "The control must render in the landscape framebuffer.")
+        }
+        XCTAssertFalse(resume.frame.intersects(lock.frame))
+        let landscapeAttachment = XCTAttachment(image: normalized)
+        landscapeAttachment.name = "Verified landscape picture and native controls with portrait device input"
+        landscapeAttachment.lifetime = .keepAlways
+        add(landscapeAttachment)
+
+        let transport = resume.frame
+        let forward = app.buttons.allElementsBoundByIndex.filter {
+            $0.isHittable && abs($0.frame.midY - transport.midY) < 4 && $0.frame.midX > transport.maxX
+        }
+        XCTAssertEqual(forward.count, 1, app.debugDescription)
+        let oldTicks = try XCTUnwrap(paused.ticks)
+        let beforeSeek = try await reports().count
+        tapVisible(try XCTUnwrap(forward.first))
+        let seek = try await waitFor("The native landscape seek changes the original paused source time.", after: beforeSeek) {
+            currentProgress($0) && $0.paused == true && ($0.ticks ?? 0) > oldTicks + 80_000_000
+        }
+        XCTAssertEqual(Double(try XCTUnwrap(seek.ticks) - oldTicks) / 10_000_000, 10, accuracy: 0.4)
+        let beforePlay = try await reports().count
+        PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+        _ = try await waitFor("Native Play moves the same exact source in landscape.", after: beforePlay) {
+            currentProgress($0) && $0.paused == false
+        }
+        let beforeRepause = try await reports().count
+        PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+        let held = try await waitFor("Native Pause holds the exact source before unlock.", after: beforeRepause) {
+            currentProgress($0) && $0.paused == true
+        }
+
+        if !lock.isHittable { tapPicture(in: app) }
+        tapVisible(lock)
+        XCTAssertEqual(lock.label, "Lock Landscape")
+        device.orientation = .landscapeLeft
+        await waitForOrientation(landscape: true, description: "The unlocked player should follow a landscape turn")
+        device.orientation = .portrait
+        await waitForOrientation(landscape: false, description: "The unlocked player should follow a portrait turn")
+        if !resume.isHittable { tapPicture(in: app) }
+        XCTAssertTrue(resume.isHittable && lock.isHittable, app.debugDescription)
+        let unlocked = XCUIScreen.main.screenshot()
+        attach(unlocked, named: "Unlocked stock Jellyfin playback follows the portrait request")
+        let portraitPixels = try playbackOrientationFramebuffer(unlocked.image, landscape: false)
+        XCTAssertGreaterThan(portraitPixels.size.height, portraitPixels.size.width)
+
+        if originIsLandscape {
+            device.orientation = .landscapeLeft
+            await waitForOrientation(landscape: true, description: "Return the device to the originating landscape for Close")
+        }
+        if !lock.isHittable { tapPicture(in: app) }
+        tapVisible(lock)
+        await waitForOrientation(landscape: true, description: "Lock the player again before using Close")
+        if !nativeClose.isHittable { tapPicture(in: app) }
+        let closingShot = XCUIScreen.main.screenshot()
+        let closingImage = try playbackOrientationFramebuffer(closingShot.image, landscape: true)
+        let closingPixels = try XCTUnwrap(closingImage.cgImage)
+        XCTAssertTrue(app.showsPlaybackControl(in: nativeClose.frame, screenshot: closingPixels, appBounds: app.frame))
+        await closeNativePlayer(in: app, returningTo: title, scrollsToReturnedTitle: true)
+        await waitForOrientation(landscape: originIsLandscape, description: "Native Close should restore the originating Details orientation")
+        let stop = try await waitFor("The same original stock play session accepts Close.") {
+            $0.event == "stop" && $0.session == session && $0.status == 204 && isExact($0)
+        }
+        XCTAssertEqual(stop.ticks, held.ticks)
+        let events = try await reports()
+        XCTAssertEqual(events.filter { $0.event == "negotiate" }.count, 1)
+        XCTAssertEqual(events.filter { $0.event == "edl" && $0.status == 200 }.count, 1)
+        XCTAssertEqual(events.filter { $0.event == "start" }.map(\.session), [session])
+        XCTAssertEqual(events.filter { $0.event == "stop" }.map(\.session), [session])
+        XCTAssertTrue(events.allSatisfy(isExact))
+        XCTAssertTrue(events.contains { $0.event == "stream" && $0.session == session && $0.status == 206 })
+        XCTAssertFalse(events.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+        if originIsLandscape {
+            device.orientation = .portrait
+            await waitForOrientation(landscape: false, description: "Close should release the landscape policy from Details")
+        }
+    }
+
+    private func playbackOrientationFramebuffer(_ image: UIImage, landscape: Bool) throws -> UIImage {
+        let pixels = try XCTUnwrap(image.cgImage)
+        // The framebuffer can follow the simulated display orientation. The authored
+        // red top and blue bottom bars identify the actual rendered video orientation.
+        let matchesAspect = (image.size.width > image.size.height) == landscape
+        let orientations: [UIImage.Orientation] = matchesAspect ? [image.imageOrientation, .down] : [.left, .right]
+        for orientation in orientations {
+            let rotated = UIImage(cgImage: pixels, scale: 1, orientation: orientation)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let output = UIGraphicsImageRenderer(size: rotated.size, format: format).image { _ in
+                rotated.draw(in: CGRect(origin: .zero, size: rotated.size))
+            }
+            if try containsUprightPlaybackBars(output) { return output }
+        }
+        return try XCTUnwrap(nil as UIImage?, "Expected the exact stock source's upright red and blue picture bars.")
+    }
+
+    private func containsUprightPlaybackBars(_ image: UIImage) throws -> Bool {
+        let pixels = try XCTUnwrap(image.cgImage)
+        let viewport = CGSize(width: pixels.width, height: pixels.height)
+        let fittedWidth = min(viewport.width, viewport.height * 4 / 3)
+        let fittedHeight = fittedWidth * 3 / 4
+        let video = CGRect(x: (viewport.width - fittedWidth) / 2, y: (viewport.height - fittedHeight) / 2,
+                           width: fittedWidth, height: fittedHeight)
+        let top = video.minY + video.height * 0.05
+        let bottom = video.maxY - video.height * 0.05
+        func sample(x: CGFloat, y: CGFloat) -> (red: Int, blue: Int)? {
+            let region = CGRect(x: x - 3, y: y - 3, width: 6, height: 6).integral
+            guard let crop = pixels.cropping(to: region) else { return nil }
+            var bytes = [UInt8](repeating: 0, count: 4)
+            return bytes.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1,
+                                              bitsPerComponent: 8, bytesPerRow: 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                context.draw(crop, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                return (Int(buffer[0]), Int(buffer[2]))
+            }
+        }
+        for fraction in [0.25, 0.50, 0.75] {
+            let x = video.minX + video.width * fraction
+            guard let upper = sample(x: x, y: top), let lower = sample(x: x, y: bottom) else { continue }
+            if upper.red > upper.blue + 28, lower.blue > lower.red + 28 { return true }
+        }
+        return false
+    }
+
     private struct SubtitleReport: Decodable {
         let event: String
         let item: String

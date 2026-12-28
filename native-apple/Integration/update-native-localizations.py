@@ -19,6 +19,8 @@ TRANSLATION_KEYS = {
     "Player Buttons": "osdButtons",
     "Cast & Crew": "castAndCrew",
     "Playback Speed": "playerTooltipPlaybackSpeed",
+    "Lock Landscape": "playerTooltipLockLandscape",
+    "Allow Rotation": "playerTooltipUnlockOrientation",
     "Allow Clickpad Seeking": "clickpadSeeking",
     "When Left, Right and touchpad swipes can seek. Otherwise the first one brings up the controls.": "clickpadSeekingDescription",
     "When controls are showing": "clickpadSeekingControlsVisible",

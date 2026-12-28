@@ -48,6 +48,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_LANDSCAPE_LOCK_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                              "testStockJellyfinIPhoneLocksAndUnlocksLandscapeOnTheSamePlayback")
 IPHONE_PLAYER_QUALITY_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                              "testStockJellyfinIPhonePlayerButtonsControlOnlyOptionalQuality")
 IPHONE_PLAYER_INFO_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -346,7 +348,8 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
 
 def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None, preview_bands=False,
-                motion_marker=False, phone_filmstrip=False, dual_audio=False, framing_pattern=False):
+                motion_marker=False, phone_filmstrip=False, dual_audio=False, framing_pattern=False,
+                orientation_bars=False):
     video = f"color=c={color}:s={size}:r=24:d={duration}" if color else f"testsrc2=size={size}:rate=24:duration={duration}"
     arguments = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
@@ -381,8 +384,9 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
         arguments += ["-vf", ",".join(filters)]
     if framing_pattern:
         # A centered square and top/bottom stripes distinguish proportional crop from stretch.
+        bottom_color = "blue" if orientation_bars else "red"
         arguments += ["-vf", "drawbox=x=0:y=0:w=iw:h=48:c=red:t=fill,"
-                      "drawbox=x=0:y=ih-48:w=iw:h=48:c=red:t=fill,"
+                      f"drawbox=x=0:y=ih-48:w=iw:h=48:c={bottom_color}:t=fill,"
                       "drawbox=x=270:y=190:w=100:h=100:c=lime:t=fill"]
     subprocess.run([*arguments, str(output)], check=True)
 
@@ -473,7 +477,8 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
                   primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
                   iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None, solid_clickpad=False,
-                  portrait_caption_background=False, size_sample=False, secondary_size_sample=False, player_cast=False):
+                  portrait_caption_background=False, size_sample=False, secondary_size_sample=False,
+                  player_cast=False, orientation_bars=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -505,7 +510,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
                     else "red" if testing_preview else None,
                     preview_bands=testing_preview, motion_marker=motion_marker,
                     phone_filmstrip=phone_filmstrip, dual_audio=preplay_pgs and name == TITLE,
-                    framing_pattern=tests_framing)
+                    framing_pattern=tests_framing, orientation_bars=orientation_bars and tests_framing)
         if name == TITLE and standalone_steps:
             if standalone_steps == "chapters":
                 add_embedded_chapters(folder / f"{stem}.mp4", STANDALONE_CHAPTERS, duration)
@@ -826,6 +831,8 @@ def main():
                           help="Verify native caption fill profiles on exact stock iPhone SRT playback.")
     scenario.add_argument("--iphone-player-speed", choices=("standard", "larger"),
                           help="Verify viewer-scoped native iPhone Speed visibility and real source-clock rates.")
+    scenario.add_argument("--iphone-landscape-lock", choices=("portrait", "landscape"),
+                          help="Verify actual iPhone player lock, unlock, and return from the originating orientation.")
     scenario.add_argument("--iphone-player-quality", action="store_true",
                           help="Verify viewer-scoped iPhone Quality with the real capped Jellyfin route.")
     scenario.add_argument("--iphone-player-info", choices=("standard", "larger"),
@@ -934,7 +941,7 @@ def main():
                        or (arguments.tv_player_info and arguments.mode == "direct"))
     standalone_steps = "chapters" if chapter_fixture else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
-                           arguments.iphone_controls_lock, standalone_steps))
+                           arguments.iphone_controls_lock, arguments.iphone_landscape_lock, standalone_steps))
     if requires_direct and arguments.mode != "direct":
         parser.error("This workflow starts with the exact eligible Direct Play edition.")
     if arguments.result_bundle.exists():
@@ -952,11 +959,12 @@ def main():
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip,
                       player_sheet=player_sheet or bool(arguments.iphone_pip or arguments.iphone_controls_lock),
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
-                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing,
+                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs,
+                      framing=framing or bool(arguments.iphone_landscape_lock), secondary_timing=secondary_timing,
                       standalone_steps=standalone_steps, solid_clickpad=bool(arguments.tv_clickpad_policy),
                       portrait_caption_background=arguments.iphone_caption_background,
                       size_sample=arguments.iphone_caption_size, secondary_size_sample=iphone_secondary_appearance,
-                      player_cast=bool(arguments.tv_player_cast))
+                      player_cast=bool(arguments.tv_player_cast), orientation_bars=bool(arguments.iphone_landscape_lock))
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -980,7 +988,8 @@ def main():
                 second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch
                 or iphone_player_buttons or bool(arguments.tv_player_favorite),
                 player_sheet=player_sheet, primary_text=primary_text,
-                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
+                expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs,
+                framing=framing or bool(arguments.iphone_landscape_lock),
                 standalone_steps=standalone_steps, player_cast=bool(arguments.tv_player_cast))
             if arguments.preview_size:
                 print(json.dumps({"compactPreviewFixture": {"viewer": viewer, "mode": arguments.preview_size,
@@ -1079,6 +1088,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_BACKGROUND": "1" if arguments.iphone_caption_background else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_FILL": "1" if arguments.iphone_caption_fill else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PIP": arguments.iphone_pip or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_LANDSCAPE_LOCK": arguments.iphone_landscape_lock or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_QUALITY": "1" if arguments.iphone_player_quality else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_INFO": arguments.iphone_player_info or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PLAYER_SPEED": arguments.iphone_player_speed or "",
@@ -1105,8 +1115,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_buttons else "MoonfinNativeTV"
-                if arguments.iphone_player_quality:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption or arguments.iphone_secondary_timing or iphone_player_buttons or arguments.iphone_landscape_lock else "MoonfinNativeTV"
+                if arguments.iphone_landscape_lock:
+                    tests = [IPHONE_LANDSCAPE_LOCK_TEST]
+                elif arguments.iphone_player_quality:
                     tests = [IPHONE_PLAYER_QUALITY_TEST]
                 elif iphone_player_info:
                     tests = [IPHONE_PLAYER_INFO_TEST]

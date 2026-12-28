@@ -84,6 +84,7 @@ struct NativePlayerView: View {
     @State private var keyboardFocusRequest = UUID()
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var controlsLock = PlaybackControlsLock()
+    @State private var landscapeLock = PlaybackLandscapeLock()
     @State private var transportStatus = AVPlayer.TimeControlStatus.paused
     @State private var isTransportDragging = false
     @State private var fullStoryboardFrame: VideoTimelineFullStoryboardFrame?
@@ -404,12 +405,37 @@ struct NativePlayerView: View {
     }
 
     #if os(iOS)
-    private func showsIPhonePlayerButton(_ button: IPhonePlayerButtonPreferences.Button) -> Bool {
+    private var iPhonePlayerButtonsViewer: ServerSession? {
         let request = session.request
         guard UIDevice.current.userInterfaceIdiom == .phone, let viewer = accounts?.active, viewer.kind == .jellyfin,
               !viewer.token.isEmpty, request.matchesServerSession(viewer), request.localURL == nil,
-              !request.isLive, !request.isAudio, request.cinemaPreroll == nil, request.activeRecording == nil else { return true }
+              !request.isLive, !request.isAudio, request.cinemaPreroll == nil, request.activeRecording == nil else { return nil }
+        return viewer
+    }
+
+    private func showsIPhonePlayerButton(_ button: IPhonePlayerButtonPreferences.Button) -> Bool {
+        guard let viewer = iPhonePlayerButtonsViewer else { return true }
         return IPhonePlayerButtonPreferences(data: iPhonePlayerButtonsData).isShown(button, for: viewer.accountID)
+    }
+
+    private var canLockPlaybackLandscape: Bool {
+        iPhonePlayerButtonsViewer != nil && usesPictureInPictureSurface && !hasCompatibilityPlayback && castReceiver == nil
+    }
+
+    private var landscapeLockButton: some View {
+        let title = landscapeLock.isLocked ? LocalizedStringKey("Allow Rotation") : LocalizedStringKey("Lock Landscape")
+        return Button {
+            revealPlayerActions()
+            landscapeLock.toggle()
+        } label: {
+            Label(title, systemImage: landscapeLock.isLocked ? "lock.rotation" : "rotate.right")
+                .labelStyle(.iconOnly)
+                .frame(width: 44, height: 44)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .contentShape(.interaction, Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("playback.orientation.lock")
     }
 
     private var jellyfinIPhoneCaptionAccountID: String? {
@@ -898,6 +924,10 @@ struct NativePlayerView: View {
                 if offersVideoFit, !session.isLoading, !session.isFinished, session.prompt == nil {
                     videoFitMenu
                 }
+                if canLockPlaybackLandscape, landscapeLock.isAvailable, nativeVideoReady,
+                   !session.isLoading, !session.isFinished, !showsSubtitleDelay, session.prompt == nil {
+                    landscapeLockButton
+                }
                 #endif
                 #if os(iOS)
                 if offersControlsLock {
@@ -1063,6 +1093,21 @@ struct NativePlayerView: View {
         #if os(iOS)
         let skipAutoHideOffer = currentIPhoneAutoHideOffer
         let localPlayerPresentation = content
+            .background {
+                if canLockPlaybackLandscape {
+                    PlaybackLandscapeWindowAnchor(lock: landscapeLock)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .alert("Landscape Lock Unavailable", isPresented: Binding(
+                get: { landscapeLock.error != nil },
+                set: { if !$0 { landscapeLock.error = nil } }
+            ), presenting: landscapeLock.error) { _ in
+                Button("OK", role: .cancel) { landscapeLock.error = nil }
+            } message: { error in
+                Text(error)
+            }
             .task(id: skipAutoHideOffer) { await applyIPhoneMarkerAutoHide(for: skipAutoHideOffer) }
             .allowsHitTesting(!controlsLock.isLocked)
             .accessibilityHidden(controlsLock.isLocked)
