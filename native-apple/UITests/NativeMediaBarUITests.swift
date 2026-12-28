@@ -4752,6 +4752,274 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinGenreShelfSortPreservesScopeAndExactPlayback() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_GENRE_SHELF_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let fixture = environment[prefix + "STOCK"], let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Genre sorting fixture.")
+        }
+        struct Orders: Decodable {
+            let nameAscending: [String]
+            let addedAscending: [String]
+            let addedDescending: [String]
+        }
+        struct Stock: Decodable {
+            let genre: String
+            let manualLibrary: String
+            let manualOrder: [String]
+            let movie: String
+            let deniedItem: String
+            let synopsis: String
+            let source: String
+            let ticks: Int64
+            let anchorID: String
+            let peerName: String
+            let orders: Orders
+        }
+        struct Receipt: Decodable {
+            struct Request: Decodable {
+                let event: String
+                let status: Int
+                let authorized: Bool
+                let primary: Bool
+                let genre: String?
+                let parent: String?
+                let types: String?
+                let excluded: String?
+                let recursive: String?
+                let sort: String?
+                let direction: String?
+                let limit: Int
+                let start: Int
+            }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let position: Int64?
+                let source: String?
+                let session: String?
+                let method: String?
+            }
+            let genres: [Request]
+            let transport: [Event]
+            let details: [Event]
+            let writes: [Event]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ satisfies: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var current = try await receipt()
+            while !satisfies(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(satisfies(current), "The authorized stock Genre request should match the selected order.")
+            return current
+        }
+
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        XCTAssertNotEqual(stock.orders.nameAscending, stock.orders.addedAscending)
+        XCTAssertNotEqual(stock.orders.nameAscending, stock.orders.addedDescending)
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let anchor = app.buttons["catalog.item.\(stock.anchorID)"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let discovery = app.switches["home.genres.discovery"].firstMatch
+        let sort = app.buttons["home.genres.sort"].firstMatch
+        let sortOrder = app.buttons["home.genres.sort-order"].firstMatch
+        let rail = app.staticTexts["catalog.shelf.heading.home-discovered-genre:\(stock.genre.lowercased())"].firstMatch
+        let manualRail = app.staticTexts["Manual Harbor Shelf"].firstMatch
+        let member = app.buttons["catalog.item.\(stock.movie)"].firstMatch
+        let details = app.staticTexts.matching(NSPredicate(format: "label == %@", stock.synopsis)).firstMatch
+        let player = app.playerCloseControl
+        let identifiers = stock.orders.nameAscending.map { "catalog.item.\($0)" }
+        let cards = app.buttons.matching(NSPredicate(format: "identifier IN %@", identifiers))
+
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let identifier = item.identifier
+            let cell = identifier.isEmpty ? app.cells[item.label].firstMatch :
+                app.cells.containing(item.elementType, identifier: identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.descendants(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ item: XCUIElement, _ direction: XCUIRemote.Button, moves: Int = 24) {
+            for _ in 0..<moves where !focused(item) { remote.press(direction) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusAnchor() {
+            for _ in 0..<12 where !focused(home) && !focused(anchor) { remote.press(.up) }
+            reach(anchor, .down, moves: 6)
+        }
+        func rowCards(_ heading: XCUIElement) -> [XCUIElement] {
+            guard heading.exists else { return [] }
+            let bottom = heading.frame.maxY
+            return cards.allElementsBoundByIndex.filter {
+                (0...90).contains($0.frame.minY - bottom)
+            }.sorted { $0.frame.minX < $1.frame.minX }
+        }
+        func order(_ heading: XCUIElement) -> [String] {
+            rowCards(heading).map { String($0.identifier.dropFirst("catalog.item.".count)) }
+        }
+        func focusRail(_ expected: [String]) {
+            focusAnchor()
+            reach(options, .down, moves: 12)
+            remote.press(.up)
+            let unambiguous = app.buttons.matching(NSPredicate(
+                format: "identifier IN %@", expected.filter { !stock.manualOrder.contains($0) }.map { "catalog.item.\($0)" }
+            ))
+            for _ in 0..<4 where !unambiguous.allElementsBoundByIndex.contains(where: \.hasFocus) {
+                remote.press(.right)
+            }
+            XCTAssertTrue(unambiguous.allElementsBoundByIndex.contains(where: \.hasFocus), app.debugDescription)
+            XCTAssertEqual(order(rail), expected, app.debugDescription)
+            XCTAssertFalse(app.buttons["catalog.item.\(stock.deniedItem)"].exists)
+        }
+        func openEditor() {
+            focusAnchor()
+            reach(options, .down)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any)["Edit Home"].firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func leaveEditor() {
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func memberRequest(_ request: Receipt.Request, primary: Bool) -> Bool {
+            request.primary == primary && request.event == "members" && request.genre == stock.genre
+                && request.parent == nil && request.limit == 15
+        }
+        func catalogRequest(_ request: Receipt.Request, primary: Bool) -> Bool {
+            request.primary == primary && request.event == "catalog" && request.limit == 45
+        }
+        func verifyOrder(_ field: String, _ direction: String, _ primary: Bool = true) async throws {
+            let state = try await received {
+                $0.genres.contains { memberRequest($0, primary: primary) && $0.sort == field && $0.direction == direction }
+                    && $0.genres.contains { catalogRequest($0, primary: primary) && $0.sort == field && $0.direction == direction }
+            }
+            let matches = state.genres.filter { memberRequest($0, primary: primary) }
+            XCTAssertTrue(matches.allSatisfy {
+                $0.authorized && $0.status == 200 && $0.types == "Movie,Series" && $0.excluded == "Episode"
+                    && $0.recursive == "true" && $0.start == 0
+            })
+            XCTAssertTrue(state.genres.filter { catalogRequest($0, primary: primary) }.allSatisfy {
+                $0.authorized && $0.status == 200 && $0.types == "Movie,Series" && $0.recursive == "true" && $0.start == 0
+            })
+            XCTAssertTrue(state.genres.filter { $0.parent == stock.manualLibrary }.allSatisfy {
+                $0.authorized && $0.types == "Movie" && $0.sort == "SortName" && $0.direction == "Ascending"
+            })
+        }
+        func choose(_ control: XCUIElement, title: String, value: String) async throws {
+            reach(control, .down, moves: 28)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8), app.debugDescription)
+            let choice = app.buttons[value].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+            reach(choice, .down, moves: 7)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[title].waitForNonExistence(timeout: 8), app.debugDescription)
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(control), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(focused(control), app.debugDescription)
+            XCTAssertTrue(control.label.contains(value) || control.staticTexts[value].exists, app.debugDescription)
+        }
+
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        focusRail(stock.orders.nameAscending)
+        XCTAssertEqual(order(manualRail), stock.manualOrder)
+        try await verifyOrder("SortName", "Ascending")
+        openEditor()
+        reach(discovery, .down, moves: 28)
+        XCTAssertTrue(sort.waitForExistence(timeout: 8),
+                      "Edit Home should offer native Genres Row Sorting for discovered video shelves.\n" + app.debugDescription)
+        try await choose(sort, title: "Genres Row Sorting", value: "Date Added")
+        leaveEditor()
+        try await verifyOrder("DateCreated,SortName", "Ascending")
+        focusRail(stock.orders.addedAscending)
+        XCTAssertEqual(order(manualRail), stock.manualOrder)
+
+        openEditor()
+        reach(discovery, .down, moves: 28)
+        try await choose(sortOrder, title: "Sort Order", value: "Descending")
+        leaveEditor()
+        try await verifyOrder("DateCreated,SortName", "Descending")
+        focusRail(stock.orders.addedDescending)
+        XCTAssertEqual(order(manualRail), stock.manualOrder)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(anchor.waitForExistence(timeout: 12), app.debugDescription)
+        focusRail(stock.orders.addedDescending)
+        XCTAssertTrue(focused(member), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertEqual(play.label, "Resume")
+        let detailActions = [play, app.buttons["detail.favorite"].firstMatch,
+                             app.buttons["detail.personal-rating"].firstMatch, app.buttons["detail.moreActions"].firstMatch]
+        for _ in 0..<6 where !detailActions.contains(where: focused) { remote.press(.down) }
+        reach(play, .left, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received {
+            $0.transport.contains { $0.event == "start" }
+                && $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > stock.ticks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.position, stock.ticks)
+        XCTAssertEqual(start.source, stock.source)
+        XCTAssertEqual(start.method, "DirectPlay")
+        remote.press(.menu)
+        XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(member.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == stock.movie && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(stopped.writes.isEmpty)
+        XCTAssertFalse(stopped.details.contains { $0.item == stock.deniedItem })
+
+        for _ in 0..<15 where !focused(home) && !focused(settings) { remote.press(.up) }
+        reach(settings, .right, moves: 6)
+        let accounts = app.buttons["Switch or Add Account"].firstMatch
+        if !accounts.waitForExistence(timeout: 2) { remote.press(.select) }
+        reach(accounts, .down)
+        remote.press(.select)
+        let peer = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", stock.peerName)).firstMatch
+        XCTAssertTrue(peer.waitForExistence(timeout: 8), app.debugDescription)
+        reach(peer, .down, moves: 9)
+        remote.press(.select)
+        try await verifyOrder("SortName", "Ascending", false)
+        focusRail(stock.orders.nameAscending)
+        let final = try await receipt()
+        XCTAssertTrue(final.genres.filter { memberRequest($0, primary: false) || catalogRequest($0, primary: false) }
+            .allSatisfy { $0.sort == "SortName" && $0.direction == "Ascending" })
+    }
+
+    @MainActor
     func testStockJellyfinDiscoversOnlyItsAuthorizedGenreShelves() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_TV_GENRE_SHELF_"

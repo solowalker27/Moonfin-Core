@@ -44,7 +44,7 @@ struct HomeStudioShelf: Sendable {
             }
         }
 
-        fileprivate func value(_ item: MediaItem) -> Double {
+        func value(_ item: MediaItem) -> Double {
             switch self {
             case .dateAdded: Self.date(item.dateCreated)
             case .premiereDate: Self.date(item.premiereDate)

@@ -6,6 +6,10 @@ struct FederatedHomeGenres: Sendable {
     struct Options: Codable, Equatable, Sendable {
         var scope: GenreScope = .moviesAndShows
         var descending = false
+        var sort: HomeStudioShelf.Sort?
+
+        var rowSort: HomeStudioShelf.Sort { sort ?? .name }
+        var sortOrder: String { descending ? "Descending" : "Ascending" }
 
         static let videoScopes: [GenreScope] = [.moviesAndShows, .movies, .shows]
         var videoScope: GenreScope { Self.videoScopes.contains(scope) ? scope : .moviesAndShows }
@@ -123,13 +127,25 @@ struct FederatedHomeGenres: Sendable {
         var next = snapshot
         var seen = Set(snapshot.cards.map(\.id))
         let unique = snapshot.cursors.flatMap(\.pending).filter { seen.insert($0.id).inserted }
-        let sorted = unique.enumerated().sorted { left, right in
-            let leftName = left.element.genre.name.lowercased()
-            let rightName = right.element.genre.name.lowercased()
-            if leftName == rightName { return left.offset < right.offset }
-            return snapshot.options.descending ? leftName > rightName : leftName < rightName
+        let sorted: [Card]
+        if snapshot.cursors.count == 1 && snapshot.options.rowSort != .name {
+            sorted = unique
+        } else if snapshot.options.rowSort == .random {
+            sorted = unique.shuffled()
+        } else {
+            sorted = unique.enumerated().sorted { left, right in
+                let leftValue = left.element.genre.sortValue ?? -.infinity
+                let rightValue = right.element.genre.sortValue ?? -.infinity
+                if leftValue != rightValue {
+                    return snapshot.options.descending ? leftValue > rightValue : leftValue < rightValue
+                }
+                let leftName = left.element.genre.name.lowercased()
+                let rightName = right.element.genre.name.lowercased()
+                if leftName == rightName { return left.offset < right.offset }
+                return snapshot.options.descending ? leftName > rightName : leftName < rightName
+            }.map(\.element)
         }
-        next.cards += sorted.prefix(Self.pageSize).map(\.element)
+        next.cards += sorted.prefix(Self.pageSize)
         let shown = Set(next.cards.map(\.id))
         for index in next.cursors.indices {
             next.cursors[index].pending.removeAll { shown.contains($0.id) }

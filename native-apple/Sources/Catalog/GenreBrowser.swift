@@ -48,6 +48,7 @@ struct GenreCategory: Hashable, Identifiable, Sendable {
     var primaryImageTag: String?
     var primaryImageAspectRatio: Double?
     var providerGenreKey: String?
+    var sortValue: Double?
 
     fileprivate var hasPortraitArtwork: Bool {
         guard let primaryImageTag, !primaryImageTag.isEmpty, let primaryImageAspectRatio else { return false }
@@ -87,8 +88,8 @@ struct GenreBrowser: Sendable {
 
     func homeGenreRequest(options: FederatedHomeGenres.Options, offset: Int, limit: Int) throws -> URLRequest {
         try server.request(path: ["Genres"], query: query([
-            ("UserId", server.session.userID), ("Recursive", "true"), ("SortBy", "SortName"),
-            ("SortOrder", options.descending ? "Descending" : "Ascending"),
+            ("UserId", server.session.userID), ("Recursive", "true"), ("SortBy", options.rowSort.rawValue),
+            ("SortOrder", options.sortOrder),
             ("IncludeItemTypes", options.videoScope.itemTypes), ("StartIndex", String(max(0, offset))),
             ("Limit", String(limit)), ("Fields", "ItemCounts,PrimaryImageAspectRatio")
         ]))
@@ -100,7 +101,8 @@ struct GenreBrowser: Sendable {
         let rawCount = page.items.count
         let nextOffset = offset + rawCount
         let more = rawCount > 0 && (page.total.map { nextOffset < $0 } ?? (rawCount >= limit))
-        return .init(genres: Self.mediaGenres(page.items, scope: options.videoScope), nextOffset: more ? nextOffset : nil)
+        return .init(genres: Self.mediaGenres(page.items, scope: options.videoScope, sort: options.rowSort),
+                     nextOffset: more ? nextOffset : nil)
     }
 
     func discoveredJellyfinHomeGenres(scope: GenreScope) async throws -> [GenreCategory] {
@@ -119,11 +121,19 @@ struct GenreBrowser: Sendable {
         }
     }
 
-    func discoveredJellyfinHomeGenreMembers(_ genre: GenreCategory, scope: GenreScope) async throws -> [MediaItem] {
-        guard server.session.kind == .jellyfin else { return [] }
-        let request = try itemRequest(parentID: nil, genre: genre, scope: scope, offset: 0,
-                                      sort: .title, filter: .all, limit: FederatedHomeGenres.pageSize, excludesEpisodes: true)
+    func discoveredJellyfinHomeGenreMembers(_ genre: GenreCategory, scope: GenreScope,
+                                           options: FederatedHomeGenres.Options) async throws -> [MediaItem] {
+        let request = try discoveredJellyfinHomeGenreMembersRequest(genre, scope: scope, options: options)
         return try JSONDecoder().decode(MediaPage.self, from: await server.send(request)).items
+    }
+
+    func discoveredJellyfinHomeGenreMembersRequest(_ genre: GenreCategory, scope: GenreScope,
+                                                  options: FederatedHomeGenres.Options) throws -> URLRequest {
+        guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        return try catalogItemsRequest(parentID: nil, genre: genre, scope: scope, offset: 0,
+                                       sortBy: options.rowSort.rawValue, sortOrder: options.sortOrder,
+                                       fields: LibrarySort.title.browseCardFields, filters: [],
+                                       limit: FederatedHomeGenres.pageSize, excludesEpisodes: true)
     }
 
     func homeGenreArtworkRequest(genre: GenreCategory, scope: GenreScope) throws -> URLRequest {
@@ -189,15 +199,22 @@ struct GenreBrowser: Sendable {
             let genreValue = parentID == nil ? genre.name : genre.id
             return try plexRequest(browsing.path, query: filters + query([("type", scope.plexTypes), ("genre", genreValue)]))
         }
+        return try catalogItemsRequest(parentID: parentID, genre: genre, scope: scope, offset: offset,
+                                       sortBy: sort.mediaSortKey, sortOrder: sort.mediaSortOrder, fields: sort.browseCardFields,
+                                       filters: filter.queryItems(for: server.session.kind, browseFilters: browseFilters),
+                                       limit: limit, excludesEpisodes: excludesEpisodes)
+    }
+
+    private func catalogItemsRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
+                                     sortBy: String, sortOrder: String, fields: String, filters: [URLQueryItem],
+                                     limit: Int, excludesEpisodes: Bool) throws -> URLRequest {
         let parameters = query([
             ("ParentId", parentID), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
             ("GenreIds", genre.id), ("ExcludeItemTypes", excludesEpisodes ? "Episode" : nil),
             ("StartIndex", String(max(0, offset))), ("Limit", String(limit)),
-            ("SortBy", sort.mediaSortKey), ("SortOrder", sort.mediaSortOrder),
-            ("Fields", sort.browseCardFields), ("EnableTotalRecordCount", "true")
+            ("SortBy", sortBy), ("SortOrder", sortOrder), ("Fields", fields), ("EnableTotalRecordCount", "true")
         ])
-        return try server.request(path: ["Users", server.session.userID, "Items"],
-                                  query: parameters + filter.queryItems(for: server.session.kind, browseFilters: browseFilters))
+        return try server.request(path: ["Users", server.session.userID, "Items"], query: parameters + filters)
     }
 
     static func decodeGenres(_ data: Data, kind: ServerKind, scope: GenreScope) throws -> [GenreCategory] {
@@ -214,12 +231,14 @@ struct GenreBrowser: Sendable {
         return entries.filter { !$0.id.isEmpty && !$0.name.isEmpty && seen.insert($0.id).inserted }
     }
 
-    private static func mediaGenres(_ entries: [MediaGenres.Entry], scope: GenreScope) -> [GenreCategory] {
+    private static func mediaGenres(_ entries: [MediaGenres.Entry], scope: GenreScope,
+                                    sort: HomeStudioShelf.Sort = .name) -> [GenreCategory] {
         entries.compactMap { genre in
             let count = genre.count(in: scope)
             guard !genre.id.isEmpty, !genre.name.isEmpty, count != 0 else { return nil }
             return GenreCategory(id: genre.id, name: genre.name, count: count,
-                                 primaryImageTag: genre.primaryTag, primaryImageAspectRatio: genre.primaryImageAspectRatio)
+                                 primaryImageTag: genre.primaryTag, primaryImageAspectRatio: genre.primaryImageAspectRatio,
+                                 sortValue: genre.sortValue(sort))
         }
     }
 
@@ -296,6 +315,23 @@ private struct MediaGenres: Decodable {
         let primaryImageTag: String?
         let primaryImageAspectRatio: Double?
         let imageTags: [String: String]?
+        let dateCreated: String?
+        let premiereDate: String?
+        let runtimeTicks: Int64?
+        let communityRating: Double?
+        let criticScore: MediaItem.CriticScore?
+
+        func sortValue(_ sort: HomeStudioShelf.Sort) -> Double? {
+            guard sort != .name && sort != .random else { return nil }
+            var item = MediaItem(id: id, name: name, type: "Genre")
+            item.dateCreated = dateCreated
+            item.premiereDate = premiereDate
+            item.runtimeTicks = runtimeTicks
+            item.communityRating = communityRating
+            item.criticScore = criticScore
+            let value = sort.value(item)
+            return value.isFinite ? value : nil
+        }
 
         var primaryTag: String? {
             [imageTags?["Primary"], primaryImageTag].compactMap { $0 }.first { !$0.isEmpty }
@@ -304,6 +340,8 @@ private struct MediaGenres: Decodable {
         enum CodingKeys: String, CodingKey {
             case id = "Id", name = "Name", movies = "MovieCount", shows = "SeriesCount"
             case albums = "AlbumCount", songs = "SongCount"
+            case dateCreated = "DateCreated", premiereDate = "PremiereDate", runtimeTicks = "RunTimeTicks"
+            case communityRating = "CommunityRating", criticScore = "CriticRating"
             case primaryImageTag = "PrimaryImageTag", primaryImageAspectRatio = "PrimaryImageAspectRatio", imageTags = "ImageTags"
         }
 

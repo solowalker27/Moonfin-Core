@@ -22,9 +22,15 @@ struct HomeView: View {
         let revision: Int
         let discoveredCollectionOptions: HomeLibraryListRowOptions?
         let discoveredPlaylistOptions: HomeLibraryListRowOptions?
+        let discoveredGenreOptions: FederatedHomeGenres.Options?
         let discoveredProfileRevision: UUID?
         let showsDiscoveredCollectionEpisodes: Bool
         let showsDiscoveredPlaylistEpisodes: Bool
+
+        func genreOptions(for row: HomeCustomRow) -> FederatedHomeGenres.Options? {
+            guard case .discoveredGenre = row.source else { return nil }
+            return discoveredGenreOptions
+        }
 
         func owner(for row: HomeCustomRow) -> ServerSession? {
             guard let owner = row.linkedCollectionAccountID else { return session }
@@ -226,7 +232,8 @@ struct HomeView: View {
     @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
     @State private var recommendations: [HomeRecommendationShelf] = []
     @State private var rewatchItems: [MediaItem] = []
-    @State private var customItems: [String: (owner: ServerSession, source: HomeCustomRow.Source, items: [MediaItem])] = [:]
+    @State private var customItems: [String: (owner: ServerSession, source: HomeCustomRow.Source,
+                                             genreOptions: FederatedHomeGenres.Options?, items: [MediaItem])] = [:]
     @State private var customItemsOwner: ServerSession?
     @State private var completedCustomLoad: CustomLoad?
     @State private var discoveredLibraryLists: [LibraryListKind: (load: LibraryListDiscoveryLoad, rows: [HomeCustomRow])] = [:]
@@ -962,6 +969,7 @@ struct HomeView: View {
                           revision: catalog.homeRevision,
                           discoveredCollectionOptions: hasDiscoveredCollections ? layout.collectionRowOptions(accountID: accountID) : nil,
                           discoveredPlaylistOptions: hasDiscoveredPlaylists ? layout.playlistRowOptions(accountID: accountID) : nil,
+                          discoveredGenreOptions: hasDiscoveredGenres ? layout.genreOptions(accountID: accountID) : nil,
                           discoveredProfileRevision: hasDiscoveredCollections || hasDiscoveredPlaylists || hasDiscoveredGenres
                               ? accounts.activeProfileRevision : nil,
                           showsDiscoveredCollectionEpisodes: hasDiscoveredCollections && layout.showsDiscoveredCollectionEpisodes(accountID: accountID),
@@ -1135,7 +1143,8 @@ struct HomeView: View {
         let custom = customLoad
         for row in custom.rows where custom.session == customItemsOwner {
             guard let cached = customItems[row.id], cached.owner == custom.owner(for: row),
-                  cached.source == row.source, !cached.items.isEmpty else { continue }
+                  cached.source == row.source, cached.genreOptions == custom.genreOptions(for: row),
+                  !cached.items.isEmpty else { continue }
             let items = row.linkedCollectionAccountID == nil ? cached.items.map(catalog.resolved) : cached.items
             shelves[row.id] = CatalogModel.Shelf(title: customRowTitle(row), items: items, stableID: row.id)
         }
@@ -1780,10 +1789,12 @@ struct HomeView: View {
                 || previous.showsDiscoveredCollectionEpisodes != load.showsDiscoveredCollectionEpisodes
             let playlistsChanged = previous.discoveredPlaylistOptions != load.discoveredPlaylistOptions
                 || previous.showsDiscoveredPlaylistEpisodes != load.showsDiscoveredPlaylistEpisodes
-            if collectionsChanged || playlistsChanged {
+            let genresChanged = previous.discoveredGenreOptions != load.discoveredGenreOptions
+            if collectionsChanged || playlistsChanged || genresChanged {
                 rows = load.rows.filter { row in
                     (collectionsChanged && HomeCustomRow.isDiscoveredCollection(row.id))
                         || (playlistsChanged && row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix))
+                        || (genresChanged && row.id.hasPrefix(HomeCustomRow.discoveredGenrePrefix))
                 }
             }
         }
@@ -1796,6 +1807,7 @@ struct HomeView: View {
                     let items = try? await row.items(on: rowServer,
                                                      discoveredCollectionOptions: load.discoveredCollectionOptions ?? .init(),
                                                      discoveredPlaylistOptions: load.discoveredPlaylistOptions ?? .init(),
+                                                     discoveredGenreOptions: load.genreOptions(for: row) ?? .init(),
                                                      showsDiscoveredCollectionEpisodes: load.showsDiscoveredCollectionEpisodes,
                                                      showsDiscoveredPlaylistEpisodes: load.showsDiscoveredPlaylistEpisodes)
                     let preservesOccurrences = row.id.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix)
@@ -1805,7 +1817,7 @@ struct HomeView: View {
             for _ in 0..<4 { enqueue() }
             for await (row, owner, items) in group {
                 guard !Task.isCancelled, load == customLoad else { return }
-                if let items { customItems[row.id] = (owner, row.source, items) }
+                if let items { customItems[row.id] = (owner, row.source, load.genreOptions(for: row), items) }
                 enqueue()
             }
         }
@@ -2307,26 +2319,26 @@ struct HomeLayoutEditor: View {
     }
 
     private enum LibraryListSortRoute: Hashable {
-        case field(LibraryListKind), direction(LibraryListKind)
-
-        var kind: LibraryListKind {
-            switch self {
-            case .field(let kind), .direction(let kind): kind
-            }
-        }
+        case field(LibraryListKind), direction(LibraryListKind), genreField, genreDirection
 
         var title: LocalizedStringResource {
             switch self {
             case .field(.collection): LocalizedStringResource("Collections Row Sorting")
             case .field(.playlist): LocalizedStringResource("Playlist Row Sorting")
-            case .direction: LocalizedStringResource("Sort Order")
+            case .genreField: LocalizedStringResource("Genres Row Sorting")
+            case .direction, .genreDirection: LocalizedStringResource("Sort Order")
             }
         }
 
         var identifier: String {
-            let subject = kind == .playlist ? "playlists" : "collections"
-            let field = self == .field(kind) ? "sort" : "sort-order"
-            return "home.\(subject).\(field)"
+            switch self {
+            case .field(let kind):
+                return kind == .playlist ? "home.playlists.sort" : "home.collections.sort"
+            case .direction(let kind):
+                return kind == .playlist ? "home.playlists.sort-order" : "home.collections.sort-order"
+            case .genreField: return "home.genres.sort"
+            case .genreDirection: return "home.genres.sort-order"
+            }
         }
     }
 
@@ -2720,6 +2732,14 @@ struct HomeLayoutEditor: View {
                             .focused($rowFocus, equals: .genreDiscovery)
                             .id(RowFocus.genreDiscovery)
                             #endif
+                            #if os(tvOS)
+                            if layout.discoversGenreRows(accountID: accountID) {
+                                let options = layout.genreOptions(accountID: accountID)
+                                libraryListSortLink(.genreField, value: options.rowSort.title)
+                                libraryListSortLink(.genreDirection, value: options.descending
+                                    ? String(localized: "Descending") : String(localized: "Ascending"))
+                            }
+                            #endif
                         }
                     }
                 }
@@ -2779,7 +2799,9 @@ struct HomeLayoutEditor: View {
                             Text("Movies").tag(GenreScope.movies)
                             Text("TV Shows").tag(GenreScope.shows)
                         }
-                        Toggle("Descending Order", isOn: genreBinding(\.descending))
+                        if !usesTVJellyfinRows {
+                            Toggle("Descending Order", isOn: genreBinding(\.descending))
+                        }
                     }
                 }
                 if let server = customCatalog?.server {
@@ -2992,25 +3014,41 @@ struct HomeLayoutEditor: View {
     }
 
     private func libraryListSortOptions(_ route: LibraryListSortRoute) -> some View {
-        let options = libraryListOptions(route.kind)
-        return List {
+        List {
             switch route {
-            case .field:
+            case .field(let kind):
+                let options = libraryListOptions(kind)
                 ForEach(HomeLibraryListRowOptions.Sort.allCases) { sort in
                     libraryListSortChoice(sort.title, selected: options.sort == sort) {
-                        updateLibraryListRowOption(route.kind, \.sort, value: sort)
+                        updateLibraryListRowOption(kind, \.sort, value: sort)
                     }
                 }
-            case .direction:
-                libraryListSortChoice(String(localized: "Ascending"), selected: !options.descending) {
-                    updateLibraryListRowOption(route.kind, \.descending, value: false)
+            case .direction(let kind):
+                libraryListSortDirections(descending: libraryListOptions(kind).descending) { descending in
+                    updateLibraryListRowOption(kind, \.descending, value: descending)
                 }
-                libraryListSortChoice(String(localized: "Descending"), selected: options.descending) {
-                    updateLibraryListRowOption(route.kind, \.descending, value: true)
+            case .genreField:
+                let options = layout.genreOptions(accountID: accountID)
+                ForEach(HomeStudioShelf.Sort.allCases) { sort in
+                    libraryListSortChoice(sort.title, selected: options.rowSort == sort) {
+                        genreBinding(\.sort).wrappedValue = sort == .name ? nil : sort
+                        libraryListSortRoute = nil
+                    }
+                }
+            case .genreDirection:
+                libraryListSortDirections(descending: layout.genreOptions(accountID: accountID).descending) { descending in
+                    genreBinding(\.descending).wrappedValue = descending
+                    libraryListSortRoute = nil
                 }
             }
         }
         .navigationTitle(route.title)
+    }
+
+    @ViewBuilder
+    private func libraryListSortDirections(descending: Bool, select: @escaping (Bool) -> Void) -> some View {
+        libraryListSortChoice(String(localized: "Ascending"), selected: !descending) { select(false) }
+        libraryListSortChoice(String(localized: "Descending"), selected: descending) { select(true) }
     }
 
     private func libraryListSortChoice(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {

@@ -249,6 +249,81 @@ final class AppleTVGenreDiscoveryTests: XCTestCase {
         XCTAssertEqual(restored.customRows(accountID: "viewer"), [manual])
     }
 
+    func testGenreOrdersUseTheSameExactStockSortWithoutChangingTheManualQuery() throws {
+        let session = ServerSession(baseURL: URL(string: "https://example.test/genre-sort")!, serverName: "Fixture",
+                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "test")
+        let browser = GenreBrowser(server: MediaServer(session: session))
+        let genre = GenreCategory(id: "harbor", name: "Harbor", count: 4)
+        func query(_ request: URLRequest) throws -> [String: String] {
+            let url = try XCTUnwrap(request.url)
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: items.compactMap { item in item.value.map { (item.name, $0) } })
+        }
+        for descending in [false, true] {
+            let options = FederatedHomeGenres.Options(scope: .shows, descending: descending, sort: .dateAdded)
+            let member = try browser.discoveredJellyfinHomeGenreMembersRequest(genre, scope: .shows, options: options)
+            let catalog = try browser.homeGenreRequest(options: options, offset: 45, limit: 15)
+            let expected = descending ? "Descending" : "Ascending"
+            XCTAssertEqual(member.url?.path, "/genre-sort/Users/viewer/Items")
+            XCTAssertEqual(try query(member), [
+                "GenreIds": "harbor", "IncludeItemTypes": "Series", "ExcludeItemTypes": "Episode",
+                "Recursive": "true", "SortBy": "DateCreated,SortName", "SortOrder": expected,
+                "StartIndex": "0", "Limit": "15", "Fields": "Overview,Genres,SortName", "EnableTotalRecordCount": "true"
+            ])
+            XCTAssertEqual(try query(catalog)["SortBy"], "DateCreated,SortName")
+            XCTAssertEqual(try query(catalog)["SortOrder"], expected)
+            XCTAssertEqual(try query(catalog)["UserId"], "viewer")
+            XCTAssertEqual(try query(catalog)["IncludeItemTypes"], "Series")
+        }
+        let manual = try browser.itemRequest(parentID: "library", genre: genre, scope: .movies, offset: 0,
+                                             sort: .title, filter: .all)
+        XCTAssertEqual(try query(manual)["ParentId"], "library")
+        XCTAssertEqual(try query(manual)["SortBy"], "SortName")
+        XCTAssertEqual(try query(manual)["SortOrder"], "Ascending")
+    }
+
+    func testGenreOrderingPreservesOlderPreferencesAndScopesTheSavedChoiceToItsViewer() throws {
+        let oldData = Data(#"{"first":{"order":[],"hidden":[],"pinned":[],"genreOptions":{"scope":"shows","descending":true}}}"#.utf8)
+        var layout = HomeLayout(data: oldData)
+        let old = layout.genreOptions(accountID: "first")
+        XCTAssertEqual(old.videoScope, .shows)
+        XCTAssertEqual(old.rowSort, .name)
+        XCTAssertTrue(old.descending)
+        layout.setGenreOptions(.init(scope: .movies, descending: false, sort: .dateAdded), accountID: "first")
+        let saved = HomeLayout(data: layout.data)
+        XCTAssertEqual(saved.genreOptions(accountID: "first").rowSort, .dateAdded)
+        XCTAssertEqual(saved.genreOptions(accountID: "first").scope, .movies)
+        XCTAssertEqual(saved.genreOptions(accountID: "second").rowSort, .name)
+        XCTAssertEqual(saved.genreOptions(accountID: "second").scope, .moviesAndShows)
+        XCTAssertFalse(saved.genreOptions(accountID: "second").descending)
+    }
+
+    func testGenreAggregateKeepsServerOrderAndMergesReturnedDateValues() async throws {
+        func session(_ suffix: String) -> ServerSession {
+            ServerSession(baseURL: URL(string: "https://example.test/\(suffix)")!, serverName: suffix,
+                          kind: .jellyfin, userID: suffix, userName: suffix, token: "fixture", deviceID: "test")
+        }
+        let alpha = session("alpha")
+        let beta = session("beta")
+        let catalog = FederatedHomeGenres { session, options, _, _ in
+            XCTAssertEqual(options.rowSort, .dateAdded)
+            let rows: [GenreCategory]
+            if session == alpha {
+                rows = [.init(id: "zulu", name: "Zulu", count: 2, sortValue: 1),
+                        .init(id: "anchor", name: "Anchor", count: 3, sortValue: 3)]
+            } else {
+                rows = [.init(id: "bay", name: "Bay", count: 1, sortValue: 2),
+                        .init(id: "cove", name: "Cove", count: 4, sortValue: 4)]
+            }
+            return .init(genres: rows, nextOffset: nil)
+        }
+        let options = FederatedHomeGenres.Options(scope: .movies, sort: .dateAdded)
+        let single = try await catalog.snapshot(sources: [alpha], options: options)
+        XCTAssertEqual(single.cards.map(\.genre.name), ["Zulu", "Anchor"])
+        let merged = try await catalog.snapshot(sources: [beta, alpha], options: options)
+        XCTAssertEqual(merged.cards.map(\.genre.name), ["Zulu", "Bay", "Anchor", "Cove"])
+    }
+
     func testDiscoveredGenreRequestsKeepTheExactViewerGenreAndMediaScope() throws {
         let session = ServerSession(baseURL: URL(string: "https://example.test/genre-api")!, serverName: "Fixture",
                                     kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "test")
@@ -917,6 +992,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let genre: String
             let manualLibrary: String
             let hiddenLibraries: [String]
+            let orders: [String: [String]]?
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
         func signIn(_ name: String, passwordKey: String, expectedID: String) async throws -> ServerSession {
@@ -942,6 +1018,11 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
                         HomeLayout.recentlyReleased, HomeLayout.rewatch, HomeLayout.resume, HomeLayout.nextUp]
                 + stock.hiddenLibraries.map(HomeLayout.latestInLibrary) {
                 layout.setEnabled(false, row: row, accountID: session.accountID)
+            }
+            if stock.orders != nil {
+                layout.setDiscoversGenreRows(true, accountID: session.accountID)
+                layout.setEnabled(true, row: HomeLayout.genres, accountID: session.accountID)
+                layout.setEnabled(true, row: "home-discovered-genre:\(stock.genre.lowercased())", accountID: session.accountID)
             }
         }
         layout.saveCustomRow(
