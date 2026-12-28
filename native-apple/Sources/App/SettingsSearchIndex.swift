@@ -162,7 +162,7 @@ enum SettingsSearchIndex {
         .init("download-concurrency", "Concurrent Downloads", .downloads, ["Downloads", "Transfers"], keywords: "queue parallel simultaneous transfers"),
         .init("playback", "Playback", .playback, keywords: "player video streaming"),
         .init("player-buttons", "Player Buttons", .playerButtons, ["Playback"],
-              keywords: "show hide playback speed information zoom quality controls"),
+              keywords: "show hide playback speed information zoom quality favorite controls"),
         .init("clickpad-seeking", "Allow Clickpad Seeking", .clickpadSeeking, ["Playback"],
               keywords: "Apple TV Siri Remote arrows controls visible paused"),
         .init("player-zoom-mode", "Player Zoom Mode", .playerZoomMode, ["Playback"],

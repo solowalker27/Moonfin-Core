@@ -3629,8 +3629,13 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinStandaloneMovie(.chapters)
     }
 
+    @MainActor
+    func testStockJellyfinAppleTVFavoriteChangesOnlyThePlayingTitle() async throws {
+        try await verifyStockJellyfinStandaloneMovie(.favorite)
+    }
+
     private enum StockTVMovieWorkflow {
-        case chapters, clickpad, playerButtons, playerZoom
+        case chapters, clickpad, playerButtons, playerZoom, favorite
 
         var scenarios: Set<String> {
             switch self {
@@ -3638,6 +3643,7 @@ final class PlaybackInformationUITests: XCTestCase {
             case .clickpad: ["always", "controlsVisible", "controlsVisibleHold", "pausedOnly", "persisted"]
             case .playerButtons: ["speed-hidden", "speed-restored", "speed-configured-hidden"]
             case .playerZoom: ["zoom-hidden", "zoom-restored", "zoom-configured-hidden", "zoom-default"]
+            case .favorite: ["favorite-toggle", "favorite-hidden", "favorite-settings", "favorite-refused", "favorite-stale"]
             }
         }
     }
@@ -3660,15 +3666,26 @@ final class PlaybackInformationUITests: XCTestCase {
                 let runtime: Int64
                 let alternate: String
             }
+            struct Favorite: Decodable {
+                let kind: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+            }
             let events: [Event]
             let standalone: Standalone
+            let favoriteEvents: [Favorite]?
         }
-        func receipt() async throws -> Receipt {
-            var request = URLRequest(url: address.appending(path: "fixture/state"))
+        func fixtureRequest(_ path: String, method: String = "GET") async throws -> Data {
+            var request = URLRequest(url: address.appending(path: "fixture/\(path)"))
+            request.httpMethod = method
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            return try JSONDecoder().decode(Receipt.self, from: data)
+            return data
+        }
+        func receipt() async throws -> Receipt {
+            try await JSONDecoder().decode(Receipt.self, from: fixtureRequest("state"))
         }
         func waitFor(_ description: String, after count: Int = 0,
                      matching predicate: (Event) -> Bool) async throws -> (Event, [Event]) {
@@ -3713,6 +3730,9 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         if scenario == "speed-configured-hidden" {
             app.launchArguments += ["-hiddenOsdButtonsTv", "favorite,speed,info"]
+        }
+        if scenario == "favorite-hidden" {
+            app.launchArguments += ["-hiddenOsdButtonsTv", "future,favorite,guide"]
         }
         if scenario == "zoom-configured-hidden" {
             app.launchArguments += ["-hiddenOsdButtonsTv", "favorite,zoom,quality"]
@@ -3766,6 +3786,24 @@ final class PlaybackInformationUITests: XCTestCase {
                 selectCaptionPaneControl(setting, in: app, remote: remote, moving: [.down, .up, .down])
                 assertSpeedToggle("1")
             }
+            app.terminate()
+            app.launch()
+        }
+        if scenario == "favorite-settings" {
+            func openButtons() {
+                openStockPlaybackSetting(in: app, remote: remote, query: "Player Buttons", resultID: "player-buttons")
+            }
+            let toggle = element("settings.playback.playerButtons.favorite")
+            openButtons()
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8), "Favorite must have a native Player Buttons switch.")
+            XCTAssertEqual(toggle.value as? String, "1")
+            selectCaptionPaneControl(toggle, in: app, remote: remote, moving: [.down, .down, .down, .down, .up, .down])
+            XCTAssertEqual(toggle.value as? String, "0")
+            app.terminate()
+            app.launch()
+            openButtons()
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(toggle.value as? String, "0")
             app.terminate()
             app.launch()
         }
@@ -4020,6 +4058,126 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(reports.contains { $0.event == "stop" })
             XCTAssertEqual(reports.filter { $0.event == "negotiate" }.count, 1)
             return reports
+        }
+        if workflow == .favorite {
+            struct FavoriteState: Decodable, Equatable { let viewer: Bool; let peer: Bool }
+            func stock() async throws -> FavoriteState {
+                try await JSONDecoder().decode(FavoriteState.self, from: fixtureRequest("favorite/stock"))
+            }
+            func assertStock(_ favorite: Bool) async throws {
+                let observed = try await stock()
+                XCTAssertEqual(observed, FavoriteState(viewer: favorite, peer: true))
+            }
+            func eventually(_ kinds: [String]) async throws -> [Receipt.Favorite] {
+                let deadline = ContinuousClock.now + .seconds(12)
+                var events = try await receipt().favoriteEvents ?? []
+                while events.count < kinds.count, ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(160))
+                    events = try await receipt().favoriteEvents ?? []
+                }
+                XCTAssertEqual(events.map(\.kind), kinds)
+                XCTAssertTrue(events.allSatisfy { $0.authorized && $0.item == item })
+                return events
+            }
+            let addTitle = "Add to Favorites"
+            let removeTitle = "Remove from Favorites"
+            let add = app.cells.containing(.staticText, identifier: addTitle).firstMatch
+            let remove = app.cells.containing(.staticText, identifier: removeTitle).firstMatch
+            let next = app.cells.containing(.staticText, identifier: "Next").firstMatch
+            _ = try await fixtureRequest("favorite/arm", method: "POST")
+            try await assertStock(false)
+            openOptions(containing: next)
+            XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
+            let menu = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            menu.name = "Native Playback Options \(scenario)"
+            menu.lifetime = .keepAlways
+            self.add(menu)
+            let hides = scenario == "favorite-hidden" || scenario == "favorite-settings"
+            if hides {
+                XCTAssertFalse(add.exists || remove.exists)
+            } else {
+                XCTAssertTrue(add.exists, "The exact Jellyfin Movie needs its native Favorite action.")
+                XCTAssertFalse(remove.exists)
+                for _ in 0..<9 where !focused(add) { remote.press(.down) }
+                XCTAssertTrue(focused(add), app.debugDescription)
+            }
+            _ = try await eventually([])
+            remote.press(.menu)
+            XCTAssertTrue(next.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            _ = try await eventually([])
+            var preceding = paused
+            if !hides {
+                invoke(addTitle)
+                if scenario == "favorite-stale" {
+                    _ = try await eventually(["readHeld"])
+                    for _ in 0..<3 where close.exists { remote.press(.menu) }
+                    XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+                    _ = try await waitFor("Closing confirms the original authorized session while its Favorite read is held.") {
+                        $0.event == "stop" && $0.session == active && $0.status == 204
+                    }
+                    _ = try await fixtureRequest("release", method: "POST")
+                    let released = try await eventually(["readHeld", "read"])
+                    XCTAssertEqual(released.map(\.status), [0, 200])
+                    try await Task.sleep(for: .milliseconds(350))
+                    let stale = try await receipt()
+                    XCTAssertEqual(stale.favoriteEvents?.map(\.kind), ["readHeld", "read"])
+                    XCTAssertEqual(stale.events.filter { $0.event == "stop" }.count, 1)
+                    try await assertStock(false)
+                    return
+                }
+                if scenario == "favorite-refused" {
+                    let refused = try await eventually(["read", "favorite"])
+                    XCTAssertEqual(refused.map(\.status), [200, 409])
+                    try await assertStock(false)
+                    openOptions(containing: add)
+                    XCTAssertTrue(add.waitForExistence(timeout: 8), app.debugDescription)
+                    XCTAssertFalse(remove.exists)
+                    remote.press(.menu)
+                } else {
+                    let selected = try await eventually(["read", "favorite", "read"])
+                    XCTAssertTrue(selected.allSatisfy { (200..<300).contains($0.status) })
+                    try await assertStock(true)
+                    invoke(removeTitle)
+                    let removed = try await eventually(["read", "favorite", "read", "read", "unfavorite", "read"])
+                    XCTAssertTrue(removed.allSatisfy { (200..<300).contains($0.status) })
+                    try await assertStock(false)
+                    openOptions(containing: add)
+                    XCTAssertTrue(add.waitForExistence(timeout: 8), app.debugDescription)
+                    XCTAssertFalse(remove.exists)
+                    remote.press(.menu)
+                }
+                preceding = try await receipt().events
+            }
+            let unchanged = try XCTUnwrap(preceding.last(where: progress))
+            XCTAssertEqual(unchanged.ticks, originalPause.ticks)
+            XCTAssertEqual(unchanged.paused, true)
+            let atChapter = try await seek("Next", to: chapterOne, after: preceding)
+            remote.press(.playPause)
+            let (_, resumed) = try await waitFor("Native Play/Pause resumes the same edition.", after: atChapter.count) {
+                progress($0) && $0.paused == false && ($0.ticks ?? 0) > chapterOne
+            }
+            remote.press(.playPause)
+            _ = try await waitFor("The next native Play/Pause pauses the same edition.", after: resumed.count) {
+                progress($0) && $0.paused == true
+            }
+            for _ in 0..<3 where close.exists { remote.press(.menu) }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            let (_, closed) = try await waitFor("The exact original playback session accepts its single Stop.") {
+                $0.event == "stop" && $0.session == active && $0.item == item && $0.source == source
+                    && $0.authorized && $0.status == 204
+            }
+            XCTAssertEqual(closed.filter { $0.event == "start" }.count, 1)
+            XCTAssertEqual(closed.filter { $0.event == "stop" }.count, 1)
+            XCTAssertEqual(closed.filter { $0.event == "negotiate" }.count, 1)
+            XCTAssertFalse(closed.contains { $0.event == "hls" })
+            if hides {
+                _ = try await eventually([])
+            } else if scenario == "favorite-refused" {
+                _ = try await eventually(["read", "favorite"])
+            } else {
+                _ = try await eventually(["read", "favorite", "read", "read", "unfavorite", "read"])
+            }
+            return
         }
         if workflow == .playerZoom {
             let startsWithFit = scenario == "zoom-default"

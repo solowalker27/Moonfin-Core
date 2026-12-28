@@ -42,6 +42,9 @@ struct QueuePlayerView: View {
     @FocusState private var nextUpPlayFocused: Bool
     #endif
     @State private var creditsWatchedPlaybackID: UUID?
+    #if os(tvOS)
+    @State private var updatingTitleFavorites: Set<UUID> = []
+    #endif
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
                                                audio: JellyfinSeriesAudioChoices.Startup?)?
     @State private var stillWatching = StillWatchingState()
@@ -192,6 +195,34 @@ struct QueuePlayerView: View {
         return request
     }
 
+    private func titleFavorite(for request: PlaybackRequest, playbackID: UUID) -> PlaybackTitleFavorite? {
+        #if os(tvOS)
+        guard let catalog, let owner = catalog.server?.session, owner.kind == .jellyfin,
+              let initial = request.catalogFavorite, request.matchesServerSession(owner) else { return nil }
+        func isCurrent() -> Bool {
+            queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing
+                && authorizesAutomation() && kidsModePolicy.allows(.favorite)
+        }
+        guard isCurrent() else { return nil }
+        let state = PlaybackTitleFavorite.State(
+            isFavorite: catalog.playbackFavorite(for: request.itemID, initial: initial),
+            isUpdating: updatingTitleFavorites.contains(playbackID)
+        )
+        return PlaybackTitleFavorite(state: state) { expected in
+            guard isCurrent(), !updatingTitleFavorites.contains(playbackID),
+                  catalog.playbackFavorite(for: request.itemID, initial: initial) == expected else { return }
+            updatingTitleFavorites.insert(playbackID)
+            Task {
+                defer { updatingTitleFavorites.remove(playbackID) }
+                try? await catalog.updatePlaybackFavorite(itemID: request.itemID, type: request.isEpisode ? "Episode" : "Movie",
+                                                          enabled: !expected, isCurrent: isCurrent)
+            }
+        }
+        #else
+        nil
+        #endif
+    }
+
     @ViewBuilder private var playerSurface: some View {
         let request = currentPlaybackRequest
         let playbackID = queue.playbackID
@@ -278,6 +309,7 @@ struct QueuePlayerView: View {
                    showsQueue = true
                } : nil,
            tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
+           tvTitleFavorite: titleFavorite(for: request, playbackID: playbackID),
            onShowEpisodes: browseRequest == nil || episodeTransition != nil || !episodeBrowserAccess() ? nil : { transport in
                if let browseRequest, queue.playbackID == playbackID { openEpisodes(browseRequest, stop: transport) }
            },

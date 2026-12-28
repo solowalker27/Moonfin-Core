@@ -1,6 +1,16 @@
 import AVKit
 import SwiftUI
 
+struct PlaybackTitleFavorite {
+    struct State: Equatable {
+        let isFavorite: Bool
+        let isUpdating: Bool
+    }
+
+    let state: State
+    let select: (Bool) -> Void
+}
+
 struct NativePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -272,6 +282,7 @@ struct NativePlayerView: View {
 
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
     let tvPlaylistSteps: TVVideoSteps?
+    let tvTitleFavorite: PlaybackTitleFavorite?
     let onShowEpisodes: ((PlaybackEpisodeStop) -> Void)?
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
@@ -309,6 +320,7 @@ struct NativePlayerView: View {
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         tvPlaylistSteps: TVVideoSteps? = nil,
+        tvTitleFavorite: PlaybackTitleFavorite? = nil,
         onShowEpisodes: ((PlaybackEpisodeStop) -> Void)? = nil,
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
@@ -354,6 +366,7 @@ struct NativePlayerView: View {
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
         self.tvPlaylistSteps = tvPlaylistSteps
+        self.tvTitleFavorite = tvTitleFavorite
         self.onShowEpisodes = onShowEpisodes
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
@@ -1703,6 +1716,8 @@ struct NativePlayerView: View {
                                       onOpenQueue: tvPlaylistQueueAction,
                                       onVideoNext: tvVideoNextAction,
                                       onVideoPrevious: tvVideoPreviousAction,
+                                      titleFavorite: offersTVJellyfinPlaybackActions && usesTVJellyfinVideoPreferences
+                                        && TVPlayerButtons.favorite.isShown(in: hiddenTVPlayerButtons) ? tvTitleFavorite : nil,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation && showsPlaybackInformationButton
                                         ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: canOpenTVNativeStreamingQuality ? openTVNativeStreamingQuality : nil,

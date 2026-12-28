@@ -9,6 +9,7 @@ enum TVPlayerButtons: String {
     case info
     case zoom
     case quality
+    case favorite
 
     func isShown(in stored: String) -> Bool {
         !stored.split(separator: ",").contains(Substring(rawValue))
@@ -55,6 +56,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenQueue: (() -> Void)?
     var onVideoNext: (() -> Void)?
     var onVideoPrevious: (() -> Void)?
+    var titleFavorite: PlaybackTitleFavorite?
     var onOpenPlaybackInformation: (() -> Void)?
     var onOpenStreamingQuality: (() -> Void)?
     var onOpenChapters: (() -> Void)?
@@ -115,6 +117,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenQueue = onOpenQueue
         coordinator.onVideoNext = onVideoNext
         coordinator.onVideoPrevious = onVideoPrevious
+        coordinator.onSelectTitleFavorite = titleFavorite?.select
         coordinator.onOpenPlaybackInformation = onOpenPlaybackInformation
         coordinator.onOpenStreamingQuality = onOpenStreamingQuality
         coordinator.onOpenChapters = onOpenChapters
@@ -137,6 +140,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               showsQueue: onOpenQueue != nil,
                                               showsVideoNext: onVideoNext != nil,
                                               showsVideoPrevious: onVideoPrevious != nil,
+                                              titleFavorite: titleFavorite?.state,
                                               showsPlaybackInformation: onOpenPlaybackInformation != nil,
                                               showsStreamingQuality: onOpenStreamingQuality != nil,
                                               showsChapters: onOpenChapters != nil,
@@ -197,11 +201,20 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                        identifier: UIAction.Identifier("playback.quality.open")) { [weak coordinator] _ in
                 coordinator?.onOpenStreamingQuality?()
             } : nil
+        let catalogFavorite = configuration.titleFavorite.map { favorite in
+            UIAction(title: favorite.isFavorite ? String(localized: "Remove from Favorites") : String(localized: "Add to Favorites"),
+                     image: UIImage(systemName: favorite.isFavorite ? "heart.fill" : "heart"),
+                     identifier: UIAction.Identifier("playback.titleFavorite"),
+                     attributes: favorite.isUpdating ? [.disabled] : []) { [weak coordinator] _ in
+                coordinator?.onSelectTitleFavorite?(favorite.isFavorite)
+            }
+        }
         let groupsPlaybackOptions = playbackOptions.count > 1
             || (configuration.hasExternalSubtitlesTab && !playbackOptions.isEmpty)
         if groupsPlaybackOptions {
             if let playbackInformation { playbackOptions.append(playbackInformation) }
             if let streamingQuality { playbackOptions.append(streamingQuality) }
+            if let catalogFavorite { playbackOptions.append(catalogFavorite) }
             // Keep the choices reachable within AVKit's visible transport slots.
             items.append(UIMenu(title: String(localized: "Playback Options"), image: UIImage(systemName: "slider.horizontal.3"),
                                 identifier: UIMenu.Identifier("playback.options"), children: playbackOptions))
@@ -267,6 +280,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         if !groupsPlaybackOptions {
             if let playbackInformation { items.append(playbackInformation) }
             if let streamingQuality { items.append(streamingQuality) }
+            if let catalogFavorite { items.append(catalogFavorite) }
         }
         controller.transportBarCustomMenuItems = items
     }
@@ -320,6 +334,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsQueue: Bool
         let showsVideoNext: Bool
         let showsVideoPrevious: Bool
+        let titleFavorite: PlaybackTitleFavorite.State?
         let showsPlaybackInformation: Bool
         let showsStreamingQuality: Bool
         let showsChapters: Bool
@@ -342,6 +357,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenQueue: (() -> Void)?
         var onVideoNext: (() -> Void)?
         var onVideoPrevious: (() -> Void)?
+        var onSelectTitleFavorite: ((Bool) -> Void)?
         var onOpenPlaybackInformation: (() -> Void)?
         var onOpenStreamingQuality: (() -> Void)?
         var onOpenChapters: (() -> Void)?

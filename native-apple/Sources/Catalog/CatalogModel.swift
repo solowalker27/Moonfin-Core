@@ -695,6 +695,44 @@ final class CatalogModel {
         favorites[item.id] = enabled
     }
 
+    #if os(tvOS)
+    func playbackFavorite(for itemID: String, initial: Bool) -> Bool {
+        favorites[itemID] ?? initial
+    }
+
+    func updatePlaybackFavorite(itemID: String, type: String, enabled: Bool, isCurrent: () -> Bool) async throws {
+        guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        func readFavorite() async throws -> Bool {
+            guard isCurrent() else { throw CancellationError() }
+            let item = try await server.item(itemID)
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            guard item.id == itemID, item.type == type, let favorite = item.userData?.isFavorite else {
+                throw MediaServerError.invalidResponse
+            }
+            return favorite
+        }
+
+        if try await readFavorite() != enabled {
+            var request = try server.request(for: .favorite(itemID, enabled: enabled))
+            guard let url = request.url, PlaybackHTTP.sameOrigin(url, server.session.baseURL) else {
+                throw MediaServerError.invalidURL
+            }
+            request.httpShouldHandleCookies = false
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+            bytes.task.cancel()
+            guard response.url == url else { throw MediaServerError.invalidResponse }
+            guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+            try Task.checkCancellation()
+            guard try await readFavorite() == enabled else { throw MediaServerError.invalidResponse }
+        }
+        guard isCurrent() else { throw CancellationError() }
+        favorites[itemID] = enabled
+    }
+    #endif
+
     func updatePlayed(for item: MediaItem, enabled desiredState: Bool? = nil) async throws {
         let enabled = desiredState ?? (resolved(item).userData?.played != true)
         if let server { _ = try await server.send(server.request(for: .played(item.id, enabled: enabled))) }

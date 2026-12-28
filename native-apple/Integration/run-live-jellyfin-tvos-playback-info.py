@@ -69,6 +69,8 @@ IPHONE_PIP_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
 IPHONE_CONTROLS_LOCK_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                              "testStockJellyfinIPhoneControlsLockExposesTheAccessibleUnlockTarget")
 QUALITY_TEST = "MoonfinNativeTVUITests/StreamingQualityUITests/testStockJellyfinQualityResolvesOnlyThePlayingEdition"
+PLAYER_FAVORITE_TEST = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
+                        "testStockJellyfinAppleTVFavoriteChangesOnlyThePlayingTitle")
 PREVIEW_TEST = "MoonfinNativeTVUITests/MoonfinUITests/testAppleTVStockJellyfinTimelinePreviewsEarlierWithoutSeeking"
 IPHONE_PREVIEW_TEST = ("MoonfinNativeUITests/NativeMediaTrackUITests/"
                        "testStockJellyfinIPhoneTimelinePreviewsTheSelectedEditionBeforeSeeking")
@@ -90,6 +92,21 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
 
     def exchange(self):
         route = urlsplit(self.path).path
+        if getattr(self.server, "player_favorite", None) and route.startswith("/fixture/favorite/"):
+            if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            action = route.rsplit("/", 1)[-1]
+            if action == "arm" and self.command == "POST":
+                self.server.favorite_armed = True
+                return self.reply(200, b"{}")
+            if action == "stock" and self.command == "GET":
+                endpoint = f"/UserItems/{self.server.fixture_item}/UserData"
+                viewer, peer = self.server.favorite_clients
+                return self.reply(200, json.dumps({
+                    "viewer": viewer.request(endpoint)["IsFavorite"],
+                    "peer": peer.request(endpoint)["IsFavorite"],
+                }).encode())
+            return self.reply(404)
         if getattr(self.server, "iphone_controls_lock", False) and route.startswith("/fixture/controls-lock-text/"):
             sizes = {"standard": "large", "larger": "accessibility-extra-extra-extra-large"}
             size = sizes.get(route.rsplit("/", 1)[-1])
@@ -163,7 +180,47 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                         break
         super().reply(status, body, content_type, headers)
 
+    def favorite_activity(self, path):
+        if not getattr(self.server, "favorite_armed", False):
+            return None
+        parts = path.strip("/").split("/")
+        if len(parts) == 2 and parts[0] == "UserFavoriteItems" and self.command in {"POST", "DELETE"}:
+            kind = "favorite" if self.command == "POST" else "unfavorite"
+        elif len(parts) == 4 and parts[0] == "Users" and parts[2] == "Items" and self.command == "GET":
+            kind = "read"
+        else:
+            return None
+        exact = parts[-1].replace("-", "").casefold() == self.server.fixture_item.replace("-", "").casefold()
+        if kind == "read":
+            with self.server.lock:
+                closed = any(event["event"] == "stop" for event in self.server.receipt["events"])
+            if not exact or closed:
+                return None
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        authorized = token is not None and token[1] in self.server.tokens
+        if kind == "read":
+            authorized = authorized and parts[1] == self.server.viewer_id
+        return {"kind": kind, "item": parts[-1], "authorized": authorized, "exact": exact}
+
     def catalog_rejection(self, path, query):
+        self.favorite_probe = self.favorite_activity(path)
+        if activity := self.favorite_probe:
+            favorite_log = self.server.receipt["favoriteEvents"]
+            status = None
+            if not activity["authorized"] or not activity["exact"]:
+                status = 403
+            elif self.server.player_favorite == "refused" and activity["kind"] == "favorite":
+                status = 409
+            if status is not None:
+                with self.server.lock:
+                    favorite_log.append(dict(activity, status=status))
+                return status
+            if self.server.player_favorite == "stale" and activity["kind"] == "read" and not self.server.favorite_held:
+                self.server.favorite_held = True
+                with self.server.lock:
+                    favorite_log.append(dict(activity, kind="readHeld", status=0))
+                if not self.server.released.wait(timeout=19):
+                    return 504
         if (self.server.inline_scrub == "unavailable" and self.command == "GET"
                 and path.lower().startswith(f"/videos/{self.server.fixture_item.lower()}/trickplay/")):
             self.observe_response(path, query, None, 404)
@@ -189,6 +246,9 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
         return 409
 
     def observe_response(self, path, query, body, status):
+        if activity := getattr(self, "favorite_probe", None):
+            with self.server.lock:
+                self.server.receipt["favoriteEvents"].append(dict(activity, status=status))
         fields = path.strip("/").split("/")
         if path in {"/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"}:
             event = {"/Sessions/Playing": "start", "/Sessions/Playing/Progress": "progress",
@@ -718,6 +778,8 @@ def main():
                           help="Verify the stock iPhone unlock target at the current or larger system text size.")
     scenario.add_argument("--tv-preplay-pgs", action="store_true",
                           help="Verify a selected edition's native pre-play PGS, independent audio and Off.")
+    scenario.add_argument("--tv-player-favorite", choices=("toggle", "hidden", "settings", "refused", "stale"),
+                          help="Verify stock title Favorite in Apple TV Playback Options for the exact viewer and edition.")
     scenario.add_argument("--tv-player-quality", choices=("hidden", "restored", "configured-hidden"),
                           help="Verify native Apple TV playback Quality visibility and the exact elected quality route.")
     scenario.add_argument("--quality-stop", choices=("held", "refused"),
@@ -804,7 +866,7 @@ def main():
                         arguments.seek_preview_disabled, arguments.scrub_pause, iphone_inline))
     filmstrip = arguments.seek_filmstrip or compact_mode == "filmstrip" or phone_filmstrip
     chapter_fixture = (arguments.tv_clickpad_policy or arguments.tv_player_speed or arguments.tv_player_zoom
-                       or arguments.tv_player_quality
+                       or arguments.tv_player_quality or arguments.tv_player_favorite
                        or (arguments.tv_player_info and arguments.mode == "direct"))
     standalone_steps = "chapters" if chapter_fixture else arguments.tv_standalone_steps
     requires_direct = any((arguments.quality_stop, player_sheet, seek_preview, arguments.iphone_pip,
@@ -850,7 +912,8 @@ def main():
              delay_tracks, standalone_metadata) = arrange_viewer(
                 address, arguments.mode, quality_fixture, seek_preview, filmstrip,
                 fullscreen, preview_edl, phone_filmstrip,
-                second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch or iphone_player_speed,
+                second_viewer=bool(iphone_compact) or caption_peer or framing_relaunch
+                or iphone_player_speed or bool(arguments.tv_player_favorite),
                 player_sheet=player_sheet, primary_text=primary_text,
                 expected_external_pgs=expected_external_pgs, preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing,
                 standalone_steps=standalone_steps)
@@ -868,6 +931,22 @@ def main():
                 relay.speed_samples = iphone_player_speed
                 relay.caption_tokens = {}
                 relay.fixture_item = item
+                relay.player_favorite = arguments.tv_player_favorite
+                relay.favorite_armed = False
+                relay.favorite_held = False
+                if relay.player_favorite:
+                    def favorite_client(name, secret, expected_id):
+                        client = DVR["Jellyfin"](address)
+                        login = client.request("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": secret})
+                        assert login["User"]["Id"] == expected_id and not login["User"]["Policy"]["IsAdministrator"]
+                        client.authorization += ', Token="' + login["AccessToken"] + '"'
+                        return client
+                    primary = favorite_client(VIEWER, password, viewer)
+                    peer = favorite_client(SECOND_VIEWER, second_password, second_viewer_id)
+                    assert primary.request(f"/UserItems/{item}/UserData")["IsFavorite"] is False
+                    peer.request(f"/UserFavoriteItems/{item}", "POST")
+                    assert peer.request(f"/UserItems/{item}/UserData")["IsFavorite"] is True
+                    relay.favorite_clients = primary, peer
                 relay.recognizes_subtitle_reads = primary_text or external_pgs
                 relay.quality_stop = arguments.quality_stop
                 relay.iphone_preplay_pgs = iphone_preplay_pgs
@@ -883,6 +962,8 @@ def main():
                 relay.lock = Lock()
                 relay.tokens = set()
                 relay.receipt = {"events": []}
+                if relay.player_favorite:
+                    relay.receipt["favoriteEvents"] = []
                 if standalone_metadata:
                     relay.receipt["standalone"] = standalone_metadata
                 if arguments.iphone_controls_lock:
@@ -900,7 +981,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": cut,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_MODE": arguments.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
-                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (f"zoom-{arguments.tv_player_zoom}" if arguments.tv_player_zoom
+                    "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": (f"favorite-{arguments.tv_player_favorite}" if arguments.tv_player_favorite
+                                                            else f"zoom-{arguments.tv_player_zoom}" if arguments.tv_player_zoom
                                                             else f"info-{arguments.tv_player_info}" if arguments.tv_player_info
                                                             else f"speed-{arguments.tv_player_speed}" if arguments.tv_player_speed
                                                             else arguments.tv_clickpad_policy or arguments.tv_standalone_steps or ""),
@@ -990,6 +1072,8 @@ def main():
                     tests = [IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
+                elif arguments.tv_player_favorite:
+                    tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_FAVORITE_TEST]
                 elif arguments.tv_player_quality:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], QUALITY_TEST]
                 elif arguments.tv_player_info:

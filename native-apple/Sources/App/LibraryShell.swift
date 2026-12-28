@@ -1029,6 +1029,9 @@ struct MoonfinLibraryShell: View {
         )
         #if os(tvOS)
         request.isMovie = item.type == "Movie"
+        if request.serverKind == .jellyfin, request.localURL == nil, !synchronized, request.isMovie || request.isEpisode {
+            request.catalogFavorite = catalog.resolved(item).userData?.isFavorite == true
+        }
         #endif
         if !synchronized {
             #if os(tvOS)
