@@ -163,7 +163,7 @@ struct MediaShelf: View {
     var removeFromFavorites: ((MediaItem) -> Void)? = nil
     var addToFavorites: ((MediaItem) -> Void)? = nil
     var openSeries: ((MediaItem) -> Void)? = nil
-    var markNextUpWatched: ((MediaItem) -> Void)? = nil
+    var markActivityWatched: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
@@ -236,7 +236,7 @@ struct MediaShelf: View {
 
     private var rowItemFocused: ((String) -> Void)? {
         #if os(tvOS)
-        if addToFavorites != nil || openSeries != nil || markNextUpWatched != nil {
+        if addToFavorites != nil || openSeries != nil || markActivityWatched != nil {
             return { id in
                 contextualCardFocus = id
                 onItemFocused?(id)
@@ -261,14 +261,14 @@ struct MediaShelf: View {
                     .accessibilityIdentifier("home.activity.play")
             }
             #if os(tvOS)
-            if let markNextUpWatched, contextualCardFocus == item.id, item.type == "Episode",
+            if let markActivityWatched, contextualCardFocus == item.id, item.type == "Episode",
                catalog.resolved(item).userData?.played != true, let seriesID = item.seriesID,
                !seriesID.isEmpty, seriesID != item.id {
                 Button("Mark Watched", systemImage: "eye") {
                     guard contextualCardFocus == item.id else { return }
-                    markNextUpWatched(item)
+                    markActivityWatched(item)
                 }
-                .accessibilityIdentifier("home.next-up.mark-watched")
+                .accessibilityIdentifier(shelf.id == HomeLayout.nextUp ? "home.next-up.mark-watched" : "home.resume.mark-watched")
             }
             #endif
             if let hideFromContinueWatching, canHideFromContinueWatching(item) {
@@ -308,7 +308,7 @@ struct MediaShelf: View {
     @ViewBuilder
     private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?) -> some View {
         let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork,
-                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: addToFavorites != nil || openSeries != nil || markNextUpWatched != nil,
+                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: addToFavorites != nil || openSeries != nil || markActivityWatched != nil,
                              open: open)
         #if os(tvOS)
         if let play = remotePlaybackAction?(item) {

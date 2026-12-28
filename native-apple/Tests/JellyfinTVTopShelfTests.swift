@@ -2158,7 +2158,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let fixture = try JSONDecoder().decode(FixtureEpisode.self, from: Data(encoded.utf8))
             if fixture.parent != nil || fixture.watched != nil {
                 layout.setMergesContinueWatchingAndNextUp(false, accountID: viewer.accountID)
-                if scenario != "next-up" {
+                if scenario != "next-up" && fixture.watched == nil {
                     layout.setEnabled(false, row: HomeLayout.nextUp, accountID: viewer.accountID)
                 }
             }

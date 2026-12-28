@@ -1642,6 +1642,8 @@ Pass `--go-to-series accept` to the local Home episode runner with separate resu
 
 Pass `--case next-up --mark-watched accept` for the ordinary Jellyfin Next Up Episode action on Apple TV. The signed test focuses Mark Watched and backs out without making a write. Selecting it reads the exact Episode, marks it once, confirms the change from Jellyfin and focuses the replacement Episode. A separate deliberate Play starts the successor at its authored EDL source time and sends one accepted Stop. The fixture verifies that the original favorite, unrelated Episode state and the second viewer’s bookmarks are preserved. Use `--mark-watched denied` for a controlled refusal of the exact watched request and native focus restoration.
 
+Pass `--case resume --mark-watched accept` for the standalone Continue Watching action. The signed Apple TV test begins at the Episode’s real 24-second bookmark and verifies the exact authorized read, one Mark Watched request, and actual played state and bookmark readback. The Episode leaves Continue Watching, its successor is available in Next Up, and the remote focuses the bookmarked neighboring Movie. That Movie keeps its ordinary Resume menu. Opening and backing out of either menu starts no playback. The separate viewer’s bookmarks, same-name Episode, and favorites stay unchanged. Use `--case resume --mark-watched denied` for a controlled refusal that preserves the original bookmark and returns focus to the same Episode.
+
 ## Merged Jellyfin Home episode actions on Apple TV
 
 ```sh

@@ -721,7 +721,7 @@ final class CatalogModel {
         favorites[itemID] = enabled
     }
 
-    func markJellyfinNextUpEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
+    func markJellyfinEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readEpisode() async throws -> MediaItem.UserData {
             guard isCurrent() else { throw CancellationError() }

@@ -9407,6 +9407,11 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinHomeResumeMarksOnlyBookmarkedEpisodeWatched() async throws {
+        try await stockJellyfinHomeActivity(checksWatched: true)
+    }
+
+    @MainActor
     private func stockJellyfinHomeActivity(checksSeries: Bool = false, checksWatched: Bool = false) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HOME_ACTIVITY_URL"].flatMap(URL.init(string:)),
@@ -9429,6 +9434,8 @@ final class NativeMediaBarUITests: XCTestCase {
                 let source: String
                 let synopsis: String
                 let startTicks: Int64
+                let neighbor: String?
+                let resumeIDs: [String]?
             }
             let parent: Parent?
             let watched: Watched?
@@ -9450,7 +9457,7 @@ final class NativeMediaBarUITests: XCTestCase {
                 let played: Bool?
                 let method: String?
             }
-            struct NextUp: Decodable {
+            struct ActivityShelf: Decodable {
                 let items: [String]
                 let authorized: Bool
             }
@@ -9468,7 +9475,8 @@ final class NativeMediaBarUITests: XCTestCase {
             let hierarchy: [Hierarchy]
             let writes: [Event]
             let watched: [Event]
-            let nextUp: [NextUp]
+            let nextUp: [ActivityShelf]
+            let resume: [ActivityShelf]
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: address.appending(path: "fixture/state"))
@@ -9500,18 +9508,33 @@ final class NativeMediaBarUITests: XCTestCase {
         let playsOnSelect = scenario == "play-on-select"
         let menuLabel = playsOnSelect ? "Go to Details" : episode.action
 
-        for _ in 0..<6 where !card.exists || !card.hasFocus { remote.press(.down) }
+        let neighborID = episode.watched?.neighbor
+        let neighborCard = neighborID.map { app.buttons["catalog.item.\($0)"].firstMatch }
+        for _ in 0..<6 where !card.exists || !card.hasFocus {
+            if neighborCard?.hasFocus == true {
+                remote.press(episode.watched?.resumeIDs?.first == neighborID ? .right : .left)
+            } else {
+                remote.press(.down)
+            }
+        }
         XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
         let focused = try await receipt()
         XCTAssertTrue(focused.transport.isEmpty, "Browsing to the Home episode must not start playback.")
 
         if checksWatched {
             let watched = try XCTUnwrap(episode.watched)
-            let nextShelf = app.staticTexts["catalog.shelf.heading.builtin:next"].firstMatch
-            XCTAssertTrue(nextShelf.exists, app.debugDescription)
+            let fromResume = scenario == "resume"
+            let shelfID = fromResume ? "builtin:resume" : "builtin:next"
+            XCTAssertTrue(app.staticTexts["catalog.shelf.heading.\(shelfID)"].firstMatch.exists, app.debugDescription)
             let nextCard = app.buttons["catalog.item.\(watched.id)"].firstMatch
             XCTAssertFalse(nextCard.exists)
-            XCTAssertTrue(focused.nextUp.contains { $0.authorized && $0.items == [episode.id] })
+            if fromResume {
+                let expected = try XCTUnwrap(watched.resumeIDs)
+                XCTAssertTrue(focused.resume.contains { $0.authorized && $0.items == expected })
+                XCTAssertTrue(neighborCard?.exists == true)
+            } else {
+                XCTAssertTrue(focused.nextUp.contains { $0.authorized && $0.items == [episode.id] })
+            }
             XCTAssertTrue(focused.watched.isEmpty && focused.edl.isEmpty)
             let action = app.descendants(matching: .any)["Mark Watched"].firstMatch
             let actionCell = app.cells.containing(NSPredicate(format: "label == %@", "Mark Watched")).firstMatch
@@ -9519,7 +9542,7 @@ final class NativeMediaBarUITests: XCTestCase {
                 XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
                 remote.press(.select, forDuration: 1)
                 XCTAssertTrue(action.waitForExistence(timeout: 8),
-                              "The Apple TV local Next Up Episode card must offer Mark Watched.")
+                              "The Apple TV local \(fromResume ? "Continue Watching" : "Next Up") Episode card must offer Mark Watched.")
                 for _ in 0..<8 where !actionCell.exists || !actionCell.hasFocus { remote.press(.down) }
                 XCTAssertTrue(actionCell.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
             }
@@ -9541,6 +9564,10 @@ final class NativeMediaBarUITests: XCTestCase {
                 XCTAssertEqual(denied.watched.map(\.event), ["read", "mark"])
                 XCTAssertEqual(denied.watched.map(\.status), [200, 403])
                 XCTAssertTrue(denied.watched.allSatisfy { $0.item == episode.id && $0.authorized })
+                if fromResume {
+                    XCTAssertEqual(denied.watched.compactMap(\.position), [episode.startTicks])
+                    XCTAssertTrue(neighborCard?.exists == true)
+                }
                 XCTAssertFalse(nextCard.exists || player.exists)
                 XCTAssertTrue(denied.transport.isEmpty && denied.edl.isEmpty)
                 remote.press(.select)
@@ -9548,14 +9575,35 @@ final class NativeMediaBarUITests: XCTestCase {
                 XCTAssertTrue(card.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
                 return
             }
-            XCTAssertTrue(nextCard.wait(for: \.hasFocus, toEqual: true, timeout: 12), app.debugDescription)
+            let focusedAfterMark = fromResume ? try XCTUnwrap(neighborCard) : nextCard
+            XCTAssertTrue(focusedAfterMark.wait(for: \.hasFocus, toEqual: true, timeout: 12), app.debugDescription)
             XCTAssertFalse(card.exists || player.exists)
-            let marked = try await received { $0.nextUp.contains { $0.authorized && $0.items == [watched.id] } }
+            let marked = try await received { result in
+                if let neighborID {
+                    return result.resume.contains { $0.authorized && $0.items == [neighborID] }
+                        && result.nextUp.contains { $0.authorized && $0.items.contains(watched.id) && !$0.items.contains(episode.id) }
+                }
+                return result.nextUp.contains { $0.authorized && $0.items == [watched.id] }
+            }
             XCTAssertEqual(marked.watched.map(\.event), ["read", "mark", "read"])
             XCTAssertEqual(marked.watched.map(\.status), [200, 200, 200])
             XCTAssertEqual(marked.watched.compactMap(\.played), [false, true])
             XCTAssertTrue(marked.watched.allSatisfy { $0.item == episode.id && $0.authorized })
             XCTAssertTrue(marked.transport.isEmpty && marked.edl.isEmpty)
+            if fromResume {
+                XCTAssertEqual(marked.watched.compactMap(\.position), [episode.startTicks, 0])
+                XCTAssertTrue(nextCard.exists, app.debugDescription)
+                remote.press(.select, forDuration: 1)
+                let resumeNeighbor = app.cells.containing(NSPredicate(format: "label == %@", "Resume")).firstMatch
+                XCTAssertTrue(resumeNeighbor.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+                XCTAssertFalse(action.exists, "The neighboring Movie must keep its ordinary Resume menu.")
+                remote.press(.menu)
+                XCTAssertTrue(focusedAfterMark.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+                let readback = try await receipt()
+                XCTAssertEqual(readback.watched.filter { $0.event != "read" }.map(\.event), ["mark"])
+                XCTAssertTrue(readback.transport.isEmpty && readback.edl.isEmpty)
+                return
+            }
 
             remote.press(.select, forDuration: 1)
             let successorPlay = app.cells.containing(NSPredicate(format: "label == %@", "Play")).firstMatch
@@ -9599,9 +9647,6 @@ final class NativeMediaBarUITests: XCTestCase {
                 remote.press(.select, forDuration: 1)
                 XCTAssertTrue(action.waitForExistence(timeout: 8),
                               "The Apple TV local Home Episode card must offer Go to Series.")
-                if scenario == "resume" {
-                    XCTAssertFalse(app.descendants(matching: .any)["Mark Watched"].firstMatch.exists)
-                }
                 for _ in 0..<8 where !actionCell.exists || !actionCell.hasFocus { remote.press(.down) }
                 XCTAssertTrue(actionCell.wait(for: \.hasFocus, toEqual: true, timeout: 5), app.debugDescription)
             }

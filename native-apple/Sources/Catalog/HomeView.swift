@@ -175,8 +175,10 @@ struct HomeView: View {
         let seriesID: String
     }
 
-    private struct LocalHomeEpisodeReturn {
-        let selection: LocalHomeEpisodeSelection
+    private struct LocalHomeCardReturn {
+        let scope: LocalHomeEpisodeScope
+        let itemID: String
+        var expectedSeriesID: String? = nil
         var ready: Bool
     }
 
@@ -299,10 +301,10 @@ struct HomeView: View {
     @State private var favoriteShelfPageTasks: [HomeSupplement: Task<Void, Never>] = [:]
     #if os(tvOS)
     @State private var openingEpisodeSeries = false
-    @State private var markingNextUpWatched = false
-    @State private var failedNextUpWatch: LocalHomeEpisodeSelection?
+    @State private var markingEpisodeWatched = false
+    @State private var failedEpisodeWatch: LocalHomeEpisodeSelection?
     @State private var unavailableEpisodeSeries: LocalHomeEpisodeSelection?
-    @State private var localHomeEpisodeReturn: LocalHomeEpisodeReturn?
+    @State private var localHomeCardReturn: LocalHomeCardReturn?
     @State private var pendingFavoriteChange: LocalFavoriteScope?
     @State private var failedFavoriteChange: LocalFavoriteCard?
     @State private var localFavoriteFocus: LocalFavoriteCard?
@@ -1570,7 +1572,7 @@ struct HomeView: View {
         .alert("Series not found", isPresented: unavailableEpisodeSeriesAlert) {
             Button("OK", role: .cancel) {}
         }
-        .alert("Could Not Update Watched Status", isPresented: nextUpWatchAlert) {
+        .alert("Could Not Update Watched Status", isPresented: episodeWatchAlert) {
             Button("OK", role: .cancel) {}
         }
         .onChange(of: supplementLoad?.favoriteScopes) { _, scopes in
@@ -1614,7 +1616,7 @@ struct HomeView: View {
                 studioFocusReturn?.ready = true
                 latestLibraryFocusReturn?.ready = true
                 #if os(tvOS)
-                localHomeEpisodeReturn?.ready = true
+                localHomeCardReturn?.ready = true
                 #endif
             } else {
                 cancelActivityPaging()
@@ -2607,28 +2609,27 @@ struct HomeView: View {
             && allowsActivityAction && catalogPlayFromHome != nil && catalog.server?.session.kind == .jellyfin
         let addToFavorites: ((MediaItem) -> Void)?
         let openSeries: ((MediaItem) -> Void)?
-        let markNextUpWatched: ((MediaItem) -> Void)?
+        let markActivityWatched: ((MediaItem) -> Void)?
         let returnFocus: Binding<String?>?
         #if os(tvOS)
         if let episodeScope = localHomeEpisodeScope(for: row) {
             openSeries = catalogOpenFullDetails == nil ? nil : { openLocalEpisodeSeries($0, scope: episodeScope) }
-            markNextUpWatched = row == HomeLayout.nextUp && !mergesActivity
-                ? { markLocalNextUpEpisodeWatched($0, scope: episodeScope) } : nil
+            markActivityWatched = mergesActivity ? nil : { markLocalHomeEpisodeWatched($0, scope: episodeScope) }
         } else {
             openSeries = nil
-            markNextUpWatched = nil
+            markActivityWatched = nil
         }
         if let favoriteScope = latestMovieFavoriteScope(for: row) {
             addToFavorites = { changeLocalFavorite($0, scope: .latest(favoriteScope)) }
             returnFocus = localFavoriteReturnFocus(.latest(favoriteScope))
         } else {
             addToFavorites = nil
-            returnFocus = openSeries == nil && markNextUpWatched == nil ? nil : localHomeEpisodeReturnFocus(for: row)
+            returnFocus = openSeries == nil && markActivityWatched == nil ? nil : localHomeCardReturnFocus(for: row)
         }
         #else
         addToFavorites = nil
         openSeries = nil
-        markNextUpWatched = nil
+        markActivityWatched = nil
         returnFocus = nil
         #endif
         return MediaShelf(
@@ -2646,7 +2647,7 @@ struct HomeView: View {
             retryingMore: paging?.hasFailure == true,
             loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore",
             seeAllCard: localLatestSeeAll(for: row), addToFavorites: addToFavorites, openSeries: openSeries,
-            markNextUpWatched: markNextUpWatched, returnFocus: returnFocus
+            markActivityWatched: markActivityWatched, returnFocus: returnFocus
         )
     }
 
@@ -2680,7 +2681,7 @@ struct HomeView: View {
                 try Task.checkCancellation()
                 guard atCatalogRoot, isCurrentLocalHomeEpisode(selection) else { return }
                 guard series.type == "Series" else { throw MediaServerError.invalidResponse }
-                localHomeEpisodeReturn = LocalHomeEpisodeReturn(selection: selection, ready: false)
+                localHomeCardReturn = .init(scope: scope, itemID: selection.episodeID, expectedSeriesID: seriesID, ready: false)
                 openDetails(series)
             } catch {
                 guard !Task.isCancelled, atCatalogRoot, isCurrentLocalHomeEpisode(selection) else { return }
@@ -2689,9 +2690,9 @@ struct HomeView: View {
         }
     }
 
-    private func markLocalNextUpEpisodeWatched(_ episode: MediaItem, scope: LocalHomeEpisodeScope) {
-        guard atCatalogRoot, !mergesActivity, !markingNextUpWatched, !catalog.loadingHome,
-              scope.row == HomeLayout.nextUp, episode.type == "Episode", catalog.resolved(episode).userData?.played != true,
+    private func markLocalHomeEpisodeWatched(_ episode: MediaItem, scope: LocalHomeEpisodeScope) {
+        guard atCatalogRoot, !mergesActivity, !markingEpisodeWatched, !catalog.loadingHome,
+              episode.type == "Episode", catalog.resolved(episode).userData?.played != true,
               let seriesID = episode.seriesID, !seriesID.isEmpty, seriesID != episode.id,
               let index = visibleShelves[scope.row]?.items.firstIndex(where: { $0.id == episode.id }) else { return }
         let selection = LocalHomeEpisodeSelection(scope: scope, episodeID: episode.id, seriesID: seriesID)
@@ -2700,16 +2701,16 @@ struct HomeView: View {
         let windowRevision = catalog.homeNextUpWindowRevision
         func isCurrentScope() -> Bool {
             atCatalogRoot && !mergesActivity && localHomeEpisodeScope(for: scope.row) == scope
-                && windowRevision == catalog.homeNextUpWindowRevision
+                && (scope.row != HomeLayout.nextUp || windowRevision == catalog.homeNextUpWindowRevision)
         }
         func isCurrentSelection() -> Bool {
             isCurrentScope() && homeRevision == catalog.homeRevision && isCurrentLocalHomeEpisode(selection)
         }
-        markingNextUpWatched = true
+        markingEpisodeWatched = true
         Task {
-            defer { markingNextUpWatched = false }
+            defer { markingEpisodeWatched = false }
             do {
-                try await catalog.markJellyfinNextUpEpisodeWatched(
+                try await catalog.markJellyfinEpisodeWatched(
                     itemID: selection.episodeID, seriesID: selection.seriesID, isCurrent: isCurrentSelection
                 )
                 guard isCurrentSelection() else { return }
@@ -2717,27 +2718,26 @@ struct HomeView: View {
                 guard isCurrentScope() else { return }
                 let remaining = (visibleShelves[scope.row]?.items ?? []).filter { $0.id != selection.episodeID }
                 guard !remaining.isEmpty else { return }
-                let target = remaining.first { $0.seriesID == seriesID } ?? remaining[min(index, remaining.count - 1)]
-                if target.type == "Episode", let parent = target.seriesID {
-                    let focused = LocalHomeEpisodeSelection(scope: scope, episodeID: target.id, seriesID: parent)
-                    localHomeEpisodeReturn = LocalHomeEpisodeReturn(selection: focused, ready: true)
-                }
+                let neighbor = remaining[min(index, remaining.count - 1)]
+                let target = scope.row == HomeLayout.nextUp ? remaining.first { $0.seriesID == seriesID } ?? neighbor : neighbor
+                localHomeCardReturn = .init(scope: scope, itemID: target.id, ready: true)
             } catch where !Task.isCancelled && isCurrentSelection() {
-                failedNextUpWatch = selection
+                failedEpisodeWatch = selection
             } catch {}
         }
     }
 
-    private var nextUpWatchAlert: Binding<Bool> {
+    private var episodeWatchAlert: Binding<Bool> {
         Binding {
-            guard atCatalogRoot, !mergesActivity, let failedNextUpWatch else { return false }
-            return isCurrentLocalHomeEpisode(failedNextUpWatch)
+            guard atCatalogRoot, !mergesActivity, let failedEpisodeWatch else { return false }
+            return isCurrentLocalHomeEpisode(failedEpisodeWatch)
         } set: { shown in
-            guard !shown, let failedNextUpWatch else { return }
-            if atCatalogRoot, !mergesActivity, isCurrentLocalHomeEpisode(failedNextUpWatch) {
-                localHomeEpisodeReturn = LocalHomeEpisodeReturn(selection: failedNextUpWatch, ready: true)
+            guard !shown, let failedEpisodeWatch else { return }
+            if atCatalogRoot, !mergesActivity, isCurrentLocalHomeEpisode(failedEpisodeWatch) {
+                localHomeCardReturn = .init(scope: failedEpisodeWatch.scope, itemID: failedEpisodeWatch.episodeID,
+                                            expectedSeriesID: failedEpisodeWatch.seriesID, ready: true)
             }
-            self.failedNextUpWatch = nil
+            self.failedEpisodeWatch = nil
         }
     }
 
@@ -2748,19 +2748,23 @@ struct HomeView: View {
         } set: { shown in
             guard !shown, let unavailableEpisodeSeries else { return }
             if atCatalogRoot, isCurrentLocalHomeEpisode(unavailableEpisodeSeries) {
-                localHomeEpisodeReturn = LocalHomeEpisodeReturn(selection: unavailableEpisodeSeries, ready: true)
+                localHomeCardReturn = .init(scope: unavailableEpisodeSeries.scope, itemID: unavailableEpisodeSeries.episodeID,
+                                            expectedSeriesID: unavailableEpisodeSeries.seriesID, ready: true)
             }
             self.unavailableEpisodeSeries = nil
         }
     }
 
-    private func localHomeEpisodeReturnFocus(for row: String) -> Binding<String?> {
+    private func localHomeCardReturnFocus(for row: String) -> Binding<String?> {
         Binding {
-            guard atCatalogRoot, let target = localHomeEpisodeReturn, target.ready, target.selection.scope.row == row,
-                  isCurrentLocalHomeEpisode(target.selection) else { return nil }
-            return target.selection.episodeID
+            guard atCatalogRoot, let target = localHomeCardReturn, target.ready, target.scope.row == row,
+                  localHomeEpisodeScope(for: row) == target.scope,
+                  let item = visibleShelves[row]?.items.first(where: { $0.id == target.itemID }) else { return nil }
+            if let expectedSeriesID = target.expectedSeriesID,
+               item.type != "Episode" || item.seriesID != expectedSeriesID { return nil }
+            return target.itemID
         } set: { value in
-            if value == nil, localHomeEpisodeReturn?.selection.scope.row == row { localHomeEpisodeReturn = nil }
+            if value == nil, localHomeCardReturn?.scope.row == row { localHomeCardReturn = nil }
         }
     }
     #endif
