@@ -104,6 +104,7 @@ struct CaptionAppearance: Codable, Equatable {
         if let color = try? values.decode(CaptionPaletteColor.self, forKey: .paletteForeground), color != .transparent {
             paletteForeground = color
         }
+        paletteBackground = try? values.decode(CaptionPaletteColor.self, forKey: .paletteBackground)
     }
 
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
@@ -114,7 +115,7 @@ struct CaptionAppearance: Codable, Equatable {
     var renderedOffset: Double { min(Self.maximumVerticalOffset, max(0, verticalOffset)) }
 
     private enum CodingKeys: String, CodingKey {
-        case textSize, foreground, emphasis, backgroundOpacity, verticalOffset, paletteForeground
+        case textSize, foreground, emphasis, backgroundOpacity, verticalOffset, paletteForeground, paletteBackground
     }
 }
 
@@ -128,6 +129,7 @@ struct CaptionProfiles {
     private let storedStandard: LegacyAppearance?
     private let storedHDR: LegacyAppearance?
     fileprivate let hasSavedHDRFill: Bool
+    fileprivate let hasSavedHDRBackground: Bool
 
     private struct LegacyAppearance: Decodable {
         let verticalOffset: Double?
@@ -153,6 +155,7 @@ struct CaptionProfiles {
         let dedicatedHDR = try? decoder.decode(LegacyAppearance.self, from: alternate)
         storedHDR = alternate.isEmpty ? storedStandard : dedicatedHDR
         hasSavedHDRFill = dedicatedHDR?.foreground != nil
+        hasSavedHDRBackground = dedicatedHDR?.backgroundOpacity != nil
     }
 
     func savedVerticalOffset(isHDR: Bool) -> Double? {
@@ -183,6 +186,7 @@ struct CaptionProfiles {
 #if os(iOS)
 struct JellyfinIPhoneCaptionProfiles {
     static let storageKey = "nativeIPhoneJellyfinCaptionProfiles"
+    static let defaultBackground = CaptionPaletteColor.transparent
 
     private struct Profile: Codable {
         var standard: CaptionAppearance?
@@ -206,9 +210,10 @@ struct JellyfinIPhoneCaptionProfiles {
         let usesHDR = isHDR && separatesHDR(for: accountID, legacy: legacy)
         let profile = profiles[accountID]
         if let saved = usesHDR ? profile?.hdr : profile?.standard { return saved }
-        if !usesHDR { return legacy.standard }
-        var appearance = legacy.highDynamicRange
-        if !legacy.hasSavedHDRFill { appearance.paletteForeground = .gray }
+        var appearance = usesHDR ? legacy.highDynamicRange : legacy.standard
+        if usesHDR && !legacy.hasSavedHDRFill { appearance.paletteForeground = .gray }
+        let hasLegacyBackground = usesHDR ? legacy.hasSavedHDRBackground : legacy.savedBackgroundOpacity(isHDR: false) != nil
+        if !hasLegacyBackground { appearance.paletteBackground = Self.defaultBackground }
         return appearance
     }
 
@@ -542,8 +547,24 @@ struct CaptionSettingsView: View {
         } else {
             legacyBackgroundPicker
         }
-        #else
-        legacyBackgroundPicker
+        #elseif os(iOS)
+        if jellyfinIPhoneAccountID != nil {
+            let background = value(\.paletteBackground)
+            let legacyPreset = CaptionPaletteColor.legacyBackground(opacity: style.renderedOpacity)
+            Picker("Background Color", selection: Binding(get: {
+                background.wrappedValue ?? legacyPreset
+            }, set: { color in background.wrappedValue = color })) {
+                if style.paletteBackground == nil, legacyPreset == nil {
+                    LabeledContent("Black", value: style.renderedOpacity.formatted(.percent))
+                        .tag(nil as CaptionPaletteColor?)
+                }
+                ForEach(CaptionPaletteColor.allCases) { color in
+                    swatch(color).tag(Optional(color))
+                }
+            }
+        } else {
+            legacyBackgroundPicker
+        }
         #endif
     }
 
@@ -620,6 +641,7 @@ struct CaptionSettingsView: View {
         if let accountID = jellyfinIPhoneAccountID {
             let isHDR = separateAppearance.wrappedValue && editsHDR
             if isHDR { defaults.paletteForeground = .gray }
+            defaults.paletteBackground = JellyfinIPhoneCaptionProfiles.defaultBackground
             saveIPhone(defaults, for: accountID, isHDR: isHDR)
             return
         }

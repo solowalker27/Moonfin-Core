@@ -31,7 +31,9 @@ final class CaptionAppearanceTests: XCTestCase {
         let fresh = JellyfinIPhoneCaptionProfiles(data: Data())
         XCTAssertTrue(fresh.separatesHDR(for: "viewer", legacy: legacy))
         XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: false, legacy: legacy), legacy.standard)
-        XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: true, legacy: legacy), legacy.highDynamicRange)
+        var expectedHDR = legacy.highDynamicRange
+        expectedHDR.paletteBackground = .transparent
+        XCTAssertEqual(fresh.appearance(for: "viewer", isHDR: true, legacy: legacy), expectedHDR)
 
         let missingHDR = CaptionProfiles(standard: legacy.standard.data, separateHDR: true)
         let newHDR = fresh.appearance(for: "viewer", isHDR: true, legacy: missingHDR)
@@ -60,11 +62,68 @@ final class CaptionAppearanceTests: XCTestCase {
         XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: true, legacy: legacy), hdr)
         XCTAssertFalse(reloaded.separatesHDR(for: "peer", legacy: legacy))
         XCTAssertEqual(reloaded.appearance(for: "peer", isHDR: true, legacy: legacy), second)
-        XCTAssertEqual(reloaded.appearance(for: "unseen", isHDR: false, legacy: legacy), CaptionAppearance())
+        var defaults = CaptionAppearance()
+        defaults.paletteBackground = .transparent
+        XCTAssertEqual(reloaded.appearance(for: "unseen", isHDR: false, legacy: legacy), defaults)
         reloaded.setSeparatesHDR(false, for: "viewer")
         XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: true, legacy: legacy), first)
         reloaded.setSeparatesHDR(true, for: "viewer")
         XCTAssertEqual(reloaded.appearance(for: "viewer", isHDR: true, legacy: legacy), hdr)
         XCTAssertFalse(CaptionProfiles.isHDR(range: "HDR10", isTranscoding: true))
+    }
+
+    func testJellyfinPhoneBackgroundKeepsExplicitLegacyOpacityAndDefaultsUnsavedOutputToTransparent() {
+        let legacy = CaptionProfiles(
+            standard: Data(#"{"textSize":26,"backgroundOpacity":0.25}"#.utf8),
+            alternate: Data(#"{"foreground":"cyan","backgroundOpacity":0.5}"#.utf8),
+            separateHDR: true
+        )
+        let profiles = JellyfinIPhoneCaptionProfiles(data: Data())
+        let standard = profiles.appearance(for: "one", isHDR: false, legacy: legacy)
+        let hdr = profiles.appearance(for: "one", isHDR: true, legacy: legacy)
+        XCTAssertNil(standard.paletteBackground)
+        XCTAssertEqual(standard.renderedOpacity, 0.25)
+        XCTAssertNil(hdr.paletteBackground)
+        XCTAssertEqual(hdr.renderedOpacity, 0.5)
+        XCTAssertEqual(standard.textSize, 26)
+        XCTAssertEqual(hdr.foreground, .cyan)
+
+        let standardOnly = CaptionProfiles(standard: legacy.standard.data, separateHDR: true)
+        XCTAssertEqual(profiles.appearance(for: "one", isHDR: true, legacy: standardOnly).paletteBackground,
+                       .transparent)
+        XCTAssertEqual(profiles.appearance(for: "one", isHDR: false, legacy: CaptionProfiles()).paletteBackground,
+                       .transparent)
+
+        let existing = Data(#"{"one":{"standard":{"backgroundOpacity":0.78},"hdr":{"backgroundOpacity":1},"separatesHDR":true}}"#.utf8)
+        let migrated = JellyfinIPhoneCaptionProfiles(data: existing)
+        let existingStandard = migrated.appearance(for: "one", isHDR: false, legacy: CaptionProfiles())
+        XCTAssertNil(existingStandard.paletteBackground)
+        XCTAssertEqual(existingStandard.renderedOpacity, 0.78)
+        XCTAssertEqual(migrated.appearance(for: "one", isHDR: true, legacy: CaptionProfiles()).renderedOpacity, 1)
+    }
+
+    func testJellyfinPhoneNamedBackgroundPersistsPerSlotWithoutChangingOtherStyleFields() {
+        let legacy = CaptionProfiles()
+        var profiles = JellyfinIPhoneCaptionProfiles(data: Data())
+        var standard = CaptionAppearance()
+        standard.paletteForeground = .yellow
+        standard.paletteBackground = .red
+        standard.emphasis = true
+        profiles.save(standard, for: "one", isHDR: false)
+        var hdr = CaptionAppearance()
+        hdr.paletteBackground = .semiTransparentWhite
+        profiles.save(hdr, for: "one", isHDR: true)
+        profiles.setSeparatesHDR(true, for: "one")
+        let loaded = JellyfinIPhoneCaptionProfiles(data: profiles.data)
+        XCTAssertEqual(loaded.appearance(for: "one", isHDR: false, legacy: legacy), standard)
+        XCTAssertEqual(loaded.appearance(for: "one", isHDR: true, legacy: legacy), hdr)
+        XCTAssertEqual(loaded.appearance(for: "two", isHDR: false, legacy: legacy).paletteBackground, .transparent)
+
+        var cleared = standard
+        cleared.paletteBackground = .transparent
+        profiles.save(cleared, for: "one", isHDR: false)
+        let restored = JellyfinIPhoneCaptionProfiles(data: profiles.data)
+        XCTAssertEqual(restored.appearance(for: "one", isHDR: false, legacy: legacy), cleared)
+        XCTAssertEqual(restored.appearance(for: "one", isHDR: true, legacy: legacy), hdr)
     }
 }

@@ -455,11 +455,22 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(ended.contains { $0.event == "edl" && $0.item == item && $0.source == source && $0.status == 200 && $0.authorized })
     }
 
-    // The reference reads each signed-in viewer's saved fill and keeps SDR separate from HDR.
     @MainActor
     func testStockJellyfinIPhoneCaptionFillFollowsTheViewerAndOutput() async throws {
+        try await verifyStockJellyfinIPhoneCaptionProfiles(checksBackground: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneCaptionBackgroundFollowsTheViewerAndOutput() async throws {
+        try await verifyStockJellyfinIPhoneCaptionProfiles(checksBackground: true)
+    }
+
+    // The reference saves the fill and background for each viewer and output.
+    @MainActor
+    private func verifyStockJellyfinIPhoneCaptionProfiles(checksBackground: Bool) async throws {
         let fixture = ProcessInfo.processInfo.environment
-        guard fixture["MOONFIN_IPHONE_CAPTION_FILL"] == "1",
+        let mode = checksBackground ? "MOONFIN_IPHONE_CAPTION_BACKGROUND" : "MOONFIN_IPHONE_CAPTION_FILL"
+        guard fixture[mode] == "1",
               let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
               let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"], let viewer = fixture["MOONFIN_TV_CAPTION_PRIMARY_ID"],
@@ -467,7 +478,7 @@ final class PlaybackInformationUITests: XCTestCase {
               let peerID = fixture["MOONFIN_TV_CAPTION_PEER_ID"], let item = fixture["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
               let source = fixture["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = fixture["MOONFIN_TV_PLAYBACK_INFO_CUT"],
               let textTracks = fixture["MOONFIN_TV_PRIMARY_TEXT_TRACKS"] else {
-            throw XCTSkip("Run the disposable stock Jellyfin iPhone caption fill fixture.")
+            throw XCTSkip("Run the corresponding disposable stock Jellyfin iPhone caption appearance fixture.")
         }
         struct TextTracks: Decodable { let primary: Int; let primaryName: String }
         let tracks = try JSONDecoder().decode(TextTracks.self, from: Data(textTracks.utf8))
@@ -484,6 +495,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
         let appearance = app.navigationBars["Subtitle Appearance"]
         let fill = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Text Fill Color' OR label BEGINSWITH 'Text Color'")).firstMatch
+        let background = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Background Color'")).firstMatch
         let separate = app.switches["captions.hdr.toggle"].firstMatch
         func tap(_ element: XCUIElement) {
             XCTAssertTrue(element.waitForExistence(timeout: 5), app.debugDescription)
@@ -522,7 +534,8 @@ final class PlaybackInformationUITests: XCTestCase {
             else { tap(alternate) }
             assertChoice(label, in: control, message: "The selected native picker value should be visible.")
         }
-        func playAndVerifyFill(_ expected: IPhoneCaptionFillColor, viewer expectedViewer: String) async throws {
+        func playAndVerifyFill(_ expected: IPhoneCaptionFillColor, viewer expectedViewer: String,
+                               background expectedBackground: IPhoneCaptionBackground? = nil) async throws {
             openRootSettings()
             let title = "Playback Diagnostics Fixture"
             openStockResultFromSearch(title, item: item, in: app)
@@ -555,7 +568,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let resume = nativeTransport(in: app, paused: true).firstMatch
             PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
             XCTAssertTrue(resume.isHittable, app.debugDescription)
-            let ink = try measureIPhoneCaptionFill(cue, in: app, as: expected)
+            let ink = try measureIPhoneCaptionFill(cue, in: app, as: expected, background: expectedBackground)
             XCTAssertGreaterThan(ink.matching, 100, "Expected real \(expected.rawValue) glyphs, found \(ink).")
 
             await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
@@ -601,15 +614,27 @@ final class PlaybackInformationUITests: XCTestCase {
         openAppearance()
         assertChoice("White", in: fill, message: "A fresh ordinary Jellyfin viewer starts with white SDR text.")
         choose("Yellow", from: fill)
-        try await playAndVerifyFill(.yellow, viewer: viewer)
+        if checksBackground {
+            try await playAndVerifyFill(.yellow, viewer: viewer, background: .transparent)
+            relaunch(as: username)
+            openAppearance()
+            assertChoice("Transparent", in: background, message: "A new SDR slot starts with the reference's Transparent background.")
+            choose("Red", from: background)
+        }
+        try await playAndVerifyFill(.yellow, viewer: viewer, background: checksBackground ? .red : nil)
 
         openStockTab("Settings", in: app)
         tap(app.buttons["Switch or Add Account"].firstMatch)
         signInToStockJellyfin(in: app, address: address, username: peer, password: peerPassword)
         openAppearance()
         assertChoice("White", in: fill, message: "The second ordinary Jellyfin viewer must not inherit the first viewer's yellow.")
-        choose("Cyan", from: fill)
-        try await playAndVerifyFill(.cyan, viewer: peerID)
+        if checksBackground {
+            assertChoice("Transparent", in: background, message: "The second viewer starts without the first viewer's red background.")
+            try await playAndVerifyFill(.white, viewer: peerID, background: .transparent)
+        } else {
+            choose("Cyan", from: fill)
+            try await playAndVerifyFill(.cyan, viewer: peerID)
+        }
 
         relaunch(as: username)
         openAppearance()
@@ -622,17 +647,27 @@ final class PlaybackInformationUITests: XCTestCase {
         let output = app.buttons["captions.profile"].firstMatch
         choose("HDR", from: output)
         assertChoice("Gray", in: fill, message: "A new HDR profile has its own default.")
-        choose("Green", from: fill)
+        if checksBackground {
+            assertChoice("Transparent", in: background, message: "A new HDR slot has its own Transparent background.")
+            choose("Green", from: background)
+        } else {
+            choose("Green", from: fill)
+        }
         choose("Standard", from: output)
         assertChoice("Yellow", in: fill, message: "Editing HDR must not change SDR fill.")
-        try await playAndVerifyFill(.yellow, viewer: viewer)
+        if checksBackground {
+            assertChoice("Red", in: background, message: "Editing HDR must not change the saved SDR background.")
+        }
+        try await playAndVerifyFill(.yellow, viewer: viewer, background: checksBackground ? .red : nil)
     }
 
     private enum IPhoneCaptionFillColor: String { case yellow, white, cyan }
+    private enum IPhoneCaptionBackground: String { case red, transparent }
 
     @MainActor
     private func measureIPhoneCaptionFill(_ cue: XCUIElement, in app: XCUIApplication,
-                                          as expected: IPhoneCaptionFillColor) throws -> (matching: Int, other: Int) {
+                                          as expected: IPhoneCaptionFillColor,
+                                          background: IPhoneCaptionBackground?) throws -> (matching: Int, other: Int) {
         let screenshot = XCUIScreen.main.screenshot()
         let image = try XCTUnwrap(screenshot.image.cgImage)
         let frame = cue.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
@@ -651,15 +686,31 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertTrue(drawn)
         var counts: [IPhoneCaptionFillColor: Int] = [:]
+        var redBacking = 0
+        var navyPicture = 0
         for index in stride(from: 0, to: pixels.count, by: 4) {
             let r = pixels[index], g = pixels[index + 1], b = pixels[index + 2]
             if r > 180 && g > 155 && b < 90 { counts[.yellow, default: 0] += 1 }
             if r > 190 && g > 190 && b > 190 { counts[.white, default: 0] += 1 }
             if r < 90 && g > 155 && b > 170 { counts[.cyan, default: 0] += 1 }
+            if r > 180 && g < 85 && b < 85 { redBacking += 1 }
+            if r < 38 && g < 38 && b > 70 && b < 165 { navyPicture += 1 }
         }
         let matching = counts[expected, default: 0]
         let other = counts.filter { $0.key != expected }.values.reduce(0, +)
-        attach(screenshot, named: "Stock iPhone \(expected.rawValue) caption fill \(matching) glyph pixels, \(other) other.")
+        let name = "Stock iPhone \(expected.rawValue) caption fill \(matching) glyph pixels, \(other) other."
+        if let background {
+            attach(screenshot, named: name + " \(background.rawValue) background, red \(redBacking), navy \(navyPicture).")
+            switch background {
+            case .red:
+                XCTAssertGreaterThan(redBacking, 1_000, "The named red background should be visible around the separate original glyphs.")
+            case .transparent:
+                XCTAssertGreaterThan(navyPicture, 1_000, "The portrait navy picture should show through a fresh Transparent background.")
+                XCTAssertLessThan(redBacking, 20, "A different viewer's red backing must be absent.")
+            }
+        } else {
+            attach(screenshot, named: name)
+        }
         XCTAssertLessThan(other, matching / 3, "The other viewers' previous fill must not be visible in this glyph crop.")
         return (matching, other)
     }

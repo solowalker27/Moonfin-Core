@@ -38,6 +38,8 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_CAPTION_BACKGROUND_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                                  "testStockJellyfinIPhoneCaptionBackgroundFollowsTheViewerAndOutput")
 IPHONE_CAPTION_FILL_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                             "testStockJellyfinIPhoneCaptionFillFollowsTheViewerAndOutput")
 IPHONE_PIP_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -345,7 +347,8 @@ def add_embedded_chapters(movie, chapter_starts, duration):
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
                   primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
-                  iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None):
+                  iphone_pgs=False, framing=False, secondary_timing=False, standalone_steps=None,
+                  portrait_caption_background=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -369,6 +372,9 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
             duration = 100 if standalone_steps == "chapters" else 64
         tests_framing = framing and name == TITLE
         size = "640x480" if tests_framing else "640x272" if testing_preview and fullscreen else "640x360"
+        if portrait_caption_background and name == TITLE:
+            # Match the portrait viewport so the authored caption has picture behind it.
+            size = "240x520"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
                     color="navy" if external_pgs or stable_primary_text or secondary_timing else "red" if testing_preview else None,
                     preview_bands=testing_preview, motion_marker=motion_marker,
@@ -650,6 +656,8 @@ def main():
                           help="Verify iPhone Details PGS, native audio, Cancel, and Off on the selected edition.")
     scenario.add_argument("--iphone-pip", choices=("foreground", "manual", "automatic"),
                           help="Check the exact iPhone Direct Play session through foregrounding or Picture in Picture.")
+    scenario.add_argument("--iphone-caption-background", action="store_true",
+                          help="Verify named backgrounds on real stock iPhone SRT captions for two viewers.")
     scenario.add_argument("--iphone-caption-fill", action="store_true",
                           help="Verify native caption fill profiles on exact stock iPhone SRT playback.")
     scenario.add_argument("--iphone-controls-lock", choices=("standard", "larger"),
@@ -703,7 +711,8 @@ def main():
     secondary_appearance = arguments.tv_player_sheet in {
         "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused", "subtitles-secondary-spacing-paused",
     }
-    caption_peer = primary_colors or secondary_appearance or arguments.iphone_caption_fill
+    iphone_caption = arguments.iphone_caption_fill or arguments.iphone_caption_background
+    caption_peer = primary_colors or secondary_appearance or iphone_caption
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch
     stable_primary_text = framing or caption_peer or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
@@ -713,7 +722,7 @@ def main():
     preplay_pgs = arguments.tv_preplay_pgs or iphone_preplay_pgs
     iphone_pgs = arguments.iphone_external_pgs or iphone_preplay_pgs
     external_pgs = arguments.tv_player_sheet == "subtitles-pgs-paused" or preplay_pgs or iphone_pgs
-    player_sheet = bool(arguments.tv_player_sheet) or preplay_pgs or iphone_pgs or arguments.iphone_caption_fill
+    player_sheet = bool(arguments.tv_player_sheet) or preplay_pgs or iphone_pgs or iphone_caption
     iphone_size = arguments.iphone_preview_size
     iphone_placement = arguments.iphone_preview_placement
     iphone_compact = iphone_size or iphone_placement
@@ -747,7 +756,8 @@ def main():
                       player_sheet=player_sheet or bool(arguments.iphone_pip or arguments.iphone_controls_lock),
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
                       preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing,
-                      standalone_steps=arguments.tv_standalone_steps)
+                      standalone_steps=arguments.tv_standalone_steps,
+                      portrait_caption_background=arguments.iphone_caption_background)
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")
@@ -781,7 +791,7 @@ def main():
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = viewer
-                relay.caption_viewers = {viewer, second_viewer_id} if secondary_appearance or arguments.iphone_caption_fill else set()
+                relay.caption_viewers = {viewer, second_viewer_id} if secondary_appearance or iphone_caption else set()
                 relay.caption_tokens = {}
                 relay.fixture_item = item
                 relay.recognizes_subtitle_reads = primary_text or external_pgs
@@ -818,7 +828,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYER_SHEET": arguments.tv_player_sheet or "",
                     "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": arguments.tv_standalone_steps or "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_NAME": VIEWER if caption_peer else "",
-                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_appearance or arguments.iphone_caption_fill else "",
+                    "TEST_RUNNER_MOONFIN_TV_CAPTION_PRIMARY_ID": viewer if secondary_appearance or iphone_caption else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_NAME": SECOND_VIEWER if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_ID": second_viewer_id if caption_peer else "",
                     "TEST_RUNNER_MOONFIN_TV_CAPTION_PEER_PASSWORD": second_password if caption_peer else "",
@@ -828,6 +838,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_TEXT_TRACKS": json.dumps(delay_tracks),
                     "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_BACKGROUND": "1" if arguments.iphone_caption_background else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_FILL": "1" if arguments.iphone_caption_fill else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PIP": arguments.iphone_pip or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CONTROLS_LOCK": arguments.iphone_controls_lock or "",
@@ -852,8 +863,10 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_SEEK_PREVIEW_DISABLED": "1" if arguments.seek_preview_disabled else "",
                     "TEST_RUNNER_MOONFIN_TV_SCRUB_PAUSE": arguments.scrub_pause or "",
                 })
-                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or arguments.iphone_caption_fill else "MoonfinNativeTV"
-                if arguments.iphone_caption_fill:
+                scheme = "MoonfinNative" if iphone_inline or iphone_pgs or arguments.iphone_pip or arguments.iphone_controls_lock or iphone_caption else "MoonfinNativeTV"
+                if arguments.iphone_caption_background:
+                    tests = [IPHONE_CAPTION_BACKGROUND_TEST]
+                elif arguments.iphone_caption_fill:
                     tests = [IPHONE_CAPTION_FILL_TEST]
                 elif arguments.iphone_controls_lock:
                     tests = [IPHONE_CONTROLS_LOCK_TEST]
