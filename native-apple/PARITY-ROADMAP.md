@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV linked-server collection shelves | Audit the pinned authorized discovery across connected Jellyfin servers | Verify exact server-scoped identities, native edit and Back, and bookmark playback from the owning server. |
+| Jellyfin Apple TV opt-in genre shelves | Audit the pinned Display Genres Rows catalog and row eligibility | Verify real authorized per-genre Home shelves, distinct aggregate or manual rows, native focus, viewer isolation and exact playback. |
 | Jellyfin iPhone offline M2TS Originals | Audit exact downloaded stock M2TS support in the existing compatibility build | Verify authorized local playback, Resume and extracted captions offline, or record the reproducing codec limitation. |
 | Jellyfin Apple TV relative secondary subtitle size | Audit the pinned percentage control, defaults and existing stored sizes | Verify measured secondary sizing relative to the active primary text on one stock EDL source, with separate viewer preferences and native transport. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV linked-server collection shelves, `2a1e53207`. Twenty-seven signed checks verified authorized discovery gating, colliding stock IDs, exact local cancellation and owner selection, owning server bookmark playback and one accepted Stop, linked relaunch, and unchanged other viewer state. Local and Merge Off regressions and the iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone recovered download batch completion, `9243e7996`. Signed stock restored an existing native Automatic Original episode task after library reconstruction, sent one notice only for the exact owner’s saved batch and played the exact local files with the server blocked. Thirty-three signed hosted checks, the alternate Original regression and the signed Apple TV build passed. Physical process eviction and system notification display remain separate. Dedicated resources were retired.
 
