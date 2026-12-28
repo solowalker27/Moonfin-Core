@@ -1,5 +1,14 @@
 import Foundation
 
+struct JellyfinHLSAudioMenu: Equatable {
+    let selected: Int
+    let tracks: [PlaybackInformation.Track]
+
+    func title(for track: PlaybackInformation.Track) -> String {
+        track.title ?? track.displayTitle ?? String(localized: "Audio")
+    }
+}
+
 struct PlaybackServer {
     struct Stream {
         let url: URL
@@ -473,8 +482,8 @@ struct PlaybackServer {
         }
     }
 
-    #if os(tvOS)
-    func jellyfinMovieHLSAudio(in stream: Stream) -> TVJellyfinHLSAudioMenu? {
+    #if os(iOS) || os(tvOS)
+    func jellyfinMovieHLSAudio(in stream: Stream) -> JellyfinHLSAudioMenu? {
         guard request.serverKind == .jellyfin, request.isMovie, !request.isLive, !request.isAudio,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
@@ -505,7 +514,7 @@ struct PlaybackServer {
               let audio = stream.information?.audio, audio.count > 1,
               Set(audio.map(\.id)).count == audio.count,
               audio.contains(where: { $0.id == selected }) else { return nil }
-        return TVJellyfinHLSAudioMenu(selected: selected, tracks: audio)
+        return JellyfinHLSAudioMenu(selected: selected, tracks: audio)
     }
 
     func replacingJellyfinMovieHLSAudio(_ id: Int, in previous: Stream, position: Double,

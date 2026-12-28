@@ -5,10 +5,24 @@ struct NativeAudioTrackMenu: View {
     let session: NativePlayerSession
     var onInteraction: () -> Void = {}
     var onAudioChoice: ((NativeMediaTrack.ID) -> Void)?
+    var jellyfinHLSAudio: JellyfinHLSAudioMenu?
 
     var body: some View {
         Menu {
-            if session.cappedPlexAudioChoices.isEmpty {
+            if let jellyfinHLSAudio, let item = session.player.currentItem {
+                Picker("Audio Track", selection: Binding(
+                    get: { jellyfinHLSAudio.selected },
+                    set: { id in
+                        onInteraction()
+                        Task { await session.selectJellyfinHLSAudio(id, on: item) }
+                    }
+                )) {
+                    ForEach(jellyfinHLSAudio.tracks) { track in
+                        Text(jellyfinHLSAudio.title(for: track)).tag(track.id)
+                    }
+                }
+                .pickerStyle(.inline)
+            } else if session.cappedPlexAudioChoices.isEmpty {
                 Picker("Audio Track", selection: Binding(
                     get: { session.selectedAudioTrack },
                     set: { id in
@@ -45,7 +59,10 @@ struct NativeAudioTrackMenu: View {
     }
 
     private var selectedTitle: String? {
-        session.cappedPlexAudioChoices.first { $0.id == session.selectedCappedPlexAudio }?.title
+        if let jellyfinHLSAudio, let track = jellyfinHLSAudio.tracks.first(where: { $0.id == jellyfinHLSAudio.selected }) {
+            return jellyfinHLSAudio.title(for: track)
+        }
+        return session.cappedPlexAudioChoices.first { $0.id == session.selectedCappedPlexAudio }?.title
             ?? session.audioTracks.first { $0.id == session.selectedAudioTrack }?.title
     }
 }

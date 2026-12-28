@@ -426,6 +426,17 @@ struct NativePlayerView: View {
         #endif
     }
 
+    private var iPhoneJellyfinHLSAudio: JellyfinHLSAudioMenu? {
+        #if os(iOS)
+        guard iPhonePlayerButtonsViewer != nil, usesPictureInPictureSurface, nativeVideoReady,
+              !synchronized, !hasCompatibilityPlayback, castReceiver == nil,
+              !session.player.isExternalPlaybackActive else { return nil }
+        return session.jellyfinHLSAudioMenu
+        #else
+        return nil
+        #endif
+    }
+
     #if os(iOS)
     private var iPhonePlayerButtonsViewer: ServerSession? {
         let request = session.request
@@ -859,10 +870,11 @@ struct NativePlayerView: View {
                         #endif
                     }
                 }
-                if session.audioTracks.count > 1 || !session.cappedPlexAudioChoices.isEmpty,
+                let jellyfinHLSAudio = iPhoneJellyfinHLSAudio
+                if jellyfinHLSAudio != nil || session.audioTracks.count > 1 || !session.cappedPlexAudioChoices.isEmpty,
                    !session.isFinished, session.prompt == nil {
                     NativeAudioTrackMenu(session: session, onInteraction: revealPlayerActions,
-                                         onAudioChoice: standalonePhoneAudioMemory)
+                                         onAudioChoice: standalonePhoneAudioMemory, jellyfinHLSAudio: jellyfinHLSAudio)
                 }
                 if !session.isFinished, session.prompt == nil,
                    canDownloadSubtitles || session.offersPrimarySubtitleTracks {
@@ -1801,10 +1813,10 @@ struct NativePlayerView: View {
                                       onSelectChapter: session.selectTVChapter,
                                       jellyfinHLSAudio: usesTVJellyfinVideoPreferences
                                         && TVPlayerButtons.audio.isShown(in: hiddenTVPlayerButtons)
-                                        ? session.tvJellyfinHLSAudioMenu : nil,
+                                        ? session.jellyfinHLSAudioMenu : nil,
                                       onSelectJellyfinHLSAudio: { id, item in
                                           guard usesTVJellyfinVideoPreferences else { return }
-                                          await session.selectTVJellyfinHLSAudio(id, on: item)
+                                          await session.selectJellyfinHLSAudio(id, on: item)
                                       },
                                       videoFit: tvVideoFit,
                                       onCycleVideoFit: canCycleTVVideoFit ? cycleTVVideoFit : nil,

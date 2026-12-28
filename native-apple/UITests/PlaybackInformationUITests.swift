@@ -1928,6 +1928,229 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneSwitchesHLSAudioOnTheSelectedEdition() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"], let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"], let edition = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"],
+              let mode = environment["MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"], !edition.isEmpty else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone HLS audio fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Receipt: Decodable {
+            struct Signal: Decodable {
+                let session: String
+                let source: String
+                let frequency: Int
+                let authorized: Bool
+            }
+            struct Playlist: Decodable {
+                let session: String
+                let source: String?
+                let audioGroups: Int
+                let audioIndex: String?
+                let subtitleIndex: String?
+            }
+            let events: [SubtitleReport]
+            let signals: [Signal]
+            let playlists: [Playlist]
+            let audioIndices: [Int]
+            let viewerConfigurationWrites: Int
+        }
+        func receipt(_ action: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            request.httpMethod = method
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func wait(_ message: String, file: StaticString = #filePath, line: UInt = #line,
+                  until condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(21)
+            var result = try await receipt()
+            while !condition(result), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(160))
+                result = try await receipt()
+            }
+            XCTAssertTrue(condition(result), message, file: file, line: line)
+            return result
+        }
+        func signal(_ frequency: Int, in result: Receipt, session: String) -> Bool {
+            result.signals.contains {
+                $0.authorized && $0.session == session && $0.source == source && abs($0.frequency - frequency) <= 35
+            }
+        }
+        func exact(_ report: SubtitleReport, in session: String) -> Bool {
+            report.authorized && report.item == item && report.source == source && report.session == session
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000",
+                               "-playback.skipForwardSeconds", "10"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        let title = "HLS Audio Stock Feature"
+        openStockResultFromSearch(title, item: item, in: app)
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<5 where !version.isHittable { app.swipeUp() }
+        XCTAssertTrue(version.isHittable)
+        version.tap()
+        let cut = app.buttons[edition].firstMatch
+        XCTAssertTrue(cut.waitForExistence(timeout: 8))
+        cut.tap()
+        let selectedCut = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition),
+            object: version)
+        XCTAssertEqual(XCTWaiter.wait(for: [selectedCut], timeout: 6), .completed)
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+
+        let started = try await wait("The selected original MKV must start on authorized stock HLS.") {
+            $0.events.contains { $0.event == "start" && $0.item == item && $0.source == source && $0.authorized }
+        }
+        let first = try XCTUnwrap(started.events.first { $0.event == "start" })
+        let original = try XCTUnwrap(first.session)
+        XCTAssertTrue(exact(first, in: original))
+        XCTAssertEqual(first.status, 204)
+        XCTAssertEqual(first.method, "Transcode")
+        XCTAssertEqual(first.ticks, 40_000_000)
+        let playing = try await wait("Decode the original English signal from the actual single-rendition HLS session.") {
+            signal(440, in: $0, session: original)
+        }
+        XCTAssertEqual(playing.audioIndices.count, 2)
+        XCTAssertNotEqual(playing.audioIndices[0], playing.audioIndices[1])
+        XCTAssertTrue(playing.playlists.contains { $0.session == original && $0.source == source && $0.audioGroups <= 1 })
+        XCTAssertTrue(playing.playlists.filter { $0.session == original }.allSatisfy {
+            $0.subtitleIndex == nil || $0.subtitleIndex == "-1"
+        })
+
+        let pause = nativeTransport(in: app, paused: false).firstMatch
+        let resume = nativeTransport(in: app, paused: true).firstMatch
+        PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+        let paused = try await wait("Native Pause retains the exact original playback.") {
+            $0.events.contains { $0.event == "progress" && $0.paused == true && exact($0, in: original) }
+        }
+        let pausedTicks = try XCTUnwrap(paused.events.last {
+            $0.event == "progress" && $0.paused == true && exact($0, in: original)
+        }?.ticks)
+        func reveal(_ control: XCUIElement, message: String) {
+            if !control.exists || !app.showsPlaybackControl(in: control.frame) { tapPicture(in: app) }
+            XCTAssertTrue(control.waitForExistence(timeout: 8), message)
+            XCTAssertTrue(control.isHittable && app.showsPlaybackControl(in: control.frame), message)
+        }
+        let captions = app.buttons["playback.externalSubtitles"].firstMatch
+        reveal(captions, message: "Use the native iPhone Subtitles menu to confirm Off.")
+        tap(captions.frame, in: app)
+        let off = app.buttons["Off"].firstMatch
+        XCTAssertTrue(off.waitForExistence(timeout: 7), "Select native Off before switching HLS audio.")
+        off.tap()
+        reveal(captions, message: "Native subtitle controls must retain Off on the original session.")
+        XCTAssertEqual(captions.value as? String, "Off")
+
+        let audio = app.buttons["playback.audioTracks"].firstMatch
+        reveal(audio, message: "The iPhone must offer the selected Jellyfin edition’s indexed audio on single-rendition HLS.")
+        XCTAssertTrue((audio.value as? String)?.contains("English") == true)
+        attach(app.screenshot(), named: "Native stock iPhone HLS English and caption Off")
+        tap(audio.frame, in: app)
+        let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
+        XCTAssertTrue(japanese.waitForExistence(timeout: 7) && japanese.isHittable)
+        japanese.tap()
+
+        let pending = try await wait("The selected alternate must request Stop for the exact original HLS session.") {
+            $0.events.contains { $0.event == "stopPending" && exact($0, in: original) }
+        }
+        XCTAssertEqual(pending.events.filter { $0.event == "start" }.compactMap(\.session), [original])
+        XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == original })
+        XCTAssertEqual(pending.events.first { $0.event == "stopPending" && exact($0, in: original) }?.ticks, pausedTicks)
+        XCTAssertTrue(pending.events.contains {
+            $0.event == "negotiate" && $0.item == item && $0.source == source && $0.authorized && $0.status == 200
+                && $0.requestedAudioIndex == playing.audioIndices[1] && $0.requestedSubtitleIndex == -1
+        })
+        let active: String
+        if mode == "refused" {
+            let refused = try await wait("The refusal applies to the exact original Stop.") {
+                $0.events.contains { $0.event == "stop" && $0.status == 409 && exact($0, in: original) }
+            }
+            XCTAssertEqual(refused.events.filter { $0.event == "start" }.compactMap(\.session), [original])
+            XCTAssertFalse(refused.events.contains { $0.event == "encoderRelease" && $0.session == original })
+            let alert = app.alerts["Audio Track Unavailable"]
+            XCTAssertTrue(alert.waitForExistence(timeout: 8))
+            alert.buttons["OK"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
+            active = original
+        } else {
+            _ = try await receipt("release", method: "POST")
+            let changed = try await wait("The new exact rendition must start after the original Stop and release.") {
+                $0.events.contains { $0.event == "start" && $0.session != original && $0.source == source && $0.authorized }
+            }
+            let replacement = try XCTUnwrap(changed.events.first { $0.event == "start" && $0.session != original })
+            active = try XCTUnwrap(replacement.session)
+            XCTAssertTrue(exact(replacement, in: active))
+            XCTAssertEqual(replacement.status, 204)
+            XCTAssertEqual(replacement.method, "Transcode")
+            XCTAssertEqual(replacement.paused, true)
+            XCTAssertEqual(Double(try XCTUnwrap(replacement.ticks)), Double(pausedTicks), accuracy: 2_500_000)
+            let stop = try XCTUnwrap(changed.events.firstIndex { $0.event == "stop" && $0.status == 204 && exact($0, in: original) })
+            let release = try XCTUnwrap(changed.events.firstIndex {
+                $0.event == "encoderRelease" && $0.session == original && $0.status == 204 && $0.authorized
+            })
+            let start = try XCTUnwrap(changed.events.firstIndex { $0.event == "start" && exact($0, in: active) })
+            XCTAssertLessThan(stop, release)
+            XCTAssertLessThan(release, start)
+            let delivered = try await wait("Decode the Japanese signal from the replacement stock media rendition.") {
+                signal(880, in: $0, session: active)
+            }
+            XCTAssertFalse(signal(440, in: delivered, session: active))
+            let replacementPlaylists = delivered.playlists.filter { $0.session == active && $0.source == source }
+            XCTAssertFalse(replacementPlaylists.isEmpty)
+            XCTAssertTrue(replacementPlaylists.allSatisfy { $0.subtitleIndex == "-1" && $0.audioGroups <= 1 })
+        }
+
+        reveal(audio, message: "The native Audio menu remains available on the retained stream.")
+        XCTAssertTrue((audio.value as? String)?.contains(mode == "refused" ? "English" : "Japanese") == true)
+        if mode != "refused" { attach(app.screenshot(), named: "Native stock iPhone HLS Japanese after switching") }
+        reveal(captions, message: "Confirm native Subtitles Off on the retained original source.")
+        XCTAssertEqual(captions.value as? String, "Off")
+
+        let beforeResume = try await receipt().events.count
+        PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+        _ = try await wait("Native Play moves the retained original source clock.") {
+            $0.events.dropFirst(beforeResume).contains {
+                $0.event == "progress" && $0.paused == false && ($0.ticks ?? 0) > pausedTicks && exact($0, in: active)
+            }
+        }
+        PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+        let heldAgain = try await wait("The exact continued stream pauses before Close.") {
+            $0.events.dropFirst(beforeResume).contains { $0.event == "progress" && $0.paused == true && exact($0, in: active) }
+        }
+        let beforeClose = heldAgain.events.count
+        await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+        let closed = try await wait("One accepted Stop and encoder release retire the exact retained HLS session.") {
+            let final = $0.events.dropFirst(beforeClose)
+            return final.contains { $0.event == "stop" && $0.status == 204 && exact($0, in: active) }
+                && final.contains { $0.event == "encoderRelease" && $0.session == active && $0.authorized && $0.status == 204 }
+        }
+        XCTAssertEqual(closed.events.filter { $0.event == "start" }.compactMap(\.session),
+                       mode == "refused" ? [original] : [original, active])
+        XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.status == 204 }.compactMap(\.session),
+                       mode == "refused" ? [original] : [original, active])
+        func canonicalID(_ id: String) -> String {
+            (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
+        }
+        XCTAssertTrue(closed.events.filter { ["start", "progress", "stop", "hls"].contains($0.event) }.allSatisfy {
+            canonicalID($0.item) == canonicalID(item) && $0.source.map(canonicalID) == canonicalID(source) && $0.authorized
+        })
+        XCTAssertEqual(closed.viewerConfigurationWrites, 0)
+    }
+
+    @MainActor
     func testStockJellyfinIPhonePlayerButtonsControlOnlyOptionalQuality() async throws {
         let env = ProcessInfo.processInfo.environment
         guard env["MOONFIN_IPHONE_PLAYER_QUALITY"] == "1",

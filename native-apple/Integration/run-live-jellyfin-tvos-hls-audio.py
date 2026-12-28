@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Apple TV audio selection on one rendition of an authorized stock Jellyfin encode."""
+"""Verify native audio selection on one rendition of an authorized stock Jellyfin encode."""
 
 import argparse
 from array import array
@@ -30,6 +30,7 @@ DECOY = "02 Other Audio"
 EDL = "0 4 0\n14 16 0\n"
 SEED = DIAGNOSTICS["LIBRARY"]["TV_LIBRARY_CARD_PLAY_SEED"]
 TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVChoosesCurrentJellyfinHLSServerAudio"
+IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSwitchesHLSAudioOnTheSelectedEdition"
 
 
 def create_media(root):
@@ -244,6 +245,7 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("tvos", "iphone"), default="tvos")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -291,18 +293,23 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": stock["source"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": stock["edition"],
                 })
+                iphone = args.platform == "iphone"
+                if iphone:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"] = args.mode
+                scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
+                tests = (IPHONE_TEST,) if iphone else (SEED, TEST)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                        "-scheme", "MoonfinNativeTV", "-destination", f"id={args.device}",
+                        "-scheme", scheme, "-destination", f"id={args.device}",
                         "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
-                        "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{SEED}", f"-only-testing:{TEST}",
+                        "COMPILER_INDEX_STORE_ENABLE=NO", *(f"-only-testing:{test}" for test in tests),
                     ], env=env, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
                     ]))
-                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     with relay.lock:
                         relay.closing = True

@@ -44,11 +44,6 @@ enum TVClickpadSeekMode: String, CaseIterable {
 }
 
 
-struct TVJellyfinHLSAudioMenu: Equatable {
-    let selected: Int
-    let tracks: [PlaybackInformation.Track]
-}
-
 struct TVPlaybackChapter: Equatable {
     let title: String
     let sourceTime: Double
@@ -64,7 +59,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenTimeline: (() -> Void)?
     var chapters: [TVPlaybackChapter] = []
     var onSelectChapter: ((TVPlaybackChapter, AVPlayerItem) async -> Void)?
-    var jellyfinHLSAudio: TVJellyfinHLSAudioMenu? = nil
+    var jellyfinHLSAudio: JellyfinHLSAudioMenu? = nil
     var onSelectJellyfinHLSAudio: ((Int, AVPlayerItem) async -> Void)? = nil
     var videoFit: PlaybackVideoFit? = nil
     var onCycleVideoFit: (() -> Void)? = nil
@@ -249,7 +244,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         }
         if let menu = configuration.jellyfinHLSAudio, let audioItem {
             let choices = menu.tracks.map { track in
-                let title = track.title ?? track.displayTitle ?? String(localized: "Audio")
+                let title = menu.title(for: track)
                 return UIAction(title: title, identifier: UIAction.Identifier("playback.jellyfinAudio.\(track.id)"),
                                 state: track.id == menu.selected ? .on : .off) { [weak coordinator, weak audioItem] _ in
                     guard let coordinator, let audioItem else { return }
@@ -413,7 +408,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let showsChapters: Bool
         let chapters: [TVPlaybackChapter]
         let chapterItem: ObjectIdentifier?
-        let jellyfinHLSAudio: TVJellyfinHLSAudioMenu?
+        let jellyfinHLSAudio: JellyfinHLSAudioMenu?
         let audioItem: ObjectIdentifier?
         let showsLiveChannels: Bool
         let showsLiveGuide: Bool

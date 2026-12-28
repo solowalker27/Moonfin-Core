@@ -2301,7 +2301,7 @@ final class NativePlayerSession {
         var hls: ProtectedHLSPlayback?
         var jellyfinExternalPGS: PreparedJellyfinExternalPGS?
         var jellyfinEmbeddedPGS: PreparedJellyfinEmbeddedPGS?
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         var jellyfinHLSAudioSubtitleOff: PreparedNativeSubtitleOff?
         #endif
     }
@@ -2613,7 +2613,7 @@ final class NativePlayerSession {
         } else {
             seriesAudio = nil
         }
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         let hlsAudioSubtitleOff: PreparedNativeSubtitleOff?
         if let preparedOff = prepared.jellyfinHLSAudioSubtitleOff {
             hlsAudioSubtitleOff = preparedOff
@@ -2758,7 +2758,7 @@ final class NativePlayerSession {
                 subtitleError = String(localized: "The selected subtitle is unavailable.")
             }
         }
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         if let off = hlsAudioSubtitleOff {
             if off.apply(to: item) {
                 mediaTracks.synchronizeSelection(for: item)
@@ -3282,8 +3282,8 @@ final class NativePlayerSession {
                       preparedItem: prepared, autoplay: autoplay)
     }
 
-    #if os(tvOS)
-    var tvJellyfinHLSAudioMenu: TVJellyfinHLSAudioMenu? {
+    #if os(iOS) || os(tvOS)
+    var jellyfinHLSAudioMenu: JellyfinHLSAudioMenu? {
         guard !startsPaused, !isLoading, !isFinished, !seeking, prompt == nil, startedReporting,
               !isChangingStreamingQuality, !isSwitchingBurnedSubtitle,
               player.currentItem?.status == .readyToPlay, mediaTracks.hasLoadedTracks, audioTracks.count <= 1,
@@ -3292,8 +3292,8 @@ final class NativePlayerSession {
         return server.jellyfinMovieHLSAudio(in: stream)
     }
 
-    func selectTVJellyfinHLSAudio(_ id: Int, on item: AVPlayerItem) async {
-        guard player.currentItem === item, let choices = tvJellyfinHLSAudioMenu, id != choices.selected,
+    func selectJellyfinHLSAudio(_ id: Int, on item: AVPlayerItem) async {
+        guard player.currentItem === item, let choices = jellyfinHLSAudioMenu, id != choices.selected,
               choices.tracks.contains(where: { $0.id == id }), let previous = stream, let server else { return }
         let attempt = generation
         isLoading = true
@@ -3317,7 +3317,7 @@ final class NativePlayerSession {
                       selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil else {
                     throw CancellationError()
                 }
-                try await adoptTVJellyfinHLSAudio(replacement, replacing: previous, using: server, prepared: prepared,
+                try await adoptJellyfinHLSAudio(replacement, replacing: previous, using: server, prepared: prepared,
                                                  item: item, attempt: attempt)
             } catch {
                 await server.release(replacement)
@@ -3331,7 +3331,7 @@ final class NativePlayerSession {
         }
     }
 
-    private func adoptTVJellyfinHLSAudio(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
+    private func adoptJellyfinHLSAudio(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
                                         using server: PlaybackServer, prepared: PreparedItem,
                                         item: AVPlayerItem, attempt: Int) async throws {
         let position = currentMediaTime
