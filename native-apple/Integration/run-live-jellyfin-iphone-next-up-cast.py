@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify current iPhone Cast credits after an exact stock Jellyfin Next Up."""
+"""Verify current iPhone Cast credits after stock Jellyfin Next Up or a manual Episodes pick."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -23,8 +23,10 @@ VIEWER = EPISODE["VIEWER"]
 SUCCESSOR_GUEST = "Episode Cast Successor Guest"
 SUCCESSOR_DIRECTOR = "Episode Cast Successor Director"
 SUCCESSOR_EDL = "0 9 0\n"
-TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
-        "testStockIPhoneAutomaticNextUpHydratesOnlyTheActiveEpisodeCast")
+NEXT_UP_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                "testStockIPhoneAutomaticNextUpHydratesOnlyTheActiveEpisodeCast")
+MANUAL_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+               "testStockIPhoneManualEpisodesPreservesTheConfirmedSuccessorCast")
 
 
 def create_media(root):
@@ -133,7 +135,7 @@ class NextUpCastRelay(EPISODE["EpisodeCastRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--mode", choices=("automatic", "play-next", "refused", "denied-credits"), default="automatic")
+    parser.add_argument("--mode", choices=("automatic", "play-next", "refused", "denied-credits", "manual"), default="automatic")
     parser.add_argument("--plugin-build", required=True, type=Path)
     parser.add_argument("--derived-data", required=True, type=Path)
     parser.add_argument("--result-bundle", required=True, type=Path)
@@ -182,13 +184,14 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_NEXT_UP_CAST_STOCK": json.dumps(stock),
                     "TEST_RUNNER_MOONFIN_IPHONE_NEXT_UP_CAST_MODE": args.mode,
                 })
+                test = MANUAL_TEST if args.mode == "manual" else NEXT_UP_TEST
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
                         "-scheme", "MoonfinNative", "-destination", f"id={args.device}",
                         "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
-                        "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{TEST}",
+                        "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{test}",
                     ], env=env, check=True)
                     result = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),

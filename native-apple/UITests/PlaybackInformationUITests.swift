@@ -2880,16 +2880,25 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(closed.events.filter { ["start", "progress", "stop"].contains($0.event) }.allSatisfy(original))
     }
 
-    // The native Next Up fixture keeps Jellyfin's real compact successor and waits for accepted original cleanup.
     @MainActor
     func testStockIPhoneAutomaticNextUpHydratesOnlyTheActiveEpisodeCast() async throws {
+        try await verifyStockIPhoneSuccessorCast(manual: false)
+    }
+
+    @MainActor
+    func testStockIPhoneManualEpisodesPreservesTheConfirmedSuccessorCast() async throws {
+        try await verifyStockIPhoneSuccessorCast(manual: true)
+    }
+
+    @MainActor
+    private func verifyStockIPhoneSuccessorCast(manual: Bool) async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let username = fixture["MOONFIN_BROWSE_SEARCH_USER"],
               let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
               let supplied = fixture["MOONFIN_IPHONE_NEXT_UP_CAST_STOCK"],
-              let mode = fixture["MOONFIN_IPHONE_NEXT_UP_CAST_MODE"], !mode.isEmpty else {
-            throw XCTSkip("Run the disposable stock Jellyfin iPhone Next Up Cast fixture.")
+              let mode = fixture["MOONFIN_IPHONE_NEXT_UP_CAST_MODE"], !mode.isEmpty, manual == (mode == "manual") else {
+            throw XCTSkip("Run the matching disposable stock Jellyfin iPhone successor Cast fixture.")
         }
         continueAfterFailure = false
 
@@ -2955,7 +2964,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
-        let automatic = mode != "play-next"
+        let automatic = !manual && mode != "play-next"
         let timeout = automatic ? 9 : 0
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
                                "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
@@ -2985,50 +2994,86 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(original(first))
         XCTAssertEqual(first.method, "DirectPlay")
         XCTAssertEqual(first.ticks, 40_000_000)
-        _ = try await wait("The real stock queue exposes the successor in a compact list without People.") {
+        _ = try await wait("The real stock episode listing contains the compact successor without People.") {
             $0.compactLists.contains { $0.authorized && !$0.hasPeople }
         }
 
         let nativePause = nativeTransport(in: app, paused: false).firstMatch
         let nativePlay = nativeTransport(in: app, paused: true).firstMatch
-        let timeline = app.buttons["playback.timeline.open"].firstMatch
-        if !timeline.exists || !app.showsPlaybackControl(in: timeline.frame) { tapPicture(in: app) }
-        XCTAssertTrue(timeline.waitForExistence(timeout: 6))
-        tap(timeline.frame, in: app)
-        let position = app.sliders["Playback Position"].firstMatch
-        XCTAssertTrue(position.waitForExistence(timeout: 8))
-        position.adjust(toNormalizedSliderPosition: 0.90)
-        let jump = app.buttons["Jump to Position"].firstMatch
-        XCTAssertTrue(jump.isHittable)
-        jump.tap()
-        XCTAssertTrue(position.waitForNonExistence(timeout: 8))
-        let nearEnd = try await wait("Native Timeline seeks near the original source end.") {
-            $0.events.contains { original($0) && $0.event == "progress" && ($0.ticks ?? 0) >= 850_000_000 }
+        let expectedStopTicks: Int64
+        if manual {
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            let parentPaused = try await wait("Native Pause holds the exact original before the manual pick.") {
+                $0.events.contains { original($0) && $0.event == "progress" && $0.paused == true }
+            }
+            expectedStopTicks = try XCTUnwrap(parentPaused.events.last {
+                original($0) && $0.event == "progress" && $0.paused == true
+            }?.ticks)
+            XCTAssertLessThan(expectedStopTicks, stock.originalRuntime)
+            let picker = app.buttons["playback.episodes.open"].firstMatch
+            if !picker.exists || !app.showsPlaybackControl(in: picker.frame) { tapPicture(in: app) }
+            XCTAssertTrue(picker.waitForExistence(timeout: 6))
+            XCTAssertTrue(app.showsPlaybackControl(in: picker.frame))
+            tap(picker.frame, in: app)
+            let originalRow = app.buttons["playback.episodes.item." + stock.episode].firstMatch
+            let successorRow = app.buttons["playback.episodes.item." + stock.neighbor].firstMatch
+            XCTAssertTrue(originalRow.waitForExistence(timeout: 8))
+            XCTAssertTrue(successorRow.waitForExistence(timeout: 8) && successorRow.isHittable)
+            let browsing = try await receipt()
+            XCTAssertFalse(hasSuccessorRead(browsing))
+            XCTAssertFalse(browsing.events.contains { $0.event.hasPrefix("stop") })
+            attach(app.screenshot(), named: "Native exact manual Episodes picker")
+            successorRow.tap()
+        } else {
+            let timeline = app.buttons["playback.timeline.open"].firstMatch
+            if !timeline.exists || !app.showsPlaybackControl(in: timeline.frame) { tapPicture(in: app) }
+            XCTAssertTrue(timeline.waitForExistence(timeout: 6))
+            tap(timeline.frame, in: app)
+            let position = app.sliders["Playback Position"].firstMatch
+            XCTAssertTrue(position.waitForExistence(timeout: 8))
+            position.adjust(toNormalizedSliderPosition: 0.90)
+            let jump = app.buttons["Jump to Position"].firstMatch
+            XCTAssertTrue(jump.isHittable)
+            jump.tap()
+            XCTAssertTrue(position.waitForNonExistence(timeout: 8))
+            let nearEnd = try await wait("Native Timeline seeks near the original source end.") {
+                $0.events.contains { original($0) && $0.event == "progress" && ($0.ticks ?? 0) >= 850_000_000 }
+            }
+            if nearEnd.events.last(where: original)?.paused == true {
+                PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+            }
+            expectedStopTicks = stock.originalRuntime
         }
-        if nearEnd.events.last(where: original)?.paused == true {
-            PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
-        }
-        let pending = try await wait("Natural termination requests the exact original Stop.", for: .seconds(32)) {
+        let pending = try await wait("The selected route requests the exact original Stop.", for: .seconds(32)) {
             $0.events.contains { original($0) && $0.event == "stopPending" }
         }
         let oldStop = try XCTUnwrap(pending.events.first { original($0) && $0.event == "stopPending" })
-        XCTAssertEqual(oldStop.ticks, stock.originalRuntime)
-        XCTAssertFalse(hasSuccessorRead(pending))
-        let next = app.buttons["playback.next-up.play"].firstMatch
-        XCTAssertTrue(next.waitForExistence(timeout: 8))
-        XCTAssertTrue(next.label.contains("Episode Cast Neighbor") || app.staticTexts["Episode Cast Neighbor"].exists)
-        if automatic {
-            let timer = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
-            XCTAssertTrue(timer.waitForExistence(timeout: 5))
-            let remaining = try XCTUnwrap(timer.label.split(separator: ":").last.flatMap { Int($0) })
-            XCTAssertTrue((1...timeout).contains(remaining))
-            try await Task.sleep(for: .seconds(remaining) + .milliseconds(900))
-        } else {
-            next.tap()
+        XCTAssertEqual(oldStop.ticks, expectedStopTicks)
+        if !manual {
+            XCTAssertFalse(hasSuccessorRead(pending))
+            let next = app.buttons["playback.next-up.play"].firstMatch
+            XCTAssertTrue(next.waitForExistence(timeout: 8))
+            XCTAssertTrue(next.label.contains("Episode Cast Neighbor") || app.staticTexts["Episode Cast Neighbor"].exists)
+            if automatic {
+                let timer = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+                XCTAssertTrue(timer.waitForExistence(timeout: 5))
+                let remaining = try XCTUnwrap(timer.label.split(separator: ":").last.flatMap { Int($0) })
+                XCTAssertTrue((1...timeout).contains(remaining))
+                try await Task.sleep(for: .seconds(remaining) + .milliseconds(900))
+            } else {
+                next.tap()
+            }
         }
         let held = try await receipt()
-        XCTAssertFalse(hasSuccessorRead(held))
-        XCTAssertFalse(held.events.contains { $0.event == "stop" })
+        XCTAssertFalse(held.events.contains { $0.event == "stop" || $0.item == stock.neighbor })
+        if manual {
+            let confirmed = held.episodeReads.filter { $0.item == stock.neighbor }
+            XCTAssertEqual(confirmed.count, 1)
+            XCTAssertTrue(confirmed.allSatisfy { $0.authorized && $0.peopleRequested && $0.status == 200 && !$0.oldStopAccepted })
+            XCTAssertFalse(app.buttons["playback.next-up.play"].exists)
+        } else {
+            XCTAssertFalse(hasSuccessorRead(held))
+        }
         _ = try await receipt("release", method: "POST")
         if mode == "refused" {
             _ = try await wait("The refusal arrives for the exact original Stop.") {
@@ -3064,7 +3109,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
         let cast = app.buttons["playback.castAndCrew.open"].firstMatch
         if !cast.exists || !app.showsPlaybackControl(in: cast.frame) { tapPicture(in: app) }
-        XCTAssertTrue(cast.waitForExistence(timeout: 8), "The active Next Up episode must offer native Cast & Crew.")
+        XCTAssertTrue(cast.waitForExistence(timeout: 8), "The active successor must offer native Cast & Crew.")
         XCTAssertTrue(app.showsPlaybackControl(in: cast.frame))
         tap(cast.frame, in: app)
         XCTAssertTrue(app.buttons["playback.castAndCrew.done"].waitForExistence(timeout: 8))
@@ -3074,7 +3119,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let selectedCredit = credit(selectedPerson)
         XCTAssertTrue(selectedCredit.waitForExistence(timeout: 5),
                       deniedCredits ? "Authorized inherited Cast should remain when the active Episode read is denied."
-                                    : "The exact active successor must hydrate its own Cast from the compact queue item.")
+                                    : "The active successor must show its exact Episode credits.")
         if deniedCredits {
             XCTAssertTrue(selectedCredit.label.contains("Season Captain"))
             XCTAssertFalse(credit(stock.neighborGuest).exists)
@@ -3088,7 +3133,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertFalse(credit(stock.guest).label.contains("Visiting Analyst"))
         XCTAssertFalse(credit(stock.director).exists)
         XCTAssertFalse(credit(stock.seriesActor).exists)
-        attach(app.screenshot(), named: "Native current Next Up Episode credits")
+        attach(app.screenshot(), named: "Native current successor Episode credits")
         let choosing = try await receipt()
         selectedCredit.tap()
         let back = app.buttons["playback.castAndCrew.back"].firstMatch
@@ -3107,10 +3152,11 @@ final class PlaybackInformationUITests: XCTestCase {
             exactSuccessor($0) && $0.event == "progress" && $0.paused == true
         }?.ticks)
         let successorReads = paused.episodeReads.filter { $0.item == stock.neighbor }
-        XCTAssertTrue(successorReads.allSatisfy { $0.authorized && $0.oldStopAccepted })
+        XCTAssertTrue(successorReads.allSatisfy { $0.authorized })
+        XCTAssertTrue(successorReads.filter { !$0.peopleRequested }.allSatisfy { $0.oldStopAccepted })
         let creditReads = successorReads.filter(\.peopleRequested)
         XCTAssertEqual(creditReads.count, 1)
-        XCTAssertTrue(creditReads.allSatisfy { $0.status == (deniedCredits ? 403 : 200) })
+        XCTAssertTrue(creditReads.allSatisfy { $0.status == (deniedCredits ? 403 : 200) && $0.oldStopAccepted == !manual })
         XCTAssertEqual(paused.castEvents.map(\.id), [selectedPerson])
         XCTAssertEqual(paused.castAppearanceReads.map(\.id), [selectedPerson])
         XCTAssertTrue((paused.castEvents + paused.castAppearanceReads).allSatisfy { $0.authorized && $0.status == 200 })
