@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Movies Library Group by Decade | Audit pinned grouping, flat library scope and saved viewer choices | Verify exact stock decades and Unknown, native focus, saved bookmark playback and unchanged filter and folder behavior. |
 | Jellyfin iPhone HLS Audio choice after a manual Episode pick | Audit the exact phone Episodes picker and reuse verified manual ownership | Verify exact selected Episode, reordered authorized audio, unchanged Cancel, and owed Stop and encoder cleanup. |
-| Jellyfin Apple TV HLS Audio choice after a manual Episode pick | Audit the exact manual Episodes route and reuse typed HLS track carry | Verify the chosen audio on the selected authorized Episode after accepted old Stop and encoder release, with original EDL and native controls. |
+| Jellyfin Apple TV HLS Audio with active embedded PGS | Audit exact authenticated streamed SUP and the verified HLS Audio handoff | Verify a retained original bitmap, genuine alternate audio, refused or mismatched safe path, original source time and native controls. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV HLS Audio after a manual Episode pick, `e0b4532ef`. Signed stock verified exact authorized confirmation, accepted old Stop and encoder release, reordered 960 Hz at successor EDL second 9 with Off and native Play/Pause and Close. Closing during a held Stop released the exact original encoder once. Both refusals, terminal and Direct Play manual PGS, and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin iPhone HLS Audio after Next Up, `3234f433d`. Four signed stock cases verified reordered 960 Hz on the exact successor with Off, accepted old Stop and encoder release, default on ambiguity, and refusal keeping successor activity closed. Episode Off, Movie SRT and signed Apple TV passed. Dedicated resources were retired.
 
