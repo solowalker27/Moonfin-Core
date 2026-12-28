@@ -162,7 +162,7 @@ struct MediaShelf: View {
     var seeAllCard: NativeHomeRowSeeAll? = nil
     var removeFromFavorites: ((MediaItem) -> Void)? = nil
     var changeLatestFavorite: ((MediaItem, Bool) -> Void)? = nil
-    var playHomeMovie: ((MediaItem) -> Void)? = nil
+    var playHomeItem: ((MediaItem) -> Void)? = nil
     var openSeries: ((MediaItem) -> Void)? = nil
     var markActivityWatched: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
@@ -237,7 +237,7 @@ struct MediaShelf: View {
 
     private var rowItemFocused: ((String) -> Void)? {
         #if os(tvOS)
-        if changeLatestFavorite != nil || playHomeMovie != nil || openSeries != nil || markActivityWatched != nil {
+        if changeLatestFavorite != nil || playHomeItem != nil || openSeries != nil || markActivityWatched != nil {
             return { id in
                 contextualCardFocus = id
                 onItemFocused?(id)
@@ -283,60 +283,69 @@ struct MediaShelf: View {
                     .accessibilityIdentifier("home.activity.hide-next-up")
             }
             #if os(tvOS)
-            let focusedMovie = contextualCardFocus == item.id && item.type == "Movie"
-            let playable = focusedMovie && playHomeMovie != nil
-                ? NativeMediaBarActivation.homePlayableMovie(current, policy: kidsModePolicy) : nil
-            let showsMoviePlayback = playable != nil
+            let focusedCard = contextualCardFocus == item.id
+            let playable = focusedCard && playHomeItem != nil
+                ? NativeMediaBarActivation.homePlayableItem(current, policy: kidsModePolicy) : nil
+            let favoriteState = focusedCard && item.type == "Movie" && changeLatestFavorite != nil
+                ? current.userData?.isFavorite : nil
+            let showsNamedActions = playable != nil || favoriteState != nil
             #else
-            let showsMoviePlayback = false
+            let showsNamedActions = false
             #endif
-            if let removeFromFavorites, current.userData?.isFavorite == true, !showsMoviePlayback {
+            if let removeFromFavorites, current.userData?.isFavorite == true, !showsNamedActions {
                 Button("Remove from Favorites", systemImage: "heart.slash") { removeFromFavorites(item) }
             }
             #if os(tvOS)
-            if focusedMovie {
-                let favoriteState = changeLatestFavorite == nil ? nil : current.userData?.isFavorite
-                if playable != nil || favoriteState != nil {
-                    Section(item.name) {
-                        if let playHomeMovie, let playable {
-                            Button(playbackTitle, systemImage: "play.fill") {
-                                guard contextualCardFocus == item.id else { return }
-                                playHomeMovie(playable)
-                            }
-                            .accessibilityIdentifier(shelf.id == HomeSupplement.favoriteMovies.id ? "home.favorites.play" : "home.latest.play")
+            if showsNamedActions {
+                Section(item.name) {
+                    if let playHomeItem, let playable {
+                        let isFavoriteShelf = shelf.id == HomeSupplement.favoriteMovies.id || shelf.id == HomeSupplement.favoriteEpisodes.id
+                        Button(playbackTitle, systemImage: "play.fill") {
+                            guard contextualCardFocus == item.id else { return }
+                            playHomeItem(playable)
                         }
-                        if let changeLatestFavorite, let favoriteState {
-                            let label: LocalizedStringKey = favoriteState ? "Remove from Favorites" : "Add to Favorites"
-                            Button(label, systemImage: favoriteState ? "heart.slash" : "heart") {
-                                guard contextualCardFocus == item.id else { return }
-                                changeLatestFavorite(item, !favoriteState)
-                            }
-                            .accessibilityIdentifier(favoriteState ? "home.latest.remove-favorite" : "home.latest.add-favorite")
-                        } else if let removeFromFavorites, current.userData?.isFavorite == true {
-                            Button("Remove from Favorites", systemImage: "heart.slash") {
-                                guard contextualCardFocus == item.id else { return }
-                                removeFromFavorites(item)
-                            }
+                        .accessibilityIdentifier(isFavoriteShelf ? "home.favorites.play" : "home.latest.play")
+                    }
+                    if let changeLatestFavorite, let favoriteState {
+                        let label: LocalizedStringKey = favoriteState ? "Remove from Favorites" : "Add to Favorites"
+                        Button(label, systemImage: favoriteState ? "heart.slash" : "heart") {
+                            guard contextualCardFocus == item.id else { return }
+                            changeLatestFavorite(item, !favoriteState)
+                        }
+                        .accessibilityIdentifier(favoriteState ? "home.latest.remove-favorite" : "home.latest.add-favorite")
+                    } else if let removeFromFavorites, current.userData?.isFavorite == true {
+                        Button("Remove from Favorites", systemImage: "heart.slash") {
+                            guard contextualCardFocus == item.id else { return }
+                            removeFromFavorites(item)
                         }
                     }
+                    openSeriesAction(for: item)
                 }
-            }
-            if let openSeries, contextualCardFocus == item.id, item.type == "Episode",
-               let seriesID = item.seriesID, !seriesID.isEmpty, seriesID != item.id {
-                Button("Go to Series", systemImage: "tv") {
-                    guard contextualCardFocus == item.id else { return }
-                    openSeries(item)
-                }
-                .accessibilityIdentifier("home.activity.open-series")
+            } else {
+                openSeriesAction(for: item)
             }
             #endif
         }
     }
 
+    #if os(tvOS)
+    @ViewBuilder
+    private func openSeriesAction(for item: MediaItem) -> some View {
+        if let openSeries, contextualCardFocus == item.id, item.type == "Episode",
+           let seriesID = item.seriesID, !seriesID.isEmpty, seriesID != item.id {
+            Button("Go to Series", systemImage: "tv") {
+                guard contextualCardFocus == item.id else { return }
+                openSeries(item)
+            }
+            .accessibilityIdentifier("home.activity.open-series")
+        }
+    }
+    #endif
+
     @ViewBuilder
     private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?) -> some View {
         let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork,
-                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: changeLatestFavorite != nil || playHomeMovie != nil || openSeries != nil || markActivityWatched != nil,
+                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: changeLatestFavorite != nil || playHomeItem != nil || openSeries != nil || markActivityWatched != nil,
                              open: open)
         #if os(tvOS)
         if let play = remotePlaybackAction?(item) {

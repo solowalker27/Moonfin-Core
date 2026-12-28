@@ -309,7 +309,7 @@ struct HomeView: View {
     @State private var pendingFavoriteChange: LocalHomeCardScope?
     @State private var failedFavoriteChange: LocalScopedCard?
     @State private var localScopedCardFocus: LocalScopedCard?
-    @State private var homeMoviePlaybackReturn: LocalScopedCard?
+    @State private var homeCardPlaybackReturn: LocalScopedCard?
     #endif
     @State private var linkedFavoriteResults: [HomeSupplement: LinkedFavorites.Snapshot] = [:]
     @State private var linkedFavoritePages: [HomeSupplement: Task<Void, Never>] = [:]
@@ -1619,8 +1619,8 @@ struct HomeView: View {
                 latestLibraryFocusReturn?.ready = true
                 #if os(tvOS)
                 localHomeCardReturn?.ready = true
-                if let target = homeMoviePlaybackReturn {
-                    homeMoviePlaybackReturn = nil
+                if let target = homeCardPlaybackReturn {
+                    homeCardPlaybackReturn = nil
                     if isCurrentLocalHomeCardScope(target.scope) { localScopedCardFocus = target }
                 }
                 #endif
@@ -2132,16 +2132,16 @@ struct HomeView: View {
         }
     }
 
-    private func playLocalHomeMovie(_ item: MediaItem, scope: LocalHomeCardScope) {
+    private func playLocalHomeItem(_ item: MediaItem, scope: LocalHomeCardScope) {
         guard atCatalogRoot, let catalogPlayFromHome, let session = catalog.server?.session,
-              let movie = NativeMediaBarActivation.homePlayableMovie(catalog.resolved(item), policy: kidsModePolicy) else { return }
+              let playable = NativeMediaBarActivation.homePlayableItem(catalog.resolved(item), policy: kidsModePolicy) else { return }
         func authorizes() -> Bool {
-            federatedActivitySources.isEmpty && isCurrentLocalHomeCardScope(scope, item: movie)
+            federatedActivitySources.isEmpty && isCurrentLocalHomeCardScope(scope, item: playable)
         }
         guard authorizes() else { return }
-        let intent = NativeMediaBarActivation.Intent(item: movie, accountID: session.accountID,
-                                                     source: .homeMovie, authorizes: authorizes)
-        homeMoviePlaybackReturn = .init(scope: scope, id: movie.id)
+        let intent = NativeMediaBarActivation.Intent(item: playable, accountID: session.accountID,
+                                                     source: .homeCard, authorizes: authorizes)
+        homeCardPlaybackReturn = .init(scope: scope, id: playable.id)
         catalogPlayFromHome(intent)
     }
 
@@ -2570,14 +2570,15 @@ struct HomeView: View {
         if let section = HomeSupplement.allCases.first(where: { $0.id == row }),
            let paging = favoriteShelf(for: section) {
             let removeFromFavorites: ((MediaItem) -> Void)?
-            let playHomeMovie: ((MediaItem) -> Void)?
+            let playHomeItem: ((MediaItem) -> Void)?
             let openSeries: ((MediaItem) -> Void)?
             let returnFocus: Binding<String?>?
             #if os(tvOS)
             if isCurrentLocalFavoriteShelf(paging.scope) {
                 removeFromFavorites = { changeLocalFavorite($0, scope: .shelf(paging.scope), enabled: false) }
-                playHomeMovie = section == .favoriteMovies && catalogPlayFromHome != nil && federatedActivitySources.isEmpty
-                    ? { playLocalHomeMovie($0, scope: .shelf(paging.scope)) } : nil
+                let supportsPlayback = section == .favoriteMovies || section == .favoriteEpisodes
+                playHomeItem = supportsPlayback && catalogPlayFromHome != nil && federatedActivitySources.isEmpty
+                    ? { playLocalHomeItem($0, scope: .shelf(paging.scope)) } : nil
                 let favoriteFocus = localScopedCardReturnFocus(.shelf(paging.scope))
                 if let episodeScope = localHomeEpisodeScope(for: row), catalogOpenFullDetails != nil {
                     openSeries = { openLocalEpisodeSeries($0, scope: episodeScope) }
@@ -2588,13 +2589,13 @@ struct HomeView: View {
                 }
             } else {
                 removeFromFavorites = nil
-                playHomeMovie = nil
+                playHomeItem = nil
                 openSeries = nil
                 returnFocus = nil
             }
             #else
             removeFromFavorites = nil
-            playHomeMovie = nil
+            playHomeItem = nil
             openSeries = nil
             returnFocus = nil
             #endif
@@ -2605,7 +2606,7 @@ struct HomeView: View {
                 loadingMore: paging.request != nil, retryingMore: paging.hasFailure,
                 loadMoreIdentifier: "home.favorites.retryPage",
                 onItemFocused: { loadMoreFavoriteShelf(section, focusedID: $0) },
-                removeFromFavorites: removeFromFavorites, playHomeMovie: playHomeMovie, openSeries: openSeries,
+                removeFromFavorites: removeFromFavorites, playHomeItem: playHomeItem, openSeries: openSeries,
                 returnFocus: returnFocus
             )
         }
@@ -2641,7 +2642,7 @@ struct HomeView: View {
         let offersAlternatePlayback = supportsActivityPlaybackMenu && isActivity && !playsOnSelect
             && allowsActivityAction && catalogPlayFromHome != nil && catalog.server?.session.kind == .jellyfin
         let changeLatestFavorite: ((MediaItem, Bool) -> Void)?
-        let playHomeMovie: ((MediaItem) -> Void)?
+        let playHomeItem: ((MediaItem) -> Void)?
         let openSeries: ((MediaItem) -> Void)?
         let markActivityWatched: ((MediaItem) -> Void)?
         let returnFocus: Binding<String?>?
@@ -2655,16 +2656,16 @@ struct HomeView: View {
         }
         if let latestScope = latestMovieScope(for: row) {
             changeLatestFavorite = { changeLocalFavorite($0, scope: .latest(latestScope), enabled: $1) }
-            playHomeMovie = catalogPlayFromHome == nil ? nil : { playLocalHomeMovie($0, scope: .latest(latestScope)) }
+            playHomeItem = catalogPlayFromHome == nil ? nil : { playLocalHomeItem($0, scope: .latest(latestScope)) }
             returnFocus = localScopedCardReturnFocus(.latest(latestScope))
         } else {
             changeLatestFavorite = nil
-            playHomeMovie = nil
+            playHomeItem = nil
             returnFocus = openSeries == nil && markActivityWatched == nil ? nil : localHomeCardReturnFocus(for: row)
         }
         #else
         changeLatestFavorite = nil
-        playHomeMovie = nil
+        playHomeItem = nil
         openSeries = nil
         markActivityWatched = nil
         returnFocus = nil
@@ -2683,7 +2684,7 @@ struct HomeView: View {
             preservesPlaylistOccurrences: row.hasPrefix(HomeCustomRow.discoveredPlaylistPrefix),
             retryingMore: paging?.hasFailure == true,
             loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore",
-            seeAllCard: localLatestSeeAll(for: row), changeLatestFavorite: changeLatestFavorite, playHomeMovie: playHomeMovie,
+            seeAllCard: localLatestSeeAll(for: row), changeLatestFavorite: changeLatestFavorite, playHomeItem: playHomeItem,
             openSeries: openSeries,
             markActivityWatched: markActivityWatched, returnFocus: returnFocus
         )
