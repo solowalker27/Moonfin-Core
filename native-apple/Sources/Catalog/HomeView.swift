@@ -19,6 +19,7 @@ struct HomeView: View {
         let session: ServerSession?
         let rows: [HomeCustomRow]
         let revision: Int
+        let discoveredOptions: HomeCollectionRowOptions?
     }
 
     private struct CollectionDiscoveryLoad: Equatable {
@@ -203,6 +204,7 @@ struct HomeView: View {
     @State private var rewatchItems: [MediaItem] = []
     @State private var customItems: [String: [MediaItem]] = [:]
     @State private var customItemsOwner: ServerSession?
+    @State private var completedCustomLoad: CustomLoad?
     @State private var discoveredCollections: (load: CollectionDiscoveryLoad, rows: [HomeCustomRow])?
     @State private var customGenre: HomeCustomRow?
     @State private var seerrHome = SeerrManagedHome()
@@ -875,9 +877,10 @@ struct HomeView: View {
     }
 
     private var customLoad: CustomLoad {
-        CustomLoad(session: catalog.server?.session,
-                   rows: customRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) },
-                   revision: catalog.homeRevision)
+        let rows = customRows.filter { layout.isEnabled(row: $0.id, accountID: accountID) }
+        let hasDiscoveredRows = rows.contains { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
+        return CustomLoad(session: catalog.server?.session, rows: rows, revision: catalog.homeRevision,
+                          discoveredOptions: hasDiscoveredRows ? layout.collectionRowOptions(accountID: accountID) : nil)
     }
 
     private var recommendationLoad: RecommendationLoad {
@@ -1622,16 +1625,24 @@ struct HomeView: View {
         if customItemsOwner != server.session {
             customItemsOwner = server.session
             customItems = [:]
+            completedCustomLoad = nil
         }
         let ids = Set(load.rows.map(\.id))
         customItems = customItems.filter { ids.contains($0.key) }
         guard load.revision > 0 else { return }
+        let rows: [HomeCustomRow]
+        if let previous = completedCustomLoad, previous.session == load.session, previous.revision == load.revision,
+           previous.rows == load.rows, previous.discoveredOptions != load.discoveredOptions {
+            rows = load.rows.filter { $0.id.hasPrefix(HomeCustomRow.discoveredCollectionPrefix) }
+        } else {
+            rows = load.rows
+        }
         await withTaskGroup(of: (String, [MediaItem]?).self) { group in
-            var pending = load.rows.makeIterator()
+            var pending = rows.makeIterator()
             func enqueue() {
                 guard let row = pending.next() else { return }
                 group.addTask {
-                    let items = try? await row.items(on: server)
+                    let items = try? await row.items(on: server, discoveredOptions: load.discoveredOptions ?? .init())
                     return (row.id, items.map { HomeCustomRow.preview($0) })
                 }
             }
@@ -1642,6 +1653,7 @@ struct HomeView: View {
                 enqueue()
             }
         }
+        if !Task.isCancelled, load == customLoad { completedCustomLoad = load }
     }
 
     #if os(iOS)

@@ -29,6 +29,7 @@ GROUPS_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditH
 CUSTOM_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeAddsAndRemovesTheExactCollection"
 DISCOVERY_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinEditHomeDiscoversOnlyOptedInCollectionShelves"
 SORT_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinCollectionRowSortUsesServerOrderAndStaysWithItsViewer"
+MEMBER_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinDiscoveredCollectionMemberOrderKeepsSeriesCollapsed"
 USERNAME = "Hidden Home Paging Viewer"
 PEER_USERNAME = "Collection Row Peer"
 COLLECTION_NAME = "Evening Collection"
@@ -140,7 +141,8 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
     next_up = actual_pages(viewer, viewer_id, "nextUp", *next_counts)
     assert all(item["series"] for item in next_up)
     collection_sort = layout == "edit-collection-sort"
-    collection_workflow = layout in {"edit-collection", "edit-discovered"} or collection_sort
+    collection_members = layout == "edit-collection-members"
+    collection_workflow = layout in {"edit-collection", "edit-discovered"} or collection_sort or collection_members
     edit_order = layout in {"edit-order", "edit-groups"} or collection_workflow
     resume_prefix = 0 if edit_order or layout == "standalone" else len(resume) if exhaust else 2 * PAGE_SIZE
     next_prefix = 0 if edit_order or layout == "standalone-resume" else len(next_up) if exhaust else 2 * PAGE_SIZE
@@ -198,7 +200,7 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
 
     previous_scan = completed_scan()
     peer, peer_id, peer_password = HIDE["ordinary_viewer"](admin, address, PEER_USERNAME)
-    owned, target, neighbor = resume
+    owned, target, neighbor = resume[:3]
     manual_title = "Zulu Fixture Collection" if collection_sort else COLLECTION_NAME
     candidate_title = "Alpha Fixture Collection" if collection_sort else COLLECTION_NAME
 
@@ -223,25 +225,35 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
         links[third] = (third_title, neighbor)
     assert len(links) == (3 if collection_sort else 2)
 
+    members = {collection: [movie["id"]] for collection, (_, movie) in links.items()}
+    if collection_members:
+        extra = resume[3]
+        series_id = next_up[0]["series"]
+        episode_id = next_up[0]["id"]
+        series = viewer.request(f"/Users/{viewer_id}/Items/{series_id}")
+        assert series["Type"] == "Series" and series["Name"] == "Paging Next Up Series 00"
+        members[kept].append(neighbor["id"])
+        members[candidate].extend([extra["id"], series_id])
+
     # The first BoxSet also creates Jellyfin's virtual Collections library.
     # Write the exact links once that new library has completed its first scan.
     admin.request("/Library/Refresh", "POST")
     completed_scan(after=previous_scan)
-    for collection, (_, movie) in links.items():
-        admin.request(f"/Collections/{collection}/Items?" + urlencode({"Ids": movie["id"]}), "POST")
+    for collection, ids in members.items():
+        admin.request(f"/Collections/{collection}/Items?" + urlencode({"Ids": ",".join(ids)}), "POST")
 
     def collections(viewer, viewer_id):
         scope = f"/Users/{viewer_id}/Items?"
         query = urlencode({"IncludeItemTypes": "BoxSet", "Recursive": "true"})
         available = {item["Id"]: item["Name"] for item in viewer.request(scope + query)["Items"]}
         return (available, {
-            collection: [item["Id"] for item in viewer.request(scope + urlencode(
-                {"ParentId": collection, "Recursive": "false"}))["Items"]]
+            collection: sorted(item["Id"] for item in viewer.request(scope + urlencode(
+                {"ParentId": collection, "Recursive": "false"}))["Items"])
             for collection in links
         })
 
     expected = ({collection: title for collection, (title, _) in links.items()},
-                {collection: [item["id"]] for collection, (_, item) in links.items()})
+                {collection: sorted(ids) for collection, ids in members.items()})
     for _ in range(25):
         observed = (collections(viewer, viewer_id), collections(peer, peer_id))
         if observed == (expected, expected):
@@ -249,7 +261,8 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
         time.sleep(1)
     else:
         raise RuntimeError(f"Stock Jellyfin did not index the controlled collections and their exact members: {observed}")
-    stock["hidden"] += ["item:" + item["id"] for item in (owned, target)]
+    hidden_movies = resume[:4] if collection_members else (owned, target)
+    stock["hidden"] += ["item:" + item["id"] for item in hidden_movies]
     movie = viewer.request(f"/Users/{viewer_id}/Items/{target['id']}")
     source, = movie["MediaSources"]
     after_collections = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
@@ -280,12 +293,29 @@ def prepare(address, exhaust, movie_count, next_up_count, layout, hold_first):
             "members": {collection: movie["id"] for collection, (_, movie) in links.items()},
         }
 
+    if collection_members:
+        def ordered(collection, **order):
+            query = urlencode({"ParentId": collection, "Recursive": "false", "Limit": 18, **order})
+            return [item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Items?{query}")["Items"]]
+
+        original = ordered(candidate)
+        reverse_name = ordered(candidate, SortBy="SortName", SortOrder="Descending")
+        assert set(original) == set(reverse_name) == set(members[candidate])
+        assert original != reverse_name and reverse_name[-1] == series_id, (original, reverse_name)
+        assert episode_id not in original
+        stock["collectionMembers"] = {
+            "series": series_id, "episode": episode_id,
+            "defaultOrder": original, "reverseNameOrder": reverse_name, "manualOrder": ordered(kept),
+        }
+
     def verify_after():
         observed = (collections(viewer, viewer_id), collections(peer, peer_id))
         assert observed == (expected, expected), observed
-        for item in (owned, neighbor, target) if collection_sort else (owned, neighbor):
+        untouched = [item for item in resume if item["id"] != target["id"]] if collection_members else (
+            (owned, neighbor, target) if collection_sort else (owned, neighbor))
+        for item in untouched:
             assert HIDE["user_data"](viewer, item) == {"position": bookmark_ticks[item["id"]], "played": False}
-        for item in (owned, neighbor, target):
+        for item in resume:
             assert HIDE["user_data"](peer, item) == {"position": 0, "played": False}
         return {"stockCollectionsIntact": True, "unplayedBookmarksIntact": True, "secondViewerStockStateIntact": True}
 
@@ -317,6 +347,8 @@ class PagingRelay(ACTIVITY["ActivityRelay"]):
                                                      "authorized": authorized and scope})
             elif "startindex" in query and query["startindex"] != "0":
                 self.server.receipt["otherPaging"].append(dict(path=path, status=status))
+            if self.server.series_id and path == f"/Shows/{self.server.series_id}/Episodes" and self.command == "GET":
+                self.server.receipt["seriesEpisodes"].append({"authorized": authorized, "status": status})
             if self.server.collection_ids:
                 collection = query.get("parentid")
                 if self.command == "GET" and (collection in self.server.collection_ids or query.get("includeitemtypes") == "BoxSet"):
@@ -349,7 +381,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
     parser.add_argument("--case", choices=("later-visible", "exhausted"), required=True)
-    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection", "edit-discovered", "edit-collection-sort"), default="combined")
+    parser.add_argument("--layout", choices=("combined", "standalone", "standalone-resume", "standalone-both", "edit-order", "edit-groups", "edit-collection", "edit-discovered", "edit-collection-sort", "edit-collection-members"), default="combined")
     parser.add_argument("--hold-first", action="store_true", help="Hold the first continuation of the row under test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -358,7 +390,7 @@ def main():
     if args.hold_first and (args.layout not in {"standalone", "standalone-both"} or args.case != "later-visible"):
         parser.error("--hold-first requires later-visible with the standalone or standalone-both layout.")
     edit_home_tests = {"edit-order": ORDER_UI, "edit-groups": GROUPS_UI, "edit-collection": CUSTOM_UI, "edit-discovered": DISCOVERY_UI,
-                       "edit-collection-sort": SORT_UI}
+                       "edit-collection-sort": SORT_UI, "edit-collection-members": MEMBER_UI}
     if args.layout in edit_home_tests and args.case != "later-visible":
         parser.error("The Edit Home layouts use the later-visible case.")
     with TemporaryDirectory(prefix="moonfin-stock-tv-hidden-paging-") as temporary:
@@ -374,6 +406,8 @@ def main():
             movie_count, next_up_count = 1, 1
         if args.layout in {"edit-collection", "edit-discovered", "edit-collection-sort"}:
             movie_count = 3
+        if args.layout == "edit-collection-members":
+            movie_count = 5
         test = edit_home_tests.get(args.layout, RESUME_UI if resume_series else UI)
         make_media(root, movie_count, next_up_count, resume_series)
         container = subprocess.check_output([
@@ -396,6 +430,7 @@ def main():
                 collection = stock.get("editCollection")
                 relay.peer_id = collection["peer"] if collection else None
                 sorting = stock.get("collectionSort")
+                relay.series_id = stock.get("collectionMembers", {}).get("series")
                 relay.collection_ids = (set(sorting["titles"]) if sorting else
                                         {collection["added"], collection["retained"]} if collection else set())
                 relay.lock = Lock()
@@ -403,7 +438,7 @@ def main():
                                    if args.hold_first else None)
                 relay.released = Event()
                 relay.receipt = {"transport": [], "details": [], "edl": [], "pages": [], "otherPaging": [], "held": False,
-                                 "collections": [], "unexpectedWrites": []}
+                                 "collections": [], "unexpectedWrites": [], "seriesEpisodes": []}
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{

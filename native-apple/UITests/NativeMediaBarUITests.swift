@@ -2300,6 +2300,240 @@ final class NativeMediaBarUITests: XCTestCase {
         XCTAssertTrue(finished.unexpectedWrites.isEmpty && finished.transport.isEmpty)
     }
 
+    // Translate the pinned stock collection-member sort path without expanding a series into episodes.
+    @MainActor
+    func testStockJellyfinDiscoveredCollectionMemberOrderKeepsSeriesCollapsed() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_TV_HIDDEN_PAGING_KEY"],
+              let fixture = environment["MOONFIN_TV_HIDDEN_PAGING_STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin discovered collection member fixture.")
+        }
+        struct Stock: Decodable {
+            struct Collection: Decodable {
+                let retained: String
+                let added: String
+                let targetMovie: String
+                let targetDetails: String
+                let targetSource: String
+                let bookmarkTicks: Int64
+            }
+            struct Members: Decodable {
+                let series: String
+                let episode: String
+                let defaultOrder: [String]
+                let reverseNameOrder: [String]
+                let manualOrder: [String]
+            }
+            let editCollection: Collection
+            let collectionMembers: Members
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let collection: String?
+                let status: Int
+                let viewer: String
+                let limit: Int
+                let recursive: String?
+                let sortBy: String?
+                let sortOrder: String?
+            }
+            struct Detail: Decodable { let item: String; let status: Int; let authorized: Bool }
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let position: Int64?
+                let status: Int
+                let authorized: Bool
+            }
+            struct OnlyCount: Decodable {}
+            let collections: [Read]
+            let details: [Detail]
+            let seriesEpisodes: [OnlyCount]
+            let transport: [Event]
+            let unexpectedWrites: [OnlyCount]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(fixture.utf8))
+        let collection = stock.editCollection
+        let members = stock.collectionMembers
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var result = try await receipt()
+            while !condition(result), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                result = try await receipt()
+            }
+            XCTAssertTrue(condition(result), "Expected a scoped stock Jellyfin collection read or playback event.")
+            return result
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let field = app.buttons["home.collections.sort"].firstMatch
+        let direction = app.buttons["home.collections.sort-order"].firstMatch
+        let manualID = "home-custom:10:collection\(collection.retained.utf8.count):\(collection.retained)"
+        let foundID = "home-discovered-collection:\(collection.added.lowercased())"
+        let manual = app.staticTexts["catalog.shelf.heading.\(manualID)"].firstMatch
+        let automatic = app.staticTexts["catalog.shelf.heading.\(foundID)"].firstMatch
+
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let identifier = element.identifier
+            let cell = identifier.isEmpty ? app.cells[element.label].firstMatch :
+                app.cells.containing(element.elementType, identifier: identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func reach(_ element: XCUIElement, using direction: XCUIRemote.Button, moves: Int = 29) {
+            for _ in 0..<moves {
+                if focused(element) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func waitForFocus(_ element: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(6)
+            while !focused(element), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func assertOrder(_ ordered: [String], in heading: XCUIElement, using direction: XCUIRemote.Button = .down) {
+            for _ in 0..<8 {
+                if heading.exists && ordered.allSatisfy({ card($0).exists }) { break }
+                remote.press(direction)
+            }
+            XCTAssertTrue(heading.exists, app.debugDescription)
+            let cards = ordered.map(card)
+            XCTAssertTrue(cards.allSatisfy(\.exists), app.debugDescription)
+            XCTAssertTrue(cards.allSatisfy { $0.frame.minY >= heading.frame.minY })
+            let centers = cards.map { $0.frame.midX }
+            XCTAssertEqual(centers, centers.sorted(), "The Home rail must show the stock member order.")
+            XCTAssertEqual(Set(centers).count, ordered.count)
+        }
+        func openEditor() {
+            reach(options, using: .down, moves: 12)
+            remote.press(.select)
+            let edit = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Edit Home")).firstMatch
+            XCTAssertTrue(edit.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func select(_ label: String, from picker: XCUIElement, choices title: String) async throws {
+            reach(picker, using: .down)
+            remote.press(.select)
+            let choices = app.navigationBars[title].firstMatch
+            XCTAssertTrue(choices.waitForExistence(timeout: 8), app.debugDescription)
+            let option = app.buttons[label].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 8), app.debugDescription)
+            reach(option, using: .down, moves: 7)
+            remote.press(.select)
+            XCTAssertTrue(choices.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await waitForFocus(picker)
+        }
+        func focusFirstMember(_ id: String) {
+            let item = card(id)
+            for _ in 0..<8 {
+                if focused(item) || focused(home) { break }
+                remote.press(.up)
+            }
+            if !focused(item) { reach(item, using: .down, moves: 9) }
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        assertOrder(members.manualOrder, in: manual)
+        assertOrder(members.defaultOrder, in: automatic)
+        let initial = try await receipt()
+        XCTAssertTrue(initial.seriesEpisodes.isEmpty)
+        XCTAssertFalse(members.defaultOrder.contains(members.episode))
+        XCTAssertFalse(initial.collections.contains { $0.collection == nil && $0.limit == 18 })
+        openEditor()
+        try await select("Name", from: field, choices: "Collections Row Sorting")
+        try await select("Descending", from: direction, choices: "Sort Order")
+        let sorted = try await received { state in
+            state.collections.contains {
+                $0.viewer == "active" && $0.collection == collection.added && $0.sortBy == "SortName" &&
+                    $0.sortOrder == "Descending" && $0.recursive == "false" && $0.limit == 18 && $0.status == 200
+            }
+        }
+        XCTAssertTrue(sorted.seriesEpisodes.isEmpty, "A collapsed discovered series must not fetch its episodes.")
+        XCTAssertTrue(sorted.collections.filter { $0.collection == collection.retained }.allSatisfy { $0.sortBy == nil && $0.sortOrder == nil })
+        XCTAssertTrue(sorted.collections.filter { $0.collection == nil }.allSatisfy {
+            $0.limit == 250 && $0.sortBy == "SortName" && $0.sortOrder == "Ascending"
+        })
+        remote.press(.menu)
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8), app.debugDescription)
+        assertOrder(members.reverseNameOrder, in: automatic, using: .up)
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        assertOrder(members.manualOrder, in: manual)
+        assertOrder(members.reverseNameOrder, in: automatic)
+
+        let first = try XCTUnwrap(members.reverseNameOrder.first)
+        focusFirstMember(first)
+        let seriesPosition = try XCTUnwrap(members.reverseNameOrder.firstIndex(of: members.series))
+        for _ in 0..<seriesPosition { remote.press(.right) }
+        XCTAssertTrue(focused(card(members.series)), app.debugDescription)
+        remote.press(.select)
+        let details = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await received { $0.details.contains { $0.item == members.series && $0.authorized && $0.status == 200 } }
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await waitForFocus(card(members.series))
+
+        let moviePosition = try XCTUnwrap(members.reverseNameOrder.firstIndex(of: collection.targetMovie))
+        for _ in moviePosition..<seriesPosition { remote.press(.left) }
+        XCTAssertTrue(focused(card(collection.targetMovie)), app.debugDescription)
+        remote.press(.select)
+        let synopsis = app.staticTexts[collection.targetDetails].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(play.label, "Resume")
+        reach(play, using: .down, moves: 6)
+        remote.press(.select)
+        XCTAssertTrue(app.playerCloseControl.waitForExistence(timeout: 12), app.debugDescription)
+        let playing = try await received {
+            $0.transport.contains { $0.event == "start" } &&
+                $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > collection.bookmarkTicks + 5_000_000 }
+        }
+        let start = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.source, collection.targetSource)
+        XCTAssertEqual(start.position, collection.bookmarkTicks)
+        remote.press(.menu)
+        XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(synopsis.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await waitForFocus(card(collection.targetMovie))
+        let stopped = try await received { $0.transport.contains { $0.event == "stop" && $0.session == session } }
+        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                       ["negotiate", "start", "stop"])
+        XCTAssertTrue(stopped.transport.allSatisfy {
+            $0.item == collection.targetMovie && $0.authorized && (200..<300).contains($0.status)
+        })
+        XCTAssertTrue(stopped.collections.allSatisfy { $0.viewer == "active" && $0.status == 200 })
+        XCTAssertTrue(stopped.unexpectedWrites.isEmpty)
+    }
+
     @MainActor
     func testStockJellyfinEditHomeMovesOneVisibleRowAcrossDisabledPinnedLibraries() async throws {
         let environment = ProcessInfo.processInfo.environment

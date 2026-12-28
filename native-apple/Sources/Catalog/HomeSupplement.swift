@@ -22,11 +22,11 @@ struct HomeCollectionRowOptions: Codable, Equatable, Sendable {
             }
         }
 
-        var sortBy: String {
-            switch self {
-            case .playlistOrder, .myRating: "SortName"
-            case .items(let field): field.rawValue
-            }
+        var sortBy: String { memberSortBy ?? "SortName" }
+
+        var memberSortBy: String? {
+            guard case .items(let field) = self else { return nil }
+            return field.rawValue
         }
     }
 

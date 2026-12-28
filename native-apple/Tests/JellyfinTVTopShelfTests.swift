@@ -311,6 +311,25 @@ final class AppleTVCollectionShelfSortingTests: XCTestCase {
         }
     }
 
+    func testDiscoveredCollectionMembersKeepServerOrderForDedicatedFallbackAndForwardExplicitSort() throws {
+        let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://fixture.test/prefix")!,
+            serverName: "Fixture", kind: .jellyfin, userID: "selected-viewer", userName: "Viewer",
+            token: "fixture-collection-member-token", deviceID: "fixture-device"))
+        let client = LibraryListsClient(server: server)
+        for (sort, expected) in [(HomeCollectionRowOptions.Sort.playlistOrder, nil),
+                                 (.myRating, nil), (.items(.dateAdded), "DateCreated,SortName")] {
+            let request = try client.jellyfinDiscoveredCollectionMembersRequest("the-collection",
+                options: .init(sort: sort, descending: true))
+            XCTAssertEqual(request.httpMethod, "GET")
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/prefix/Users/selected-viewer/Items")
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            var expectedQuery = ["ParentId": "the-collection", "Recursive": "false", "Limit": "18", "SortOrder": "Descending"]
+            expectedQuery["SortBy"] = expected
+            XCTAssertEqual(Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") }), expectedQuery)
+        }
+    }
+
     func testCollectionRowSortDefaultsAndPersistsPerViewer() {
         var layout = HomeLayout()
         XCTAssertEqual(layout.collectionRowOptions(accountID: "other").sort, .playlistOrder)
@@ -349,6 +368,8 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             struct SortFixture: Decodable { let titleOrder: [String] }
             let editCollection: Collection?
             let collectionSort: SortFixture?
+            struct MemberFixture: Decodable { let series: String }
+            let collectionMembers: MemberFixture?
             let viewer: String
             let hidden: Set<String>
             let standalone: Bool
@@ -387,12 +408,14 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             layout.saveCustomRow(.init(source: .collection(collection.retained), title: collection.title), accountID: viewer.accountID)
             let targetTitle = collection.targetTitle ?? collection.title
             layout.saveCustomRow(.init(source: .collection(collection.added), title: targetTitle), accountID: second.accountID)
-            if stock.collectionSort != nil {
+            if stock.collectionSort != nil || stock.collectionMembers != nil {
                 let discovered = HomeCustomRow(source: .discoveredCollection(collection.added), title: targetTitle)
                 layout.setDiscoversCollectionRows(true, accountID: viewer.accountID)
                 layout.setEnabled(true, row: discovered.id, accountID: viewer.accountID)
-                layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: viewer.accountID)
-                layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: second.accountID)
+                if stock.collectionSort != nil {
+                    layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: viewer.accountID)
+                    layout.setEnabled(true, row: HomeSupplement.collections.id, accountID: second.accountID)
+                }
             }
             layout.setEnabled(false, row: HomeLayout.pinnedLibraries, accountID: second.accountID)
             if let order = stock.editOrder {
