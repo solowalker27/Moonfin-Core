@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV discovered genre shelf sorting | Audit the pinned Genre Row Options and exact stock ordering | Verify the bounded authorized stock sort, real rendered ordering, per-viewer relaunch and independent manual and aggregate shelves. |
+| Jellyfin Apple TV discovered genre shelf paging | Audit the pinned continuation after 15 items and preserve the active sort and media scope | Verify the next authorized page, stable exact card focus and playback, and clean exhaustion and cancellation. |
 | Jellyfin iPhone Live TV stream recovery | Audit native short interruption recovery and retry after sustained failure | Verify the exact tuned source, rewind position, visible native Retry and one Stop and tuner release per logical session on stock Jellyfin. |
 | Jellyfin Apple TV secondary subtitle spacing | Audit the pinned directional spacing control and viewer-scoped preference | Verify actual spacing on an authorized dual-caption EDL frame with unchanged primary position, palette and relative size, and reusable native transport. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Genre Row Options, `db6b0eb64`. Thirty-two signed checks verified real Name and both Date Added orders, exact authenticated aggregate and member scope, preserved manual/editor ordering and independent viewer defaults. Native bookmark and Back, Collection and Playlist regressions, and the signed iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin iPhone offline M2TS Originals, `55dd1ffce`. Signed stock verified exact unchanged alternate bytes, active Japanese AC-3, local Resume and paused seek, genuine extracted bitmap and Off, and a local bookmark with Jellyfin blocked in the optional Aether build. MKV, standard AVKit MP4, ownership tests and a standard signed Apple TV build passed. Dedicated resources were retired.
 
