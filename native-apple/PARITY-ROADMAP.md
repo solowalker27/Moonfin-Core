@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Edit Home custom rows | Audit the pinned add and remove flow for a local collection row | Check exact row identity and viewer scope, usable Siri Remote focus on return, and a durable Home shelf with bookmark playback. |
 | Jellyfin iPhone in-player embedded PGS | Verify the native chooser and exact embedded bitmap on a stock MKV playback session | Compare the pinned in-player choice. Check stock extraction and rendering, the selected audio, Off and fallback while preserving the current source clock. |
-| Jellyfin Apple TV embedded PGS in terminal Next Up | Verify the exact embedded selection and audio on natural or timed succession | Check accepted Stop first, the authorized reordered bitmap, EDL and safe outcomes for refusal, Off and unavailable extraction. |
+| Jellyfin Apple TV Timeline remote focus | Reproduce the ignored first Play/Pause after Back on the current branch | Test an AVKit-owned Timeline entry with native focus and one Back. Require exact-source previews and seeking across repeated opens alongside stock live rewind. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV terminal Next Up embedded PGS, `4bd6fc2f8`. Nine signed stock workflows verified terminal Play Next and timed autoplay, accepted original Stop and encoder release before any successor request, exact Japanese and reordered bitmap at EDL second nine, and safe refusal, Off, ambiguity and unavailable extraction. The combined signed Apple TV replay and generic iPhone build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Edit Home disabled groups, `2113fdb6d`. Signed stock verified initial enabled-row focus, independent group expansion, exact visibility changes, focus on an offscreen neighbor, and durable enabled order after Back and relaunch. Row movement, real bookmark playback, the signed iPhone build and 67 locale catalogs passed. Dedicated resources were retired.
 
