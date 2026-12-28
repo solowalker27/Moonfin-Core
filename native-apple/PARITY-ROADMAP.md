@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Artists Home shelf | Audit pinned Music Artist eligibility and reuse the native Artist detail route | Verify a separate opt-in shelf with exact artist paging, authorized related albums and playback, Back focus and separate viewers. |
 | Jellyfin iPhone primary caption size | Audit the pinned size defaults, choices and picture scaling for each viewer and output profile | Verify text size using exact rendered cues and preserve saved values and existing subtitle position. |
-| Jellyfin Apple TV Quick Connect phone approval QR | The referenced certificate transfer does not fit the current native pairing setup. Continue with the stock Quick Connect entry flow. | Verify the exact same-origin approval URL and visible provider code, and keep Back, expiry and sign-in scope unchanged. |
+| Jellyfin Apple TV audiobook sleep timer dismissal | Audit the replacement chooser after a real elapsed timer | Verify closing the chooser leaves the exact audiobook paused and preserves native focus and deliberate playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Quick Connect approval QR, `115c4c339`. Seven signed checks verified the actual QR pixels and exact selected server and proxy path on stock Jellyfin 12.4 and 10.11.8, one Back and a single fresh redemption, and manual code with controlled older version metadata. The signed iPhone and Top Shelf builds passed. Dedicated resources were retired.
 
 - Jellyfin iPhone primary text position, `8bb21387b`. Signed stock measured 54.33 points of lift at 24% of the letterboxed picture, retained secondary cue spacing and verified the independent 4% default and separate HDR settings. Sixteen hosted checks, stock PGS and the signed Apple TV build passed. Physical HDR remains open. Dedicated resources were retired.
 
