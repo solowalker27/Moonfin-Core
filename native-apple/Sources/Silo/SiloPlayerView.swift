@@ -1046,7 +1046,7 @@ private struct SiloPlayerView: View {
     @ViewBuilder
     private var primarySubtitleDelayPanel: some View {
         if showsPrimarySubtitleDelay, canAdjustPrimarySubtitleDelay {
-            PrimarySubtitleDelayPanel(milliseconds: Binding(
+            SubtitleDelayPanel(milliseconds: Binding(
                 get: { primarySubtitleDelayMilliseconds },
                 set: { if canAdjustPrimarySubtitleDelay { primarySubtitleDelayMilliseconds = $0 } }
             ), preview: {

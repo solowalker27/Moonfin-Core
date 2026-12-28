@@ -179213,6 +179213,47 @@
         }
       }
     },
+    "Secondary Delay Adjustment": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajust del retard secundari"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toissijaisen viiveen säätö"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Décalage des sous-titres secondaires"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Regolazione Ritardo Secondario"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "보조 자막 지연 조정"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İkincil Gecikme Ayarı"
+          }
+        }
+      }
+    },
     "Secondary Subtitles": {
       "extractionState": "manual",
       "localizations": {

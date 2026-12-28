@@ -161,7 +161,7 @@ final class LiveTVChannelPickerTests: XCTestCase {
             var colors = JellyfinTVSecondaryCaptionColors()
             colors.set(.green, for: viewer.accountID)
             defaults.set(colors.data, forKey: JellyfinTVSecondaryCaptionColors.storageKey)
-        } else if sheet == "subtitles-secondary-spacing-paused" {
+        } else if sheet == "subtitles-secondary-spacing-paused" || sheet == "subtitles-secondary-timing-paused" {
             var captions = JellyfinTVCaptionPreferences(data: Data())
             captions.setSize(24, for: viewer.accountID, isHDR: false, separatesHDR: false)
             captions.setOffset(0.12, for: viewer.accountID, isHDR: false, separatesHDR: false)
@@ -172,6 +172,11 @@ final class LiveTVChannelPickerTests: XCTestCase {
             var legacy = SecondarySubtitleAppearance()
             legacy.separation = 0.05
             defaults.set(legacy.data, forKey: SecondarySubtitleAppearance.storageKey)
+            if sheet == "subtitles-secondary-timing-paused" {
+                var spacing = JellyfinTVSecondaryCaptionSpacing()
+                spacing.setOffset(0.04, for: viewer.accountID)
+                defaults.set(spacing.data, forKey: JellyfinTVSecondaryCaptionSpacing.storageKey)
+            }
             var colors = JellyfinTVSecondaryCaptionColors()
             colors.set(.green, for: viewer.accountID)
             defaults.set(colors.data, forKey: JellyfinTVSecondaryCaptionColors.storageKey)

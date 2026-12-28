@@ -77,8 +77,11 @@ enum SecondarySubtitleRules {
         "wel": "cym"
     ]
 
+    private static let maximumDelaySeconds = 5.0
+    static let maximumDelayMilliseconds = Int(maximumDelaySeconds * 1_000)
+
     static func delay(_ value: Double) -> Double {
-        value.isFinite ? min(5, max(-5, value)) : 0
+        value.isFinite ? min(maximumDelaySeconds, max(-maximumDelaySeconds, value)) : 0
     }
 
     static func cueTime(mediaTime: Double, delay: Double) -> Double {

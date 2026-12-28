@@ -586,7 +586,7 @@ private struct TVPrimarySubtitleTiming: View {
     private var canAdjust: Bool { session.offersPrimarySubtitleDelay && session.selectedExternalSubtitle == trackID }
 
     var body: some View {
-        PrimarySubtitleDelayPanel(milliseconds: Binding(
+        SubtitleDelayPanel(milliseconds: Binding(
             get: { session.primarySubtitleDelayMilliseconds },
             set: { if canAdjust { session.setPrimarySubtitleDelay($0) } }
         ), preview: { canAdjust ? session.primarySubtitlePreview : nil }) { dismiss() }
@@ -594,6 +594,19 @@ private struct TVPrimarySubtitleTiming: View {
             .onChange(of: canAdjust) { _, available in
                 if !available { dismiss() }
             }
+    }
+}
+
+private struct TVSecondarySubtitleTiming: View {
+    let session: NativePlayerSession
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        SubtitleDelayPanel(milliseconds: Binding(
+            get: { session.secondarySubtitleDelayMilliseconds },
+            set: { session.setSecondarySubtitleDelay(Double($0) / 1_000) }
+        ), track: .secondary, preview: { session.secondarySubtitlePreview }) { dismiss() }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 #endif
@@ -727,19 +740,19 @@ private struct SecondarySubtitleSettingsView: View {
             #endif
             Section("Timing") {
                 #if os(tvOS)
-                Button("Show Earlier", systemImage: "minus") { adjustDelay(by: -100) }
-                    .disabled(delayMilliseconds <= -5_000)
-                LabeledContent("Delay", value: delayLabel)
-                Button("Show Later", systemImage: "plus") { adjustDelay(by: 100) }
-                    .disabled(delayMilliseconds >= 5_000)
+                if showsEnableSwitch {
+                    NavigationLink {
+                        TVSecondarySubtitleTiming(session: session)
+                    } label: {
+                        LabeledContent("Delay", value: delayLabel)
+                    }
+                    .accessibilityIdentifier("playback.secondarySubtitleDelay.open")
+                } else {
+                    legacyTimingControls
+                }
                 #else
-                Stepper(onIncrement: { adjustDelay(by: 100) }, onDecrement: { adjustDelay(by: -100) }) {
-                    LabeledContent("Delay", value: delayLabel)
-                }
+                legacyTimingControls
                 #endif
-                if delayMilliseconds != 0 {
-                    Button("Reset Delay") { session.setSecondarySubtitleDelay(0) }
-                }
             }
             Section("Appearance") {
                 foregroundPicker
@@ -755,7 +768,24 @@ private struct SecondarySubtitleSettingsView: View {
         .navigationTitle("Secondary Subtitle")
     }
 
-    private var delayMilliseconds: Int { Int((session.secondarySubtitleDelay * 1_000).rounded()) }
+    private var delayMilliseconds: Int { session.secondarySubtitleDelayMilliseconds }
+
+    @ViewBuilder private var legacyTimingControls: some View {
+        #if os(tvOS)
+        Button("Show Earlier", systemImage: "minus") { adjustDelay(by: -100) }
+            .disabled(delayMilliseconds <= -SecondarySubtitleRules.maximumDelayMilliseconds)
+        LabeledContent("Delay", value: delayLabel)
+        Button("Show Later", systemImage: "plus") { adjustDelay(by: 100) }
+            .disabled(delayMilliseconds >= SecondarySubtitleRules.maximumDelayMilliseconds)
+        #else
+        Stepper(onIncrement: { adjustDelay(by: 100) }, onDecrement: { adjustDelay(by: -100) }) {
+            LabeledContent("Delay", value: delayLabel)
+        }
+        #endif
+        if delayMilliseconds != 0 {
+            Button("Reset Delay") { session.setSecondarySubtitleDelay(0) }
+        }
+    }
 
     @ViewBuilder private var foregroundPicker: some View {
         #if os(tvOS)

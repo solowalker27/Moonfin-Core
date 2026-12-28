@@ -813,7 +813,7 @@ struct NativePlayerView: View {
         }
         .overlay(alignment: .top) {
             if showsPrimarySubtitleDelay {
-                PrimarySubtitleDelayPanel(milliseconds: Binding(
+                SubtitleDelayPanel(milliseconds: Binding(
                     get: { session.primarySubtitleDelayMilliseconds },
                     set: session.setPrimarySubtitleDelay
                 ), preview: { session.primarySubtitlePreview }) { showsPrimarySubtitleDelay = false }

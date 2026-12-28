@@ -2061,7 +2061,7 @@ final class PlaybackInformationUITests: XCTestCase {
               let scenario = environment["MOONFIN_TV_PLAYER_SHEET"],
               ["subtitles-paused", "subtitles-moving", "subtitles-delay-paused", "subtitles-pgs-paused",
                "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused", "subtitles-secondary-colors-paused",
-               "subtitles-secondary-size-paused", "subtitles-secondary-spacing-paused", "framing-paused",
+               "subtitles-secondary-size-paused", "subtitles-secondary-spacing-paused", "subtitles-secondary-timing-paused", "framing-paused",
                "framing-relaunch-paused", "timeline-paused", "timeline-moving"].contains(scenario) else {
             throw XCTSkip("Run with the disposable stock Jellyfin Apple TV player-sheet fixture.")
         }
@@ -2073,11 +2073,13 @@ final class PlaybackInformationUITests: XCTestCase {
         let testsPrimaryColors = scenario == "subtitles-colors-paused"
         let testsSecondaryColors = scenario == "subtitles-secondary-colors-paused"
         let testsSecondarySize = scenario == "subtitles-secondary-size-paused"
+        let testsSecondaryTiming = scenario == "subtitles-secondary-timing-paused"
         let testsSecondarySpacing = scenario == "subtitles-secondary-spacing-paused"
         let testsScopedSecondaryAppearance = testsSecondaryColors || testsSecondarySize || testsSecondarySpacing
         let testsFramingRelaunch = scenario == "framing-relaunch-paused"
         let testsFraming = scenario == "framing-paused" || testsFramingRelaunch
-        let testsPrimaryText = testsPrimaryDelay || testsPrimarySize || testsPrimaryOffset || testsPrimaryColors || testsScopedSecondaryAppearance || testsFraming
+        let testsPrimaryText = testsPrimaryDelay || testsSecondaryTiming || testsPrimarySize || testsPrimaryOffset
+            || testsPrimaryColors || testsScopedSecondaryAppearance || testsFraming
         let testsExternalPGS = scenario == "subtitles-pgs-paused"
         var exactBitmapIndex: Int?
         var exactSecondaryIndex: Int?
@@ -2153,16 +2155,17 @@ final class PlaybackInformationUITests: XCTestCase {
         if testsPrimaryColors { try prepareCaptionColorsForStockViewer(in: app, remote: remote, address: address, environment: environment) }
         let featured = element("catalog.featured")
         let version = app.buttons["detail.version"].firstMatch
-        let spacingLibraryID = testsSecondarySpacing ? try XCTUnwrap(environment["MOONFIN_BROWSE_SEARCH_OWNED"]) : nil
+        let captionFixtureLibraryID = testsSecondarySpacing || testsSecondaryTiming
+            ? try XCTUnwrap(environment["MOONFIN_BROWSE_SEARCH_OWNED"]) : nil
         func playSelectedEdition(fromHome: Bool = true) {
             if fromHome {
-                if let spacingLibraryID {
+                if let captionFixtureLibraryID {
                     let home = element("Home")
                     let libraries = element("Libraries")
                     XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
                     for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
                     if !libraries.hasFocus { remote.press(.right) }
-                    let library = element("catalog.library.\(spacingLibraryID)")
+                    let library = element("catalog.library.\(captionFixtureLibraryID)")
                     if !library.waitForExistence(timeout: 2) { remote.press(.select) }
                     selectCaptionPaneControl(library, in: app, remote: remote, moving: [.down, .down, .up, .up, .down])
                     selectCaptionPaneControl(element("catalog.item.\(item)"), in: app, remote: remote,
@@ -2246,6 +2249,10 @@ final class PlaybackInformationUITests: XCTestCase {
                 try await verifyPrimarySubtitleDelay(in: app, remote: remote, originalTicks: originalTicks,
                                                      primaryIndex: primary, secondaryIndex: secondary,
                                                      requireSubtitle: requireSubtitle)
+            } else if testsSecondaryTiming {
+                try await selectPrimaryCaptionPair(in: app, remote: remote, primaryIndex: primary,
+                                                   secondaryIndex: secondary, requireSubtitle: requireSubtitle)
+                try verifyStockSecondaryTiming(in: app, remote: remote, originalTicks: originalTicks)
             } else {
                 XCTAssertTrue((155_000_000..<235_000_000).contains(originalTicks),
                               "Pause at the authored text cue on the original clock after the eight-second opening cut.")
@@ -4440,6 +4447,138 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    // Translates the reference AVKit secondary delay steps and its original-clock cue ruler.
+    private func verifyStockSecondaryTiming(in app: XCUIApplication, remote: XCUIRemote, originalTicks: Int64) throws {
+        func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        let root = element("playback.captions.primary")
+        let settings = element("playback.captions.secondary.settings")
+        let primaryText = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondaryText = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        let primaryPanel = "playback.primarySubtitleDelay"
+        let secondaryPanel = "playback.secondarySubtitleDelay"
+        let directions = Array(repeating: XCUIRemote.Button.down, count: 9) + Array(repeating: .up, count: 9)
+        let originalIndex = Int(floor((Double(originalTicks) / 10_000 - 8_017) / 100))
+
+        func cue(_ label: String, _ index: Int) -> String { "\(label) cue \(String(format: "%03d", index))" }
+        func assertCaption(_ target: XCUIElement, _ label: String) {
+            XCTAssertTrue(target.wait(for: \.label, toEqual: label, timeout: 8), app.debugDescription)
+        }
+        func select(_ target: XCUIElement) {
+            selectCaptionPaneControl(target, in: app, remote: remote, moving: directions)
+        }
+        func adjust(_ prefix: String, _ action: String) {
+            let target = element("\(prefix).\(action)")
+            let controls = ["earlierLarge", "earlier", "reset", "later", "laterLarge", "done"].map { element("\(prefix).\($0)") }
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<9 where !target.hasFocus {
+                guard let focused = controls.first(where: { $0.exists && $0.hasFocus }) else {
+                    remote.press(.down)
+                    continue
+                }
+                if abs(target.frame.midY - focused.frame.midY) > 28 {
+                    remote.press(target.frame.midY > focused.frame.midY ? .down : .up)
+                } else {
+                    remote.press(target.frame.midX > focused.frame.midX ? .right : .left)
+                }
+            }
+            XCTAssertTrue(target.hasFocus, app.debugDescription)
+            remote.press(.select)
+        }
+        func showSecondarySettings() {
+            select(settings)
+            for (id, value) in [("foreground", "Green"), ("size.open", "+20%"), ("offset", "+4%")] {
+                let row = element("playback.captions.secondary.\(id)")
+                XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(row.label.contains(value) || row.value as? String == value, app.debugDescription)
+            }
+        }
+        let openDelay = element("\(secondaryPanel).open")
+        let value = element("\(secondaryPanel).value")
+        let ruler = element("\(secondaryPanel).timeline")
+        func leaveSecondaryDelay() {
+            remote.press(.menu)
+            XCTAssertTrue(openDelay.waitForExistence(timeout: 8) && !value.exists, "One Back restores Secondary Subtitle Settings.")
+            remote.press(.menu)
+            XCTAssertTrue(root.waitForExistence(timeout: 8), "One further Back restores the native subtitle tab.")
+        }
+        func sample(_ label: String, secondaryIndex: Int) throws -> (primaryPixels: Int, primaryY: Double, gap: CGFloat) {
+            assertCaption(primaryText, cue("Primary", originalIndex - 1))
+            assertCaption(secondaryText, cue("Secondary", secondaryIndex))
+            let image = XCUIScreen.main.screenshot()
+            let primary = try measureCaptionGlyphs(primaryText, screenshot: image, in: app)
+            let secondary = try measureCaptionGlyphs(secondaryText, screenshot: image, in: app, green: true)
+            let gap = primaryText.frame.minY - secondaryText.frame.maxY
+            let receipt = XCTAttachment(screenshot: image)
+            receipt.name = "Secondary timing \(label): primary \(primary.pixels) y=\(Int(primary.centerY.rounded())), secondary \(secondary.pixels) y=\(Int(secondary.centerY.rounded())), gap \(Int(gap.rounded()))"
+            receipt.lifetime = .keepAlways
+            add(receipt)
+            return (primary.pixels, primary.centerY, gap)
+        }
+
+        assertCaption(primaryText, cue("Primary", originalIndex))
+        assertCaption(secondaryText, cue("Secondary", originalIndex))
+        select(element("\(primaryPanel).open"))
+        adjust(primaryPanel, "later")
+        XCTAssertEqual(element("\(primaryPanel).value").label, "+100 ms")
+        remote.press(.menu)
+        XCTAssertTrue(root.waitForExistence(timeout: 8), app.debugDescription)
+        showSecondarySettings()
+        XCTAssertTrue(openDelay.waitForExistence(timeout: 8),
+                      "The native secondary Delay must open the reference adjustment panel and cue ruler.")
+        select(openDelay)
+
+        let cases: [(String?, Int)] = [(nil, 0), ("later", 100), ("reset", 0), ("earlier", -100), ("reset", 0),
+                     ("laterLarge", 500), ("reset", 0), ("earlierLarge", -500), ("reset", 0)]
+        var unchanged: (primaryPixels: Int, primaryY: Double, gap: CGFloat)?
+        for (number, state) in cases.enumerated() {
+            let (action, milliseconds) = state
+            if let action { adjust(secondaryPanel, action) }
+            let label = (milliseconds > 0 ? "+" : "") + "\(milliseconds) ms"
+            XCTAssertTrue(value.wait(for: \.label, toEqual: label, timeout: 6), app.debugDescription)
+            let secondaryIndex = originalIndex - milliseconds / 100
+            let expectedCue = cue("Secondary", secondaryIndex)
+            let cueMatches = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expectedCue), object: ruler)
+            XCTAssertEqual(XCTWaiter.wait(for: [cueMatches], timeout: 6), .completed, app.debugDescription)
+            let captured = try sample("\(number) \(label)", secondaryIndex: secondaryIndex)
+            if let unchanged {
+                XCTAssertEqual(captured.primaryPixels, unchanged.primaryPixels, accuracy: 65)
+                XCTAssertEqual(captured.primaryY, unchanged.primaryY, accuracy: 3)
+                XCTAssertEqual(captured.gap, unchanged.gap, accuracy: 3)
+            } else {
+                unchanged = captured
+            }
+        }
+        leaveSecondaryDelay()
+        remote.press(.menu)
+        XCTAssertTrue(root.waitForNonExistence(timeout: 8) && app.playerCloseControl.exists, app.debugDescription)
+        XCTAssertGreaterThan(primaryText.frame.midY, app.frame.midY)
+        _ = try sample("ordinary video after reset", secondaryIndex: originalIndex)
+        app.openTVExternalSubtitles(with: remote)
+
+        showSecondarySettings()
+        select(openDelay)
+        adjust(secondaryPanel, "later")
+        leaveSecondaryDelay()
+        select(element("playback.captions.secondary"))
+        select(element("playback.captions.secondary.off"))
+        if !root.waitForExistence(timeout: 2) { remote.press(.menu) }
+        XCTAssertTrue(root.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(secondaryText.waitForNonExistence(timeout: 6))
+        assertCaption(primaryText, cue("Primary", originalIndex - 1))
+        showSecondarySettings()
+        select(openDelay)
+        XCTAssertTrue(value.wait(for: \.label, toEqual: "+100 ms", timeout: 6))
+        XCTAssertFalse(ruler.exists, "Off retains the session adjustment and has no selected cues to preview.")
+        adjust(secondaryPanel, "reset")
+        XCTAssertTrue(value.wait(for: \.label, toEqual: "0 ms", timeout: 6))
+        leaveSecondaryDelay()
+        select(element("\(primaryPanel).open"))
+        XCTAssertTrue(element("\(primaryPanel).value").wait(for: \.label, toEqual: "+100 ms", timeout: 6))
+        remote.press(.menu)
+        XCTAssertTrue(root.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
     // Translates the reference cue ruler's 100 ms adjustment and the subtitle-session delay separation.
     private func verifyPrimarySubtitleDelay(in app: XCUIApplication, remote: XCUIRemote, originalTicks: Int64,
                                             primaryIndex: Int, secondaryIndex: Int,
@@ -4475,9 +4614,8 @@ final class PlaybackInformationUITests: XCTestCase {
         let reset = element("playback.primarySubtitleDelay.reset")
         let off = element("playback.captions.primary.off")
 
-        func adjust(_ target: XCUIElement) {
-            let controls = [earlier, later, reset, element("playback.primarySubtitleDelay.earlierLarge"),
-                            element("playback.primarySubtitleDelay.laterLarge"), element("playback.primarySubtitleDelay.done")]
+        func adjust(_ target: XCUIElement, prefix: String = "playback.primarySubtitleDelay") {
+            let controls = ["earlier", "later", "reset", "earlierLarge", "laterLarge", "done"].map { element("\(prefix).\($0)") }
             XCTAssertTrue(target.exists, app.debugDescription)
             for _ in 0..<7 {
                 if focused(target) { break }
@@ -4516,9 +4654,13 @@ final class PlaybackInformationUITests: XCTestCase {
         try await requireSubtitle(secondaryIndex)
 
         select(secondarySettings, moving: down + up)
-        let secondaryLater = app.buttons["Show Later"].firstMatch
-        select(secondaryLater, moving: down + up)
-        XCTAssertTrue(app.cells["Delay, +100 ms"].waitForExistence(timeout: 8), app.debugDescription)
+        let secondaryPrefix = "playback.secondarySubtitleDelay"
+        let secondaryDelay = element("\(secondaryPrefix).open")
+        select(secondaryDelay, moving: down + up)
+        adjust(element("\(secondaryPrefix).later"), prefix: secondaryPrefix)
+        XCTAssertTrue(element("\(secondaryPrefix).value").wait(for: \.label, toEqual: "+100 ms", timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(secondaryDelay.waitForExistence(timeout: 8), app.debugDescription)
         remote.press(.menu)
         XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
 
@@ -4546,7 +4688,8 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertFalse(value.exists)
 
         select(secondarySettings, moving: down + up)
-        XCTAssertTrue(app.cells["Delay, +100 ms"].waitForExistence(timeout: 8),
+        XCTAssertTrue(secondaryDelay.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(secondaryDelay.label.contains("+100 ms") || secondaryDelay.value as? String == "+100 ms",
                       "Adjusting and resetting the primary delay must preserve the selected secondary delay.")
         remote.press(.menu)
         XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)

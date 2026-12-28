@@ -242,8 +242,11 @@ def write_movie(output, codec, size, high_bitrate=False, duration=48, color=None
     subprocess.run([*arguments, str(output)], check=True)
 
 
-def write_primary_caption_cues(folder, stem, stable_cue):
-    if stable_cue:
+def write_primary_caption_cues(folder, stem, stable_cue, secondary_timing):
+    if secondary_timing:
+        write_dense_caption_cues(folder / f"{stem}.eng.srt", "Primary cue", padded=True)
+        write_dense_caption_cues(folder / f"{stem}.fra.srt", "Secondary cue", padded=True)
+    elif stable_cue:
         (folder / f"{stem}.eng.srt").write_text("1\n00:00:15,500 --> 00:01:20,000\nOriginal primary glyphs\n")
         (folder / f"{stem}.fra.srt").write_text("1\n00:00:15,500 --> 00:01:20,000\nIndependent secondary cue\n")
     else:
@@ -253,6 +256,11 @@ def write_primary_caption_cues(folder, stem, stable_cue):
 
 
 def write_primary_delay_cues(folder, stem):
+    write_dense_caption_cues(folder / f"{stem}.eng.srt", "Original cue")
+    (folder / f"{stem}.fra.srt").write_text("1\n00:00:08,000 --> 00:01:20,000\nIndependent secondary cue\n")
+
+
+def write_dense_caption_cues(path, label, padded=False):
     def timestamp(milliseconds):
         seconds, remainder = divmod(milliseconds, 1000)
         minutes, seconds = divmod(seconds, 60)
@@ -261,9 +269,9 @@ def write_primary_delay_cues(folder, stem):
     cues = []
     for index in range(800):
         start = 8017 + index * 100
-        cues.append(f"{index + 1}\n{timestamp(start)} --> {timestamp(start + 100)}\nOriginal cue {index}\n")
-    (folder / f"{stem}.eng.srt").write_text("\n".join(cues))
-    (folder / f"{stem}.fra.srt").write_text("1\n00:00:08,000 --> 00:01:20,000\nIndependent secondary cue\n")
+        number = f"{index:03d}" if padded else str(index)
+        cues.append(f"{index + 1}\n{timestamp(start)} --> {timestamp(start + 100)}\n{label} {number}\n")
+    path.write_text("\n".join(cues))
 
 
 def write_external_pgs_fixture(folder, selected_stem, other_file, iphone_pgs):
@@ -295,7 +303,7 @@ def write_external_pgs_fixture(folder, selected_stem, other_file, iphone_pgs):
 def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_pause=False, fullscreen=False,
                   preview_edl=PREVIEW_EDL, phone_motion=False, phone_filmstrip=False, player_sheet=False,
                   primary_text=False, stable_primary_text=False, external_pgs=False, preplay_pgs=False,
-                  iphone_pgs=False, framing=False):
+                  iphone_pgs=False, framing=False, secondary_timing=False):
     for name in (TITLE, DECOY):
         folder = media / f"{name} (2025)"
         folder.mkdir(parents=True)
@@ -317,7 +325,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
         tests_framing = framing and name == TITLE
         size = "640x480" if tests_framing else "640x272" if testing_preview and fullscreen else "640x360"
         write_movie(folder / f"{stem}.{extension}", codec, size, high_bitrate=testing_quality, duration=duration,
-                    color="navy" if external_pgs or stable_primary_text else "red" if testing_preview else None,
+                    color="navy" if external_pgs or stable_primary_text or secondary_timing else "red" if testing_preview else None,
                     preview_bands=testing_preview, motion_marker=motion_marker,
                     phone_filmstrip=phone_filmstrip, dual_audio=preplay_pgs and name == TITLE,
                     framing_pattern=tests_framing)
@@ -334,7 +342,7 @@ def arrange_media(media, mode, quality_stop=None, seek_preview=False, scrub_paus
                 edl = PRIMARY_DELAY_EDL
             (sidecar / f"{stem}.edl").write_text(edl)
             if primary_text:
-                write_primary_caption_cues(folder, stem, stable_cue=stable_primary_text)
+                write_primary_caption_cues(folder, stem, stable_cue=stable_primary_text, secondary_timing=secondary_timing)
             elif external_pgs:
                 write_external_pgs_fixture(folder, stem, other_file, iphone_pgs)
             else:
@@ -557,7 +565,7 @@ def main():
     scenario.add_argument("--tv-player-sheet", choices=("subtitles-paused", "subtitles-moving", "subtitles-delay-paused",
                                                           "subtitles-pgs-paused", "subtitles-size-paused", "subtitles-offset-paused", "subtitles-colors-paused",
                                                           "subtitles-secondary-colors-paused", "subtitles-secondary-size-paused",
-                                                          "subtitles-secondary-spacing-paused",
+                                                          "subtitles-secondary-spacing-paused", "subtitles-secondary-timing-paused",
                                    "framing-paused", "framing-relaunch-paused", "timeline-paused", "timeline-moving"),
                           help="Verify the first Siri Remote Play/Pause after returning from a player sheet.")
     scenario.add_argument("--iphone-external-pgs", action="store_true",
@@ -617,7 +625,8 @@ def main():
     framing_relaunch = arguments.tv_player_sheet == "framing-relaunch-paused"
     framing = arguments.tv_player_sheet == "framing-paused" or framing_relaunch
     stable_primary_text = framing or caption_peer or arguments.tv_player_sheet in {"subtitles-size-paused", "subtitles-offset-paused"}
-    primary_text = stable_primary_text or arguments.tv_player_sheet == "subtitles-delay-paused"
+    secondary_timing = arguments.tv_player_sheet == "subtitles-secondary-timing-paused"
+    primary_text = stable_primary_text or secondary_timing or arguments.tv_player_sheet == "subtitles-delay-paused"
     iphone_preplay_pgs = arguments.iphone_preplay_pgs
     preplay_pgs = arguments.tv_preplay_pgs or iphone_preplay_pgs
     iphone_pgs = arguments.iphone_external_pgs or iphone_preplay_pgs
@@ -652,7 +661,7 @@ def main():
                       bool(arguments.scrub_pause or iphone_scrub), fullscreen, preview_edl,
                       phone_motion=bool(iphone_scrub), phone_filmstrip=phone_filmstrip, player_sheet=player_sheet,
                       primary_text=primary_text, stable_primary_text=stable_primary_text, external_pgs=external_pgs,
-                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing)
+                      preplay_pgs=preplay_pgs, iphone_pgs=iphone_pgs, framing=framing, secondary_timing=secondary_timing)
         expected_external_pgs = None
         if external_pgs:
             selected, = (root / "media").glob(f"**/*{SELECTED_CUT}.spa.sup")

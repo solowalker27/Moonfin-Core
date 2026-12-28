@@ -1,20 +1,33 @@
 import SwiftUI
 
-struct PrimarySubtitleDelayPanel: View {
+struct SubtitleDelayPanel: View {
+    enum Track {
+        case primary, secondary
+
+        var accessibilityPrefix: String {
+            self == .primary ? "playback.primarySubtitleDelay" : "playback.secondarySubtitleDelay"
+        }
+    }
+
     @Binding var milliseconds: Int
+    var track: Track = .primary
     let preview: () -> PrimarySubtitleCuePreview?
     let dismiss: () -> Void
 
     var body: some View {
         VStack(spacing: 10) {
             HStack {
-                Text("Subtitle Delay").font(.headline)
+                Group {
+                    if track == .primary { Text("Subtitle Delay") }
+                    else { Text("Secondary Delay Adjustment") }
+                }
+                .font(.headline)
                 Spacer()
                 Text(delayLabel).monospacedDigit()
-                    .accessibilityIdentifier("playback.primarySubtitleDelay.value")
+                    .accessibilityIdentifier("\(track.accessibilityPrefix).value")
                 Button("Done", systemImage: "xmark", action: dismiss)
                     .labelStyle(.iconOnly)
-                    .accessibilityIdentifier("playback.primarySubtitleDelay.done")
+                    .accessibilityIdentifier("\(track.accessibilityPrefix).done")
             }
             HStack {
                 #if os(tvOS)
@@ -23,7 +36,7 @@ struct PrimarySubtitleDelayPanel: View {
                 adjustment("Show Earlier", symbol: "minus.circle", delta: -100, id: "earlier")
                 Spacer()
                 Button("Reset") { milliseconds = 0 }
-                    .accessibilityIdentifier("playback.primarySubtitleDelay.reset")
+                    .accessibilityIdentifier("\(track.accessibilityPrefix).reset")
                 Spacer()
                 adjustment("Show Later", symbol: "plus.circle", delta: 100, id: "later")
                 #if os(tvOS)
@@ -32,7 +45,7 @@ struct PrimarySubtitleDelayPanel: View {
             }
             TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                 if let preview = preview() {
-                    PrimarySubtitleCueRuler(preview: preview)
+                    SubtitleCueRuler(preview: preview, accessibilityID: "\(track.accessibilityPrefix).timeline")
                 }
             }
         }
@@ -57,13 +70,16 @@ struct PrimarySubtitleDelayPanel: View {
         } label: {
             Label((delta > 0 ? "+" : "") + "\(delta) ms", systemImage: symbol)
         }
+        .disabled(track == .secondary && (delta < 0 ? milliseconds <= -SecondarySubtitleRules.maximumDelayMilliseconds
+                                                    : milliseconds >= SecondarySubtitleRules.maximumDelayMilliseconds))
         .accessibilityLabel(Text(title))
-        .accessibilityIdentifier("playback.primarySubtitleDelay.\(id)")
+        .accessibilityIdentifier("\(track.accessibilityPrefix).\(id)")
     }
 }
 
-private struct PrimarySubtitleCueRuler: View {
+private struct SubtitleCueRuler: View {
     let preview: PrimarySubtitleCuePreview
+    let accessibilityID: String
 
     var body: some View {
         VStack(spacing: 4) {
@@ -101,7 +117,7 @@ private struct PrimarySubtitleCueRuler: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Subtitle Cue Timeline")
         .accessibilityValue(preview.bars.first(where: \.active)?.text ?? "")
-        .accessibilityIdentifier("playback.primarySubtitleDelay.timeline")
+        .accessibilityIdentifier(accessibilityID)
     }
 
     private func timestamp(_ value: Double) -> String {

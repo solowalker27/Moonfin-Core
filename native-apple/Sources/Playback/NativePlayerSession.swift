@@ -1458,6 +1458,13 @@ final class NativePlayerSession {
         subtitleCues?.preview(at: currentMediaTime, delayMilliseconds: primarySubtitleDelayMilliseconds)
     }
 
+    var secondarySubtitleDelayMilliseconds: Int { Int((secondarySubtitleDelay * 1_000).rounded()) }
+
+    var secondarySubtitlePreview: PrimarySubtitleCuePreview? {
+        guard !request.isLive, let cues = secondarySubtitleCues, !cues.isEmpty else { return nil }
+        return cues.preview(at: currentMediaTime, delayMilliseconds: secondarySubtitleDelayMilliseconds)
+    }
+
     func setSecondarySubtitleDelay(_ value: Double) {
         secondarySubtitleDelay = SecondarySubtitleRules.delay(value)
         updateSubtitleText()
