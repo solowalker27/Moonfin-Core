@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Favorite Episodes context removal | Extend the verified scoped action to the local typed Episode shelf | Verify exact Episode removal, preserved sibling and parent state, cursor and neighboring focus, and ordinary Favorites readback. |
 | Jellyfin iPhone in-player Cast & Crew | Audit the pinned native Movie credits and Person Details handoff | Verify exact authorized Person Details and Back to the same paused original playback, with deliberate resume and one accepted Stop. |
-| Jellyfin Apple TV in-player Episode Cast & Crew | Audit the pinned Episode, Season and Series credit fallback under the exact owner | Verify authorized merged credits, same-session Back, and exact Person Details after the original Stop. |
+| Jellyfin Apple TV native chapter browsing | Audit the pinned named chapter picker and public AVKit chapter metadata | Verify exact authorized Jellyfin chapter labels and source-time chapter seeks on an original EDL session. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV in-player Episode Cast & Crew, `166069f93`. Five signed stock Episode workflows verified exact child roles, Season precedence, authorized Series fallback, Back and immediate Play/Pause, and the exact inherited Person after accepted Stop. Refusal and stale parent work opened no Person. Movie and External Subtitles and signed iPhone passed. Manual and automatic Episode transitions remain a separate signed checkpoint. Dedicated resources were retired.
 
 - Jellyfin iPhone playback orientation lock, `2910df885`. Signed stock portrait and landscape origins verified actual full-screen landscape lock across a portrait event, Allow Rotation, native ten-second seek and Play/Pause on the original EDL source, and Close restoring the originating orientation with one accepted Stop. Stock PGS and signed Apple TV passed. Physical-device rotation remains open. Dedicated resources were retired.
 
