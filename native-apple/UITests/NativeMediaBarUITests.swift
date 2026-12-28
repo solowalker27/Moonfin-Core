@@ -4783,6 +4783,11 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinFavoriteMovieContextPlaysOnlyItsExactOriginal() async throws {
+        try await stockJellyfinFavoriteRows(sortsRows: false, pagesRows: true, playsFavoriteMovie: true)
+    }
+
+    @MainActor
     func testStockJellyfinFavoriteRowsDiscardHeldPageAfterSortChange() async throws {
         try await stockJellyfinFavoriteRows(sortsRows: false, pagesRows: true, holdsPage: true)
     }
@@ -4824,7 +4829,8 @@ final class NativeMediaBarUITests: XCTestCase {
 
     @MainActor
     private func stockJellyfinFavoriteRows(sortsRows: Bool, pagesRows: Bool = false, holdsPage: Bool = false,
-                                          checksEpisodes: Bool = false, checksEpisodeSeries: Bool = false,
+                                          playsFavoriteMovie: Bool = false, checksEpisodes: Bool = false,
+                                          checksEpisodeSeries: Bool = false,
                                           checksPeople: Bool = false,
                                           checksMusicVideos: Bool = false, checksArtists: Bool = false,
                                           checksAlbums: Bool = false, checksSongs: Bool = false,
@@ -4897,6 +4903,13 @@ final class NativeMediaBarUITests: XCTestCase {
             let peerLibrary: [String]
         }
         struct Stock: Decodable {
+            struct MoviePlayback: Decodable {
+                let mode: String
+                let target: String
+                let source: String
+                let overview: String
+                let ticks: Int64
+            }
             struct EpisodeSeries: Decodable {
                 let id: String
                 let name: String
@@ -4938,6 +4951,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let orders: [String: [String: [String]]]?
             let pages: [String: [String: [String]]]?
             let episodes: FavoriteEpisodes?
+            let moviePlayback: MoviePlayback?
             let episodeSeries: EpisodeSeries?
             let people: FavoritePeople?
             let musicVideos: FavoriteMusicVideos?
@@ -5018,6 +5032,7 @@ final class NativeMediaBarUITests: XCTestCase {
             let people: [Person]
             let artists: [Artist]
             let catalog: [Catalog]
+            let details: [Event]
             let transport: [Event]
             let writes: [Event]
             let removalFlow: [FavoriteChange]
@@ -5278,7 +5293,17 @@ final class NativeMediaBarUITests: XCTestCase {
                 remote.press(.select, forDuration: 1)
                 XCTAssertTrue(remove.waitForExistence(timeout: 8),
                               "The Apple TV local \(shelfName) card must offer Remove from Favorites.")
-                reach(remove, .down, moves: 7)
+                if removesEpisode || removesShow {
+                    reach(remove, .down, moves: 7)
+                } else {
+                    let title = NSPredicate(format: "elementType == %d AND label == %@",
+                                            XCUIElement.ElementType.staticText.rawValue, removal.name)
+                    let menu = app.collectionViews.containing(title).firstMatch
+                    XCTAssertTrue(menu.exists, app.debugDescription)
+                    let action = menu.cells.containing(NSPredicate(format: "label == %@", "Remove from Favorites")).firstMatch
+                    remote.press(.down)
+                    try await waitUntilFocused(action)
+                }
             }
             try await openRemoveMenu()
             let focusedOnly = try await receipt()
@@ -6193,6 +6218,102 @@ final class NativeMediaBarUITests: XCTestCase {
             }
             exact(requests(second, "Movie"), [0, 15], items: movies)
             exact(requests(second, "Series"), [0], items: shows)
+
+            if playsFavoriteMovie {
+                let pick = try XCTUnwrap(stock.moviePlayback)
+                XCTAssertEqual(movies.firstIndex(of: pick.target), 16)
+                XCTAssertNotEqual(pick.target, stock.target)
+                let selected = card(pick.target)
+                let neighbor = card(movies[17])
+                for _ in 0..<16 where !focused(selected) {
+                    let movedPastTarget = movies[17...21].contains { focused(card($0)) }
+                    remote.press(movedPastTarget ? .left : .right)
+                }
+                try await waitUntilFocused(selected)
+                let name = selected.label
+                let verb = pick.mode == "resume" ? "Resume" : "Play"
+                let menuAction = app.descendants(matching: .any)[verb].firstMatch
+                XCTAssertEqual(pick.ticks > 0, pick.mode == "resume")
+                XCTAssertFalse(card(stock.deniedItem).exists)
+                func openExactMenu() async throws {
+                    try await waitUntilFocused(selected)
+                    XCTAssertFalse(focused(neighbor), app.debugDescription)
+                    remote.press(.select, forDuration: 1)
+                    XCTAssertTrue(menuAction.waitForExistence(timeout: 8),
+                                  "The Apple TV local Favorite Movie card must offer \(verb).")
+                    let title = NSPredicate(format: "elementType == %d AND label == %@",
+                                            XCUIElement.ElementType.staticText.rawValue, name)
+                    let menu = app.collectionViews.containing(title).firstMatch
+                    XCTAssertTrue(menu.exists, "The Favorite Movie menu must identify the exact focused card.\n\(app.debugDescription)")
+                    let action = menu.cells.containing(NSPredicate(format: "label == %@", verb)).firstMatch
+                    try await waitUntilFocused(action)
+                    XCTAssertTrue(menu.descendants(matching: .any)["Remove from Favorites"].firstMatch.exists)
+                }
+                func itemDetails(_ state: Receipt) -> [Receipt.Event] {
+                    // The relay also classifies the standard /Items/Latest list as a detail.
+                    state.details.filter { $0.item != "Latest" }
+                }
+                func attestIdle(_ state: Receipt) {
+                    XCTAssertTrue(itemDetails(state).isEmpty && state.transport.isEmpty && state.writes.isEmpty)
+                    exact(requests(state, "Movie"), [0, 15], items: movies)
+                    exact(requests(state, "Series"), [0], items: shows)
+                }
+                attestIdle(try await receipt())
+                try await openExactMenu()
+                attestIdle(try await receipt())
+                remote.press(.menu)
+                XCTAssertTrue(menuAction.waitForNonExistence(timeout: 8), app.debugDescription)
+                try await waitUntilFocused(selected)
+                attestIdle(try await receipt())
+
+                try await openExactMenu()
+                remote.press(.select)
+                XCTAssertTrue(player.waitForExistence(timeout: 12), app.debugDescription)
+                let started = try await received("Only the exact authorized paged Favorite Movie may play.") {
+                    $0.details.contains { $0.item == pick.target && $0.authorized && $0.status == 200 }
+                        && $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > pick.ticks + 5_000_000 }
+                }
+                let start = try XCTUnwrap(started.transport.first { $0.event == "start" })
+                let playbackSession = try XCTUnwrap(start.session)
+                XCTAssertEqual(start.position, pick.ticks)
+                XCTAssertEqual(start.source, pick.source)
+                XCTAssertEqual(start.method, "DirectPlay")
+                XCTAssertTrue(started.transport.contains { $0.event == "stream" && $0.status == 206 })
+                remote.press(.menu)
+                XCTAssertTrue(player.waitForNonExistence(timeout: 8), app.debugDescription)
+                let synopsis = app.staticTexts[pick.overview].firstMatch
+                XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+                try await waitUntilFocused(app.buttons["detail.play"].firstMatch)
+                let stopped = try await received("The selected Favorite Movie must send one accepted Stop for its original.") {
+                    $0.transport.contains { $0.event == "stop" && $0.session == playbackSession && $0.status == 204 }
+                }
+                XCTAssertTrue(stopped.transport.allSatisfy { $0.item == pick.target && $0.authorized })
+                XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                               ["negotiate", "start", "stop"])
+                XCTAssertTrue(itemDetails(stopped).allSatisfy { $0.item == pick.target && $0.authorized && $0.status == 200 })
+                XCTAssertTrue(stopped.writes.isEmpty)
+                exact(requests(stopped, "Movie"), [0, 15], items: movies)
+                exact(requests(stopped, "Series"), [0], items: shows)
+                remote.press(.menu)
+                XCTAssertTrue(synopsis.waitForNonExistence(timeout: 8), app.debugDescription)
+                try await waitUntilFocused(selected)
+                XCTAssertTrue(movieHeading.exists, app.debugDescription)
+
+                remote.press(.select)
+                XCTAssertTrue(synopsis.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertFalse(player.exists, app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(synopsis.waitForNonExistence(timeout: 8), app.debugDescription)
+                try await waitUntilFocused(selected)
+                let returned = try await receipt()
+                exact(requests(returned, "Movie"), [0, 15], items: movies)
+                exact(requests(returned, "Series"), [0], items: shows)
+                XCTAssertTrue(shelfReads(returned, role: "peer").isEmpty)
+                XCTAssertTrue(itemDetails(returned).allSatisfy { $0.item == pick.target && $0.authorized && $0.status == 200 })
+                XCTAssertTrue(returned.writes.isEmpty)
+                XCTAssertEqual(returned.transport.map(\.event), stopped.transport.map(\.event))
+                return
+            }
 
             if holdsPage {
                 for _ in 0..<2 { remote.press(.right) }

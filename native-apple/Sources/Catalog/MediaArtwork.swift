@@ -162,7 +162,7 @@ struct MediaShelf: View {
     var seeAllCard: NativeHomeRowSeeAll? = nil
     var removeFromFavorites: ((MediaItem) -> Void)? = nil
     var changeLatestFavorite: ((MediaItem, Bool) -> Void)? = nil
-    var playLatestMovie: ((MediaItem) -> Void)? = nil
+    var playHomeMovie: ((MediaItem) -> Void)? = nil
     var openSeries: ((MediaItem) -> Void)? = nil
     var markActivityWatched: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
@@ -237,7 +237,7 @@ struct MediaShelf: View {
 
     private var rowItemFocused: ((String) -> Void)? {
         #if os(tvOS)
-        if changeLatestFavorite != nil || playLatestMovie != nil || openSeries != nil || markActivityWatched != nil {
+        if changeLatestFavorite != nil || playHomeMovie != nil || openSeries != nil || markActivityWatched != nil {
             return { id in
                 contextualCardFocus = id
                 onItemFocused?(id)
@@ -282,21 +282,28 @@ struct MediaShelf: View {
                 Button("Hide from Next Up", systemImage: "eye.slash") { hideFromNextUp(item) }
                     .accessibilityIdentifier("home.activity.hide-next-up")
             }
-            if let removeFromFavorites, catalog.resolved(item).userData?.isFavorite == true {
+            #if os(tvOS)
+            let focusedMovie = contextualCardFocus == item.id && item.type == "Movie"
+            let playable = focusedMovie && playHomeMovie != nil
+                ? NativeMediaBarActivation.homePlayableMovie(current, policy: kidsModePolicy) : nil
+            let showsMoviePlayback = playable != nil
+            #else
+            let showsMoviePlayback = false
+            #endif
+            if let removeFromFavorites, current.userData?.isFavorite == true, !showsMoviePlayback {
                 Button("Remove from Favorites", systemImage: "heart.slash") { removeFromFavorites(item) }
             }
             #if os(tvOS)
-            if contextualCardFocus == item.id, item.type == "Movie" {
-                let playable = playLatestMovie == nil ? nil : NativeMediaBarActivation.latestPlayableMovie(current, policy: kidsModePolicy)
+            if focusedMovie {
                 let favoriteState = changeLatestFavorite == nil ? nil : current.userData?.isFavorite
                 if playable != nil || favoriteState != nil {
                     Section(item.name) {
-                        if let playLatestMovie, let playable {
+                        if let playHomeMovie, let playable {
                             Button(playbackTitle, systemImage: "play.fill") {
                                 guard contextualCardFocus == item.id else { return }
-                                playLatestMovie(playable)
+                                playHomeMovie(playable)
                             }
-                            .accessibilityIdentifier("home.latest.play")
+                            .accessibilityIdentifier(shelf.id == HomeSupplement.favoriteMovies.id ? "home.favorites.play" : "home.latest.play")
                         }
                         if let changeLatestFavorite, let favoriteState {
                             let label: LocalizedStringKey = favoriteState ? "Remove from Favorites" : "Add to Favorites"
@@ -305,6 +312,11 @@ struct MediaShelf: View {
                                 changeLatestFavorite(item, !favoriteState)
                             }
                             .accessibilityIdentifier(favoriteState ? "home.latest.remove-favorite" : "home.latest.add-favorite")
+                        } else if let removeFromFavorites, current.userData?.isFavorite == true {
+                            Button("Remove from Favorites", systemImage: "heart.slash") {
+                                guard contextualCardFocus == item.id else { return }
+                                removeFromFavorites(item)
+                            }
                         }
                     }
                 }
@@ -324,7 +336,7 @@ struct MediaShelf: View {
     @ViewBuilder
     private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?) -> some View {
         let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork,
-                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: changeLatestFavorite != nil || playLatestMovie != nil || openSeries != nil || markActivityWatched != nil,
+                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: changeLatestFavorite != nil || playHomeMovie != nil || openSeries != nil || markActivityWatched != nil,
                              open: open)
         #if os(tvOS)
         if let play = remotePlaybackAction?(item) {
