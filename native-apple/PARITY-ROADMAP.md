@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV linked Favorite Series | Reuse the verified authorized linked paging and owner route for the Series row | Verify exact linked Series, Season and Episode playback, independent source identity and Back with local and merge-off regressions. |
-| Jellyfin iPhone secondary subtitle spacing | Audit the pinned viewer-scoped Vertical Offset and legacy spacing | Verify 2% steps through 6%, independent primary placement, legacy and viewer storage, and native exact playback. |
+| Jellyfin iPhone Playback Speed visibility | Audit the pinned mobile Player Buttons viewer scope and current optional accessory | Verify hide and restore for the selected viewer, peer isolation, and exact native playback and transport. |
 | Jellyfin Apple TV Zoom Mode visibility | Extend Player Buttons to the pinned optional zoom action | Verify hiding preserves the saved framing, restoring reveals the native control and Fit/Zoom to Fill/Stretch still work on the exact source. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone secondary subtitle spacing, `4e68cbd37`. Signed stock measured 31.0 and 46.67 points of secondary movement at 4% and 6%, with fixed primary placement and glyph sizes. The peer kept Default and the first viewer’s 4% survived relaunch. Eighteen models, stock PGS and color, and the signed Apple TV build passed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Playback Info visibility, `eae176ed7`. Ten signed stock checks verified native hide and restore across relaunch, legacy hidden settings, exact Direct Play and remux diagnostics, original Back and Stop and the Speed regression. Native Play/Pause works after directional refocus. The preexisting first-press issue remains open. Dedicated resources were retired.
 
