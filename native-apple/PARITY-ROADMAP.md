@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV episodes within discovered playlists | Audit the pinned Show Individual Episodes option and episode-to-series display | Verify ordered stock playlist occurrences, correct authorized series collapse and episode visibility, bookmarks and exact native Back. |
+| Jellyfin Apple TV linked-server collection shelves | Audit the pinned authorized discovery across connected Jellyfin servers | Verify exact server-scoped identities, native edit and Back, and bookmark playback from the owning server. |
 | Jellyfin iPhone DVR recording status and playback actions | Audit the pinned same-recording transition from In Progress to completed | Verify the first missing ordinary status or source action on stock Jellyfin without retuning, inventing metadata or changing administration. |
 | Jellyfin Apple TV audiobook sleep timer actions | Audit the pinned elapsed timer and expiry controls in the full player | Verify native timer selection, expiry, chosen resume or restart and exact playback session, with the existing chapter-end timer as a regression. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV individual episodes on discovered playlist shelves, `0c4956c19`. Thirty signed checks verified original playlist occurrences, default series folding without extra catalog requests, exact episode playback and Back, and safe native Back after a denied parent. Playlist order, aggregate order, Collection expansion and signed iPhone passed. Dedicated resources were retired.
 
 - Jellyfin iPhone completed DVR episode metadata, `0680d9511`. Signed stock verified the exact completed episode’s title, own series and season and episode numbers through playback, post-Stop Watched readback and Back. Movie and growing DVR paths kept their own fields and playback. The signed Apple TV build passed. Dedicated resources were retired.
 
