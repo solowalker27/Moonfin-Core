@@ -818,6 +818,15 @@ struct LiveTVGuideView: View {
     @Environment(\.tvGuidePlaybackReturn) private var tvGuidePlaybackReturn
     @State private var standalonePlaybackEntryChannelID: String?
     @State private var standaloneReturnFocusChannelID: String?
+    @State private var standaloneProgram: StandaloneProgramSelection?
+
+    private struct StandaloneProgramSelection {
+        let channel: LiveTVItem
+        let program: LiveTVProgram
+        let start: Date
+        let window: LiveTVGuideWindow
+        let filter: LiveTVGuideFilter
+    }
     #endif
     let tune: (LiveTVItem) -> Void
 
@@ -1086,6 +1095,14 @@ struct LiveTVGuideView: View {
             }
         }
         #if os(tvOS)
+        .navigationDestination(isPresented: Binding(
+            get: { standaloneProgram != nil },
+            set: { if !$0 { closeStandaloneProgram() } }
+        )) {
+            if let selection = standaloneProgram {
+                programDetails(selection.program, channel: selection.channel, closeStandalone: closeStandaloneProgram)
+            }
+        }
         .navigationDestination(isPresented: $showsGuideRecordings) {
             if canOpenRecordings {
                 LiveTVSavedRecordingsView(client: client, play: playRecording, watchInPlayer: watchRecordingInPlayer)
@@ -1133,6 +1150,22 @@ struct LiveTVGuideView: View {
     }
 
     #if os(tvOS)
+    private func closeStandaloneProgram() {
+        guard let selection = standaloneProgram else { return }
+        standaloneProgram = nil
+        focusedTarget = nil
+        Task { @MainActor in
+            await Task.yield()
+            guard standaloneProgram == nil, window == selection.window, filter == selection.filter,
+                  authorizesFilteredChannelWatch?() == true,
+                  let page = visiblePage, displayedChannels(in: page).contains(where: { $0.id == selection.channel.id }),
+                  page.cells[selection.channel.id]?.contains(where: {
+                      $0.start == selection.start && $0.program?.id == selection.program.id
+                  }) == true else { return }
+            focusedTarget = .cell(channelID: selection.channel.id, start: selection.start, programID: selection.program.id)
+        }
+    }
+
     private func restoreStandalonePlaybackFocus() {
         guard let entry = standalonePlaybackEntryChannelID else { return }
         standalonePlaybackEntryChannelID = nil
@@ -1572,12 +1605,56 @@ struct LiveTVGuideView: View {
 
     private func standaloneRecordingScope(for channelID: String) -> LiveTVStandaloneGuideRecordingScope? {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, currentChannelID == nil, client.session.kind == .jellyfin,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard currentChannelID == nil, client.session.kind == .jellyfin,
               let authorized = filteredChannelAuthorization else { return nil }
         return .init(channelID: channelID, authorized: authorized)
+    }
+
+    @ViewBuilder private func programLink(_ program: LiveTVProgram, in cell: LiveTVGuideCell, channel: LiveTVItem) -> some View {
+        #if os(tvOS)
+        if let scope = standaloneRecordingScope(for: channel.id) {
+            Button {
+                guard scope.authorized(), standaloneProgram == nil else { return }
+                standaloneProgram = .init(channel: channel, program: program, start: cell.start, window: window, filter: filter)
+            } label: {
+                programCellTitle(program)
+            }
+        } else {
+            legacyProgramLink(program, channel: channel)
+        }
         #else
-        return nil
+        legacyProgramLink(program, channel: channel)
         #endif
+    }
+
+    private func programCellTitle(_ program: LiveTVProgram) -> some View {
+        Text(program.title)
+            .font(.footnote.weight(.medium))
+            .lineLimit(2)
+            .padding(5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+    }
+
+    private func legacyProgramLink(_ program: LiveTVProgram, channel: LiveTVItem) -> some View {
+        NavigationLink {
+            programDetails(program, channel: channel)
+        } label: {
+            programCellTitle(program)
+        }
+    }
+
+    private func programDetails(_ program: LiveTVProgram, channel: LiveTVItem, closeStandalone: (() -> Void)? = nil) -> some View {
+        LiveTVProgramView(client: client, program: program, tune: { tune(channel) },
+                          requiresFreshSchedule: currentChannelID != nil,
+                          guideWatch: authorizesChannelWatch.map {
+                              LiveTVGuideProgramWatch(channelID: channel.id, authorized: $0, tune: tune)
+                          }, standaloneRecordingScope: standaloneRecordingScope(for: channel.id),
+                          closeStandaloneGuide: closeStandalone, onGuideRecordingChanged: {
+                              if currentChannelID == nil { standaloneRecordingRevision += 1 }
+                              onRecordingChanged?()
+                          }, onGuideFavoriteChanged: onFavoriteChanged)
     }
 
     private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell], rail: LiveTVGuideChannelRail) -> some View {
@@ -1612,23 +1689,7 @@ struct LiveTVGuideView: View {
                 let width = CGFloat(cell.end.timeIntervalSince(cell.start) / LiveTVGuideWindow.interval) * columnWidth
                 Group {
                     if let program = cell.program, filter.includes(program) {
-                        NavigationLink {
-                            LiveTVProgramView(client: client, program: program, tune: { tune(channel) },
-                                              requiresFreshSchedule: currentChannelID != nil,
-                                              guideWatch: authorizesChannelWatch.map {
-                                                  LiveTVGuideProgramWatch(channelID: channel.id, authorized: $0, tune: tune)
-                                              }, standaloneRecordingScope: standaloneRecordingScope(for: channel.id),
-                                              onGuideRecordingChanged: {
-                                                  if currentChannelID == nil { standaloneRecordingRevision += 1 }
-                                                  onRecordingChanged?()
-                                              }, onGuideFavoriteChanged: onFavoriteChanged)
-                        } label: {
-                            Text(program.title)
-                                .font(.footnote.weight(.medium))
-                                .lineLimit(2)
-                                .padding(5)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                        }
+                        programLink(program, in: cell, channel: channel)
                         .buttonStyle(.borderless)
                         #if os(tvOS)
                         .focused($focusedTarget, equals: .cell(channelID: channel.id, start: cell.start,

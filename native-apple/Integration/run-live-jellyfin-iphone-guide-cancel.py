@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify standalone iPhone Guide cancellation of exact real Jellyfin timers."""
+"""Verify standalone Apple Guide cancellation of exact real Jellyfin timers."""
 
 import argparse
 from contextlib import ExitStack
@@ -23,6 +23,8 @@ DVR = ACTIVE["DVR"]
 BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 UI_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
            "testStockJellyfinStandaloneGuideCancelsOnlyTheSelectedActiveAndFutureTimer")
+TV_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+              "testSiriRemoteStandaloneGuideCancelsOnlyTheSelectedStockActiveAndFutureTimer")
 NEIGHBOR = "Later DVR Neighbor"
 
 
@@ -56,7 +58,8 @@ def arrange(admin, admin_id, viewer, viewer_id, active):
         expected = "InProgress" if key == "active" else "New"
         assert timer["Status"] == expected and airing.get("TimerId") == timer_id, (key, timer["Status"], airing.get("TimerId"))
         assert (timer["ChannelId"], timer["StartDate"]) == (airing["ChannelId"], airing["StartDate"]), key
-        stock[key] = {"title": airing["Name"], "channel": channels[airing["ChannelId"]], "timer": timer_id, "program": program_id}
+        stock[key] = {"title": airing["Name"], "channel": channels[airing["ChannelId"]],
+                      "channelID": airing["ChannelId"], "timer": timer_id, "program": program_id}
     return stock
 
 
@@ -110,7 +113,8 @@ def timer_states(viewer, stock):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -149,12 +153,21 @@ def main():
             "TEST_RUNNER_MOONFIN_STANDALONE_DVR_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_STANDALONE_DVR_STOCK": json.dumps(stock),
         })
+        scheme, tests = "MoonfinNative", (UI_TEST,)
+        if options.platform == "tvos":
+            scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_UI_TEST)
+            env.update({
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_STANDALONE_DVR_URL"],
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": viewer_id,
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
+            })
         try:
             status = subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data.resolve()),
                 "-resultBundlePath", str(options.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + UI_TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                *("-only-testing:" + test for test in tests),
             ], env=env).returncode
         finally:
             after = timer_states(viewer, stock)
@@ -168,7 +181,7 @@ def main():
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(options.result_bundle.resolve()),
             ]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
             assert after["active"] in {None, "Cancelled"} and after["future"] in {None, "Cancelled"}
             assert after["neighbor"] == "New"
             assert initial_tuner_opens == final_tuner_opens == 1

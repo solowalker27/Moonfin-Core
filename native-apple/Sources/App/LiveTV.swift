@@ -1035,11 +1035,15 @@ struct LiveTVProgramView: View {
     var requiresFreshSchedule = false
     var guideWatch: LiveTVGuideProgramWatch? = nil
     var standaloneRecordingScope: LiveTVStandaloneGuideRecordingScope? = nil
+    var closeStandaloneGuide: (() -> Void)? = nil
     var onGuideRecordingChanged: (() -> Void)? = nil
     var onGuideFavoriteChanged: (() -> Void)? = nil
     var allowsRecording = true
     var watchInProgress = false
     var watchAccessibilityIdentifier = ""
+    #if os(tvOS)
+    @FocusState private var standaloneProgramFocused: Bool
+    #endif
     @State private var scheduled = false
     @State private var scheduledSeries = false
     @State private var chooseSeries = false
@@ -1073,6 +1077,10 @@ struct LiveTVProgramView: View {
     var body: some View {
         List {
             ProgramLabel(program: program)
+                #if os(tvOS)
+                .focusable(closeStandaloneGuide != nil && cancelledGuideTimerID != nil)
+                .focused($standaloneProgramFocused)
+                #endif
             if let overview = program.overview, !overview.isEmpty {
                 Text(overview)
             }
@@ -1099,6 +1107,9 @@ struct LiveTVProgramView: View {
             if allowsRecording { recordingRows }
         }
         .navigationTitle(program.name)
+        #if os(tvOS)
+        .onExitCommand(perform: closeStandaloneGuide == nil ? nil : closeStandaloneProgram)
+        #endif
         .confirmationDialog("Record Series", isPresented: $chooseSeries, titleVisibility: .visible) {
             ForEach(SeriesRecordingEpisodes.allCases) { mode in
                 Button(mode.title) { record(seriesEpisodes: mode) }
@@ -1148,6 +1159,12 @@ struct LiveTVProgramView: View {
                 }
                 cancelledGuideTimerID = cancellation.timerID
                 onGuideRecordingChanged?()
+                #if os(tvOS)
+                if closeStandaloneGuide != nil {
+                    await Task.yield()
+                    if !Task.isCancelled { standaloneProgramFocused = true }
+                }
+                #endif
             } catch where Task.isCancelled {
                 return
             } catch {
@@ -1155,6 +1172,20 @@ struct LiveTVProgramView: View {
             }
         }
     }
+
+    #if os(tvOS)
+    private func closeStandaloneProgram() {
+        if pendingGuideCancellation != nil {
+            pendingGuideCancellation = nil
+        } else if chooseSeries {
+            chooseSeries = false
+        } else if message != nil {
+            message = nil
+        } else {
+            closeStandaloneGuide?()
+        }
+    }
+    #endif
 
     @ViewBuilder
     private var recordingRows: some View {
