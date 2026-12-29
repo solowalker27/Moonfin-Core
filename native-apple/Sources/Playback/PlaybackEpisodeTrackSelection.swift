@@ -511,15 +511,12 @@ struct JellyfinEpisodeStepStartup {
         selection.audioIndex = descriptor?.index
         selection.subtitles = .off
         selection.jellyfinEpisodeStepHLS = JellyfinEpisodeStepHLS(audio: descriptor)
-        #if os(iOS)
         if let primarySubRip, let streams = source.subtitleStreams, let tracks = source.mediaInformation?.tracks {
             selection.jellyfinExternalSubRip = exactHLSPrimarySubRip(primarySubRip, in: streams.tracks, provider: tracks)
         }
-        #endif
         return selection
     }
 
-    #if os(iOS)
     static func exactHLSPrimarySubRip(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackSubtitleTrack],
                                       provider: [PlaybackInformation.Track]) -> PlaybackSubtitleTrack? {
         guard !identity.isForced else { return nil }
@@ -533,7 +530,6 @@ struct JellyfinEpisodeStepStartup {
         caption.supportsSecondary = false
         return caption
     }
-    #endif
 
     private static func exactAudio(_ identity: PlaybackEpisodeTrackIdentity?, in source: MediaItem.Source)
         -> JellyfinMovieNativeAudio? {

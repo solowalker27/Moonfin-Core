@@ -28,6 +28,7 @@ IPHONE_TEXT_SELECTORS = [
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle",
 ]
 IPHONE_HLS_SUBRIP_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimarySubRip"
+APPLE_TV_HLS_SUBRIP_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimarySubRip"
 APPLE_TV_HLS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
 APPLE_TV_TEXT_SELECTORS = [
     STEPS["TV_SEED"],
@@ -401,7 +402,10 @@ def verify(args, address, stock, password):
         relay.receipt = {"transport": [], "meter": [], "stock": {key: value for key, value in stock.items() if key != "viewer"}}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
-        if args.apple_tv and args.native_text:
+        if args.apple_tv and args.hls_subrip:
+            selectors = [STEPS["TV_SEED"], APPLE_TV_HLS_SUBRIP_SELECTOR]
+            fixture_key = "MOONFIN_TV_HLS_SUBRIP_EPISODE_STEP_CARRY"
+        elif args.apple_tv and args.native_text:
             selectors = APPLE_TV_TEXT_SELECTORS
             fixture_key = "MOONFIN_TV_NATIVE_TEXT_EPISODE_STEP_CARRY"
         elif args.apple_tv:
@@ -457,8 +461,8 @@ def main():
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
-    if args.hls_subrip and (not args.hls or args.apple_tv):
-        parser.error("External SubRip step carry uses iPhone clean HLS.")
+    if args.hls_subrip and not args.hls:
+        parser.error("External SubRip step carry uses clean HLS.")
     if args.native_text and args.hls:
         parser.error("Native text step carry uses Direct Play.")
     if args.device and (not args.derived_data or not args.result_bundle or args.result_bundle.exists()

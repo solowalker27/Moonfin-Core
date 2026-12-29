@@ -1194,7 +1194,6 @@ final class NativePlayerSession {
                       descriptor.hasUniqueNativeLanguage(in: menu.tracks) else { return nil }
                 return descriptor.identity
             }
-            #if os(iOS)
             mediaTracks.synchronizeSelection(for: item)
             if selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil,
                let sidecar = verifiedJellyfinHLSPrimarySubRip,
@@ -1208,7 +1207,6 @@ final class NativePlayerSession {
                 let inherited = request.trackSelection?.jellyfinEpisodeStepHLS?.audio?.identity
                 return .hls(audio: (chosen ?? inherited).flatMap(exactAudio), primarySubRip: identity)
             }
-            #endif
             if let chosen = activeJellyfinHLSAudioForHandoff() {
                 return .hls(audio: exactAudio(chosen))
             }
@@ -3382,11 +3380,9 @@ final class NativePlayerSession {
                     selectedExternalSubtitle = sidecar.id
                     rememberEpisodeSubtitle(.track(identity))
                     setExternalSubtitle(externalSubRip)
-                    #if os(iOS)
                     if request.trackSelection?.jellyfinEpisodeStepHLS != nil {
                         verifiedJellyfinHLSPrimarySubRip = sidecar
                     }
-                    #endif
                 }
                 mediaTracks.synchronizeSelection(for: item)
             } else if prepared.jellyfinHLSReplacementSubtitleOff != nil || prepared.jellyfinNativeMovieSubtitleOff != nil {
@@ -3432,14 +3428,12 @@ final class NativePlayerSession {
               stream.information?.subtitles.filter({ $0.id == expected.id }).count == 1,
               stream.externalSubtitles.filter({ $0.id == expected.id }) == [expected],
               let server, let serverURL = request.serverURL, PlaybackHTTP.sameOrigin(serverURL, server.baseURL) else { return nil }
-        #if os(iOS)
         if selection.jellyfinEpisodeStepHLS != nil {
             guard let identity = expected.episodeIdentity, stream.matchesJellyfinHLSPrimarySubRip(expected),
                   JellyfinEpisodeStepStartup.exactHLSPrimarySubRip(
                     identity, in: stream.externalSubtitles, provider: stream.information?.subtitles ?? []
                   ) == expected else { return nil }
         }
-        #endif
         let client = PlaybackSubtitleClient(baseURL: server.baseURL, authorization: request.authorization,
                                            itemID: request.itemID, mediaSourceID: resolvedSource)
         return try? await client.loadExactText(trackID: expected.id)
