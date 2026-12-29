@@ -1054,23 +1054,31 @@ struct LiveTVProgramView: View {
     @State private var pendingGuideCancellation: GuideCancellation?
     @State private var confirmedGuideCancellation: GuideCancellation?
     @State private var cancelledGuideTimerID: String?
+    @State private var updatedGuideProgram: LiveTVProgram?
 
     private enum GuideCancellation: Hashable {
         case player(LiveTVGuideFutureCancellation)
         case standalone(LiveTVStandaloneGuideTimer)
+        case standaloneSeries(LiveTVStandaloneGuideSeries)
 
-        var timerID: String {
+        var singleTimerID: String? {
             switch self {
             case .player(let target): target.timerID
             case .standalone(let target): target.id
+            case .standaloneSeries: nil
             }
         }
 
         var identifierPrefix: String {
             switch self {
             case .player: "playback.guide."
-            case .standalone: "liveGuide.standalone."
+            case .standalone, .standaloneSeries: "liveGuide.standalone."
             }
+        }
+
+        var isSeries: Bool {
+            if case .standaloneSeries = self { return true }
+            return false
         }
     }
 
@@ -1156,8 +1164,14 @@ struct LiveTVProgramView: View {
                     try await client.cancelStandaloneGuideRecording(target) {
                         confirmedGuideCancellation == cancellation && standaloneRecordingScope.authorized()
                     }
+                case .standaloneSeries(let target):
+                    guard let standaloneRecordingScope else { return }
+                    updatedGuideProgram = try await client.cancelStandaloneGuideSeriesRecording(target) {
+                        confirmedGuideCancellation == cancellation && standaloneRecordingScope.authorized()
+                    }
+                    scheduledSeries = false
                 }
-                cancelledGuideTimerID = cancellation.timerID
+                cancelledGuideTimerID = cancellation.singleTimerID
                 onGuideRecordingChanged?()
                 #if os(tvOS)
                 if closeStandaloneGuide != nil {
@@ -1189,23 +1203,11 @@ struct LiveTVProgramView: View {
 
     @ViewBuilder
     private var recordingRows: some View {
+        let program = updatedGuideProgram ?? self.program
         if scheduled || program.timerID.map({ !$0.isEmpty && $0 != cancelledGuideTimerID }) == true {
             Label("Recording Scheduled", systemImage: "checkmark.circle")
-            if let target = guideCancellation, target.timerID != cancelledGuideTimerID {
-                Button("Cancel Recording", systemImage: "minus.circle", role: .destructive) {
-                    pendingGuideCancellation = target
-                }
-                .disabled(watchingGuideChannel || saving || confirmedGuideCancellation != nil)
-                .accessibilityIdentifier(target.identifierPrefix + "cancelRecording")
-                .confirmationDialog("Cancel Recording?", isPresented: Binding(
-                    get: { pendingGuideCancellation != nil }, set: { if !$0 { pendingGuideCancellation = nil } }
-                ), titleVisibility: .visible, presenting: pendingGuideCancellation) { selection in
-                    Button("Cancel Recording", role: .destructive) { confirmedGuideCancellation = selection }
-                        .accessibilityIdentifier(selection.identifierPrefix + "confirmCancelRecording")
-                    if case .standalone = selection {
-                        Button("Keep Recording", role: .cancel) {}
-                    }
-                }
+            if let target = guideCancellation(for: program), target.singleTimerID != cancelledGuideTimerID {
+                guideCancellationButton(target)
             }
         } else if program.isAiring(at: .now), let channelID = program.channelID, !channelID.isEmpty {
             LiveTVCurrentAiringRecordingButton(client: client, program: program, channelID: channelID,
@@ -1226,13 +1228,43 @@ struct LiveTVProgramView: View {
                     Label("Series Settings", systemImage: "calendar.badge.clock")
                 }
             }
+            #if os(iOS)
+            if let standaloneRecordingScope, standaloneRecordingScope.authorized(),
+               let target = LiveTVStandaloneGuideSeries(program: program, channelID: standaloneRecordingScope.channelID) {
+                guideCancellationButton(.standaloneSeries(target))
+            }
+            #endif
         } else if program.isSeries == true, let end = program.end, end > .now {
             Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeries = true }
                 .disabled(saving)
         }
     }
 
-    private var guideCancellation: GuideCancellation? {
+    private func guideCancellationButton(_ target: GuideCancellation) -> some View {
+        let name: LocalizedStringKey = target.isSeries ? "Cancel Series Recording" : "Cancel Recording"
+        let prompt: LocalizedStringKey = target.isSeries ? "Cancel Series Recording?" : "Cancel Recording?"
+        let suffix = target.isSeries ? "SeriesRecording" : "Recording"
+
+        return Button(name, systemImage: "minus.circle", role: .destructive) {
+            pendingGuideCancellation = target
+        }
+        .disabled(watchingGuideChannel || saving || confirmedGuideCancellation != nil)
+        .accessibilityIdentifier(target.identifierPrefix + "cancel" + suffix)
+        .confirmationDialog(prompt, isPresented: Binding(
+            get: { pendingGuideCancellation == target },
+            set: { if !$0, pendingGuideCancellation == target { pendingGuideCancellation = nil } }
+        ), titleVisibility: .visible, presenting: target) { selection in
+            Button(name, role: .destructive) { confirmedGuideCancellation = selection }
+                .accessibilityIdentifier(selection.identifierPrefix + "confirmCancel" + suffix)
+            switch selection {
+            case .player: EmptyView()
+            case .standalone: Button("Keep Recording", role: .cancel) {}
+            case .standaloneSeries: Button("Keep Series Recording", role: .cancel) {}
+            }
+        }
+    }
+
+    private func guideCancellation(for program: LiveTVProgram) -> GuideCancellation? {
         if let guideWatch, let target = LiveTVGuideFutureCancellation(program: program, channelID: guideWatch.channelID, now: .now) {
             return .player(target)
         }

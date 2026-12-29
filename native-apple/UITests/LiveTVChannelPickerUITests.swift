@@ -2456,6 +2456,190 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(finished.favoriteChanges.isEmpty)
     }
 
+    // test/livetv/guide_dialog_test.dart allows the exact existing rule to be canceled from its airing.
+    @MainActor
+    func testStockJellyfinStandaloneGuideCancelsTheExactSeriesRuleAndRefreshesItsAirings() async throws {
+        struct Stock: Decodable {
+            struct Airing: Decodable {
+                let title: String
+                let episode: String?
+                let program: String
+            }
+
+            let selected: Airing
+            let sibling: Airing
+            let other: Airing
+            let single: Airing
+            let rule: String
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let method: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+            }
+
+            let reads: [Event]
+            let writes: [Event]
+            let playback: [Event]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_GUIDE_SERIES_CANCEL_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_GUIDE_SERIES_CANCEL_KEY"], let password = env["MOONFIN_GUIDE_SERIES_CANCEL_PASSWORD"],
+              let raw = env["MOONFIN_GUIDE_SERIES_CANCEL_STOCK"] else {
+            throw XCTSkip("Run with the stock Jellyfin standalone Guide series-rule cancellation fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let rulePath = "/LiveTv/SeriesTimers/" + stock.rule
+        let programPath = "/LiveTv/Programs/" + stock.selected.program
+
+        func receipt(_ phase: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address.absoluteString,
+                             username: "dvr-viewer", password: password)
+        defer { app.terminate() }
+        let libraries = app.navigationBars["Libraries"]
+        let libraryTab = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 where !libraries.exists {
+            let window = app.windows.firstMatch
+            let frame = libraryTab.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).tap()
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraries.exists, app.debugDescription)
+        tap(app.buttons["Live TV"].firstMatch)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+
+        let guide = app.scrollViews["liveGuide.standalone.schedule"]
+        let cancelSeries = app.buttons["liveGuide.standalone.cancelSeriesRecording"].firstMatch
+        let confirm = app.buttons["liveGuide.standalone.confirmCancelSeriesRecording"].firstMatch
+        let cancelSingle = app.buttons["liveGuide.standalone.cancelRecording"].firstMatch
+        let settings = app.buttons["Series Settings"].firstMatch
+
+        func open(_ airing: Stock.Airing) -> XCUIElement {
+            let predicate = NSPredicate(format: "label BEGINSWITH %@", airing.title)
+            let airingPredicate = airing.episode.map {
+                NSCompoundPredicate(andPredicateWithSubpredicates: [predicate, NSPredicate(format: "label CONTAINS %@", $0)])
+            } ?? predicate
+            let card = guide.buttons.matching(airingPredicate).firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+            // Exclude the Guide's pinned channel rail before tapping a partially visible airing.
+            var viewport = guide.frame
+            viewport.origin.x += 122
+            viewport.size.width -= 130
+            let window = app.windows.firstMatch
+            func point(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+                window.coordinate(withNormalizedOffset: .zero).withOffset(
+                    CGVector(dx: x - window.frame.minX, dy: y - window.frame.minY)
+                )
+            }
+            var visible = card.frame.intersection(viewport)
+            for _ in 0..<5 where visible.isNull || visible.width < 22 {
+                let center = card.frame.midX
+                let delta = min(150, max(-150, center - viewport.midX))
+                let start = point(viewport.midX + delta / 2, card.frame.midY)
+                let end = point(viewport.midX - delta / 2, card.frame.midY)
+                start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.2)
+                visible = card.frame.intersection(viewport)
+            }
+            XCTAssertFalse(visible.isNull, app.debugDescription)
+            XCTAssertGreaterThanOrEqual(visible.width, 22, app.debugDescription)
+            point(visible.midX, visible.midY).tap()
+            let navigation = app.navigationBars[airing.title].firstMatch
+            XCTAssertTrue(navigation.waitForExistence(timeout: 8), app.debugDescription)
+            return navigation
+        }
+
+        func back(_ details: XCUIElement) {
+            let button = details.buttons["BackButton"].firstMatch
+            tap(button.exists ? button : details.buttons.firstMatch)
+            XCTAssertTrue(guide.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        let selected = open(stock.selected)
+        XCTAssertTrue(cancelSeries.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(cancelSingle.exists && settings.exists, app.debugDescription)
+        let initial = try await receipt()
+        tap(cancelSeries)
+        XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
+        let keep = app.buttons["Keep Series Recording"].firstMatch
+        if keep.exists {
+            tap(keep)
+        } else {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.67)).tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(cancelSeries.exists && selected.exists, app.debugDescription)
+        let dismissed = try await receipt()
+        XCTAssertEqual(dismissed.reads.count, initial.reads.count)
+        XCTAssertTrue(dismissed.writes.isEmpty && dismissed.playback.isEmpty)
+
+        _ = try await receipt("deny-current", method: "POST")
+        tap(cancelSeries)
+        tap(confirm)
+        let alert = app.alerts["Recording"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        tap(alert.buttons["OK"])
+        XCTAssertTrue(cancelSeries.exists && cancelSingle.exists, app.debugDescription)
+        let denied = try await receipt()
+        XCTAssertTrue(denied.reads.dropFirst(dismissed.reads.count).contains {
+            $0.path == rulePath && $0.status == 403 && $0.authorized
+        })
+        XCTAssertTrue(denied.writes.isEmpty && denied.playback.isEmpty)
+
+        _ = try await receipt("allow-current", method: "POST")
+        tap(cancelSeries)
+        tap(confirm)
+        XCTAssertTrue(cancelSeries.waitForNonExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(selected.exists, app.debugDescription)
+        XCTAssertFalse(settings.exists, app.debugDescription)
+        XCTAssertFalse(cancelSingle.exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["Record Series"].firstMatch.exists, app.debugDescription)
+        let saved = try await receipt()
+        XCTAssertEqual(saved.writes.count, 1)
+        let write = try XCTUnwrap(saved.writes.first)
+        XCTAssertEqual(write.method, "DELETE")
+        XCTAssertEqual(write.path, rulePath)
+        XCTAssertEqual(write.status, 204)
+        XCTAssertTrue(write.authorized && saved.playback.isEmpty)
+        let reads = Array(saved.reads.dropFirst(denied.reads.count))
+        XCTAssertTrue(reads.contains { $0.path == "/Users/Me" && $0.authorized && $0.status == 200 })
+        XCTAssertEqual(reads.filter { $0.path == rulePath && $0.authorized }.count, 2)
+        XCTAssertEqual(reads.filter { $0.path == programPath && $0.authorized && $0.status == 200 }.count, 2)
+        back(selected)
+
+        let sibling = open(stock.sibling)
+        XCTAssertFalse(cancelSeries.exists, app.debugDescription)
+        XCTAssertFalse(cancelSingle.exists, app.debugDescription)
+        back(sibling)
+        let other = open(stock.other)
+        XCTAssertTrue(cancelSeries.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(cancelSingle.exists, app.debugDescription)
+        back(other)
+        _ = open(stock.single)
+        XCTAssertTrue(cancelSingle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(cancelSeries.exists, app.debugDescription)
+
+        let final = try await receipt()
+        XCTAssertEqual(final.writes.count, 1)
+        XCTAssertTrue(final.playback.isEmpty)
+    }
+
     // test/livetv/guide_dialog_test.dart and test/livetv/schedule_timer_test.dart
     @MainActor
     func testStockJellyfinStandaloneGuideCancelsOnlyTheSelectedActiveAndFutureTimer() async throws {

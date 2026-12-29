@@ -1,0 +1,209 @@
+#!/usr/bin/env python3
+"""Verify exact standalone iPhone Guide series cancellation against stock Jellyfin."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Lock, Thread
+from urllib.parse import urlencode, urlsplit
+import xml.etree.ElementTree as ET
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+GUIDE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-guide-cancel.py"))
+ACTIVE = GUIDE["ACTIVE"]
+DVR = GUIDE["DVR"]
+UI_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+           "testStockJellyfinStandaloneGuideCancelsTheExactSeriesRuleAndRefreshesItsAirings")
+AIRINGS = (
+    ("sibling", "Harbor Workshop", "Harbor Opening", 18, 1),
+    ("selected", "Harbor Workshop", "Harbor Followup", 43, 2),
+    ("other", "Studio Fieldwork", "Studio Opening", 66, 1),
+    ("single", "Independent Forecast", None, 90, None),
+)
+
+
+def prepare_media(media):
+    (media / "tuner.m3u").write_text(
+        '#EXTM3U\n#EXTINF:-1 tvg-id="series" tvg-name="Series DVR Channel",Series DVR Channel\n'
+        'http://127.0.0.1:8096/synthetic-tuner-not-played\n'
+    )
+    guide = ET.Element("tv")
+    channel = ET.SubElement(guide, "channel", id="series")
+    ET.SubElement(channel, "display-name").text = "Series DVR Channel"
+    now = datetime.now(timezone.utc)
+    for _, title, episode, offset, number in AIRINGS:
+        start = now + timedelta(minutes=offset)
+        airing = ET.SubElement(guide, "programme", attrib={
+            "start": start.strftime("%Y%m%d%H%M%S +0000"),
+            "stop": (start + timedelta(minutes=12)).strftime("%Y%m%d%H%M%S +0000"),
+            "channel": "series",
+        })
+        ET.SubElement(airing, "title").text = title
+        if episode:
+            ET.SubElement(airing, "sub-title").text = episode
+            ET.SubElement(airing, "category").text = "Series"
+            ET.SubElement(airing, "episode-num", system="xmltv_ns").text = f"0.{number - 1}."
+    ET.ElementTree(guide).write(media / "guide.xml", encoding="utf-8", xml_declaration=True)
+
+
+@contextmanager
+def fixture(parent):
+    with TemporaryDirectory(prefix="moonfin-stock-guide-series-cancel-", dir=parent) as temporary:
+        root = Path(temporary)
+        for name in ("media", "config", "cache"):
+            (root / name).mkdir()
+        prepare_media(root / "media")
+        container = subprocess.check_output([
+            "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+            "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+            "--mount", f"type=bind,source={root / 'config'},target=/config",
+            "--mount", f"type=bind,source={root / 'cache'},target=/cache",
+            "ghcr.io/jellyfin/jellyfin:12.4",
+        ], text=True).strip()
+        try:
+            address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            admin = DVR["Jellyfin"](address)
+            admin_id = DVR["initialize_server"](admin, secrets.token_urlsafe(18))
+            ACTIVE["configure_guide"](admin)
+            yield address, admin, admin_id
+        finally:
+            subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+
+
+def arrange(admin, admin_id, viewer, viewer_id):
+    def guide():
+        query = urlencode({"UserId": admin_id})
+        rows = admin.request("/LiveTv/Programs?" + query)["Items"]
+        matches = {(row["Name"], row.get("EpisodeTitle") or None): row for row in rows}
+        if all((title, episode) in matches for _, title, episode, _, _ in AIRINGS):
+            return {name: matches[(title, episode)] for name, title, episode, _, _ in AIRINGS}
+        return None
+
+    programs = ACTIVE["wait_for"](guide, "Stock Jellyfin did not index the exact series and separate one-time airing.")
+
+    def create(name, as_series):
+        program = programs[name]
+        defaults = admin.request("/LiveTv/Timers/Defaults?" + urlencode({"ProgramId": program["Id"]}))
+        defaults.update(PrePaddingSeconds=0, PostPaddingSeconds=0)
+        if as_series:
+            defaults.update(RecordNewOnly=False, SkipEpisodesInLibrary=False, RecordAnyTime=True, RecordAnyChannel=False)
+        admin.request("/LiveTv/SeriesTimers" if as_series else "/LiveTv/Timers", "POST", defaults)
+
+    create("sibling", as_series=True)
+    create("other", as_series=True)
+    create("single", as_series=False)
+    records = {}
+
+    def viewer_guide():
+        for name, _, episode, _, _ in AIRINGS:
+            program_id = programs[name]["Id"]
+            query = urlencode({"UserId": viewer_id})
+            airing = viewer.request("/LiveTv/Programs/" + program_id + "?" + query)
+            records[name] = dict(title=airing["Name"], episode=episode, program=program_id,
+                                 timer=airing.get("TimerId"), rule=airing.get("SeriesTimerId"))
+        return records if all(item["timer"] for item in records.values()) else None
+
+    stock = ACTIVE["wait_for"](viewer_guide, "Stock Jellyfin did not attach all four exact timers to the guide.")
+    expected, other = stock["selected"]["rule"], stock["other"]["rule"]
+    assert expected and other and expected == stock["sibling"]["rule"] and expected != other
+    assert not stock["single"]["rule"]
+    scope = viewer.request("/LiveTv/SeriesTimers/" + expected)
+    other_scope = viewer.request("/LiveTv/SeriesTimers/" + other)
+    assert scope["Id"] == expected and other_scope["Id"] == other
+    return dict(**stock, rule=expected, otherRule=other), scope, other_scope
+
+
+def snapshot(viewer, viewer_id, stock):
+    timers = {row["Id"]: dict(status=row["Status"], rule=row.get("SeriesTimerId"))
+              for row in viewer.request("/LiveTv/Timers")["Items"]}
+    rules = {row["Id"]: row for row in viewer.request("/LiveTv/SeriesTimers")["Items"]}
+    return {
+        "timers": {name: timers.get(stock[name]["timer"]) for name, _, _, _, _ in AIRINGS},
+        "rules": [rule for rule in sorted(rules) if rule in {stock["rule"], stock["otherRule"]}],
+    }
+
+
+class SeriesCancellationRelay(GUIDE["GuideCancellationRelay"]):
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if self.command != "GET" or not path.startswith("/LiveTv/SeriesTimers/"):
+            return
+        token = self.headers.get("Authorization", "").split('Token="')[-1].split('"')[0]
+        with self.server.lock:
+            self.server.receipt["reads"].append(dict(method=self.command, path=path, status=status,
+                                                     authorized=token in self.server.tokens))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("--derived-data", type=Path, required=True)
+    parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
+    options = parser.parse_args()
+    with fixture(options.receipt.resolve().parent) as (address, admin, admin_id):
+        version = admin.request("/System/Info/Public")["Version"]
+        viewer, viewer_id, password, token = ACTIVE["authorize_viewer"](admin, address, can_manage=True)
+        stock, target_rule, other_rule = arrange(admin, admin_id, viewer, viewer_id)
+        before = snapshot(viewer, viewer_id, stock)
+        print("Stock Jellyfin " + version, flush=True)
+        with ThreadingHTTPServer(("127.0.0.1", 0), SeriesCancellationRelay) as relay:
+            relay.upstream = urlsplit(address)
+            relay.fixture_key = secrets.token_urlsafe(24)
+            relay.lock = Lock()
+            relay.tokens = {token}
+            relay.viewer_id = viewer_id
+            relay.deny_current = False
+            relay.current_timer = "/LiveTv/SeriesTimers/" + stock["rule"]
+            relay.allowed_deletes = {relay.current_timer}
+            relay.receipt = {key: [] for key in ("reads", "writes", "playback")}
+            thread = Thread(target=relay.serve_forever, daemon=True)
+            thread.start()
+            env = dict(os.environ, **{
+                "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_URL": f"http://127.0.0.1:{relay.server_port}",
+                "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_KEY": relay.fixture_key,
+                "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_PASSWORD": password,
+                "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_STOCK": json.dumps(stock),
+            })
+            try:
+                status = subprocess.run([
+                    "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                    "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data.resolve()),
+                    "-resultBundlePath", str(options.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
+                    "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + UI_TEST,
+                ], env=env).returncode
+            finally:
+                relay.shutdown()
+                thread.join()
+                after = snapshot(viewer, viewer_id, stock)
+                options.receipt.write_text(json.dumps({
+                    "version": version, "stock": stock, "before": before, "after": after,
+                    "targetRuleChannel": target_rule["ChannelId"], **relay.receipt,
+                }, indent=2) + "\n")
+            if status == 0:
+                summary = json.loads(subprocess.check_output([
+                    "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(options.result_bundle.resolve()),
+                ]))
+                assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+                assert after["rules"] == [stock["otherRule"]]
+                for name in ("selected", "sibling"):
+                    assert after["timers"][name] is None or after["timers"][name]["status"] == "Cancelled"
+                for name in ("single", "other"):
+                    assert before["timers"][name] == after["timers"][name]
+                assert viewer.request("/LiveTv/SeriesTimers/" + stock["otherRule"]) == other_rule
+                assert relay.receipt["writes"] == [dict(method="DELETE", path=relay.current_timer, status=204, authorized=True)]
+                assert not relay.receipt["playback"]
+            return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -156,6 +156,40 @@ struct LiveTVStandaloneGuideTimer: Hashable {
     }
 }
 
+struct LiveTVStandaloneGuideSeries: Hashable {
+    enum Failure: LocalizedError {
+        case changed, notConfirmed
+
+        var errorDescription: String? {
+            switch self {
+            case .changed: String(localized: "The series recording or its selected airing changed. Reopen the guide to see its latest options.")
+            case .notConfirmed: String(localized: "The server didn’t confirm that the series recording was canceled.")
+            }
+        }
+    }
+
+    let id: String
+    let airing: ScheduledLiveTVRecording.Airing
+
+    init?(program: LiveTVProgram, channelID: String) {
+        guard program.isSeries == true, program.channelID == channelID, !channelID.isEmpty, !program.id.isEmpty,
+              let start = program.start, let end = program.end, start < end,
+              let seriesID = program.seriesTimerID, !seriesID.isEmpty, seriesID != program.id else { return nil }
+        id = seriesID
+        airing = .init(programID: program.id, channelID: channelID, start: start)
+    }
+}
+
+private struct LiveTVGuideSeriesRule: Decodable {
+    let id: String
+    let channelID: String?
+    let recordAnyChannel: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id = "Id", channelID = "ChannelId", recordAnyChannel = "RecordAnyChannel"
+    }
+}
+
 struct LiveTVStandaloneGuideRecordingScope {
     let channelID: String
     let authorized: @MainActor () -> Bool
@@ -271,6 +305,64 @@ extension LiveTVClient {
     }
 
     @MainActor
+    func cancelStandaloneGuideSeriesRecording(_ target: LiveTVStandaloneGuideSeries, isCurrent: () -> Bool) async throws
+        -> LiveTVProgram {
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+        }
+
+        guard session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        try requireCurrent()
+        try await requireScheduledRecordingManagement()
+        try requireCurrent()
+        let lineup = try await scheduleResponse(for: channelsRequest())
+        try requireCurrent()
+        let channels = try JSONDecoder().decode(LiveTVScheduleResponse<LiveTVItem>.self, from: lineup.data).items
+        guard channels.filter({ $0.id == target.airing.channelID }).count == 1 else {
+            throw LiveTVGuideProgramWatch.Unavailable.channel
+        }
+
+        let request = try MediaServer(session: session).request(path: ["LiveTv", "Programs", target.airing.programID], query: [
+            URLQueryItem(name: "UserId", value: session.userID),
+        ])
+        let result = try await scheduleResponse(for: request)
+        try requireCurrent()
+        let program = try JSONDecoder().decode(LiveTVProgram.self, from: result.data)
+        guard LiveTVStandaloneGuideSeries(program: program, channelID: target.airing.channelID) == target,
+              let rule = try await exactGuideSeriesRule(target.id),
+              rule.recordAnyChannel == true || rule.channelID == target.airing.channelID else {
+            throw LiveTVStandaloneGuideSeries.Failure.changed
+        }
+        try await submitCancellation(id: target.id, series: true, requireCurrent: requireCurrent)
+        guard try await exactGuideSeriesRule(target.id) == nil else {
+            throw LiveTVStandaloneGuideSeries.Failure.notConfirmed
+        }
+        try requireCurrent()
+        let readback = try await scheduleResponse(for: request)
+        try requireCurrent()
+        let updated = try JSONDecoder().decode(LiveTVProgram.self, from: readback.data)
+        guard target.airing.matches(updated), updated.seriesTimerID != target.id else {
+            throw LiveTVStandaloneGuideSeries.Failure.notConfirmed
+        }
+        return updated
+    }
+
+    private func exactGuideSeriesRule(_ id: String) async throws -> LiveTVGuideSeriesRule? {
+        let request = try seriesRecordingRequest(id)
+        let response: (data: Data, status: Int)
+        do {
+            response = try await scheduleResponse(for: request)
+        } catch MediaServerError.http(404) {
+            return nil
+        }
+
+        let rule = try JSONDecoder().decode(LiveTVGuideSeriesRule?.self, from: response.data)
+        if let rule, rule.id != id { throw LiveTVStandaloneGuideSeries.Failure.changed }
+        return rule
+    }
+
+    @MainActor
     fileprivate func cancelScheduledRecording(
         _ expected: ScheduledLiveTVRecording, isCurrent: () -> Bool
     ) async throws -> LiveTVScheduleCancellation {
@@ -297,8 +389,18 @@ extension LiveTVClient {
     @MainActor
     private func submitScheduledCancellation(_ expected: ScheduledLiveTVRecording, requireCurrent: () throws -> Void) async throws
         -> LiveTVScheduleCancellation {
+        try await submitCancellation(id: expected.id, series: false, requireCurrent: requireCurrent)
+        let confirmed = try await exactScheduledRecording(expected.id)
         try requireCurrent()
-        let request = try cancellationRequest(expected.id, series: false)
+        guard let confirmed else { return .cancelled }
+        guard expected.matches(confirmed) else { return .changed(confirmed) }
+        return confirmed.isCancelled ? .cancelled : .unconfirmed
+    }
+
+    @MainActor
+    private func submitCancellation(id: String, series: Bool, requireCurrent: () throws -> Void) async throws {
+        try requireCurrent()
+        let request = try cancellationRequest(id, series: series)
         do {
             _ = try await scheduleResponse(for: request)
         } catch MediaServerError.http(let status) where status < 500 && status != 404 {
@@ -309,11 +411,6 @@ extension LiveTVClient {
         }
 
         try requireCurrent()
-        let confirmed = try await exactScheduledRecording(expected.id)
-        try requireCurrent()
-        guard let confirmed else { return .cancelled }
-        guard expected.matches(confirmed) else { return .changed(confirmed) }
-        return confirmed.isCancelled ? .cancelled : .unconfirmed
     }
 
     private func requireScheduledRecordingManagement() async throws {
