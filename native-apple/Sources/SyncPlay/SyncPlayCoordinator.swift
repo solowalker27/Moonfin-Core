@@ -12,6 +12,7 @@ struct SyncPlaySelection: Equatable, Identifiable {
 @MainActor @Observable
 final class SyncPlayCoordinator {
     private(set) var groups: [SyncPlayGroup] = []
+    private(set) var confirmedAvailableGroups = false
     private(set) var selection: SyncPlaySelection?
     private(set) var detachedPlaybackID: String?
     private(set) var loading = false
@@ -76,9 +77,13 @@ final class SyncPlayCoordinator {
     func refresh() async {
         guard !loading else { return }
         loading = true
+        confirmedAvailableGroups = false
         defer { loading = false }
         do {
-            groups = try await client.groups()
+            let availableGroups = try await client.groups()
+            try Task.checkCancellation()
+            groups = availableGroups
+            confirmedAvailableGroups = true
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription

@@ -5,6 +5,18 @@ struct SyncPlayGroupsView: View {
     @State private var groupName = ""
     @State private var showsCreateGroup = false
 
+    private var usesConfirmedGroupDirectory: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
+    private var canJoinDisplayedGroups: Bool {
+        !usesConfirmedGroupDirectory || (coordinator.confirmedAvailableGroups && !coordinator.loading)
+    }
+
     var body: some View {
         List {
             if let current = coordinator.group {
@@ -47,16 +59,19 @@ struct SyncPlayGroupsView: View {
                     .accessibilityIdentifier("syncPlay.create")
                 }
                 Section("Available Groups") {
-                    if coordinator.groups.isEmpty {
-                        if coordinator.loading {
-                            ProgressView("Loading Groups")
-                        } else {
-                            Text("No groups available").foregroundStyle(.secondary)
-                        }
+                    if coordinator.loading, coordinator.groups.isEmpty || usesConfirmedGroupDirectory {
+                        ProgressView("Loading Groups")
+                    } else if coordinator.groups.isEmpty {
+                        Text("No groups available").foregroundStyle(.secondary)
                     }
                     ForEach(coordinator.groups) { group in
                         Button {
-                            Task { await coordinator.join(group) }
+                            Task {
+                                guard canJoinDisplayedGroups,
+                                      !usesConfirmedGroupDirectory || coordinator.groups.contains(where: { $0.id == group.id })
+                                else { return }
+                                await coordinator.join(group)
+                            }
                         } label: {
                             LabeledContent {
                                 Text(group.participants.count.formatted())
@@ -64,9 +79,15 @@ struct SyncPlayGroupsView: View {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(group.name)
                                     Text(group.state.title).font(.subheadline).foregroundStyle(.secondary)
+                                    if usesConfirmedGroupDirectory, !group.participants.isEmpty {
+                                        Text(group.participants.formatted(.list(type: .and)))
+                                            .font(.subheadline)
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
+                        .disabled(!canJoinDisplayedGroups)
                         .accessibilityIdentifier("syncPlay.join.\(group.id)")
                     }
                 }

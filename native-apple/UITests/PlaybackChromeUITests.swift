@@ -1213,6 +1213,221 @@ extension XCUIApplication {
         }
     }
 }
+
+@MainActor
+final class SyncPlayDiscoveryUITests: XCTestCase {
+    func testStockJellyfinDiscoversSameNameSyncPlayGroupsByExactRoster() async throws {
+        struct Receipt: Decodable {
+            struct Group: Decodable {
+                let id: String
+                let name: String
+                let state: String
+                let participants: [String]
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "GroupId", name = "GroupName", state = "State", participants = "Participants"
+                }
+            }
+
+            struct ListRead: Decodable {
+                let status: Int
+                let authorized: Bool
+                let groups: [String: Group]?
+            }
+
+            struct Membership: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let group: String?
+            }
+
+            let selected: String
+            let other: String
+            let name: String
+            let guest: String
+            let owner: String
+            let neighbor: String
+            let friend: String
+            let lists: [ListRead]
+            let heldList: ListRead?
+            let refusedLists: [ListRead]
+            let membership: [Membership]
+            let playback: [String]
+            let otherWrites: [String]
+            let stock: [String: Group]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_SYNCPLAY_DISCOVERY_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_SYNCPLAY_DISCOVERY_PASSWORD"], let key = env["MOONFIN_SYNCPLAY_DISCOVERY_KEY"] else {
+            throw XCTSkip("Run with the two disposable stock Jellyfin groups and authorized JoinGroups viewer.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ message: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(10)
+            var current = try await state()
+            while !predicate(current) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await state()
+            }
+            XCTAssertTrue(predicate(current), message)
+            return current
+        }
+
+        let initial = try await state()
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], initial.guest),
+                               (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        app.buttons["login.signIn"].tap()
+        let home = app.navigationBars["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        let skipSave = app.buttons["Not Now"]
+        if skipSave.waitForExistence(timeout: 3) { skipSave.tap() }
+
+        let groupLink = home.buttons["syncPlay.home"]
+        let discovery = app.navigationBars["SyncPlay"]
+        let refresh = discovery.buttons["syncPlay.refresh"]
+        let selected = app.buttons["syncPlay.join." + initial.selected]
+        let other = app.buttons["syncPlay.join." + initial.other]
+
+        func openDiscovery() {
+            XCTAssertTrue(groupLink.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<3 where !discovery.exists {
+                let frame = groupLink.frame
+                XCTAssertTrue(app.frame.contains(frame) && !frame.isEmpty, app.debugDescription)
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+                if discovery.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(discovery.exists, app.debugDescription)
+        }
+
+        func goBack() {
+            let button = discovery.buttons.matching(NSPredicate(format: "label IN %@", ["Back", "Home"])).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 6), app.debugDescription)
+            button.tap()
+            XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func contains(_ name: String, in row: XCUIElement) -> Bool {
+            row.label.contains(name) || row.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists
+        }
+
+        func expectRows(friendPresent: Bool, enabled: Bool) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                selected.exists && other.exists && contains(initial.name, in: selected) && contains(initial.name, in: other)
+                    && contains(initial.owner, in: selected) && contains(initial.neighbor, in: other)
+                    && !contains(initial.neighbor, in: selected) && !contains(initial.owner, in: other)
+                    && contains(initial.friend, in: selected) == friendPresent && !contains(initial.friend, in: other)
+                    && !contains(initial.guest, in: selected) && !contains(initial.guest, in: other)
+                    && selected.isEnabled == enabled && other.isEnabled == enabled
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 7), .completed, app.debugDescription)
+        }
+
+        func tapCachedRow() {
+            let frame = selected.frame
+            XCTAssertTrue(app.frame.contains(frame) && !frame.isEmpty && !selected.isEnabled, app.debugDescription)
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        }
+
+        func expectIdleWithoutPlayback(_ receipt: Receipt) {
+            XCTAssertEqual(receipt.stock.count, 2)
+            XCTAssertEqual(receipt.stock[initial.selected]?.state, "Idle")
+            XCTAssertEqual(receipt.stock[initial.other]?.state, "Idle")
+            XCTAssertEqual(receipt.stock[initial.other]?.participants, [initial.neighbor])
+            XCTAssertTrue(receipt.playback.isEmpty)
+            XCTAssertTrue(receipt.otherWrites.isEmpty)
+        }
+
+        openDiscovery()
+        expectRows(friendPresent: false, enabled: true)
+        goBack()
+        let passive = try await state()
+        XCTAssertTrue(passive.membership.isEmpty)
+        XCTAssertTrue(passive.lists.contains { read in
+            read.authorized && read.groups?[initial.selected]?.participants == [initial.owner]
+                && read.groups?[initial.other]?.participants == [initial.neighbor]
+        })
+
+        openDiscovery()
+        expectRows(friendPresent: false, enabled: true)
+        _ = try await state("hold-refresh")
+        refresh.tap()
+        let held = try await observed("Stock listed the exact changed roster before the response reached the app.") {
+            $0.heldList?.authorized == true
+        }
+        XCTAssertEqual(Set(held.heldList?.groups?[initial.selected]?.participants ?? []), Set([initial.owner, initial.friend]))
+        XCTAssertEqual(held.heldList?.groups?[initial.other]?.participants, [initial.neighbor])
+        expectRows(friendPresent: false, enabled: false)
+        tapCachedRow()
+        let whileHeld = try await state()
+        XCTAssertTrue(whileHeld.membership.isEmpty)
+        _ = try await state("release-refresh")
+        expectRows(friendPresent: true, enabled: true)
+
+        _ = try await state("deny-refresh")
+        refresh.tap()
+        let denied = try await observed("Stock discovery was refused for this authorized viewer.") {
+            $0.refusedLists.count == 1
+        }
+        XCTAssertEqual(denied.refusedLists.first?.status, 403)
+        XCTAssertEqual(denied.refusedLists.first?.authorized, true)
+        let failure = app.alerts.firstMatch
+        XCTAssertTrue(failure.waitForExistence(timeout: 7), app.debugDescription)
+        failure.buttons["OK"].tap()
+        expectRows(friendPresent: true, enabled: false)
+        tapCachedRow()
+        let afterRefusal = try await state()
+        XCTAssertTrue(afterRefusal.membership.isEmpty)
+
+        _ = try await state("allow-refresh")
+        refresh.tap()
+        expectRows(friendPresent: true, enabled: true)
+        selected.tap()
+        let leave = app.buttons["syncPlay.leave"]
+        XCTAssertTrue(leave.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            initial.owner, initial.friend, initial.guest)).firstMatch.exists, app.debugDescription)
+        let joined = try await observed("The exact idle group accepted the only authorized join.") {
+            $0.membership.count == 1 && Set($0.stock[initial.selected]?.participants ?? []) == Set([initial.owner, initial.friend, initial.guest])
+        }
+        XCTAssertEqual(joined.membership.first?.group, initial.selected)
+        XCTAssertEqual(joined.membership.first?.status, 204)
+        XCTAssertEqual(joined.membership.first?.authorized, true)
+        expectIdleWithoutPlayback(joined)
+
+        leave.tap()
+        expectRows(friendPresent: true, enabled: true)
+        goBack()
+        let final = try await state("finish")
+        XCTAssertEqual(final.membership.map(\.path), ["/SyncPlay/Join", "/SyncPlay/Leave"])
+        XCTAssertEqual(final.membership.map(\.status), [204, 204])
+        XCTAssertTrue(final.membership.allSatisfy(\.authorized))
+        XCTAssertEqual(Set(final.stock[initial.selected]?.participants ?? []), Set([initial.owner, initial.friend]))
+        expectIdleWithoutPlayback(final)
+    }
+}
+
 #elseif os(tvOS)
 import XCTest
 
