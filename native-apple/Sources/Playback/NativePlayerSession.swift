@@ -1174,6 +1174,29 @@ final class NativePlayerSession {
     func retireJellyfinPlaybackForEpisodeStep() async -> JellyfinQueueRetirement {
         await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: true)
     }
+
+    func directJellyfinEpisodeStepTrackSelection() -> PlaybackEpisodeTrackSelection {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, startedReporting, permitsEpisodeTracks,
+              request.serverKind == .jellyfin, let stream, hasExactJellyfinEpisodeChapters,
+              PlaybackEpisodeTrackSelection.matchesCanonicalJellyfinDirectOffer(stream, itemID: request.itemID),
+              let item = player.currentItem else { return PlaybackEpisodeTrackSelection() }
+        mediaTracks.synchronizeSelection(for: item)
+        var selection = PlaybackEpisodeTrackSelection()
+        if let recorded = recordedEpisodeTracks.audio,
+           audioTracks.first(where: { $0.id == selectedAudioTrack })?.episodeIdentity == recorded,
+           let tracks = stream.information?.audio, let track = JellyfinSeriesAudioChoices.match(recorded, in: tracks),
+           let descriptor = JellyfinMovieNativeAudio(track), descriptor.hasUniqueNativeLanguage(in: tracks) {
+            selection.audio = descriptor.identity
+        }
+        if activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: false) == .off {
+            selection.subtitle = .off
+        }
+        return selection
+        #else
+        PlaybackEpisodeTrackSelection()
+        #endif
+    }
     #endif
 
     #if os(tvOS)
@@ -3047,9 +3070,14 @@ final class NativePlayerSession {
         } else {
             await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset)
         }
+        let carriesEpisodeStepOff = resolvedSeriesSubtitle?.selection == .off
+            && request.jellyfinSeriesPrimarySubtitleStartup?.isVerifiedEpisodeStep == true
         let seriesAudio: NativeMediaTracks.EpisodeTrackMatch?
+        let verifiesEpisodeStepAudio = request.jellyfinSeriesAudioStartup?.isVerifiedEpisodeStep == true
         if restoresSeriesPrimarySubtitle, let identity = request.jellyfinSeriesAudioStartup?.resolve(for: request, in: stream) {
-            seriesAudio = await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .audible, in: prepared.playerItem.asset)
+            seriesAudio = await NativeMediaTracks.matchingEpisodeTrack(
+                identity, kind: .audible, in: prepared.playerItem.asset, requiresUniqueLanguage: verifiesEpisodeStepAudio
+            )
         } else {
             seriesAudio = nil
         }
@@ -3065,6 +3093,7 @@ final class NativePlayerSession {
         }
         let restoresHLSAudioSubtitleOff = hlsAudioSubtitleOff != nil
         let explicitlyStartsWithSubtitlesOff = restoresHLSAudioSubtitleOff || prepared.jellyfinNativeMovieSubtitleOff != nil
+            || (carriesEpisodeStepOff && seriesSubtitle != nil)
         #else
         let explicitlyStartsWithSubtitlesOff = false
         #endif
@@ -3160,7 +3189,7 @@ final class NativePlayerSession {
                 prompt = .playback(String(localized: "The selected audio track is unavailable."), canTranscode: canTranscode)
                 return
             }
-            if carriedAudio != nil, selected {
+            if selected, carriedAudio != nil || (verifiesEpisodeStepAudio && seriesAudio != nil) {
                 recordedEpisodeTracks.audio = startupAudio.identity
             }
             mediaTracks.synchronizeSelection(for: item)
@@ -3182,6 +3211,10 @@ final class NativePlayerSession {
             let carriesChoice = resolvedSeriesSubtitle?.carriesChoice == true
             switch seriesSubtitle {
             case .off(let off):
+                if carriesEpisodeStepOff, player.appliesMediaSelectionCriteriaAutomatically {
+                    disablesAutomaticMediaSelectionForJellyfinStartupSubtitle = true
+                    player.appliesMediaSelectionCriteriaAutomatically = false
+                }
                 if off.apply(to: item) {
                     if carriesChoice { rememberEpisodeSubtitle(.off) }
                     mediaTracks.synchronizeSelection(for: item)

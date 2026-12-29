@@ -1108,11 +1108,20 @@ struct QueuePlayerView: View {
                   target.request.mediaSourceID == nil || target.request.mediaSourceID == target.request.itemID,
                   JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: request, to: target.request, viewer: viewer) != nil
             else { return nil }
-            return { retire in
-                confirmQueueSelection(playbackID: playbackID, retire: retire, stillEligible: {
+            return { selection, retire in
+                func stillEligible() -> Bool {
                     isCurrent() && queue.adjacentOccurrence(direction)?.id == target.id
-                }) {
-                    queue.playAdjacentOccurrence(direction, matching: target.id)
+                }
+                confirmQueueSelection(playbackID: playbackID, retire: retire, stillEligible: stillEligible) {
+                    #if os(iOS)
+                    let startup = await JellyfinEpisodeStepStartup.approve(selection, from: request, to: target.request, viewer: viewer)
+                    guard !Task.isCancelled, stillEligible(),
+                          queue.playAdjacentOccurrence(direction, matching: target.id) else { return false }
+                    if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
+                    return true
+                    #else
+                    return queue.playAdjacentOccurrence(direction, matching: target.id)
+                    #endif
                 }
             }
         }
@@ -1169,11 +1178,11 @@ struct QueuePlayerView: View {
                                        stillEligible: @escaping () -> Bool = { true }, select: @escaping () -> Bool) {
         confirmQueueSelection(playbackID: playbackID, retire: {
             await stop() ? .stopped : .stopRejected
-        }, stillEligible: stillEligible, select: select)
+        }, stillEligible: stillEligible, select: { select() })
     }
 
     private func confirmQueueSelection(playbackID: UUID, retire: @escaping NativePlayerView.EpisodeStepRetirement,
-                                       stillEligible: @escaping () -> Bool, select: @escaping () -> Bool) {
+                                       stillEligible: @escaping () -> Bool, select: @escaping () async -> Bool) {
         func isCurrent() -> Bool {
             queue.playbackID == playbackID && !isClosing && authorizesAutomation() && stillEligible()
         }
@@ -1186,7 +1195,7 @@ struct QueuePlayerView: View {
             guard !Task.isCancelled, isCurrent() else { return }
             switch result {
             case .stopped:
-                if select() { stillWatching.noteActivity() }
+                if await select() { stillWatching.noteActivity() }
             case .stopRejected:
                 queueSelectionStopRejected = true
             case .encoderReleaseRejected:
