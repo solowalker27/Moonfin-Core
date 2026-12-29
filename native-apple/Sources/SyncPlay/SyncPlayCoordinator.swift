@@ -58,6 +58,10 @@ final class SyncPlayCoordinator {
     @ObservationIgnored private var compensatingAlbumJoinGroupID: String?
     #endif
     @ObservationIgnored private var verifiedAlbumJoin: (selectionID: String, item: MediaItem)?
+    #if os(tvOS)
+    @ObservationIgnored private var tvMusicTransportAttempt: UUID?
+    var hasPendingTVMusicTransport: Bool { tvMusicTransportAttempt != nil }
+    #endif
     @ObservationIgnored private var clockJitter: TimeInterval = 0
     @ObservationIgnored private var syncPoint: SyncPlayCommand?
     @ObservationIgnored private var drift = SyncPlayDriftCorrection()
@@ -441,6 +445,60 @@ final class SyncPlayCoordinator {
         guard verifiedAlbumJoin?.selectionID == selection.id else { return nil }
         return verifiedAlbumJoin?.item
     }
+
+    #if os(tvOS)
+    func toggleTVMusicTransport(_ player: NativePlayerSession, selection: SyncPlaySelection) async {
+        guard let group, tvMusicTransportAttempt == nil else { return }
+        let groupID = group.id
+        let membership = membershipAttempt
+        func isCurrent() -> Bool {
+            groupID == self.group?.id && membership == membershipAttempt
+                && activePlayer === player && activePlayerID == selection.id && self.selection?.id == selection.id
+                && queue?.currentItem?.id == selection.item.id && detachedPlaybackID != selection.id
+                && !changingMembership && !isReconnecting && playbackDeparture == nil && albumHandoffID == nil
+                && player.isReadyForSyncPlay && player.prompt == nil && !player.isFinished
+        }
+
+        guard isCurrent() else { return }
+        let kind: SyncPlayCommand.Kind
+        let request: SyncPlayRequest
+        switch group.state {
+        case .paused:
+            kind = .unpause
+            request = .play
+        case .playing:
+            kind = .pause
+            request = .pause
+        case .idle, .waiting:
+            return
+        }
+
+        let attempt = UUID()
+        let previous = mostRecentCommand
+        tvMusicTransportAttempt = attempt
+        defer {
+            if tvMusicTransportAttempt == attempt { tvMusicTransportAttempt = nil }
+        }
+        do {
+            _ = try await client.send(request)
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(8)
+            repeat {
+                guard isCurrent(), tvMusicTransportAttempt == attempt else { return }
+                if let received = mostRecentCommand, received != previous, received.groupID == groupID,
+                   received.kind == kind, received.playlistItemID == nil || received.playlistItemID == selection.item.id {
+                    return
+                }
+                try await clock.sleep(for: .milliseconds(100))
+            } while clock.now < deadline
+            throw PlaybackFailure(String(localized: "Jellyfin didn’t confirm the group playback change."))
+        } catch is CancellationError {
+        } catch {
+            guard isCurrent(), tvMusicTransportAttempt == attempt else { return }
+            self.error = error.localizedDescription
+        }
+    }
+    #endif
 
     func perform(_ request: SyncPlayRequest) async {
         guard group != nil, !isReconnecting, playbackDeparture == nil, albumHandoffID == nil else { return }
@@ -850,6 +908,9 @@ final class SyncPlayCoordinator {
     }
 
     private func clearCommand() {
+        #if os(tvOS)
+        tvMusicTransportAttempt = nil
+        #endif
         commandTimer?.cancel()
         commandTimer = nil
         commandToApply = nil

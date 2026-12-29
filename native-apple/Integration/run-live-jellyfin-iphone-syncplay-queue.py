@@ -186,6 +186,9 @@ class QueueRelay(SyncPlayRelay):
             return self.reply(404)
         return super().exchange()
 
+    def frame_event(self, payload):
+        return queue_event(payload)
+
     def bridge_socket(self):
         # Relay stock bytes unchanged, holding only the approved queue broadcast.
         self.close_connection = True
@@ -238,7 +241,7 @@ class QueueRelay(SyncPlayRelay):
                                 del buffer[:end]
                                 if packet[0] == 0x81 and not (packet[1] & 128) and fixture.hold_match:
                                     try:
-                                        update = queue_event(packet[start:])
+                                        update = self.frame_event(packet[start:])
                                     except (UnicodeDecodeError, json.JSONDecodeError):
                                         update = None
                                     with fixture.lock:

@@ -638,6 +638,7 @@ struct SyncPlayControls: View {
             controls
                 .focusSection()
                 .defaultFocus($musicQueueFocused, true)
+                .onPlayPauseCommand(perform: musicPlayPause)
         } else {
             controls
         }
@@ -673,6 +674,9 @@ struct SyncPlayControls: View {
                 Button("Previous Item", systemImage: "backward.end.fill") { send(.previous(itemID)) }
                     .disabled(coordinator.queue.map { $0.index <= 0 && $0.repeatMode == .none } ?? true)
                 Button(playing ? "Pause Group" : "Play Group", systemImage: playing ? "pause.fill" : "play.fill") {
+                    #if os(tvOS)
+                    if focusesMusicQueue && coordinator.hasPendingTVMusicTransport { return }
+                    #endif
                     send(playing ? .pause : .play)
                 }
                 .accessibilityIdentifier("syncPlay.transport.toggle")
@@ -713,6 +717,13 @@ struct SyncPlayControls: View {
         }
         #endif
     }
+
+    #if os(tvOS)
+    private func musicPlayPause() {
+        guard !showsQueue, !showsGroup else { return }
+        Task { await coordinator.toggleTVMusicTransport(player, selection: playback.selection) }
+    }
+    #endif
 
     private var queueButton: some View {
         Button("Group Queue", systemImage: "list.bullet") { showsQueue = true }

@@ -4289,4 +4289,246 @@ final class TVSyncPlayAlbumJoinUITests: XCTestCase {
     }
 }
 
+@MainActor
+final class TVSyncPlayMusicTransportUITests: XCTestCase {
+    func testAppleTVBarePlayPauseUsesTheExactMusicGroupTransport() async throws {
+        struct Receipt: Decodable {
+            struct Group: Decodable, Equatable {
+                let participants: [String]
+                let state: String
+            }
+
+            struct Queue: Decodable, Equatable {
+                let group: String
+                let ids: [String]
+                let items: [String]
+                let index: Int
+                let position: Int64
+            }
+
+            struct Command: Decodable {
+                let group: String
+                let kind: String
+                let occurrence: String?
+                let position: Int64
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let phase: String
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let occurrence: String?
+            }
+
+            let target: String
+            let other: String
+            let host: String
+            let guest: String
+            let title: String
+            let original: Queue
+            let ownerQueue: Queue
+            let stock: [String: Group]
+            let events: [Event]
+            let heldCommand: Command?
+            let otherWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var presses: [Event] { events.filter { ["/SyncPlay/Unpause", "/SyncPlay/Pause"].contains($0.path) } }
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SYNCPLAY_MUSIC_TRANSPORT_URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let userID = environment["MOONFIN_SYNCPLAY_MUSIC_TRANSPORT_USER"],
+              let key = environment["MOONFIN_SYNCPLAY_MUSIC_TRANSPORT_KEY"] else {
+            throw XCTSkip("Run with the signed Apple TV stock music guest and matching companion.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(18)
+            var snapshot = try await state()
+            while !predicate(snapshot), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                snapshot = try await state()
+            }
+            XCTAssertTrue(predicate(snapshot), description)
+            return snapshot
+        }
+
+        let initial = try await state()
+        let queue = initial.original
+        XCTAssertEqual(queue.index, 2)
+        XCTAssertEqual(queue.ids.count, 4)
+        XCTAssertEqual(queue.items[0], queue.items[2])
+        XCTAssertNotEqual(queue.ids[0], queue.ids[2])
+        let occurrence = queue.ids[2]
+        let item = queue.items[2]
+        let members = Set([initial.host, initial.guest])
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(userID)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func moveFocus(to control: XCUIElement, directions: [XCUIRemote.Button],
+                       file: StaticString = #filePath, line: UInt = #line) {
+            for direction in directions where !focused(control) { remote.press(direction) }
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 8), .completed, app.debugDescription, file: file, line: line)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let homeGroup = app.navigationBars["Home"].buttons["Watch Together"].firstMatch
+        moveFocus(to: homeGroup, directions: [.down, .up, .right, .right, .down, .up, .right, .right])
+        remote.press(.select)
+        XCTAssertTrue(app.navigationBars["SyncPlay"].waitForExistence(timeout: 8), app.debugDescription)
+        let join = app.buttons["syncPlay.join." + initial.target]
+        XCTAssertTrue(join.waitForExistence(timeout: 8), app.debugDescription)
+        moveFocus(to: join, directions: [.down, .down, .down, .up])
+        remote.press(.select)
+
+        let ready = try await observed("The exact ordinary guest is ready and still paused at the duplicate occurrence.") {
+            Set($0.stock[initial.target]?.participants ?? []) == members && $0.stock[initial.target]?.state == "Paused"
+                && $0.starts.count == 1 && $0.starts.first?.item == item
+                && $0.events.contains {
+                    $0.path == "/SyncPlay/Ready" && $0.occurrence == occurrence && $0.authorized && $0.status == 204
+                }
+        }
+        let start = try XCTUnwrap(ready.starts.first)
+        let session = try XCTUnwrap(start.session)
+        XCTAssertTrue(start.authorized && start.status == 204 && start.paused == true)
+        XCTAssertEqual(start.ticks, queue.position)
+        let queueButton = app.buttons["syncPlay.transport.queue"]
+        let playGroup = app.buttons["syncPlay.transport.toggle"]
+        let transport = [
+            app.buttons["Back 15 Seconds"].firstMatch, app.buttons["Previous Item"].firstMatch,
+            playGroup, app.buttons["Next Item"].firstMatch, queueButton,
+            app.buttons["syncPlay.player.group"], app.buttons["Forward 15 Seconds"].firstMatch,
+        ]
+        func focusQueue() {
+            XCTAssertTrue(queueButton.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in [XCUIRemote.Button.down, .down, .up, .down] where !transport.contains(where: focused) {
+                remote.press(direction)
+            }
+            for _ in 0..<7 where !focused(queueButton) {
+                guard let selected = transport.first(where: focused) else { break }
+                remote.press(selected.frame.midX < queueButton.frame.midX ? .right : .left)
+            }
+            moveFocus(to: queueButton, directions: [])
+        }
+        focusQueue()
+
+        func progress(_ event: Receipt.Event, paused: Bool) -> Bool {
+            event.path == "/Sessions/Playing/Progress" && event.authorized && event.status == 204
+                && event.item == item && event.session == session && event.paused == paused
+        }
+
+        func expectSameQueueAndSession(_ receipt: Receipt) {
+            XCTAssertEqual(receipt.starts.count, 1)
+            XCTAssertEqual(receipt.starts.first?.session, session)
+            XCTAssertTrue(receipt.stops.isEmpty)
+            XCTAssertEqual(receipt.ownerQueue, queue)
+            XCTAssertEqual(receipt.stock[initial.other], initial.stock[initial.other])
+            XCTAssertEqual(Set(receipt.stock[initial.target]?.participants ?? []), members)
+            XCTAssertTrue(receipt.otherWrites.isEmpty)
+        }
+
+        _ = try await state("deny-play")
+        remote.press(.playPause)
+        let refused = try await observed("One bare press yields exactly one authorized refused group Unpause.") {
+            $0.presses.count == 1
+        }
+        XCTAssertEqual(refused.presses.map(\.path), ["/SyncPlay/Unpause"])
+        XCTAssertEqual(refused.presses.map(\.status), [403])
+        XCTAssertTrue(refused.presses.allSatisfy(\.authorized))
+        XCTAssertEqual(refused.stock[initial.target]?.state, "Paused")
+        XCTAssertFalse(refused.events.dropFirst(ready.events.count).contains { progress($0, paused: false) })
+        expectSameQueueAndSession(refused)
+        let alert = app.alerts["SyncPlay"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        let buttons = alert.buttons.matching(identifier: "OK")
+        XCTAssertTrue(buttons.allElementsBoundByIndex.contains { button in
+            button.hasFocus || button.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }, app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 8), app.debugDescription)
+        focusQueue()
+
+        _ = try await state("hold-play")
+        remote.press(.playPause)
+        let held = try await observed("One bare press reaches stock Unpause while its actual response frame is held.") {
+            $0.presses.count == 2 && $0.heldCommand != nil && $0.stock[initial.target]?.state == "Playing"
+        }
+        let acknowledgment = try XCTUnwrap(held.heldCommand)
+        XCTAssertEqual(acknowledgment.group, initial.target)
+        XCTAssertEqual(acknowledgment.kind, "Unpause")
+        if let selected = acknowledgment.occurrence {
+            XCTAssertEqual(selected, occurrence)
+        }
+        XCTAssertLessThan(abs(acknowledgment.position - queue.position), 2_500_000)
+        XCTAssertEqual(held.presses.map(\.status), [403, 204])
+        XCTAssertFalse(held.events.dropFirst(ready.events.count).contains { progress($0, paused: false) })
+        moveFocus(to: queueButton, directions: [])
+        remote.press(.playPause)
+        let stillHeld = try await state()
+        XCTAssertEqual(stillHeld.presses.count, 2)
+        XCTAssertFalse(stillHeld.events.dropFirst(ready.events.count).contains { progress($0, paused: false) })
+        expectSameQueueAndSession(stillHeld)
+
+        _ = try await state("release")
+        let resumed = try await observed("Only the real released stock command advances the existing guest stream.") {
+            $0.events.dropFirst(stillHeld.events.count).contains { progress($0, paused: false) && ($0.ticks ?? 0) >= queue.position }
+        }
+        XCTAssertEqual(resumed.stock[initial.target]?.state, "Playing")
+        expectSameQueueAndSession(resumed)
+
+        _ = try await state("pause")
+        remote.press(.playPause)
+        let paused = try await observed("One subsequent press pauses the actual group and the same local session.") {
+            $0.presses.count == 3 && $0.stock[initial.target]?.state == "Paused"
+                && $0.events.dropFirst(resumed.events.count).contains { progress($0, paused: true) }
+        }
+        let pause = try XCTUnwrap(paused.events.dropFirst(resumed.events.count).last { progress($0, paused: true) })
+        XCTAssertGreaterThanOrEqual(pause.ticks ?? 0, queue.position)
+        XCTAssertEqual(paused.presses.map(\.path), ["/SyncPlay/Unpause", "/SyncPlay/Unpause", "/SyncPlay/Pause"])
+        XCTAssertEqual(paused.presses.map(\.status), [403, 204, 204])
+        XCTAssertTrue(paused.presses.allSatisfy(\.authorized))
+        expectSameQueueAndSession(paused)
+        moveFocus(to: playGroup, directions: [.left, .left])
+        XCTAssertEqual(playGroup.label, "Play Group")
+        moveFocus(to: queueButton, directions: [.right, .right])
+
+        let final = try await state("finish")
+        XCTAssertEqual(final.presses.count, 3)
+        XCTAssertEqual(final.events.filter { $0.path == "/SyncPlay/Join" }.map(\.status), [204])
+        expectSameQueueAndSession(final)
+    }
+}
+
 #endif
