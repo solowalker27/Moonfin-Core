@@ -79,14 +79,20 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
             if seeAll != nil || scrollReturn != nil {
                 ScrollViewReader { scroll in
                     rail(presentation: presentation, artwork: artwork)
-                    #if os(iOS)
+                    #if os(iOS) || os(tvOS)
                     .task(id: scrollReturn?.wrappedValue) {
                         guard let target = scrollReturn?.wrappedValue,
                               items.contains(where: { $0.id == target }) else { return }
                         scroll.scrollTo(target, anchor: .center)
+                        #if os(tvOS)
+                        await Task.yield()
+                        guard !Task.isCancelled, scrollReturn?.wrappedValue == target else { return }
+                        focused = target
+                        #endif
                         scrollReturn?.wrappedValue = nil
                     }
-                    #elseif os(tvOS)
+                    #endif
+                    #if os(tvOS)
                     .task(id: seeAll?.returnFocus.wrappedValue) {
                         guard let seeAll, seeAll.returnFocus.wrappedValue else { return }
                         scroll.scrollTo(seeAll.identifier, anchor: .trailing)
@@ -195,7 +201,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
                       artwork: NativeHomeRowImageType?) -> some View {
         let content = tile(item, presentation.wide, artwork).frame(width: cardWidth(presentation: presentation, artwork: artwork))
         #if os(tvOS)
-        if presentation.showsDetails || returnFocus != nil || onItemFocused != nil {
+        if presentation.showsDetails || returnFocus != nil || scrollReturn != nil || onItemFocused != nil {
             content.focused($focused, equals: item.id)
         }
         else { content }

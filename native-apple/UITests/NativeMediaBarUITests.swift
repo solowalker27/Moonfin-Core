@@ -1358,6 +1358,130 @@ final class NativeMediaBarUITests: XCTestCase {
 
 #elseif os(tvOS)
 final class NativeMediaBarUITests: XCTestCase {
+    // The pinned Home rail loads the rest of the Since You Watched row near Siri focus's edge.
+    @MainActor
+    func testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack() async throws {
+        struct Stock: Decodable {
+            struct Title: Decodable { let id: String; let title: String }
+            let anchor: Title
+            let tail: Title
+            let watched: Title
+            let hidden: Title
+            let hiddenStatus: Int
+            let visibleIDs: [String]
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let kind: String
+                let types: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
+            let recommendations: [Read]
+            let playedSeeds: [Read]
+            let details: [Detail]
+            let playback: [String]
+            let writes: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_MOVIE_RECOMMENDATIONS_"
+        guard let address = env[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run with the stock Apple TV Jellyfin Movie recommendation fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let heading = app.staticTexts["catalog.shelf.heading.recommendations:1"].firstMatch
+        let cardPrefix = "catalog.item."
+        let eligible = Set(stock.visibleIDs).subtracting([stock.anchor.id, stock.watched.id])
+        let tailIdentifier = cardPrefix + stock.tail.id
+        app.launch()
+        defer { app.terminate() }
+
+        func cards() -> [XCUIElement] {
+            guard heading.exists else { return [] }
+            let top = heading.frame.maxY
+            return app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", cardPrefix))
+                .allElementsBoundByAccessibilityElement.filter { $0.exists && $0.frame.midY > top && $0.frame.midY < top + 425 }
+        }
+        func focusedCard() -> XCUIElement? {
+            cards().first { card in
+                guard card.exists, card.frame.intersects(app.frame) else { return false }
+                return card.hasFocus || card.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus)
+            }
+        }
+        func expectFocus(_ identifier: String) {
+            let predicate = NSPredicate { _, _ in focusedCard()?.identifier == identifier }
+            let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+
+        XCTAssertEqual(stock.hiddenStatus, 404)
+        XCTAssertGreaterThan(eligible.count, 15)
+        XCTAssertTrue(app.navigationBars["Home"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        for _ in 0..<12 where focusedCard() == nil { remote.press(.down) }
+        XCTAssertTrue(heading.exists, app.debugDescription)
+        XCTAssertTrue(heading.label.contains(stock.anchor.title))
+        for _ in 0..<18 {
+            let current = try XCTUnwrap(focusedCard(), app.debugDescription).identifier
+            remote.press(.left)
+            if focusedCard()?.identifier == current { break }
+        }
+        let first = try XCTUnwrap(focusedCard(), app.debugDescription)
+        XCTAssertNotEqual(first.identifier, tailIdentifier)
+        let before = try await receipt()
+        XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
+        XCTAssertTrue(before.recommendations.allSatisfy { $0.authorized && $0.status == 200 })
+        XCTAssertTrue(before.playedSeeds.contains { $0.types == "Movie" && $0.authorized && $0.status == 200 })
+
+        var visited = Set<String>()
+        var previous: String?
+        for _ in 0..<24 {
+            let id = try XCTUnwrap(focusedCard(), app.debugDescription).identifier
+            XCTAssertTrue(eligible.contains(String(id.dropFirst(cardPrefix.count))))
+            visited.insert(id)
+            if id == tailIdentifier { break }
+            previous = id
+            remote.press(.right)
+        }
+        expectFocus(tailIdentifier)
+        XCTAssertGreaterThan(visited.count, 15)
+        XCTAssertFalse(cards().contains { $0.identifier == cardPrefix + stock.watched.id })
+        XCTAssertFalse(cards().contains { $0.identifier == cardPrefix + stock.hidden.id })
+        let scrolled = try await receipt()
+        XCTAssertEqual(scrolled.recommendations.count, before.recommendations.count)
+
+        remote.press(.select)
+        let details = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        let exactTitle = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", stock.tail.title
+        )).firstMatch
+        XCTAssertTrue(exactTitle.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(tailIdentifier)
+        remote.press(.left)
+        expectFocus(try XCTUnwrap(previous))
+        remote.press(.right)
+        expectFocus(tailIdentifier)
+        let after = try await receipt()
+        XCTAssertEqual(after.recommendations.count, before.recommendations.count)
+        XCTAssertTrue(after.details.contains { $0.item == stock.tail.id && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(after.writes.isEmpty && after.playback.isEmpty)
+    }
+
     @MainActor
     func testStockJellyfinEditHomeGroupsStartCollapsedAndPreserveEnabledOrder() async throws {
         let environment = ProcessInfo.processInfo.environment

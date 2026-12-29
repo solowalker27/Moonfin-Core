@@ -2296,6 +2296,16 @@ final class JellyfinTVSearchFixtureTests: XCTestCase {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        if environment["MOONFIN_TV_MOVIE_RECOMMENDATION_ROW"] == "1" {
+            var layout = HomeLayout(data: defaults.data(forKey: HomeLayout.storageKey) ?? Data())
+            var options = HomeRecommendationOptions()
+            options.rows = 1
+            layout.setRecommendations(options, accountID: viewer.accountID)
+            let row = options.rowID(0)
+            layout.move(row: row, after: HomeLayout.latest, defaults: [HomeLayout.featured, HomeLayout.latest, row],
+                        accountID: viewer.accountID)
+            defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        }
         if environment["MOONFIN_TV_EPISODE_DETAILS_STYLE"] == "modern" {
             var styles = NativeDetailStylePreferences(data: Data())
             styles.set(.modern, for: viewer.accountID)

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify scroll continuation in the iPhone Jellyfin Movie recommendation rail."""
+"""Verify iPhone scrolling or Siri focus in the Jellyfin Movie recommendation rail."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -22,6 +22,7 @@ BROWSE = SERIES["BROWSE"]
 DVR = SERIES["DVR"]
 UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieRecommendationsContinuePastFifteen"
 ORDER = "MoonfinNativeTests/HomeRecommendationTests/testExpandedMovieShelfPreservesItsPreviewOrderForBothSources"
+TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
 ANCHOR = "Atlas"
 TAIL = "Orchard Signal"
 WATCHED = "Atlas Previously Watched"
@@ -145,6 +146,7 @@ def assert_receipt(receipt, stock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -152,7 +154,7 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="stock-iphone-movie-recommendations-") as temporary:
+    with TemporaryDirectory(prefix=f"stock-{args.platform}-movie-recommendations-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -174,13 +176,24 @@ def main():
                 relay.receipt = dict(recommendations=[], playedSeeds=[], details=[], writes=[], playback=[], stock=stock)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
-                env = dict(os.environ, **{"TEST_RUNNER_MOONFIN_IPHONE_MOVIE_RECOMMENDATIONS_" + key: value
-                           for key, value in {"URL": f"http://127.0.0.1:{relay.server_port}", "KEY": relay.fixture_key,
+                relay_url = f"http://127.0.0.1:{relay.server_port}"
+                prefix = "TV" if args.platform == "tvos" else "IPHONE"
+                env = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_{prefix}_MOVIE_RECOMMENDATIONS_" + key: value
+                           for key, value in {"URL": relay_url, "KEY": relay.fixture_key,
                                               "USER": username, "PASSWORD": password, "STOCK": json.dumps(stock)}.items()})
-                selectors = ["-only-testing:" + UI] if args.ui_only else ["-only-testing:" + ORDER, "-only-testing:" + UI]
+                if args.platform == "tvos":
+                    scheme, tests = "MoonfinNativeTV", (SERIES["TV_SEED"], TV_UI)
+                    env.update({"TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": relay_url,
+                                "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": username,
+                                "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
+                                "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
+                                "TEST_RUNNER_MOONFIN_TV_MOVIE_RECOMMENDATION_ROW": "1"})
+                else:
+                    scheme, tests = "MoonfinNative", (UI,) if args.ui_only else (ORDER, UI)
+                selectors = ["-only-testing:" + test for test in tests]
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
                         *selectors, "-resultBundlePath", str(args.result_bundle.resolve()),
