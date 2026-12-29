@@ -1048,7 +1048,7 @@ struct LiveTVProgramView: View {
     @State private var scheduled = false
     @State private var scheduledSeries = false
     @State private var chooseSeries = false
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private struct FutureSeriesCreation: Hashable {
         let airing: ScheduledLiveTVRecording.Airing
         let episodes: SeriesRecordingEpisodes
@@ -1145,7 +1145,7 @@ struct LiveTVProgramView: View {
             if let target { await recordStandaloneGuideAiring(target) }
         }
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .task(id: futureSeriesCreation) { [creation = futureSeriesCreation] in
             if let creation { await createFutureSeries(creation) }
         }
@@ -1376,7 +1376,7 @@ struct LiveTVProgramView: View {
     }
 
     private func chooseSeriesForAiring(_ airing: LiveTVProgram) {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         futureSeriesChoice = nil
         if let scope = standaloneRecordingScope, !airing.isAiring(at: .now) {
             guard scope.authorized(), let start = airing.start, start > .now,
@@ -1392,7 +1392,7 @@ struct LiveTVProgramView: View {
     }
 
     private func recordChosenSeries(_ episodes: SeriesRecordingEpisodes) {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let airing = futureSeriesChoice {
             guard !saving, futureSeriesCreation == nil else { return }
             futureSeriesChoice = nil
@@ -1403,7 +1403,7 @@ struct LiveTVProgramView: View {
         record(seriesEpisodes: episodes)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func createFutureSeries(_ creation: FutureSeriesCreation) async {
         saving = true
         defer {
@@ -1425,6 +1425,9 @@ struct LiveTVProgramView: View {
             cancelledGuideTimerID = nil
             confirmedSkippedSeries = fresh.timerID == nil ? LiveTVStandaloneGuideSeries(program: fresh, channelID: scope.channelID) : nil
             onGuideRecordingChanged?()
+            #if os(tvOS)
+            await focusAfterStandaloneRecording()
+            #endif
         } catch where Task.isCancelled {
             return
         } catch {
@@ -1471,17 +1474,22 @@ struct LiveTVProgramView: View {
             confirmedSkippedSeries = nil
             onGuideRecordingChanged?()
             #if os(tvOS)
-            if closeStandaloneGuide != nil {
-                recordedStandaloneGuideAiring = true
-                await Task.yield()
-                if !Task.isCancelled { standaloneProgramFocused = true }
-            }
+            await focusAfterStandaloneRecording()
             #endif
         } catch where Task.isCancelled {
             return
         } catch {
             message = error.localizedDescription
         }
+    }
+    #endif
+
+    #if os(tvOS)
+    private func focusAfterStandaloneRecording() async {
+        guard closeStandaloneGuide != nil else { return }
+        recordedStandaloneGuideAiring = true
+        await Task.yield()
+        if !Task.isCancelled { standaloneProgramFocused = true }
     }
     #endif
 

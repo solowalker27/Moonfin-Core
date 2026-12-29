@@ -433,7 +433,6 @@ extension LiveTVClient {
         return fresh
     }
 
-    #if os(iOS)
     @MainActor
     func createStandaloneFutureSeries(_ airing: ScheduledLiveTVRecording.Airing, episodes: SeriesRecordingEpisodes,
                                       isCurrent: () -> Bool) async throws -> LiveTVProgram {
@@ -466,7 +465,6 @@ extension LiveTVClient {
         guard isCurrent() else { throw CancellationError() }
         return fresh
     }
-    #endif
 
     @MainActor
     private func submitStandaloneFutureRecording(
