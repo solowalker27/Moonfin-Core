@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run Series and Episode Search playback against disposable Jellyfin."""
+"""Run Series and Episode Search playback or Episode actions against disposable Jellyfin."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -20,6 +20,8 @@ BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-brow
 DVR = BROWSE["DVR"]
 UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
       "testStockJellyfinIPhoneSearchSeriesAndEpisodesPlayTheExactAuthorizedChild")
+ACTIONS_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+              "testStockJellyfinIPhoneSearchEpisodeActionsUseOnlyTheExactEpisodeAndParent")
 SCOPE = ("MoonfinNativeTests/NativeSearchSectionsTests/"
          "testIPhoneSearchTVTitleContextUsesExactProfileAndSupportedResultType")
 TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -45,7 +47,7 @@ def sign_in(address, administrator, name, device):
     return client, reply["User"]["Id"], password
 
 
-def prepare(root, address):
+def prepare(root, address, *, episode_actions):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     current = administrator.request("/System/Configuration")
@@ -121,7 +123,20 @@ def prepare(root, address):
              "decoys": [watched["Id"], later["Id"], sibling["Id"]]}
     for name, item in (("fresh", fresh), ("next", next_episode), ("bookmarked", bookmarked), ("cold", cold)):
         stock[name] = {"item": item["Id"], "source": item["MediaSources"][0]["Id"], "title": item["Name"]}
-    return administrator, (owner_id, username, password), stock, preflight, peer_bookmarks
+    if episode_actions:
+        owner.request(f"/UserFavoriteItems/{bookmarked['Id']}", "POST")
+        peer.request(f"/UserFavoriteItems/{cold['Id']}", "POST")
+        peer.request(f"/UserItems/{cold['Id']}/UserData", "POST", {"PlaybackPositionTicks": 360_000_000})
+
+    def user_data(client, item):
+        value = client.request(f"/UserItems/{item['Id']}/UserData")
+        return dict(favorite=value["IsFavorite"], watched=value["Played"], position=value["PlaybackPositionTicks"])
+
+    def mutation_snapshot():
+        return dict(target=user_data(owner, cold), adjacent=user_data(owner, bookmarked),
+                    hiddenSibling=user_data(owner, sibling), peerTarget=user_data(peer, cold))
+
+    return administrator, (owner_id, username, password), stock, preflight, peer_bookmarks, mutation_snapshot
 
 
 class SeriesSearchRelay(BROWSE["SearchMoviePlaybackRelay"]):
@@ -141,17 +156,76 @@ class SeriesSearchRelay(BROWSE["SearchMoviePlaybackRelay"]):
             self.server.receipt["seriesReads"].append(dict(event=event, series=series, authorized=authorized, status=status))
 
 
+class EpisodeActionsRelay(SeriesSearchRelay):
+    do_DELETE = BROWSE["LibraryRelay"].exchange
+
+    def do_POST(self):
+        if self.path != "/fixture/hold-episode-detail":
+            return self.exchange()
+        server = self.server
+        if self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+            return self.reply(404)
+        with server.lock:
+            server.released.clear()
+            body = json.dumps(server.receipt).encode()
+        return self.reply(200, body)
+
+    def catalog_rejection(self, path, query):
+        status = super().catalog_rejection(path, query)
+        if status is not None:
+            return status
+        server = self.server
+        if self.command == "GET" and path == server.held_episode and not server.released.is_set():
+            with server.lock:
+                server.receipt["heldEpisodeDetails"] += 1
+            if not server.released.wait(timeout=24):
+                return 504
+        return None
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        endpoint, _, item = path.rpartition("/")
+        if endpoint not in {"/UserFavoriteItems", "/UserPlayedItems"} or self.command not in {"POST", "DELETE"}:
+            return
+        authorized = self.authorized() and "userid" not in query
+        with self.server.lock:
+            self.server.receipt["writes"].append(dict(item=item, endpoint=endpoint, method=self.command, status=status,
+                                                       authorized=authorized, snapshot=self.server.mutation_snapshot()))
+
+
+def verify_episode_actions(receipt, stock):
+    assert receipt["heldEpisodeDetails"] == 1 and not receipt["transport"] and receipt["wrongViewer"] == 0
+    initial = receipt["initialMutationState"]
+    assert initial["target"] == dict(favorite=False, watched=False, position=0)
+    assert initial["adjacent"] == dict(favorite=True, watched=False, position=230_000_000)
+    assert initial["hiddenSibling"] == dict(favorite=False, watched=False, position=320_000_000)
+    assert initial["peerTarget"] == dict(favorite=True, watched=False, position=360_000_000)
+    assert receipt["finalMutationState"] == initial
+    writes = receipt["writes"]
+    assert [(write["endpoint"], write["method"]) for write in writes] == [
+        ("/UserFavoriteItems", "POST"), ("/UserPlayedItems", "POST"),
+        ("/UserFavoriteItems", "DELETE"), ("/UserPlayedItems", "DELETE"),
+    ]
+    for write, (favorite, watched) in zip(writes, ((True, False), (True, True), (False, True), (False, False))):
+        assert write["item"] == stock["cold"]["item"] and write["authorized"] and 200 <= write["status"] < 300
+        assert write["snapshot"] == {**initial, "target": dict(favorite=favorite, watched=watched, position=0)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
+    parser.add_argument("--episode-actions", action="store_true", help="Only verify the iPhone Episode quick actions.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-tv-titles-") as temporary:
+    if args.episode_actions and args.platform != "iphone":
+        parser.error("Episode Search quick-action verification is an iPhone scenario.")
+    with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-tv-titles-",
+                            dir=args.receipt.resolve().parent if args.episode_actions else None) as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -163,10 +237,12 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            administrator, (owner_id, username, password), stock, preflight, peer_bookmarks = prepare(root, address)
+            administrator, (owner_id, username, password), stock, preflight, peer_bookmarks, mutation_snapshot = prepare(
+                root, address, episode_actions=args.episode_actions)
             print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
             print(json.dumps(preflight), flush=True)
-            with ThreadingHTTPServer(("127.0.0.1", 0), SeriesSearchRelay) as relay:
+            handler = EpisodeActionsRelay if args.episode_actions else SeriesSearchRelay
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = owner_id
@@ -179,6 +255,10 @@ def main():
                     stock[key]["item"] for key in ("fresh", "next", "bookmarked", "cold")}
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0, details=[], transport=[],
                                      seriesReads=[], peerBefore=peer_bookmarks(), preflight=preflight)
+                if args.episode_actions:
+                    relay.held_episode = f"/Users/{owner_id}/Items/{stock['bookmarked']['item']}"
+                    relay.mutation_snapshot = mutation_snapshot
+                    relay.receipt.update(writes=[], heldEpisodeDetails=0, initialMutationState=mutation_snapshot())
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 env = dict(os.environ, **{
@@ -188,7 +268,16 @@ def main():
                     "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_STOCK": json.dumps(stock),
                 })
-                if args.platform == "tvos":
+                if args.episode_actions:
+                    scheme, tests = "MoonfinNative", (ACTIONS_UI,)
+                    env.update({
+                        "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_MODE": "episode-actions",
+                        "TEST_RUNNER_MOONFIN_SEARCH_EPISODE_TARGET": stock["cold"]["item"],
+                        "TEST_RUNNER_MOONFIN_SEARCH_EPISODE_SIBLING": stock["bookmarked"]["item"],
+                        "TEST_RUNNER_MOONFIN_SEARCH_EPISODE_PARENT": stock["leafSeries"],
+                        "TEST_RUNNER_MOONFIN_SEARCH_EPISODE_UNRELATED_SERIES": stock["freshSeries"],
+                    })
+                elif args.platform == "tvos":
                     scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_UI)
                     env.update({
                         "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_PLATFORM": "tvos",
@@ -211,11 +300,16 @@ def main():
                     ]))
                     assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 finally:
+                    relay.released.set()
                     relay.shutdown()
                     thread.join()
                     relay.receipt["peerAfter"] = peer_bookmarks()
+                    if args.episode_actions:
+                        relay.receipt["finalMutationState"] = mutation_snapshot()
                     args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
                     assert relay.receipt["peerBefore"] == relay.receipt["peerAfter"] == [310_000_000, 420_000_000]
+                if args.episode_actions:
+                    verify_episode_actions(relay.receipt, stock)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 

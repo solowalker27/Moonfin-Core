@@ -11,8 +11,8 @@ struct SearchView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("resumePlayback") private var resumePlayback = true
     @State private var contextPlaybackTask: Task<Void, Never>?
-    @State private var movieMutationTask: Task<Void, Never>?
-    @State private var movieMutationError: String?
+    @State private var titleActionTask: Task<Void, Never>?
+    @State private var titleActionFailure: (title: LocalizedStringKey, message: String)?
     @State private var moviePlaylist: MoviePlaylistSelection?
     #if os(iOS)
     @Environment(\.locale) private var locale
@@ -183,6 +183,13 @@ struct SearchView: View {
 
     var body: some View {
         searchContent
+            .alert(titleActionFailure?.title ?? "Couldn’t Update the Movie", isPresented: Binding(
+                get: { titleActionFailure != nil }, set: { if !$0 { titleActionFailure = nil } }
+            ), presenting: titleActionFailure) { _ in
+                Button("OK") { titleActionFailure = nil }
+            } message: { failure in
+                Text(failure.message)
+            }
             .onChange(of: searchQuery) { moviePlaylist = nil }
             .onChange(of: categorySelection) { moviePlaylist = nil }
             .onChange(of: accounts.activeProfileRevision) { moviePlaylist = nil }
@@ -380,19 +387,12 @@ struct SearchView: View {
         .onDisappear { contextPlaybackTask?.cancel() }
         .onChange(of: accounts.activeProfileRevision) { contextPlaybackTask?.cancel() }
         #if os(tvOS)
-        .onChange(of: contextPlaybackIsAtSearchRoot) { movieMutationTask?.cancel() }
+        .onChange(of: contextPlaybackIsAtSearchRoot) { titleActionTask?.cancel() }
         #endif
-        .onDisappear { movieMutationTask?.cancel() }
-        .onChange(of: searchQuery) { movieMutationTask?.cancel() }
-        .onChange(of: categorySelection) { movieMutationTask?.cancel() }
-        .onChange(of: accounts.activeProfileRevision) { movieMutationTask?.cancel() }
-        .alert("Couldn’t Update the Movie", isPresented: Binding(
-            get: { movieMutationError != nil }, set: { if !$0 { movieMutationError = nil } }
-        )) {
-            Button("OK") { movieMutationError = nil }
-        } message: {
-            Text(movieMutationError ?? "")
-        }
+        .onDisappear { titleActionTask?.cancel() }
+        .onChange(of: searchQuery) { titleActionTask?.cancel() }
+        .onChange(of: categorySelection) { titleActionTask?.cancel() }
+        .onChange(of: accounts.activeProfileRevision) { titleActionTask?.cancel() }
         #if os(iOS)
         .onDisappear { voiceSearch.cancel() }
         .onChange(of: accounts.active) { _, _ in
@@ -610,6 +610,11 @@ struct SearchView: View {
                 if playbackSource == .libraryMovie, offersMovieMutations(for: match) {
                     movieMutationActions(for: match)
                 }
+                #if os(iOS)
+                if playbackSource == .searchTVTitle, let seriesID = localEpisodeSeriesID(for: match) {
+                    episodeActions(for: match, seriesID: seriesID)
+                }
+                #endif
             }
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
@@ -672,14 +677,18 @@ struct SearchView: View {
         }
     }
 
-    private enum MovieMutation {
+    private enum TitleMutation {
         case watched(Bool)
         case favorite(Bool)
     }
 
-    private func offersMovieMutations(for match: NativeSearchSections.Match) -> Bool {
+    private var allowsLocalSearchActions: Bool {
         contextPlaybackIsAtSearchRoot && requestsFirstScope == nil && searchQuery.library == nil && searchQuery.sources.isEmpty
             && !accounts.kidsMode.isEnabled
+    }
+
+    private func offersMovieMutations(for match: NativeSearchSections.Match) -> Bool {
+        allowsLocalSearchActions
             && match.offersMovieContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
     }
 
@@ -694,15 +703,15 @@ struct SearchView: View {
             updateMovie(.watched(!watched), match: match, request: request, category: category, revision: revision)
         }
         .accessibilityIdentifier("catalog.search.movie.watched.\(item.id)")
-        .disabled(movieMutationTask != nil)
+        .disabled(titleActionTask != nil)
         Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "heart.fill" : "heart") {
             updateMovie(.favorite(!favorite), match: match, request: request, category: category, revision: revision)
         }
         .accessibilityIdentifier("catalog.search.movie.favorite.\(item.id)")
-        .disabled(movieMutationTask != nil)
+        .disabled(titleActionTask != nil)
         if kidsModePolicy.allows(.editLibrary) {
             Button("Add to Playlist", systemImage: "music.note.list") {
-                guard moviePlaylist == nil, movieMutationTask == nil, kidsModePolicy.allows(.editLibrary),
+                guard moviePlaylist == nil, titleActionTask == nil, kidsModePolicy.allows(.editLibrary),
                       isCurrentMovieResult(match, request: request, category: category, revision: revision) else { return }
                 let selection = MoviePlaylistSelection(match: match, query: request, category: category, revision: revision)
                 #if os(tvOS)
@@ -711,7 +720,7 @@ struct SearchView: View {
                 moviePlaylist = selection
             }
             .accessibilityIdentifier("catalog.search.movie.playlist.\(item.id)")
-            .disabled(movieMutationTask != nil || moviePlaylist != nil)
+            .disabled(titleActionTask != nil || moviePlaylist != nil)
         }
     }
 
@@ -760,28 +769,96 @@ struct SearchView: View {
             && responses[.titles]?.matches.contains(where: { $0.id == match.id && $0.item.type == "Movie" }) == true
     }
 
-    private func updateMovie(_ mutation: MovieMutation, match: NativeSearchSections.Match, request: SearchQuery,
+    private func updateMovie(_ mutation: TitleMutation, match: NativeSearchSections.Match, request: SearchQuery,
                              category: ResultCategory?, revision: UUID) {
         func isCurrent() -> Bool {
             isCurrentMovieResult(match, request: request, category: category, revision: revision)
         }
-        guard movieMutationTask == nil, isCurrent() else { return }
-        movieMutationTask = Task {
-            defer { movieMutationTask = nil }
-            do {
-                switch mutation {
-                case .watched(let enabled):
-                    try await catalog.updateJellyfinMovieWatched(itemID: match.item.id, enabled: enabled, isCurrent: isCurrent)
-                case .favorite(let enabled):
-                    try await catalog.updateJellyfinFavorite(itemID: match.item.id, type: match.item.type, enabled: enabled, isCurrent: isCurrent)
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                if !Task.isCancelled, isCurrent() { movieMutationError = error.localizedDescription }
+        performTitleAction(errorTitle: "Couldn’t Update the Movie", isCurrent: isCurrent) {
+            switch mutation {
+            case .watched(let enabled):
+                try await catalog.updateJellyfinMovieWatched(itemID: match.item.id, enabled: enabled, isCurrent: isCurrent)
+            case .favorite(let enabled):
+                try await catalog.updateJellyfinFavorite(itemID: match.item.id, type: match.item.type, enabled: enabled, isCurrent: isCurrent)
             }
         }
     }
+
+    private func performTitleAction(errorTitle: LocalizedStringKey, isCurrent: @escaping @MainActor () -> Bool,
+                                    action: @escaping @MainActor () async throws -> Void) {
+        guard titleActionTask == nil, isCurrent() else { return }
+        titleActionTask = Task {
+            defer { titleActionTask = nil }
+            do { try await action() }
+            catch is CancellationError {}
+            catch {
+                if !Task.isCancelled, isCurrent() {
+                    titleActionFailure = (errorTitle, error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    #if os(iOS)
+    private func localEpisodeSeriesID(for match: NativeSearchSections.Match) -> String? {
+        guard allowsLocalSearchActions, match.item.type == "Episode",
+              match.offersTVTitleContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy),
+              let seriesID = match.item.seriesID, !seriesID.isEmpty,
+              seriesID.caseInsensitiveCompare(match.item.id) != .orderedSame else { return nil }
+        return seriesID
+    }
+
+    @ViewBuilder private func episodeActions(for match: NativeSearchSections.Match, seriesID: String) -> some View {
+        let item = catalog.resolved(match.item)
+        let watched = item.userData?.played == true
+        let favorite = item.userData?.isFavorite == true
+        let request = searchQuery
+        let category = categorySelection
+        let revision = accounts.activeProfileRevision
+        let isCurrent: @MainActor () -> Bool = {
+            contextPlaybackTask == nil && accounts.activeProfileRevision == revision
+                && localEpisodeSeriesID(for: match) == seriesID
+                && searchQuery == request && loadedQuery == request && categorySelection == category
+                && responses[.titles]?.matches.contains(where: {
+                    $0.id == match.id && $0.item.type == "Episode" && $0.item.seriesID == seriesID
+                }) == true
+        }
+
+        Button(watched ? "Mark Unwatched" : "Mark Watched", systemImage: watched ? "eye.slash" : "eye") {
+            performTitleAction(errorTitle: "Couldn’t Update the Episode", isCurrent: isCurrent) {
+                try await catalog.updateJellyfinEpisodeWatched(itemID: item.id, seriesID: seriesID,
+                                                              enabled: !watched, isCurrent: isCurrent)
+            }
+        }
+        .accessibilityIdentifier("catalog.search.episode.watched.\(item.id)")
+        .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+        Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "heart.fill" : "heart") {
+            performTitleAction(errorTitle: "Couldn’t Update the Episode", isCurrent: isCurrent) {
+                try await catalog.updateJellyfinFavorite(itemID: item.id, type: "Episode", seriesID: seriesID,
+                                                       enabled: !favorite, isCurrent: isCurrent)
+            }
+        }
+        .accessibilityIdentifier("catalog.search.episode.favorite.\(item.id)")
+        .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+        Button("Go to Series", systemImage: "tv") {
+            performTitleAction(errorTitle: "Couldn’t Open the Series", isCurrent: isCurrent) {
+                let episode = try await catalog.details(for: item)
+                try Task.checkCancellation()
+                guard isCurrent() else { throw CancellationError() }
+                guard episode.id == item.id, episode.type == "Episode", episode.seriesID == seriesID else {
+                    throw MediaServerError.invalidResponse
+                }
+                let series = try await catalog.details(for: MediaItem(id: seriesID, name: "", type: "Series"))
+                try Task.checkCancellation()
+                guard isCurrent() else { throw CancellationError() }
+                guard series.type == "Series", kidsModePolicy.allows(series) else { throw MediaServerError.invalidResponse }
+                open(series)
+            }
+        }
+        .accessibilityIdentifier("catalog.search.episode.series.\(item.id)")
+        .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+    }
+    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {

@@ -729,14 +729,16 @@ final class CatalogModel {
         favorites[itemID] ?? initial
     }
 
-    func updateJellyfinFavorite(itemID: String, type: String, enabled: Bool, isCurrent: () -> Bool) async throws {
+    func updateJellyfinFavorite(itemID: String, type: String, seriesID: String? = nil, enabled: Bool,
+                                isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readFavorite() async throws -> Bool {
             guard isCurrent() else { throw CancellationError() }
             let item = try await server.item(itemID)
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
-            guard item.id == itemID, item.type == type, let favorite = item.userData?.isFavorite else {
+            guard item.id == itemID, item.type == type, seriesID == nil || item.seriesID == seriesID,
+                  let favorite = item.userData?.isFavorite else {
                 throw MediaServerError.invalidResponse
             }
             return favorite
@@ -774,8 +776,7 @@ final class CatalogModel {
         playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: enabled)
     }
 
-    #if os(tvOS)
-    func markJellyfinEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
+    func updateJellyfinEpisodeWatched(itemID: String, seriesID: String, enabled: Bool, isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readEpisode() async throws -> MediaItem.UserData {
             guard isCurrent() else { throw CancellationError() }
@@ -790,15 +791,19 @@ final class CatalogModel {
         }
 
         var state = try await readEpisode()
-        if state.played != true {
-            try await sendJellyfinCardMutation(.played(itemID, enabled: true), server: server, isCurrent: isCurrent)
+        if state.played != enabled {
+            try await sendJellyfinCardMutation(.played(itemID, enabled: enabled), server: server, isCurrent: isCurrent)
             state = try await readEpisode()
-            guard state.played == true else { throw MediaServerError.invalidResponse }
+            guard state.played == enabled else { throw MediaServerError.invalidResponse }
         }
         guard isCurrent() else { throw CancellationError() }
-        playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: true)
+        playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: enabled)
     }
 
+    #if os(tvOS)
+    func markJellyfinEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
+        try await updateJellyfinEpisodeWatched(itemID: itemID, seriesID: seriesID, enabled: true, isCurrent: isCurrent)
+    }
     #endif
 
     private func sendJellyfinCardMutation(_ endpoint: MediaServer.Endpoint, server: MediaServer,
