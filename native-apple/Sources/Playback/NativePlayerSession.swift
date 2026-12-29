@@ -2500,10 +2500,16 @@ final class NativePlayerSession {
         await retireJellyfinQueuePlayback() == .stopped
     }
 
+    var canConfirmJellyfinStopForQueueSelection: Bool {
+        request.serverKind == .jellyfin && startedReporting && !isLoading && !seeking && !isFinished && prompt == nil
+            && server != nil && stream != nil && player.currentItem != nil
+    }
+
     private func retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: Bool = false) async -> JellyfinQueueRetirement {
         if let finishedReport { return await finishedReport.stop.value ? .stopped : .stopRejected }
-        guard request.serverKind == .jellyfin, startedReporting, let server, let stream, !isLoading, !seeking,
-              !isFinished, prompt == nil, let item = player.currentItem else { return .stopRejected }
+        guard canConfirmJellyfinStopForQueueSelection, let server, let stream, let item = player.currentItem else {
+            return .stopRejected
+        }
         let attempt = generation
         let position = currentMediaTime
         let wasPlaying = !isPaused

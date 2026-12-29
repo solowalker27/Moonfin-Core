@@ -1,9 +1,65 @@
 import SwiftUI
 
+@MainActor
 struct AlbumBrowsingPlaybackActions {
-    let isMinimized: Bool
-    let attach: (NativePlayerSession) -> Void
-    let minimize: (NativePlayerSession) -> Void
+    let scope: AlbumBrowsing
+    let authorizes: () -> Bool
+
+    var isMinimized: Bool { scope.isMinimized }
+}
+
+@MainActor @Observable
+final class AlbumBrowsing {
+    struct Selection: Equatable {
+        let playbackID: UUID
+        let nextOccurrence: UUID?
+    }
+
+    enum Command: Identifiable {
+        case next(id: UUID, playbackID: UUID, occurrence: UUID)
+        case stop(id: UUID, playbackID: UUID)
+
+        var id: UUID {
+            switch self {
+            case .next(let id, _, _), .stop(let id, _): id
+            }
+        }
+
+        var playbackID: UUID {
+            switch self {
+            case .next(_, let playbackID, _), .stop(_, let playbackID): playbackID
+            }
+        }
+    }
+
+    private struct MountedPlayer {
+        let playbackID: UUID
+        weak var value: NativePlayerSession?
+    }
+
+    let presentationID: UUID
+    let owner: ServerSession
+    let revision: UUID
+    private var mounted: MountedPlayer?
+    var isMinimized = false
+    var selection: Selection?
+    var command: Command?
+    var stopRejected = false
+
+    init(presentationID: UUID, owner: ServerSession, revision: UUID) {
+        self.presentationID = presentationID
+        self.owner = owner
+        self.revision = revision
+    }
+
+    var player: NativePlayerSession? { mounted?.value }
+    var playbackID: UUID? { mounted?.playbackID }
+    var nextOccurrence: UUID? { selection?.playbackID == playbackID ? selection?.nextOccurrence : nil }
+
+    func attach(_ player: NativePlayerSession, playbackID: UUID) {
+        guard player.request.matchesServerSession(owner) else { return }
+        mounted = MountedPlayer(playbackID: playbackID, value: player)
+    }
 }
 
 struct QueuePlayerView: View {
@@ -178,15 +234,64 @@ struct QueuePlayerView: View {
 
     var body: some View {
         let context: ScreensaverContext = queue.current.isAudio ? .audio : .video
-        if preparingCinema {
-            cinemaPreparation
-        } else if let catalog, context.isEligible(allowDuringAudio: showsScreensaverDuringAudio,
-                                                      kidsMode: kidsModePolicy.enabled) {
-            ScreensaverHost(catalog: catalog, available: true, previewRequest: nil) {
+        Group {
+            if preparingCinema {
+                cinemaPreparation
+            } else if let catalog, context.isEligible(allowDuringAudio: showsScreensaverDuringAudio,
+                                                         kidsMode: kidsModePolicy.enabled) {
+                ScreensaverHost(catalog: catalog, available: true, previewRequest: nil) {
+                    playerSurface
+                }
+            } else {
                 playerSurface
             }
-        } else {
-            playerSurface
+        }
+        .onChange(of: albumBrowsing.map(albumSelection), initial: true) { _, selection in
+            if let albumBrowsing, albumBrowsing.authorizes() { albumBrowsing.scope.selection = selection }
+        }
+        .task(id: albumBrowsing?.scope.command?.id) {
+            if let albumBrowsing { await performAlbumCommand(albumBrowsing) }
+        }
+    }
+
+    private func albumSelection(_ browsing: AlbumBrowsingPlaybackActions) -> AlbumBrowsing.Selection {
+        let next = queue.adjacentOccurrence(.next).flatMap { occurrence -> UUID? in
+            let request = occurrence.request
+            guard request.matchesServerSession(browsing.scope.owner), request.isAudio, !request.isAudiobook,
+                  !request.isLive, request.localURL == nil else { return nil }
+            return occurrence.id
+        }
+        return .init(playbackID: queue.playbackID, nextOccurrence: queue.didFinishCurrent ? nil : next)
+    }
+
+    private func performAlbumCommand(_ browsing: AlbumBrowsingPlaybackActions) async {
+        let scope = browsing.scope
+        guard let command = scope.command, let player = scope.player else { return }
+        defer { if scope.command?.id == command.id { scope.command = nil } }
+
+        func isCurrent() -> Bool {
+            guard browsing.authorizes(), authorizesAutomation(), !isClosing, scope.isMinimized,
+                  queue.playbackID == command.playbackID, scope.playbackID == command.playbackID,
+                  scope.player === player, scope.command?.id == command.id,
+                  player.request.matchesServerSession(scope.owner) else { return false }
+            if case .next(_, _, let occurrence) = command {
+                return albumSelection(browsing).nextOccurrence == occurrence
+            }
+            return true
+        }
+
+        guard !Task.isCancelled, isCurrent() else { return }
+        let accepted = await player.confirmJellyfinStopForQueueSelection()
+        guard !Task.isCancelled, isCurrent() else { return }
+        guard accepted else {
+            scope.stopRejected = true
+            return
+        }
+        switch command {
+        case .next(_, _, let occurrence):
+            if queue.playAdjacentOccurrence(.next, matching: occurrence) { stillWatching.noteActivity() }
+        case .stop:
+            close()
         }
     }
 
@@ -522,7 +627,7 @@ struct QueuePlayerView: View {
             guard CinemaSkipWindow.canSkip(after: lastCinemaSkip, now: now) else { return false }
             lastCinemaSkip = now
             return true
-        }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing)
+        }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing, albumBrowsingPlaybackID: playbackID)
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {

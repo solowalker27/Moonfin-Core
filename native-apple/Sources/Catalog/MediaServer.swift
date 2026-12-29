@@ -699,8 +699,21 @@ struct MediaServer: Sendable {
         } else {
             return nil
         }
+        return taggedPrimaryArtwork(owner: owner, tag: tag, maxHeight: 720)
+    }
+
+    func jellyfinAlbumPlaybackArtwork(for item: MediaItem) -> URL? {
+        guard session.kind == .jellyfin, !session.token.isEmpty, item.type == "Audio" else { return nil }
+        if let albumID = item.albumID, !albumID.isEmpty, let tag = item.albumArtworkTag, !tag.isEmpty {
+            return taggedPrimaryArtwork(owner: albumID, tag: tag, maxHeight: 120)
+        }
+        guard !item.id.isEmpty, let tag = item.imageTags?["Primary"], !tag.isEmpty else { return nil }
+        return taggedPrimaryArtwork(owner: item.id, tag: tag, maxHeight: 120)
+    }
+
+    private func taggedPrimaryArtwork(owner: String, tag: String, maxHeight: Int) -> URL? {
         return try? url(path: ["Items", owner, "Images", "Primary"], query: [
-            URLQueryItem(name: "maxHeight", value: "720"), URLQueryItem(name: "quality", value: "88"),
+            URLQueryItem(name: "maxHeight", value: String(maxHeight)), URLQueryItem(name: "quality", value: "88"),
             URLQueryItem(name: "tag", value: tag), URLQueryItem(name: session.kind.artworkTokenParameter, value: session.token),
         ])
     }

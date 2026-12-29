@@ -38,30 +38,6 @@ struct MoonfinLibraryShell: View {
         let revision: UUID
         var ready = false
     }
-
-    @MainActor @Observable
-    fileprivate final class AlbumBrowsing {
-        private struct PlayerReference {
-            weak var value: NativePlayerSession?
-        }
-
-        let presentationID: UUID
-        let owner: ServerSession
-        let revision: UUID
-        private var playerReference = PlayerReference()
-        var isMinimized = false
-
-        var player: NativePlayerSession? {
-            get { playerReference.value }
-            set { playerReference = PlayerReference(value: newValue) }
-        }
-
-        init(presentationID: UUID, owner: ServerSession, revision: UUID) {
-            self.presentationID = presentationID
-            self.owner = owner
-            self.revision = revision
-        }
-    }
     #endif
 
     let accounts: Accounts
@@ -492,15 +468,7 @@ struct MoonfinLibraryShell: View {
                 .accessibilityHidden(showingAlbum)
             if let album, let playback {
                 queuePlayer(for: playback, onClose: { closeAlbumBrowsing(album) }, albumBrowsing: .init(
-                    isMinimized: album.isMinimized,
-                    attach: { player in
-                        guard authorizesAlbumBrowsing(album), player.request.matchesServerSession(album.owner) else { return }
-                        album.player = player
-                    },
-                    minimize: { player in
-                        guard authorizesAlbumBrowsing(album), album.player === player else { return }
-                        album.isMinimized = true
-                    }
+                    scope: album, authorizes: { authorizesAlbumBrowsing(album) }
                 ))
                 .id(album.presentationID)
                 .environment(\.colorScheme, .dark)
@@ -515,6 +483,10 @@ struct MoonfinLibraryShell: View {
             player(for: playback).id(playback.id)
         }
         .fullScreenCover(item: presentedGuideRecordings, content: guideRecordingsScreen)
+        .alert("Jellyfin couldn’t confirm that the current title stopped.", isPresented: Binding(
+            get: { album?.isMinimized == true && album?.stopRejected == true },
+            set: { if !$0 { album?.stopRejected = false } }
+        )) { Button("OK", role: .cancel) {} }
         #endif
     }
 
@@ -851,44 +823,28 @@ struct MoonfinLibraryShell: View {
 
     #if os(iOS)
     private func albumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) -> some View {
-        let isPlaying = player.audiobookPlaybackState.isPlaying
-        return HStack(spacing: 8) {
-            Button {
-                guard authorizesAlbumBrowsing(album), album.isMinimized else { return }
+        IPhoneAlbumAccessory(player: player, hasNext: album.nextOccurrence != nil, pending: album.command != nil,
+                             canControl: { canControlAlbumAccessory(album, player: player) },
+            open: {
+                guard authorizesAlbumBrowsing(album), album.player === player, album.isMinimized, album.command == nil else { return }
                 album.isMinimized = false
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "music.note")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(width: 32, height: 32)
-                        .background(.quaternary, in: .rect(cornerRadius: 7))
-                        .accessibilityHidden(true)
-                    Text(player.request.title).font(.subheadline.weight(.semibold)).lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .accessibilityHint(Text("Open player"))
-            .accessibilityIdentifier("playback.album.accessory.open")
-            Button {
-                guard authorizesAlbumBrowsing(album), album.isMinimized, album.player === player,
-                      canControlAlbumAccessory(player) else { return }
+            }, toggle: {
+                guard canControlAlbumAccessory(album, player: player) else { return }
                 player.togglePlayback()
-            } label: {
-                Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill")
-                    .labelStyle(.iconOnly)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+            }, next: {
+                guard canControlAlbumAccessory(album, player: player), let playbackID = album.playbackID,
+                      let occurrence = album.nextOccurrence else { return }
+                album.command = .next(id: UUID(), playbackID: playbackID, occurrence: occurrence)
+            }, stop: {
+                guard canControlAlbumAccessory(album, player: player), let playbackID = album.playbackID else { return }
+                album.command = .stop(id: UUID(), playbackID: playbackID)
             }
-            .disabled(!canControlAlbumAccessory(player))
-            .accessibilityIdentifier("playback.album.accessory.toggle")
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 12)
+        )
     }
 
-    private func canControlAlbumAccessory(_ player: NativePlayerSession) -> Bool {
-        !player.isLoading && !player.isFinished && player.prompt == nil && !player.player.isExternalPlaybackActive
+    private func canControlAlbumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) -> Bool {
+        authorizesAlbumBrowsing(album) && album.player === player && album.isMinimized && album.command == nil
+            && player.canConfirmJellyfinStopForQueueSelection && !player.player.isExternalPlaybackActive
     }
     #endif
 
@@ -1302,6 +1258,12 @@ struct MoonfinLibraryShell: View {
             chapterStart: chapterStart
         )
         #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, let session, accounts.active == session,
+           session.kind == .jellyfin, request.matchesServerSession(session), !synchronized, item.type == "Audio", !request.isAudiobook {
+            request.iPhoneAlbumArtworkURL = MediaServer(session: session).jellyfinAlbumPlaybackArtwork(for: item)
+            let artists = item.artists?.filter { !$0.isEmpty }.joined(separator: ", ")
+            request.iPhoneAlbumTrackArtist = artists?.isEmpty == false ? artists : nil
+        }
         if UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
            request.localURL == nil, !synchronized, item.type == "Movie" || request.isEpisode {
             request.isMovie = item.type == "Movie"
@@ -1794,6 +1756,99 @@ struct MoonfinLibraryShell: View {
     }
     #endif
 }
+
+#if os(iOS)
+private struct IPhoneAlbumAccessory: View {
+    @Environment(\.tabViewBottomAccessoryPlacement) private var placement
+    @State private var artwork: (url: URL, image: UIImage)?
+
+    let player: NativePlayerSession
+    let hasNext: Bool
+    let pending: Bool
+    let canControl: () -> Bool
+    let open: () -> Void
+    let toggle: () -> Void
+    let next: () -> Void
+    let stop: () -> Void
+
+    var body: some View {
+        let isPlaying = player.audiobookPlaybackState.isPlaying
+        let ready = canControl()
+        let inline = placement == .inline
+        HStack(spacing: inline ? 3 : 7) {
+            Button(action: open) {
+                HStack(spacing: 8) {
+                    cover(size: inline ? 27 : 32)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(player.request.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        if !inline, let artist = player.request.iPhoneAlbumTrackArtist {
+                            Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel(player.request.title)
+            .accessibilityHint(Text("Open player"))
+            .accessibilityIdentifier("playback.album.accessory.open")
+            .disabled(pending)
+            control(isPlaying ? "Pause" : "Play", icon: isPlaying ? "pause.fill" : "play.fill",
+                    id: "toggle", action: toggle)
+                .disabled(!ready)
+            if inline {
+                Menu {
+                    Button("Next", systemImage: "forward.end.fill", action: next).disabled(!hasNext)
+                    Button("Stop", systemImage: "stop.fill", role: .destructive, action: stop)
+                } label: {
+                    controlLabel("More", icon: "ellipsis")
+                }
+                .accessibilityIdentifier("playback.album.accessory.actions")
+                .disabled(!ready)
+            } else {
+                control("Next", icon: "forward.end.fill", id: "next", action: next).disabled(!ready || !hasNext)
+                control("Stop", icon: "stop.fill", id: "stop", action: stop).disabled(!ready)
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, inline ? 6 : 12)
+        .task(id: player.request.iPhoneAlbumArtworkURL) {
+            guard let url = player.request.iPhoneAlbumArtworkURL,
+                  let (data, response) = try? await PlaybackHTTP.data(for: URLRequest(url: url)),
+                  !Task.isCancelled, response.statusCode == 200, response.url == url, let image = UIImage(data: data) else { return }
+            artwork = (url, image)
+        }
+    }
+
+    private func control(_ title: LocalizedStringKey, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { controlLabel(title, icon: icon) }
+            .accessibilityIdentifier("playback.album.accessory.\(id)")
+    }
+
+    private func controlLabel(_ title: LocalizedStringKey, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .labelStyle(.iconOnly)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private func cover(size: CGFloat) -> some View {
+        Group {
+            if let artwork, artwork.url == player.request.iPhoneAlbumArtworkURL {
+                Image(uiImage: artwork.image).resizable().scaledToFill()
+            } else {
+                Color.clear.overlay {
+                    Image(systemName: "music.note").font(.subheadline.weight(.semibold))
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .background(.quaternary, in: .rect(cornerRadius: 7))
+        .clipShape(.rect(cornerRadius: 7))
+        .accessibilityHidden(true)
+    }
+}
+#endif
 
 private struct SavedSeasonPlayback {
     let preceding: [PlaybackRequest]

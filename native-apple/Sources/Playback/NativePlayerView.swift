@@ -366,6 +366,7 @@ struct NativePlayerView: View {
     let reserveCinemaSkip: (() -> Bool)?
     let syncPlayAlbumActions: SyncPlayAlbumActions?
     let albumBrowsing: AlbumBrowsingPlaybackActions?
+    let albumBrowsingPlaybackID: UUID?
 
     init(
         request: PlaybackRequest,
@@ -410,7 +411,8 @@ struct NativePlayerView: View {
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil,
         syncPlayAlbumActions: SyncPlayAlbumActions? = nil,
-        albumBrowsing: AlbumBrowsingPlaybackActions? = nil
+        albumBrowsing: AlbumBrowsingPlaybackActions? = nil,
+        albumBrowsingPlaybackID: UUID? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -466,6 +468,7 @@ struct NativePlayerView: View {
         self.reserveCinemaSkip = reserveCinemaSkip
         self.syncPlayAlbumActions = syncPlayAlbumActions
         self.albumBrowsing = albumBrowsing
+        self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -1021,7 +1024,10 @@ struct NativePlayerView: View {
                 #if os(iOS)
                 if let albumBrowsing, showsAudioNowPlaying, !session.isLoading, !session.isFinished,
                    session.prompt == nil, castReceiver == nil, !session.player.isExternalPlaybackActive {
-                    Button("Minimize player", systemImage: "chevron.down") { albumBrowsing.minimize(session) }
+                    Button("Minimize player", systemImage: "chevron.down") {
+                        guard albumBrowsing.authorizes(), albumBrowsing.scope.player === session else { return }
+                        albumBrowsing.scope.isMinimized = true
+                    }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glass)
                         .accessibilityIdentifier("playback.album.minimize")
@@ -1562,7 +1568,9 @@ struct NativePlayerView: View {
         .interactiveDismissDisabled(synchronized)
         .onAppear {
             if !synchronized { remoteVolume?.attach(session) }
-            albumBrowsing?.attach(session)
+            if let albumBrowsing, let albumBrowsingPlaybackID, albumBrowsing.authorizes() {
+                albumBrowsing.scope.attach(session, playbackID: albumBrowsingPlaybackID)
+            }
         }
         .onDisappear { remoteVolume?.detach(session) }
         .task {

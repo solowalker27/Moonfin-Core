@@ -27,6 +27,8 @@ struct PlaybackRequest: Identifiable {
     #if os(iOS)
     var iPhoneCastPeople: [MediaItem.Person]?
     var iPhoneEpisodeAllowsHLSAudio = false
+    var iPhoneAlbumArtworkURL: URL?
+    var iPhoneAlbumTrackArtist: String?
     #endif
     #if os(iOS) || os(tvOS)
     var catalogFavorite: Bool?
