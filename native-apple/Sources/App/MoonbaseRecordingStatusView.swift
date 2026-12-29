@@ -307,6 +307,31 @@ struct LiveTVSavedRecordingsView: View {
     }
 }
 
+#if os(iOS)
+private struct SavedRecordingSeriesDetails: View {
+    let item: MediaItem
+    let details: @MainActor (MediaItem, @escaping (MediaItem) -> Void) -> AnyView
+    let isCurrent: @MainActor () -> Bool
+
+    @State private var nextItem: MediaItem?
+
+    var body: some View {
+        // Keep child details on the DVR stack so Back still reaches the selected recording.
+        details(item) { item in
+            if isCurrent() { nextItem = item }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { isCurrent() && nextItem != nil },
+            set: { if !$0 { nextItem = nil } }
+        )) {
+            if isCurrent(), let nextItem {
+                SavedRecordingSeriesDetails(item: nextItem, details: details, isCurrent: isCurrent)
+            }
+        }
+    }
+}
+#endif
+
 private struct LiveTVSavedRecordingDetail: View {
     private struct PlaybackSelection: Equatable {
         let id = UUID()
@@ -332,6 +357,11 @@ private struct LiveTVSavedRecordingDetail: View {
 
     @Environment(Accounts.self) private var accounts
     @Environment(\.kidsModePolicy) private var kidsModePolicy
+    #if os(iOS)
+    @Environment(\.catalogScopedDetailDestination) private var catalogDetails
+    @State private var seriesRequest: String?
+    @State private var seriesDestination: MediaItem?
+    #endif
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var primaryPlaybackFocused: Bool
@@ -353,7 +383,20 @@ private struct LiveTVSavedRecordingDetail: View {
     private var canResume: Bool { resumeEnabled && currentRecording.bookmark != nil }
     private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? currentRecording.heroArtwork : nil }
     private var favorite: Bool? { currentRecording.item.userData?.isFavorite }
-    private var actionPending: Bool { playbackRequest != nil || userDataRequest != nil }
+    private var actionPending: Bool {
+        #if os(iOS)
+        playbackRequest != nil || userDataRequest != nil || seriesRequest != nil
+        #else
+        playbackRequest != nil || userDataRequest != nil
+        #endif
+    }
+
+    #if os(iOS)
+    private var recordedSeriesID: String? {
+        guard refreshesIPhoneJellyfinDetails, play != nil, watchInPlayer == nil, catalogDetails != nil else { return nil }
+        return currentRecording.completedSeriesID
+    }
+    #endif
 
     private var refreshesIPhoneJellyfinDetails: Bool {
         #if os(iOS)
@@ -433,9 +476,29 @@ private struct LiveTVSavedRecordingDetail: View {
                     }
                 }
                 metadata
+                #if os(iOS)
+                if let seriesID = recordedSeriesID {
+                    Button("Go to Series", systemImage: "tv") { seriesRequest = seriesID }
+                        .accessibilityIdentifier("dvr.recording.goToSeries")
+                        .disabled(actionPending)
+                }
+                #endif
             }
         }
         .navigationTitle(displayedRecording.item.name)
+        #if os(iOS)
+        .task(id: seriesRequest) {
+            if let seriesRequest { await openRecordedSeries(seriesRequest) }
+        }
+        .navigationDestination(isPresented: Binding(
+            get: { isCurrent && seriesDestination != nil },
+            set: { if !$0 { seriesDestination = nil } }
+        )) {
+            if isCurrent, let seriesDestination, let catalogDetails {
+                SavedRecordingSeriesDetails(item: seriesDestination, details: catalogDetails) { isCurrent }
+            }
+        }
+        #endif
         .task(id: artwork) {
             await loadHero(artwork)
         }
@@ -468,6 +531,9 @@ private struct LiveTVSavedRecordingDetail: View {
         .onDisappear {
             playbackRequest = nil
             userDataRequest = nil
+            #if os(iOS)
+            seriesRequest = nil
+            #endif
             #if os(tvOS)
             restoresPlaybackFocus = false
             #endif
@@ -510,6 +576,29 @@ private struct LiveTVSavedRecordingDetail: View {
         }
         if let overview = recording.overview, !overview.isEmpty { Text(overview) }
     }
+
+    #if os(iOS)
+    private func openRecordedSeries(_ seriesID: String) async {
+        defer {
+            if seriesRequest == seriesID { seriesRequest = nil }
+        }
+        func remainsAuthorized() -> Bool {
+            isCurrent && seriesRequest == seriesID && recordedSeriesID == seriesID
+        }
+        do {
+            let parent = try await client.completedRecordingSeries(
+                recordingID: recording.item.id, seriesID: seriesID, isCurrent: remainsAuthorized
+            )
+            guard !Task.isCancelled, remainsAuthorized() else { return }
+            seriesDestination = parent
+        } catch where Task.isCancelled {
+            return
+        } catch {
+            guard remainsAuthorized() else { return }
+            actionError = error.localizedDescription
+        }
+    }
+    #endif
 
     private func loadHero(_ artwork: LiveTVRecordingArtwork?) async {
         guard !Task.isCancelled, artwork == heroArtwork else { return }

@@ -114,6 +114,7 @@ struct LiveTVRecordingDetails: Decodable {
     let overview: String?
     let episodeTitle: String?
     let seriesName: String?
+    let seriesID: String?
     let parentIndexNumber: Int?
     let indexNumber: Int?
     let channelName: String?
@@ -131,7 +132,7 @@ struct LiveTVRecordingDetails: Decodable {
     private enum CodingKeys: String, CodingKey {
         case status = "Status", type = "Type", playAccess = "PlayAccess", mediaSources = "MediaSources"
         case overview = "Overview", episodeTitle = "EpisodeTitle", channelName = "ChannelName", endDate = "EndDate"
-        case seriesName = "SeriesName", parentIndexNumber = "ParentIndexNumber", indexNumber = "IndexNumber"
+        case seriesName = "SeriesName", seriesID = "SeriesId", parentIndexNumber = "ParentIndexNumber", indexNumber = "IndexNumber"
     }
 
     init(from decoder: Decoder) throws {
@@ -140,6 +141,7 @@ struct LiveTVRecordingDetails: Decodable {
         overview = try fields.decodeIfPresent(String.self, forKey: .overview)
         episodeTitle = try fields.decodeIfPresent(String.self, forKey: .episodeTitle)
         seriesName = try? fields.decodeIfPresent(String.self, forKey: .seriesName)
+        seriesID = try? fields.decodeIfPresent(String.self, forKey: .seriesID)
         parentIndexNumber = try? fields.decodeIfPresent(Int.self, forKey: .parentIndexNumber)
         indexNumber = try? fields.decodeIfPresent(Int.self, forKey: .indexNumber)
         channelName = try fields.decodeIfPresent(String.self, forKey: .channelName)
@@ -164,6 +166,15 @@ struct LiveTVRecordingDetails: Decodable {
         }
         return parts.isEmpty ? nil : parts.joined(separator: " • ")
     }
+
+    #if os(iOS)
+    var completedSeriesID: String? {
+        guard type == "Episode", status == nil || status == "Completed", item.timerID?.isEmpty != false,
+              let seriesID, !seriesID.isEmpty,
+              seriesID.caseInsensitiveCompare(item.id) != .orderedSame else { return nil }
+        return seriesID
+    }
+    #endif
 
     var heroArtwork: LiveTVRecordingArtwork? {
         guard let tag = item.backdropImageTags?.first, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -711,6 +722,27 @@ struct LiveTVClient {
         }
         return recording
     }
+
+    #if os(iOS)
+    @MainActor
+    func completedRecordingSeries(recordingID: String, seriesID: String, isCurrent: () -> Bool) async throws -> MediaItem {
+        try Task.checkCancellation()
+        guard session.kind == .jellyfin, isCurrent() else { throw CancellationError() }
+        let recording = try await recordedItem(id: recordingID)
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        guard recording.completedSeriesID?.caseInsensitiveCompare(seriesID) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+        let series: MediaItem = try await exactLiveTVItemResponse(path: ["Items", seriesID])
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        guard series.type == "Series", series.id.caseInsensitiveCompare(seriesID) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+        return series
+    }
+    #endif
 
     func activeRecordingPlayback(for recording: LiveTVRecordingDetails) async throws -> JellyfinActiveRecording? {
         guard session.kind == .jellyfin, recording.status == "InProgress" else { return nil }

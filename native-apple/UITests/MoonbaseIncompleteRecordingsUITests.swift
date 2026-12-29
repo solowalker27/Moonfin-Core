@@ -569,6 +569,119 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         XCTAssertEqual(finished.tunerOpens, stock.initialTunerOpens)
     }
 
+    // Pinned Recordings opens exact item Details. Its Episode action opens the item's own SeriesId.
+    @MainActor
+    func testStockJellyfinCompletedRecordingOpensItsOwnSavedSeriesAndReturns() async throws {
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let path: String
+                let viewer: String?
+                let authorized: Bool
+                let status: Int
+                let substitute: Bool?
+            }
+
+            let viewer: String
+            let recording: String
+            let title: String
+            let sibling: String
+            let series: String
+            let seriesTitle: String
+            let season: String
+            let seasonTitle: String
+            let reads: [Read]
+            let writes: [String]
+            let playback: [String]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_DVR_SERIES_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_DVR_SERIES_PASSWORD"], let key = env["MOONFIN_DVR_SERIES_KEY"] else {
+            throw XCTSkip("Run with the stock Jellyfin saved Series navigation fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let stock = try await state()
+        let episodePath = "/LiveTv/Recordings/" + stock.recording
+        let seriesPath = "/Items/" + stock.series
+        let app = openStockRecordingDetails(address: address, password: password, title: stock.title)
+        defer { app.terminate() }
+        let details = app.navigationBars[stock.title]
+        let recordings = app.navigationBars["Recordings"]
+        let goToSeries = app.buttons["dvr.recording.goToSeries"].firstMatch
+        let recordingAlert = app.alerts["Recordings"]
+        let catalogDetails = app.navigationBars["Details"]
+
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        reveal(goToSeries, in: app)
+        XCTAssertTrue(goToSeries.isHittable, app.debugDescription)
+        let initial = try await state()
+        XCTAssertTrue(initial.reads.contains {
+            $0.path == episodePath && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+        })
+        XCTAssertFalse(initial.reads.contains { $0.path == seriesPath })
+
+        for denial in ["deny-series", "mismatch-series"] {
+            let before = try await state(denial)
+            tap(goToSeries)
+            XCTAssertTrue(recordingAlert.waitForExistence(timeout: 8), app.debugDescription)
+            tap(recordingAlert.buttons["OK"])
+            XCTAssertTrue(details.exists && !catalogDetails.exists, app.debugDescription)
+            let refused = try await state()
+            let reads = refused.reads.dropFirst(before.reads.count)
+            XCTAssertTrue(reads.contains {
+                $0.path == episodePath && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+            })
+            XCTAssertTrue(reads.contains { event in
+                event.path == seriesPath && event.viewer == stock.viewer && event.authorized
+                    && (denial == "deny-series" ? event.status == 403 : event.status == 200 && event.substitute == true)
+            })
+            XCTAssertTrue(refused.writes.isEmpty && refused.playback.isEmpty)
+        }
+
+        let before = try await state("allow-series")
+        tap(goToSeries)
+        XCTAssertTrue(catalogDetails.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[stock.seriesTitle].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        let season = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", stock.seasonTitle)).firstMatch
+        reveal(season, in: app)
+        tap(season)
+
+        let episode = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", stock.title)).firstMatch
+        let sibling = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", stock.sibling)).firstMatch
+        reveal(episode, in: app)
+        XCTAssertTrue(episode.exists && sibling.exists, app.debugDescription)
+        let browsed = try await state()
+        let reads = browsed.reads.dropFirst(before.reads.count)
+        for path in [episodePath, seriesPath, "/Shows/" + stock.series + "/Seasons", "/Shows/" + stock.series + "/Episodes"] {
+            XCTAssertTrue(reads.contains {
+                $0.path == path && $0.viewer == stock.viewer && $0.authorized && $0.status == 200 && $0.substitute != true
+            }, "Missing authorized read for \(path).")
+        }
+        XCTAssertFalse(reads.contains { $0.path.contains("/Shows/") && !$0.path.hasPrefix("/Shows/" + stock.series + "/") })
+        XCTAssertTrue(browsed.writes.isEmpty && browsed.playback.isEmpty)
+
+        tap(catalogDetails.buttons.firstMatch)
+        XCTAssertTrue(season.waitForExistence(timeout: 8), app.debugDescription)
+        tap(catalogDetails.buttons.firstMatch)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(goToSeries.exists, app.debugDescription)
+        tap(details.buttons.firstMatch)
+        XCTAssertTrue(recordings.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons[stock.title].firstMatch.exists, app.debugDescription)
+        let final = try await state()
+        XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
+    }
+
     @MainActor
     private func openStockRecordingDetails(address: String, password: String, title: String) -> XCUIApplication {
         let app = XCUIApplication()

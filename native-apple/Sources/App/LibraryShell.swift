@@ -1688,6 +1688,9 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 }
         }
         .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
+        #if os(iOS)
+        .environment(\.catalogScopedDetailDestination, { item, open in AnyView(detail(item, open)) })
+        #endif
         .environment(\.catalogOpenFullDetails, openPage)
         .environment(\.catalogPlayFromHome, openAndPlayFromHome)
         .environment(\.quickLookLibraryLink, NativeQuickLookLibraryLink(offersPreview: offersQuickLook, open: open))
@@ -1764,6 +1767,9 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
 
 extension EnvironmentValues {
     @Entry var catalogDetailDestination: (@MainActor (MediaItem) -> AnyView)? = nil
+    #if os(iOS)
+    @Entry var catalogScopedDetailDestination: (@MainActor (MediaItem, @escaping (MediaItem) -> Void) -> AnyView)? = nil
+    #endif
     @Entry var catalogOpenFullDetails: (@MainActor (MediaItem) -> Void)? = nil
     @Entry var catalogIsAtRoot: Bool = true
     @Entry var catalogPlayLibraryMovie: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
