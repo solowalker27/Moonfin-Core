@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV merged Search results | Catalog workstream. Audit native Siri navigation for the signed iPhone matched-copy chooser. | Verify exact server selection, Menu and linked account confirmation across two Jellyfin servers. |
+| Jellyfin iPhone Search copy comparison and discovery | Catalog workstream. Audit the remaining pinned chooser information and ordinary discovery routes. | Choose the next substantial stock-backed Search or Discover gap. |
 | Jellyfin Apple TV music playlist while browsing | Music workstream. Audit the signed iPhone private-playlist order and existing TV album Now Playing path. | Verify exact duplicate occurrences and Siri reopen while the same playlist keeps playing. |
 | Jellyfin Apple TV selected primary text on HLS Episode steps | Playback workstream. Reuse exact iPhone HLS SubRip carry and native Siri External Subtitles. | Verify the actual cue and independent audio, exact episode position, and old-session ownership. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin Apple TV merged Search copies across two servers, `63119b108`. Two focused signed stock checks verified the native Search Scope in the header, matching Movie and Series copies in grid and single-result views, and exact Siri Menu focus. Cancel made no Details requests. Explicit confirmation opened the exact linked copy using its authorized viewer. Dedicated resources were retired.
 - Jellyfin iPhone private music-only playlist playback while browsing, `4cd3af0b5`. One focused signed stock test verified the complete private order, authorized artwork, two separate occurrences of a repeated song, and reopening the same session. Each Next waited for one accepted Stop, and direct Stop worked from Home. Mixed playlists kept the ordinary player. Dedicated resources were retired.
 
 - Jellyfin iPhone selected primary SubRip on manual HLS episode steps, `7e64a72d0`. One focused signed stock test verified visible reindexed Spanish on Next and Previous, retained independent AAC, safe captions Off without a sidecar read when the match was ambiguous, and exact EDL positions. The successor started only after both accepted Stop and encoder release. Dedicated resources were retired.
