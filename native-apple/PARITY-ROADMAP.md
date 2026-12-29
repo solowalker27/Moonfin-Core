@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Home recommendations across Movies and Shows | Catalog workstream. Compare the mixed Flutter shelf with the native viewer-scoped shelves. | Confirm the seed, ranking and continuation before changing the iPhone shelf. |
+| Jellyfin Apple TV Home recommendations across Movies and Shows | Catalog workstream. Extend the verified iPhone mixed shelf to native Siri Remote navigation. | Verify the watched Movie and exact Episode parent, a late card, restored focus, and stable requests. |
 | Jellyfin Apple TV SyncPlay group discovery | SyncPlay workstream. Verify the shared participant lists and refresh protection on the native Siri Remote path. | Distinguish groups with the same name, refuse stale Join, and check focus and Menu around exact idle Join and Leave. |
 | Jellyfin Apple TV Quality switch with an active secondary cue | Playback workstream. Reuse the verified iPhone handoff in the native Siri Quality tab. | Verify capped and Automatic playback with the original EDL, the same caption delay, and working Siri Play/Pause. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone mixed Home recommendations beyond item 15, `db2d4dfd7`. Two focused signed tests verified ranking and navigation. Stock Jellyfin 12.4.0 supplied the watched Movie and one exact Series parent for two played Episodes. A cross-type Series beyond item 15 opened its exact Details and Back restored the same card. A restricted Movie and a restricted Series remained inaccessible. Scrolling and returning made no additional recommendation reads or writes. Dedicated resources were retired.
 - Jellyfin iPhone SyncPlay group discovery, `5d223acab`. A focused signed stock Jellyfin 12.4 test distinguished two groups with the same name by their participant lists. A pending or refused refresh prevented stale joins, and a fresh list enabled one exact idle Join and Leave. Jellyfin received no playback requests. Dedicated resources were retired.
 - Jellyfin Apple TV Home Series recommendations beyond item 15, `02b5c2b28`. On stock Jellyfin 12.4.0, two watched Episodes resolved to the same exact authorized Series parent. Siri Remote opened the intended Series, Menu restored the same card, and Left and Right reached its neighbors. The test observed one Series candidate read and one parent Similar read, with no playback or writes. Both targeted signed tests passed. Dedicated resources were retired.
 - Jellyfin iPhone clean HLS Episode Quality switch with an active secondary cue, `603bea88c`. Signed stock verified Automatic to 2 Mbps and back, unchanged audible Japanese, visible delayed Spanish, Primary Off and both original session ownership checks. A descriptor mismatch left the original session intact. Dedicated resources were retired.
@@ -991,7 +992,7 @@ Exit when the top playback routes pass signed iPhone tests and the stock media c
 
 **Weeks 2–5.** Start Jellyfin everyday flows after the first playback and DVR handoffs. Use verified profile and catalog models for the Apple TV work, then iPad.
 
-- [ ] Finish Home composition and sync. Cover complete mixed Moonbase row layouts, ownership, local-only rows, merged activity pairs, missing companion entries and concurrent updates. Expand Jellyfin activity paging, immediate-play actions, recommendation sources and managed shelves.
+- [ ] Finish Home composition and sync. Cover complete mixed Moonbase row layouts, ownership, local-only rows, merged activity pairs, missing companion entries and concurrent updates. Expand Jellyfin activity paging, immediate-play actions, recommendation sources and managed shelves. Audit Moonfin's per-user library hiding in recommendation seeds and candidates. Signed stock checks cover the viewer's server permissions.
 - [ ] Close catalog and detail differences. Audit Jellyfin sorting and filters, ordinary library and playlist actions, review integrations, additional title and People actions, and physical Voice Search. Preserve stable pagination and exact title, source and account identity.
 - [ ] Broaden Discover, Requests and Calendar. Verify remaining server slider types, advanced Calendar options, Seerr administration, issue notifications and terminated-app notification actions. Cover physical notification delivery and exact deep links.
 - [ ] Finish multi-device viewing and remote control. Reproduce any Jellyfin SyncPlay reconnect failure, verify Jellyfin in-player controls and companions on separate devices, and expand authorized remote navigation. Include drift, interrupted playback, late join and authority changes.

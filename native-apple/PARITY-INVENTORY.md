@@ -843,7 +843,7 @@ The inventory compares the checked-in Flutter app, the native implementation, tr
 
 | Workstream | Current evidence | Remaining before integration |
 | --- | --- | --- |
-| **Jellyfin Home recommendations across Movies and Shows** | Separate Movie and Series shelves now have signed iPhone and Apple TV checks. | Compare the mixed shelf with Flutter before altering the iPhone path. |
+| **Jellyfin Apple TV Home recommendations across Movies and Shows** | Signed iPhone verified the mixed rail beyond item 15 with an exact Movie and Episode-parent Series, stable reads, and stock permission boundaries. | Verify the mixed path on Apple TV. Audit client-side library hiding separately. |
 | **Jellyfin Apple TV SyncPlay group discovery** | Signed iPhone stock verified current participant lists, held and refused refreshes, and the exact idle Join and Leave for groups with the same name. | Verify the same workflow using Siri Remote focus and Menu. |
 | **Jellyfin Apple TV Quality switch with an active secondary cue** | The corresponding iPhone feature passed signed stock with exact audio, the delayed caption and the original clock. | Verify both Quality directions in the native Siri tab and the first Play/Pause after Back. |
 | **iPhone system playback actions on hardware** | Signed iPhone Direct Play and capped HLS verified one native AirPlay and Close with one-tap reveal. The application-owned toolbar retains signed coverage for the optional timeline, and an error can still close to Details. | Confirm physical receiver selection, Picture in Picture and iPhone hardware rotation. |
