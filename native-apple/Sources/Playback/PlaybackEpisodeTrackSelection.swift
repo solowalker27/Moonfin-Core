@@ -358,7 +358,6 @@ struct JellyfinSeriesAudioChoices {
         selection.changeSource(to: source.id)
         selection.audioIndex = match(identity, in: information.tracks)?.id
         selection.subtitles = .off
-        #if os(iOS)
         if let externalSubRip {
             let candidates = source.subtitleStreams?.tracks.filter {
                 $0.isJellyfinExternalSubRip && $0.episodeIdentity == externalSubRip
@@ -369,7 +368,6 @@ struct JellyfinSeriesAudioChoices {
                 selection.jellyfinExternalSubRip = sidecar
             }
         }
-        #endif
         return selection
     }
     #endif

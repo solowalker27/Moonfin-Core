@@ -7722,7 +7722,8 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         continueAfterFailure = false
         let usesEpisode = mode.hasPrefix("hls-audio-episode-")
-        let activeSRT = mode.hasPrefix("hls-audio-srt-") || mode.hasPrefix("hls-audio-episode-srt-")
+        let activeSRT = ["hls-audio-srt-", "hls-audio-episode-srt-", "hls-audio-episode-next-srt-",
+                         "hls-audio-episode-picker-srt-"].contains { mode.hasPrefix($0) }
         let activePGS = ["hls-audio-pgs-", "hls-audio-episode-pgs-", "hls-audio-episode-next-pgs-",
                          "hls-audio-episode-picker-pgs-"].contains { mode.hasPrefix($0) }
         let creditsAutoplay = environment["MOONFIN_TV_HLS_CREDITS_AUTOPLAY"] == "1"
@@ -7765,6 +7766,7 @@ final class PlaybackInformationUITests: XCTestCase {
                     let source: String
                     let audioIndex: Int?
                     let bitmapIndex: Int?
+                    let sidecar: Caption?
                     let startTicks: Int64
                     let originalEnd: Int64
                 }
@@ -8116,6 +8118,7 @@ final class PlaybackInformationUITests: XCTestCase {
         if usesSuccessor {
             let next = try XCTUnwrap(episode?.next)
             let nextBitmap = activePGS ? try XCTUnwrap(next.bitmapIndex) : nil
+            let nextSidecar = activeSRT ? try XCTUnwrap(next.sidecar) : nil
             if let nextBitmap { XCTAssertNotEqual(nextBitmap, bitmap?.index) }
             func successorTraffic(_ event: Event) -> Bool {
                 event.item == next.item || event.source == next.source
@@ -8163,7 +8166,11 @@ final class PlaybackInformationUITests: XCTestCase {
                     }
                     XCTAssertFalse(beforePause.events.contains { $0.event == "stopPending" && $0.session == surviving })
                     XCTAssertFalse(beforePause.events.contains(where: successorTraffic))
-                    try await assertSubtitleBitmap(.green, in: app, stage: "original Japanese episode paused during Credits")
+                    if let caption {
+                        try checkVisibleCaption(caption, stage: "original Japanese episode paused during Credits")
+                    } else {
+                        try await assertSubtitleBitmap(.green, in: app, stage: "original Japanese episode paused during Credits")
+                    }
                 } else {
                     _ = try await wait("The replacement really ends and sends its exact source-clock Stop.", timeout: .seconds(40)) {
                         $0.events.contains { $0.event == "stopPending" && $0.session == surviving }
@@ -8212,7 +8219,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertEqual(closed.viewerConfigurationWrites, 0)
                 return
             }
-            if activePGS && !refusesSuccessorStop && !refusesSuccessorRelease {
+            if (activePGS || activeSRT) && !refusesSuccessorStop && !refusesSuccessorRelease {
                 let pending = try await wait("Hold the exact old encoder after accepting its Stop.") {
                     $0.events.contains { $0.event == "encoderPending" && $0.item == item && $0.source == source
                         && $0.session == surviving && $0.authorized }
@@ -8254,8 +8261,8 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertEqual(refused.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event),
                                usesEpisodePicker ? ["metadata"] : [])
                 XCTAssertEqual(refused.events.filter { $0.event == "start" }.count, 2)
-                if let bitmap {
-                    XCTAssertEqual(refused.events.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex), [bitmap.index])
+                if let captionIndex {
+                    XCTAssertEqual(refused.events.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex), [captionIndex])
                 }
                 XCTAssertEqual(refused.events.filter { $0.event == "stop" && $0.session == surviving }.map(\.status),
                                retainOriginal ? [409, 204] : [refusesSuccessorStop ? 409 : 204])
@@ -8299,6 +8306,10 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertTrue(sampled.events.contains { $0.event == "subtitle" && $0.subtitleIndex == nextBitmap
                     && $0.item == next.item && $0.source == next.source && $0.status == 200 && $0.authorized })
                 try await assertSubtitleBitmap(.green, in: app, stage: "exact successor original EDL start")
+            } else if let nextSidecar {
+                XCTAssertTrue(sampled.events.contains { $0.event == "subtitle" && $0.subtitleIndex == nextSidecar.index
+                    && $0.item == next.item && $0.source == next.source && $0.status == 200 && $0.authorized })
+                try checkVisibleCaption(nextSidecar, stage: "exact successor original EDL start")
             } else {
                 XCTAssertFalse(sampled.events.contains { $0.event == "subtitle" })
             }
@@ -8315,6 +8326,7 @@ final class PlaybackInformationUITests: XCTestCase {
                         && $0.authorized && ($0.ticks ?? 0) >= next.startTicks
                 }
             }
+            if let nextSidecar { try checkVisibleCaption(nextSidecar, stage: "paused successor") }
             try await Task.sleep(for: .milliseconds(650))
             remote.press(.playPause)
             _ = try await wait("One further Play/Pause resumes the same authorized successor.") {
@@ -8332,9 +8344,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(finished.events.filter { $0.event == "start" }.compactMap(\.session), [original, surviving, nextSession])
             XCTAssertEqual(finished.events.filter { $0.event == "stop" }.compactMap(\.session), [original, surviving, nextSession])
             XCTAssertEqual(finished.events.filter { $0.event == "encoderRelease" }.compactMap(\.session), [original, surviving, nextSession])
-            if let bitmap, let nextBitmap {
+            if let captionIndex, let nextIndex = nextBitmap ?? nextSidecar?.index {
                 let reads = finished.events.filter { $0.event == "subtitle" }
-                XCTAssertEqual(reads.compactMap(\.subtitleIndex), [bitmap.index, nextBitmap])
+                XCTAssertEqual(reads.compactMap(\.subtitleIndex), [captionIndex, nextIndex])
                 XCTAssertEqual(reads.map(\.item), [item, next.item])
                 XCTAssertEqual(reads.compactMap(\.source), [source, next.source])
                 XCTAssertTrue(reads.allSatisfy { $0.status == 200 && $0.authorized })

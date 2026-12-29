@@ -625,15 +625,15 @@ def main():
     iphone_next_caption = args.iphone_next_episode and (args.iphone_caption_pgs or args.caption_srt)
     if args.iphone_terminal_autoplay and not iphone_next_caption:
         parser.error("--iphone-terminal-autoplay requires --iphone-next-episode with embedded PGS or external SRT")
-    tv_next_pgs = args.platform == "tvos" and args.tv_next_episode and args.tv_caption_pgs
+    tv_next_caption = args.platform == "tvos" and args.tv_next_episode and (args.tv_caption_pgs or args.caption_srt)
     iphone_credits_caption = args.platform == "iphone" and iphone_next_caption and not args.iphone_terminal_autoplay
     early_credits = args.chapter_segments is not None
-    if early_credits and not (iphone_credits_caption or tv_next_pgs):
+    if early_credits and not (iphone_credits_caption or tv_next_caption):
         parser.error("--chapter-segments requires an eligible iPhone or Apple TV early Next Up fixture")
     if args.iphone_credits_autoplay and not (early_credits and iphone_credits_caption):
         parser.error("--iphone-credits-autoplay requires the iPhone early Next Up fixture and --chapter-segments")
-    if args.tv_credits_autoplay and not (early_credits and tv_next_pgs):
-        parser.error("--tv-credits-autoplay requires the Apple TV embedded PGS early Next Up fixture and --chapter-segments")
+    if args.tv_credits_autoplay and not (early_credits and tv_next_caption):
+        parser.error("--tv-credits-autoplay requires the Apple TV early Next Up fixture with PGS or SRT and --chapter-segments")
     if early_credits and sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA256:
         parser.error("Use the official ABI 12 Chapter Segments Provider 5.0.0.0 archive.")
     with_pgs = args.tv_caption_pgs or args.iphone_caption_pgs
@@ -643,20 +643,20 @@ def main():
         parser.error("--iphone-episode requires --platform iphone")
     if args.tv_episode and args.platform != "tvos":
         parser.error("--tv-episode requires --platform tvos")
-    if args.tv_next_episode and (args.platform != "tvos" or args.caption_srt or args.tv_episode):
-        parser.error("--tv-next-episode requires tvos in place of --tv-episode and supports Off or embedded PGS")
+    if args.tv_next_episode and (args.platform != "tvos" or args.tv_episode):
+        parser.error("--tv-next-episode requires tvos in place of --tv-episode")
     if args.iphone_next_episode and (args.platform != "iphone" or args.iphone_episode):
         parser.error("--iphone-next-episode requires iphone in place of --iphone-episode")
-    if args.tv_episodes_picker and (args.platform != "tvos" or args.caption_srt or args.tv_episode or args.tv_next_episode):
-        parser.error("--tv-episodes-picker requires tvos in place of other Episode modes and supports Off or embedded PGS")
+    if args.tv_episodes_picker and (args.platform != "tvos" or args.tv_episode or args.tv_next_episode):
+        parser.error("--tv-episodes-picker requires tvos in place of other Episode modes")
     if args.iphone_episodes_picker and (args.platform != "iphone" or args.iphone_episode or args.iphone_next_episode):
         parser.error("--iphone-episodes-picker requires iphone in place of other Episode modes")
-    successor_srt = (args.iphone_episodes_picker or args.iphone_next_episode) and args.caption_srt
     missing_srt = args.mode == "missing-srt"
     if missing_srt and not (args.iphone_episodes_picker and args.caption_srt):
         parser.error("missing-srt requires the iPhone external SRT Episodes picker fixture")
     episode_picker = args.tv_episodes_picker or args.iphone_episodes_picker
     successor = args.tv_next_episode or args.iphone_next_episode or episode_picker
+    successor_srt = successor and args.caption_srt
     if args.mode in {"release-refused", "ambiguous"} and not successor:
         parser.error(f"{args.mode} requires a successor Episode fixture")
     if args.mode == "close-held" and not episode_picker:
@@ -709,8 +709,8 @@ def main():
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
                 relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
                 relay.lock, relay.released, relay.released_next = Lock(), Event(), Event()
-                hold_tv_pgs_encoder = args.tv_caption_pgs and successor and args.mode != "close-held"
-                relay.released_next_encoder = Event() if early_credits or successor_srt or hold_tv_pgs_encoder else None
+                hold_caption_encoder = successor and (args.tv_caption_pgs or successor_srt) and args.mode != "close-held"
+                relay.released_next_encoder = Event() if early_credits or hold_caption_encoder else None
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None
