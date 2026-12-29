@@ -12,8 +12,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Movie and TV Shows recommendation visibility | Catalog workstream. Bring the four signed single-media ranking combinations from iPhone to Siri Remote. | Verify compatible visible parents, late Details and Menu after changes in scope and ranking source. |
-| Jellyfin Apple TV Watch Together Join during album playback | SyncPlay workstream. Audit the native Watch Together group directory and the approved exact queue transfer. | Verify preserved local playback on refusal and exact host occurrence adoption after one accepted Stop. |
+| Jellyfin iPhone library filters and sorting | Catalog workstream. Audit Flutter's ordinary library controls against stock Jellyfin and the native app. | Select a confirmed missing filter or sort and verify it from the normal Library route. |
+| Jellyfin Apple TV synchronized music Siri Play/Pause | SyncPlay workstream. Audit the pinned remote action and Jellyfin's exact owner or guest authority. | Confirm a supported group command without changing the active occurrence or local clock prematurely. |
 | Jellyfin Apple TV Episode audio and Primary Off on manual Previous and Next | Playback workstream. Audit native Siri track selection and reuse the exact iPhone Direct Play carry. | Verify successor track identity, audible audio, independent Primary Off, and safe refusal. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,9 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin Apple TV Watch Together Join during album playback, `da9f868d8`. Two focused signed stock checks verified the native confirmation, Cancel and refusal preserving local playback, and exact guest cleanup when access to the host's song was refused. Successful Join adopted the host's exact duplicate track at 13 seconds after one original Stop. Create remained accessible. The host queue stayed intact. Dedicated resources were retired.
+
+- Jellyfin Apple TV recommendation visibility for Movies-only and TV Shows-only, `fca6ea77e`. Two focused signed stock checks covered both scopes with both ranking sources, exact typed libraries, ordered server results and late Details. Siri Menu restored each selected card with adjacent navigation. The workflow made no playback calls or provider writes. Dedicated resources were retired.
 - Jellyfin iPhone Direct Play track carry on manual episode steps, `a6024ef51`. Two focused signed stock checks verified the exact AAC choice across reordered stream indices, Primary Off with a real forced subtitle, and default audio on an ambiguous match while Primary stayed Off. The decoded audio and each exact EDL position matched the fixtures. Refused Stop left the original session intact. Dedicated resources were retired.
 - Jellyfin Apple TV Group Queue focus during synchronized album playback, `71dceb7df`. Two focused signed stock checks verified the real Siri route, exact initial focus on a duplicate track's current occurrence, browsing the adjacent entry, and one Menu back to Group Queue. The same guest session responded to the companion. Browsing sent no playback or queue commands. Dedicated resources were retired.
 
