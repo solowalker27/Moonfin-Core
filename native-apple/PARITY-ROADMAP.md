@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin iPhone library filters and sorting | Catalog workstream. Audit Flutter's ordinary library controls against stock Jellyfin and the native app. | Select a confirmed missing filter or sort and verify it from the normal Library route. |
+| Jellyfin Apple TV Library activity sorting | Catalog workstream. Audit the native Siri Remote Play Count and Date Episode Added controls for the verified stock Library scopes. | Verify both directions, the saved filter, and exact focus after title Details. |
 | Jellyfin iPhone album playback while browsing | Music workstream. Audit Flutter's Now Playing Back behavior and the native iPhone bottom accessory. | Confirm a bounded album continuation and reopen flow with the same playback owner and session. |
 | Jellyfin iPhone HLS Episode audio and Primary Off on manual steps | Playback workstream. Audit exact explicit audio and Primary Off around a clean HLS episode change. | Confirm a stock-supported stream, descriptor, and accepted old session before changing playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone Library activity sorting, `9ad24c067`. Two focused signed stock checks verified ascending and descending Play Count in Movie and TV Shows libraries, and Date Episode Added in TV Shows. The stock query preserved Favorites, used the title tie-break, and kept preferences separate by viewer and library. Details and Back preserved the ordered view. The workflow made no playback calls or provider writes. Dedicated resources were retired.
 - Jellyfin Apple TV Siri Play/Pause during synchronized album playback, `1a5356dfa`. Two focused signed stock checks verified an ordinary guest's refused and accepted commands, one suppressed extra press while acknowledgement was pending, and no local resume before Jellyfin's exact response. The same track occurrence and session paused normally without queue changes or another Start. Dedicated resources were retired.
 - Jellyfin Apple TV Direct Play track carry on manual episode steps, `898ad84fe`. Three focused signed stock checks verified Siri transport, reordered AAC in actual output, fallback for ambiguous audio with independent Primary Off, refusal and held Stop, and exact EDL positions. Manual step choices leave the existing Episodes browser preference intact. Dedicated resources were retired.
 - Jellyfin Apple TV Watch Together Join during album playback, `da9f868d8`. Two focused signed stock checks verified the native confirmation, Cancel and refusal preserving local playback, and exact guest cleanup when access to the host's song was refused. Successful Join adopted the host's exact duplicate track at 13 seconds after one original Stop. Create remained accessible. The host queue stayed intact. Dedicated resources were retired.
