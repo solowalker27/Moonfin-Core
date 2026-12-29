@@ -181,13 +181,18 @@ struct PlaybackServer {
         }
         #endif
         #if os(iOS) || os(tvOS)
-        let movieSubRip: PlaybackSubtitleTrack? = if request.serverKind == .jellyfin, request.isMovie,
-            !request.isEpisode, !request.isAudio, !request.isLive, request.localURL == nil, !googleCast,
-            jellyfinBitmapSelection == nil, requestedSource == request.mediaSourceID,
-            requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame {
-            selectedTracks?.nativeJellyfinMovieSubRip
-        } else { nil }
-        if movieSubRip != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {
+        let canonicalJellyfinMovie = request.serverKind == .jellyfin && request.isMovie && !request.isEpisode
+            && !request.isAudio && !request.isLive && request.localURL == nil && !googleCast
+            && jellyfinBitmapSelection == nil && requestedSource == request.mediaSourceID
+            && requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame
+        let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
+        #if os(iOS)
+        let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
+        #else
+        let movieEmbedded: JellyfinMovieEmbeddedText? = nil
+        #endif
+        let nativeMovieSubtitleIndex = movieSubRip?.id ?? movieEmbedded?.index
+        if nativeMovieSubtitleIndex != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {
             selectedTracks = nil
         }
         #endif
@@ -277,7 +282,7 @@ struct PlaybackServer {
         }
         guard let source = candidate else {
             #if os(iOS) || os(tvOS)
-            if movieSubRip != nil { throw JellyfinMovieSubtitleFailure.unavailable }
+            if nativeMovieSubtitleIndex != nil { throw JellyfinMovieSubtitleFailure.unavailable }
             #endif
             throw PlaybackFailure("The server did not provide the selected media source.")
         }
@@ -308,16 +313,25 @@ struct PlaybackServer {
         }
 
         #if os(iOS) || os(tvOS)
-        if let movieSubRip,
-           info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count != 1
-            || source.information.tracks.filter({ $0.id == movieSubRip.id }).count != 1
-            || source.mediaStreams?.tracks.filter({ $0.id == movieSubRip.id }) != [movieSubRip] {
-            let rejected = Stream(url: urlAndMethod.0, sourceID: source.id, sessionID: info.sessionID,
-                                  liveStreamID: source.liveStreamID, runtime: nil, method: urlAndMethod.1,
-                                  usesServerEncoder: usesServerEncoder)
-            let released = await Task { await release(rejected, requiresAcceptedEncoderRelease: true) }.value
-            try Task.checkCancellation()
-            throw released ? JellyfinMovieSubtitleFailure.unavailable : JellyfinMovieSubtitleFailure.unusedEncoder
+        if let nativeMovieSubtitleIndex {
+            let tracks = source.information.tracks.filter { $0.id == nativeMovieSubtitleIndex }
+            let matches: Bool
+            if let movieSubRip {
+                matches = source.mediaStreams?.tracks.filter { $0.id == movieSubRip.id } == [movieSubRip]
+            } else if let movieEmbedded, let track = tracks.first {
+                matches = JellyfinMovieEmbeddedText(track) == movieEmbedded
+            } else {
+                matches = false
+            }
+            if info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count != 1
+                || tracks.count != 1 || !matches {
+                let rejected = Stream(url: urlAndMethod.0, sourceID: source.id, sessionID: info.sessionID,
+                                      liveStreamID: source.liveStreamID, runtime: nil, method: urlAndMethod.1,
+                                      usesServerEncoder: usesServerEncoder)
+                let released = await Task { await release(rejected, requiresAcceptedEncoderRelease: true) }.value
+                try Task.checkCancellation()
+                throw released ? JellyfinMovieSubtitleFailure.unavailable : JellyfinMovieSubtitleFailure.unusedEncoder
+            }
         }
         #endif
 

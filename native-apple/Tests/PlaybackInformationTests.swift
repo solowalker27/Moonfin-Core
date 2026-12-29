@@ -174,6 +174,75 @@ final class PlaybackInformationTests: XCTestCase {
     }
     #endif
 
+    #if os(iOS)
+    @MainActor
+    func testStockJellyfinIPhoneMovieEmbeddedTextKeepsExactNativeAudioAndOption() async throws {
+        struct Movie: Decodable {
+            let title: String
+            let item: String
+            let source: String
+            let track: Int
+            let startTicks: Int64
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let user = env["MOONFIN_BROWSE_SEARCH_USER"], let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let data = env["MOONFIN_IPHONE_MOVIE_EMBEDDED_TEXT"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the exact stock Jellyfin embedded Movie text fixture.")
+        }
+        let movie = try XCTUnwrap(JSONDecoder().decode([Movie].self, from: data).first)
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: user, password: password,
+                                                   deviceID: "fixture-native-movie-text")
+        let details = try await MediaServer(session: viewer).item(movie.item)
+        let source = try XCTUnwrap(details.mediaSources?.first { $0.id == movie.source })
+        let track = try XCTUnwrap(source.mediaInformation?.tracks.first { $0.id == movie.track })
+        let expected = try XCTUnwrap(JellyfinMovieEmbeddedText(track))
+        XCTAssertEqual(expected.identity.language, "fr")
+        let german = AVPlayerMediaSelectionCriteria(preferredLanguages: ["de"], preferredMediaCharacteristics: [])
+        var request = PlaybackRequest(title: movie.title, itemID: movie.item, serverURL: address,
+                                      userID: viewer.userID, authorization: viewer.authorization, accessToken: viewer.token,
+                                      usesJellyfinEDL: true, mediaSourceID: movie.source, deviceID: viewer.deviceID,
+                                      serverKind: .jellyfin, accountID: viewer.accountID, isMovie: true)
+        let automatic = NativePlayerSession(request: request)
+        defer { automatic.stop() }
+        automatic.player.setMediaSelectionCriteria(german, forMediaCharacteristic: .legible)
+        await automatic.start()
+        automatic.player.pause()
+        let referenceItem = try XCTUnwrap(automatic.player.currentItem)
+        let referenceLegible = try await referenceItem.asset.loadMediaSelectionGroup(for: .legible)
+        let referenceAudio = try await referenceItem.asset.loadMediaSelectionGroup(for: .audible)
+        let defaultLegible = try XCTUnwrap(referenceItem.currentMediaSelection.selectedMediaOption(in: try XCTUnwrap(referenceLegible)))
+        XCTAssertEqual(Locale.Language(identifier: defaultLegible.extendedLanguageTag ?? "und").languageCode?.identifier, "de")
+        let audible = try XCTUnwrap(referenceItem.currentMediaSelection.selectedMediaOption(in: try XCTUnwrap(referenceAudio)))
+        XCTAssertEqual(automatic.playbackInformation?.methodTitle, "Direct Play")
+        automatic.stop()
+
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: movie.source)
+        selection.subtitles = .track(movie.track)
+        selection.jellyfinMovieEmbeddedText = expected
+        request.trackSelection = selection
+        var ticks: [Int64] = []
+        let explicit = NativePlayerSession(request: request, onPosition: { ticks.append($0) })
+        defer { explicit.stop() }
+        explicit.player.setMediaSelectionCriteria(german, forMediaCharacteristic: .legible)
+        await explicit.start()
+        explicit.player.pause()
+        XCTAssertEqual(ticks.first, movie.startTicks)
+        let item = try XCTUnwrap(explicit.player.currentItem)
+        let exactNativeOption = await NativeMediaTracks.matchingEpisodeTrack(expected.identity, kind: .legible, in: item.asset)
+        let match = try XCTUnwrap(exactNativeOption)
+        XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: match.group), match.option)
+        XCTAssertFalse(match.option.hasMediaCharacteristic(.containsOnlyForcedSubtitles))
+        let audio = try await item.asset.loadMediaSelectionGroup(for: .audible)
+        XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: try XCTUnwrap(audio))?.displayName, audible.displayName)
+        XCTAssertNil(explicit.selectedExternalSubtitle)
+        XCTAssertNil(explicit.subtitleText)
+        XCTAssertEqual(explicit.playbackInformation?.methodTitle, "Direct Play")
+        XCTAssertEqual(explicit.remoteSubtitleTarget?.sourceID, movie.source)
+    }
+    #endif
+
     func testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback() throws {
         let data = Data("""
         {

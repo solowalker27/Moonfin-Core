@@ -14,6 +14,35 @@ enum PlaybackSubtitleChoice: Hashable, Sendable {
     var needsEncoding: Bool { (serverIndex ?? -1) >= 0 }
 }
 
+struct JellyfinMovieEmbeddedText: Hashable, Sendable {
+    let index: Int
+    let identity: PlaybackEpisodeTrackIdentity
+
+    init?(_ track: PlaybackInformation.Track) {
+        guard track.codec == "MOV_TEXT", let identity = Self.embeddedIdentity(track), !identity.isForced else { return nil }
+        index = track.id
+        self.identity = identity
+    }
+
+    func hasUniqueNativeIdentity(in tracks: [PlaybackInformation.Track]) -> Bool {
+        // A unique AVKit language match cannot identify a source track if another embedded track shares that identity.
+        let embedded = tracks.filter { $0.kind == .subtitle && $0.isExternal != true }
+        let identities = embedded.compactMap { track in Self.embeddedIdentity(track).map { (track.id, $0) } }
+        guard identities.count == embedded.count,
+              embedded.first(where: { $0.id == index })?.deliveryMethod != "external" else { return false }
+        let matching = identities.filter { $0.1.language == identity.language && $0.1.isForced == identity.isForced }
+        return matching.map(\.0) == [index]
+    }
+
+    private static func embeddedIdentity(_ track: PlaybackInformation.Track) -> PlaybackEpisodeTrackIdentity? {
+        // Jellyfin can propose extracting the same embedded stream when the video needs HLS.
+        guard track.kind == .subtitle, track.isExternal == false else { return nil }
+        let title = track.title ?? track.displayTitle
+        let forced = track.isForced || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title)
+        return PlaybackEpisodeTrackIdentity(language: track.language, title: title, isForced: forced)
+    }
+}
+
 struct PlaybackTrackSelection: Hashable, Sendable {
     enum EmbeddedJellyfinPGS: Hashable, Sendable {
         case off
@@ -34,11 +63,17 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var prefersNativeJellyfinMovieSubtitleOff = false
     var embeddedJellyfinPGS: EmbeddedJellyfinPGS?
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
+    var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
     var nativeJellyfinMovieSubRip: PlaybackSubtitleTrack? {
         guard let track = jellyfinExternalSubRip, track.isJellyfinExternalSubRip,
               subtitles == .track(track.id), audioIndex == nil else { return nil }
+        return track
+    }
+
+    var nativeJellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText? {
+        guard let track = jellyfinMovieEmbeddedText, subtitles == .track(track.index), audioIndex == nil else { return nil }
         return track
     }
 
@@ -58,6 +93,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         prefersNativeJellyfinMovieSubtitleOff = false
         embeddedJellyfinPGS = nil
         jellyfinExternalSubRip = nil
+        jellyfinMovieEmbeddedText = nil
     }
 
     mutating func refreshAudioIndex(for id: String, before: [PlaybackInformation.Track], after: [PlaybackInformation.Track]) {
@@ -89,6 +125,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.prefersNativeJellyfinSeriesSubtitle = false
             selection.prefersNativeJellyfinExternalPGS = false
             selection.embeddedJellyfinPGS = nil
+            selection.jellyfinMovieEmbeddedText = nil
         }
         if selection.plexEmbeddedSubtitle?.id != selection.subtitles.serverIndex { selection.plexEmbeddedSubtitle = nil }
         if selection.plexSidecarSubtitle?.id != selection.subtitles.serverIndex { selection.plexSidecarSubtitle = nil }

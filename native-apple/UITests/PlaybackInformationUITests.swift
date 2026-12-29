@@ -4,6 +4,7 @@ import XCTest
 #if os(iOS)
 import AVKit
 import UIKit
+import Vision
 
 final class PlaybackInformationUITests: XCTestCase {
     private struct TouchChrome {
@@ -6110,6 +6111,179 @@ final class PlaybackInformationUITests: XCTestCase {
             $0.authorized && normalized($0.item) == normalized(item)
                 && ($0.source.map(normalized) ?? normalized(source)) == normalized(source)
         })
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneMovieEmbeddedTextKeepsExactDirectPlay() async throws {
+        try await verifyStockJellyfinIPhoneMovieEmbeddedText(.direct)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneMovieEmbeddedTextUsesExactIncompatibleFallback() async throws {
+        try await verifyStockJellyfinIPhoneMovieEmbeddedText(.incompatible)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneMovieEmbeddedTextUsesExactAmbiguousFallback() async throws {
+        try await verifyStockJellyfinIPhoneMovieEmbeddedText(.ambiguous)
+    }
+
+    private enum MovieEmbeddedTextMode: Int { case direct, incompatible, ambiguous }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneMovieEmbeddedText(_ mode: MovieEmbeddedTextMode) async throws {
+        struct Movie: Decodable {
+            let title: String
+            let item: String
+            let source: String
+            let track: Int
+            let captionName: String
+            let cue: String
+            let decoys: [String]
+            let startTicks: Int64
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let viewer = env["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let data = env["MOONFIN_IPHONE_MOVIE_EMBEDDED_TEXT"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the canonical stock Jellyfin embedded Movie text fixture.")
+        }
+        let movies = try JSONDecoder().decode([Movie].self, from: data)
+        continueAfterFailure = false
+        XCTAssertEqual(movies.count, 3)
+        let movie = movies[mode.rawValue]
+        let app = XCUIApplication()
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        if !app.navigationBars["Home"].waitForExistence(timeout: 4) {
+            signInToStockJellyfin(in: app, address: address, username: viewer, password: password)
+        }
+        let previous = try await stockSubtitleReports(address: address, key: key).count
+        func reports() async throws -> [SubtitleReport] {
+            Array(try await stockSubtitleReports(address: address, key: key).dropFirst(previous))
+        }
+        func wait(_ description: String, matching predicate: ([SubtitleReport]) -> Bool) async throws -> [SubtitleReport] {
+            let deadline = ContinuousClock.now + .seconds(22)
+            var ledger = try await reports()
+            while !predicate(ledger), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(160))
+                ledger = try await reports()
+            }
+            XCTAssertTrue(predicate(ledger), description)
+            return ledger
+        }
+        openStockResultFromSearch(movie.title, item: movie.item, in: app)
+        let subtitles = app.buttons["detail.subtitles"].firstMatch
+        let audio = app.buttons["detail.audio"].firstMatch
+        for _ in 0..<5 where !subtitles.isHittable { app.swipeUp() }
+        XCTAssertTrue(subtitles.isHittable, app.debugDescription)
+        subtitles.tap()
+        let picker = app.navigationBars["Subtitle Track"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 6))
+        let row = app.buttons[movie.captionName].firstMatch
+        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(row.isHittable, app.debugDescription)
+        XCTAssertTrue((row.value as? String)?.contains("Internal") == true || (row.value as? String)?.contains("Embedded") == true)
+        row.tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 6))
+        XCTAssertEqual(subtitles.value as? String, movie.captionName)
+        XCTAssertEqual(audio.value as? String, "Automatic")
+        let beforePlay = try await reports()
+        XCTAssertTrue(beforePlay.isEmpty)
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+        XCTAssertTrue(play.isHittable, app.debugDescription)
+        play.tap()
+
+        let direct = mode == .direct
+        let opened = try await wait("The exact Movie must start on the original EDL clock.") {
+            $0.contains { $0.event == "start" && $0.item == movie.item && $0.source == movie.source }
+        }
+        let started = try XCTUnwrap(opened.first { $0.event == "start" })
+        let session = try XCTUnwrap(started.session)
+        XCTAssertEqual(started.status, 204)
+        XCTAssertEqual(started.ticks, movie.startTicks)
+        XCTAssertEqual(started.method, direct ? "DirectPlay" : "Transcode")
+        let negotiations = opened.filter { $0.event == "negotiate" }
+        XCTAssertEqual(negotiations.map(\.allowsDirectPlay), direct ? [true] : [true, false])
+        XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, movie.track])
+        XCTAssertTrue(negotiations.allSatisfy {
+            $0.item == movie.item && $0.source == movie.source && $0.authorized && $0.requestedAudioIndex == nil
+        })
+        if mode == .incompatible {
+            let unused = try XCTUnwrap(negotiations.first?.session)
+            let release = try XCTUnwrap(opened.firstIndex {
+                $0.event == "encoderRelease" && $0.session == unused && $0.status == 204 && $0.authorized
+            })
+            let fallback = try XCTUnwrap(opened.firstIndex { $0.event == "negotiate" && $0.allowsDirectPlay == false })
+            XCTAssertLessThan(release, fallback)
+        } else {
+            XCTAssertFalse(opened.contains { $0.event == "encoderRelease" })
+        }
+        let deadline = ContinuousClock.now + .seconds(12)
+        var captured: XCUIScreenshot?
+        while ContinuousClock.now < deadline {
+            let screenshot = XCUIScreen.main.screenshot()
+            let recognition = VNRecognizeTextRequest()
+            try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+            let labels = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+            if labels.localizedCaseInsensitiveContains(movie.cue) {
+                XCTAssertFalse(movie.decoys.contains { labels.localizedCaseInsensitiveContains($0) })
+                captured = screenshot
+                break
+            }
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        attach(try XCTUnwrap(captured, "The exact chosen French Movie caption must be visible."),
+               named: "\(direct ? "Native Direct Play" : "Server Encode") exact French embedded Movie caption")
+        XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+
+        let anchor: SubtitleReport
+        if direct {
+            let pause = nativeTransport(in: app, paused: false).firstMatch
+            let resume = nativeTransport(in: app, paused: true).firstMatch
+            PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            let paused = try await wait("Native Pause must report the original source.") {
+                $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true }
+            }
+            anchor = try XCTUnwrap(paused.last { $0.event == "progress" && $0.session == session && $0.paused == true })
+        } else {
+            func advanced(_ event: SubtitleReport) -> Bool {
+                event.event == "progress" && event.source == movie.source && event.session == session
+                    && event.paused == false && (event.ticks ?? 0) > movie.startTicks
+            }
+            let playing = try await wait("Stock HLS must advance on the authorized original clock.") { $0.contains(where: advanced) }
+            anchor = try XCTUnwrap(playing.last(where: advanced))
+        }
+        await closeNativePlayer(in: app, returningTo: movie.title, checksClosePixels: true, scrollsToReturnedTitle: true)
+        let ended = try await wait("Close must report one accepted Stop for the exact Movie.") {
+            $0.contains { $0.event == "stop" && $0.session == session && $0.status == 204 }
+                && (direct || $0.contains { $0.event == "encoderRelease" && $0.session == session && $0.status == 204 })
+        }
+        let stops = ended.filter { $0.event == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        let stop = try XCTUnwrap(stops.first)
+        if direct { XCTAssertEqual(stop.ticks, anchor.ticks) }
+        else { XCTAssertGreaterThanOrEqual(try XCTUnwrap(stop.ticks), try XCTUnwrap(anchor.ticks)) }
+        XCTAssertEqual(ended.filter { $0.event == "start" }.map(\.session), [session])
+        XCTAssertEqual(ended.filter { $0.event == "edl" }.map(\.source), [movie.source])
+        XCTAssertFalse(ended.contains { $0.event == "subtitle" || (300..<400).contains($0.status) })
+        XCTAssertEqual(ended.filter { $0.event == "encoderRelease" }.count, mode == .incompatible ? 2 : direct ? 0 : 1)
+        func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
+        XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(movie.item)
+            && ($0.source == nil || $0.source == movie.source) })
+        if direct {
+            XCTAssertTrue(ended.contains { $0.event == "stream" && $0.session == session && [200, 206].contains($0.status) })
+            XCTAssertFalse(ended.contains { $0.event == "hls" })
+        } else {
+            XCTAssertFalse(ended.contains { $0.event == "stream" })
+            XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200
+                && $0.hlsSubtitleIndex == movie.track && $0.hlsSubtitleMethod?.lowercased() == "encode" })
+        }
     }
 
     @MainActor
