@@ -54,6 +54,8 @@ TV_LIBRARY_GENRE_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinGroupsMoviesAndSeriesInsideTheirLibraryGenres")
 IPHONE_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                      "testStockIPhoneJellyfinGenreLibraryPickerKeepsExactScopedResults")
+IPHONE_HOME_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                                          "testStockIPhoneJellyfinHomeGenreUsesItsAuthorizedLibraryPicker")
 TV_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinGenreLibraryPickerKeepsExactScopedResults")
 GROUPING_GENRE = "Showcase"
@@ -1048,6 +1050,39 @@ class GenreLibraryFilterRelay(TypedLibraryGenreGroupingRelay):
                     offset=int(query.get("startindex", "0")), status=status))
 
 
+class HomeGenreLibraryFilterRelay(GenreLibraryFilterRelay):
+    @staticmethod
+    def genre_artwork(path, query):
+        return path.endswith("/Items") and query.get("genreids") and query.get("sortby") == "Random"
+
+    def catalog_rejection(self, path, query):
+        server = self.server
+        viewer = self.request_viewer()
+        if path == "/Genres":
+            authorized = (viewer == server.viewer_id and query.get("userid") == viewer and
+                          query.get("includeitemtypes") == "Movie,Series" and query.get("recursive") == "true" and
+                          {"ItemCounts", "PrimaryImageAspectRatio"}.issubset(query.get("fields", "").split(",")))
+            with server.lock:
+                server.receipt["homeGenres"].append(dict(authorized=authorized,
+                    offset=int(query.get("startindex", "0")), types=query.get("includeitemtypes")))
+            return None if authorized else 403
+        if path == f"/Users/{server.viewer_id}/Views" and not query.get("includehidden"):
+            authorized = viewer == server.viewer_id
+            with server.lock:
+                server.receipt["homeLibraryViews"].append(dict(authorized=authorized))
+            return None if authorized else 403
+        if self.genre_artwork(path, query):
+            authorized = (viewer == server.viewer_id and path == f"/Users/{viewer}/Items" and
+                          not query.get("parentid") and query.get("includeitemtypes") == "Movie,Series" and
+                          query.get("recursive") == "true" and query.get("excludeitemtypes") == "Episode")
+            return None if authorized else 403
+        return super().catalog_rejection(path, query)
+
+    def observe_response(self, path, query, body, status):
+        if not self.genre_artwork(path, query):
+            super().observe_response(path, query, body, status)
+
+
 class TVGroupedFavoriteRelay(TVLibraryDecadeRelay):
     do_DELETE = LibraryRelay.exchange
 
@@ -1233,6 +1268,8 @@ def main():
                       help="Exercise native Apple TV grouping rails inside typed Jellyfin library genres.")
     mode.add_argument("--iphone-genre-library-filter", action="store_true",
                       help="Exercise changing the authorized local Library scope from an iPhone Genre.")
+    mode.add_argument("--iphone-home-genre-library-filter", action="store_true",
+                      help="Exercise the local iPhone Home Genre shelf and its authorized Library picker.")
     mode.add_argument("--tv-genre-library-filter", action="store_true",
                       help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
@@ -1253,9 +1290,10 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    genre_library_filter = options.iphone_genre_library_filter or options.tv_genre_library_filter
+    iphone_genre_library_filter = options.iphone_genre_library_filter or options.iphone_home_genre_library_filter
+    genre_library_filter = iphone_genre_library_filter or options.tv_genre_library_filter
     genre_groups = options.iphone_library_genre_groups or options.tv_library_genre_groups or genre_library_filter
-    iphone_groups = options.iphone_library_groups or options.iphone_library_genre_groups or options.iphone_genre_library_filter
+    iphone_groups = options.iphone_library_groups or options.iphone_library_genre_groups or iphone_genre_library_filter
     series_groups = iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups or options.tv_genre_library_filter
     grouped_favorite = options.tv_library_grouped_favorite_focus
     grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
@@ -1282,6 +1320,9 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
+    elif options.iphone_home_genre_library_filter:
+        fixture, test, handler = ("iphone-home-genre-library-filter", IPHONE_HOME_GENRE_LIBRARY_FILTER_TEST,
+                                  HomeGenreLibraryFilterRelay)
     elif genre_library_filter:
         fixture = "tv-genre-library-filter" if options.tv_genre_library_filter else "iphone-genre-library-filter"
         test = TV_GENRE_LIBRARY_FILTER_TEST if options.tv_genre_library_filter else IPHONE_GENRE_LIBRARY_FILTER_TEST
@@ -1522,6 +1563,8 @@ def main():
                             relay.global_genre = fixture_values["MOVIE_GENRE"]
                             relay.held_movie_parent = fixture_values["OWNED"]
                             relay.receipt.update(heldGenrePages=[], genreReplies=[])
+                            if options.iphone_home_genre_library_filter:
+                                relay.receipt.update(homeGenres=[], homeLibraryViews=[])
                     if grouped_favorite:
                         relay.favorite_item = fixture_values["NEWEST"]
                         relay.receipt.update(heldFavorite=None, unexpectedFavoriteDeletes=[], favoriteInitial=favorite_initial)
@@ -1606,6 +1649,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": username,
+                    "TEST_RUNNER_MOONFIN_IPHONE_HOME_GENRE_LIBRARY_FILTER":
+                        "1" if options.iphone_home_genre_library_filter else "",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
@@ -1702,6 +1747,9 @@ def main():
                             assert [page["offset"] for page in broad] == [0, 0]
                             assert all(page["authorized"] and "Studios" not in page["fields"].split(",") for page in broad)
                             assert relay.receipt["heldGenrePages"] == [dict(parent=relay.held_movie_parent, offset=0)]
+                            if options.iphone_home_genre_library_filter:
+                                assert relay.receipt["homeGenres"] and all(page["authorized"] for page in relay.receipt["homeGenres"])
+                                assert relay.receipt["homeLibraryViews"] and all(view["authorized"] for view in relay.receipt["homeLibraryViews"])
                     if grouped_favorite:
                         assert grouped_favorites() == dict(ownerTarget=False, ownerCompanion=True, ownerRetained=True, peerTarget=True)
                         assert relay.receipt["writes"] == ["DELETE"] and not relay.receipt["transport"]

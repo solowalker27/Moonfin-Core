@@ -248,6 +248,13 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         try accounts.add(peer)
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)
+        if fixture["MOONFIN_IPHONE_HOME_GENRE_LIBRARY_FILTER"] == "1" {
+            var layout = HomeLayout()
+            layout.setEnabled(true, row: HomeLayout.genres, accountID: viewer.accountID)
+            layout.move(row: HomeLayout.genres, aheadOf: HomeLayout.featured,
+                        defaults: [HomeLayout.featured, HomeLayout.genres], accountID: viewer.accountID)
+            defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        }
         XCTAssertEqual(accounts.active, viewer)
     }
     #endif

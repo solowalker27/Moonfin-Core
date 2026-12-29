@@ -5,6 +5,19 @@ final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
     func testStockIPhoneJellyfinGenreLibraryPickerKeepsExactScopedResults() async throws {
+        try await verifyStockIPhoneJellyfinGenreLibraryPicker(fromHome: false)
+    }
+
+    @MainActor
+    func testStockIPhoneJellyfinHomeGenreUsesItsAuthorizedLibraryPicker() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_IPHONE_HOME_GENRE_LIBRARY_FILTER"] == "1" else {
+            throw XCTSkip("Run the stock iPhone Home Genre library filter fixture.")
+        }
+        try await verifyStockIPhoneJellyfinGenreLibraryPicker(fromHome: true)
+    }
+
+    @MainActor
+    private func verifyStockIPhoneJellyfinGenreLibraryPicker(fromHome: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"
         guard let url = environment[prefix + "URL"].flatMap(URL.init(string:)), url.host() == "127.0.0.1",
@@ -36,6 +49,9 @@ final class FederatedSearchUITests: XCTestCase {
                 let status: Int
             }
             struct Transport: Decodable {}
+            struct HomeRead: Decodable { let authorized: Bool }
+            let homeGenres: [HomeRead]?
+            let homeLibraryViews: [HomeRead]?
             let genrePages: [Page]
             let genreReplies: [Reply]
             let heldGenrePages: [ReplyMarker]
@@ -108,12 +124,30 @@ final class FederatedSearchUITests: XCTestCase {
             XCTAssertEqual(category.label, name)
         }
 
-        tap(app.tabBars.buttons["Libraries"].firstMatch)
-        let allGenres = app.buttons["catalog.genres.all"].firstMatch
-        for _ in 0..<4 where !allGenres.isHittable { app.swipeUp() }
-        tap(allGenres)
-        XCTAssertTrue(app.navigationBars["Genres"].waitForExistence(timeout: 8), app.debugDescription)
-        tap(app.buttons["genre." + genre].firstMatch)
+        let homeGenre = app.buttons["Showcase"].firstMatch
+        var homeLibraryReads: Int?
+        if fromHome {
+            tap(app.tabBars.buttons["Home"].firstMatch)
+            let shelf = app.scrollViews["Genres"].firstMatch
+            XCTAssertTrue(shelf.waitForExistence(timeout: 14), app.debugDescription)
+            scrollTo(shelf, in: app)
+            for _ in 0..<4 where !homeGenre.isHittable { shelf.swipeLeft() }
+            let before = try await awaitReceipt("Home must already have its authorized Genre shelf and Library views.") {
+                $0.homeGenres?.isEmpty == false && $0.homeLibraryViews?.isEmpty == false
+            }
+            XCTAssertTrue(before.homeGenres?.allSatisfy(\.authorized) == true)
+            XCTAssertTrue(before.homeLibraryViews?.allSatisfy(\.authorized) == true)
+            XCTAssertTrue(before.genrePages.isEmpty)
+            homeLibraryReads = before.homeLibraryViews?.count
+            tap(homeGenre)
+        } else {
+            tap(app.tabBars.buttons["Libraries"].firstMatch)
+            let allGenres = app.buttons["catalog.genres.all"].firstMatch
+            for _ in 0..<4 where !allGenres.isHittable { app.swipeUp() }
+            tap(allGenres)
+            XCTAssertTrue(app.navigationBars["Genres"].waitForExistence(timeout: 8), app.debugDescription)
+            tap(app.buttons["genre." + genre].firstMatch)
+        }
         XCTAssertTrue(genreBar.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertTrue(scope.waitForExistence(timeout: 6), "Local Jellyfin Genre needs its native Library picker.")
         XCTAssertEqual(scope.label, "All Libraries")
@@ -172,6 +206,14 @@ final class FederatedSearchUITests: XCTestCase {
         let final = try await read()
         XCTAssertTrue(final.genrePages.allSatisfy(\.authorized))
         XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty)
+        if fromHome {
+            XCTAssertEqual(final.homeLibraryViews?.count, homeLibraryReads, "The destination reuses the existing Home Library views.")
+            XCTAssertTrue(final.homeGenres?.allSatisfy(\.authorized) == true)
+            tap(genreBar.buttons["BackButton"])
+            XCTAssertTrue(homeGenre.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(homeGenre.isHittable, app.debugDescription)
+            XCTAssertFalse(scope.exists)
+        }
     }
 
 

@@ -1699,7 +1699,7 @@ private enum LocalGenreLibraryRoute: Hashable {
     case titles(GenreCategory)
 }
 
-private struct GenreLibraryFilterView: View {
+struct GenreLibraryFilterView: View {
     let catalog: CatalogModel
     let accounts: Accounts
     let genre: GenreCategory

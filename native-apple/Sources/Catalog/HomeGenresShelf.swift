@@ -1,5 +1,11 @@
 import SwiftUI
 
+struct LocalHomeGenreRoute: Hashable {
+    let genre: GenreCategory
+    let accountID: String
+    let profileRevision: UUID
+}
+
 struct HomeGenresShelf: View {
     let snapshot: FederatedHomeGenres.Snapshot
     let accounts: Accounts
@@ -29,7 +35,7 @@ struct HomeGenresShelf: View {
                 LazyHStack(spacing: 14) {
                     ForEach(snapshot.cards) { card in
                         if card.session == accounts.active {
-                            NavigationLink(value: card.genre) { tile(card) }
+                            localLink(card)
                                 .accessibilityLabel(label(card))
                         } else {
                             Button {
@@ -76,6 +82,25 @@ struct HomeGenresShelf: View {
             Text(openError ?? "")
         }
         .onDisappear { opening?.cancel() }
+    }
+
+    @ViewBuilder private func localLink(_ card: FederatedHomeGenres.Card) -> some View {
+        if let route = localJellyfinRoute(for: card) {
+            NavigationLink(value: route) { tile(card) }
+        } else {
+            NavigationLink(value: card.genre) { tile(card) }
+        }
+    }
+
+    private func localJellyfinRoute(for card: FederatedHomeGenres.Card) -> LocalHomeGenreRoute? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, card.session.kind == .jellyfin,
+              !card.genre.id.isEmpty else { return nil }
+        return LocalHomeGenreRoute(genre: card.genre, accountID: card.session.accountID,
+                                   profileRevision: accounts.activeProfileRevision)
+        #else
+        nil
+        #endif
     }
 
     private func label(_ card: FederatedHomeGenres.Card) -> String {
