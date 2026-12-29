@@ -28,6 +28,8 @@ IPHONE_LIBRARY_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                        "testStockJellyfinIPhoneLibraryHidesOnlyTheExactBookmarkedMovieFromHome")
 TV_LIBRARY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                    "testStockJellyfinAppleTVLibraryHidesOnlyTheExactBookmarkedMovieFromHome")
+IPHONE_EPISODE_DETAILS_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                               "testStockJellyfinIPhoneEpisodeDetailsHidesOnlyTheSelectedSeriesActivity")
 
 
 def add_movies(stock, viewer, other, *, library=False):
@@ -73,11 +75,40 @@ def add_movies(stock, viewer, other, *, library=False):
     items["nextTarget"] = {"id": selected["Id"], "title": selected["Name"]}
 
 
+def add_episode_details(stock, viewer, other):
+    viewer_id = stock["viewer"]
+    items = stock["items"]
+    views = {row["Name"]: row for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+    library = views["Home Hide Television"]
+    assert library["CollectionType"] == "tvshows"
+    stock["seriesLibrary"] = library["Id"]
+    for key, parent_key, season_key in (("target", "targetParent", "targetSeason"),
+                                        ("nextTarget", "freshParent", "freshSeason")):
+        episode = viewer.request(f"/Users/{viewer_id}/Items/{items[key]['id']}")
+        parent = items[parent_key]
+        assert episode["Type"] == "Episode" and episode["SeriesId"] == parent["id"]
+        season = viewer.request(f"/Users/{viewer_id}/Items/{episode['SeasonId']}")
+        assert season["Type"] == "Season" and season["SeriesId"] == parent["id"]
+        items[season_key] = {"id": season["Id"], "title": season["Name"]}
+        for scope in ("", f"&SeasonId={season['Id']}"):
+            listing = viewer.request(f"/Shows/{parent['id']}/Episodes?UserId={viewer_id}{scope}")["Items"]
+            assert [row["Id"] for row in listing].count(episode["Id"]) == 1
+    assert HIDE["user_data"](viewer, items["target"])["position"] > 0
+    assert HIDE["user_data"](viewer, items["nextTarget"])["position"] == 0
+    # Materialize the sibling from the selected Next Up series in the phone's first shelf viewport.
+    HIDE["set_bookmark"](viewer, items["nextSibling"], 550_000_000, 0)
+    HIDE["set_bookmark"](other, items["nextSibling"], 630_000_000, 0)
+
+
 def capture(stock, viewer, other):
     state = NEXT_UP["snapshot"](stock, viewer, other)
     for key, profile in (("active", viewer), ("other", other)):
         names = ("movie", "freshMovie", "sibling", "survivor", "reserveMovie", "targetParent", "freshParent")
-        for item in names if "movieLibrary" in stock else names[:4]:
+        if "movieLibrary" not in stock:
+            names = names[:4]
+        if "targetSeason" in stock["items"]:
+            names += ("target", "nextTarget")
+        for item in names:
             state[key][item] = HIDE["user_data"](profile, stock["items"][item])
     return state
 
@@ -96,11 +127,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
-    parser.add_argument("--library", action="store_true", help="Exercise exact Movie Library activity instead of Search.")
+    routes = parser.add_mutually_exclusive_group()
+    routes.add_argument("--library", action="store_true", help="Exercise exact Movie Library activity instead of Search.")
+    routes.add_argument("--episode-details", action="store_true", help="Exercise the iPhone Series and Season Episode menus.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    if args.episode_details and args.platform != "iphone":
+        parser.error("--episode-details requires iPhone.")
 
     def media(root):
         NEXT_UP["make_media"](root)
@@ -122,13 +157,15 @@ def main():
     # Reuse the proven stock Episode/Sibling/Next Up fixture while adding a separate Movie library.
     libraries = (("Home Hide Television", "tvshows", "/media/television"),
                  ("Search Activity Movies", "movies", "/media/movies"))
-    route = "library" if args.library else "search"
+    route = "episode-details" if args.episode_details else "library" if args.library else "search"
     temporary = TemporaryDirectory(prefix=f"moonfin-stock-{args.platform}-{route}-activity-",
                                    dir=args.receipt.resolve().parent)
     with temporary as temp, HIDE["fixture"](Path(temp), media, libraries=libraries) as data:
         address, (stock, viewer, other, password, peer_password) = data
         NEXT_UP["arrange"](stock, viewer, other, combined=False)
         add_movies(stock, viewer, other, library=args.library)
+        if args.episode_details:
+            add_episode_details(stock, viewer, other)
         before = capture(stock, viewer, other)
         print("Stock Jellyfin " + stock["version"], flush=True)
         with ThreadingHTTPServer(("127.0.0.1", 0), SearchActivityRelay) as relay:
@@ -150,6 +187,13 @@ def main():
             if args.library:
                 env["TEST_RUNNER_MOONFIN_LIBRARY_ACTIVITY"] = "1"
             scheme, tests = "MoonfinNative", (IPHONE_LIBRARY_TEST if args.library else TEST,)
+            if args.episode_details:
+                tests = (IPHONE_EPISODE_DETAILS_TEST,)
+                env.update({
+                    "TEST_RUNNER_MOONFIN_EPISODE_DETAILS_ACTIVITY": "1",
+                    "TEST_RUNNER_MOONFIN_EPISODE_DETAILS_PEER": NEXT_UP["OTHER"],
+                    "TEST_RUNNER_MOONFIN_EPISODE_DETAILS_PEER_PASSWORD": peer_password,
+                })
             if args.platform == "tvos":
                 scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_LIBRARY_TEST if args.library else TV_TEST)
                 env.update({

@@ -38,6 +38,8 @@ struct MediaDetailView: View {
     @State private var metadataAccountID: String?
     @State private var confirmedPlexArtwork: PlexArtworkScope?
     @State private var playbackPreparation: Task<Void, Never>?
+    @State private var episodeActivityTask: Task<Void, Never>?
+    @AppStorage(HomeVisibility.storageKey) private var hiddenHomeTitles = Data()
     @State private var showsMinimalistDetails = false
     @State private var titleSectionSelection = NativeTitleSectionSelection()
     @State private var spotlightSection: NativeTitleSection?
@@ -349,7 +351,10 @@ struct MediaDetailView: View {
                 }
             }
         }
-        .onDisappear { playbackPreparation?.cancel() }
+        .onDisappear {
+            playbackPreparation?.cancel()
+            episodeActivityTask?.cancel()
+        }
         .confirmationDialog("Download Quality", isPresented: $choosingDownloadQuality, titleVisibility: .visible) {
             ForEach(OfflineDownloadQuality.allCases) { quality in
                 Button(quality.title) { downloadSelected(quality) }
@@ -753,9 +758,9 @@ struct MediaDetailView: View {
     @ViewBuilder private func spotlightContent(_ section: NativeTitleSection) -> some View {
         if visibleTitleSections.contains(section) {
             if let items = spotlightItems(section) {
-                spotlightGrid(items, wide: [.episodes, .trailers, .extras].contains(section))
+                spotlightGrid(items, wide: [.episodes, .trailers, .extras].contains(section), includesEpisodeActivity: section == .episodes)
             } else if section == .episodes {
-                episodeContent { spotlightGrid($0, wide: true) }
+                episodeContent { spotlightGrid($0, wide: true, includesEpisodeActivity: true) }
             } else if section == .details {
                 titleFacts
             } else if section == .chapters {
@@ -786,13 +791,20 @@ struct MediaDetailView: View {
         }
     }
 
-    private func spotlightGrid(_ items: [MediaItem], wide: Bool) -> some View {
+    private func spotlightGrid(_ items: [MediaItem], wide: Bool, includesEpisodeActivity: Bool = false) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: wide ? spotlightCardWidth : CatalogLayout.posterWidth(sizeClass)), spacing: 16)],
                   spacing: 18) {
             ForEach(items) { title in
-                MediaTile(catalog: catalog, item: title, wide: wide) { selected in
+                let activity = includesEpisodeActivity ? detailEpisodeActivityMenu(for: title) : nil
+                let tile = MediaTile(catalog: catalog, item: title, wide: wide,
+                                     boundsArtworkInteraction: activity != nil) { selected in
                     spotlightDestination = selected
                     spotlightSection = nil
+                }
+                if let activity {
+                    tile.contextMenu { activity.actions }
+                } else {
+                    tile
                 }
             }
         }
@@ -1864,7 +1876,94 @@ struct MediaDetailView: View {
 
     private func episodeShelf(_ episodes: [MediaItem]) -> some View {
         MediaShelf(catalog: catalog, shelf: CatalogModel.Shelf(title: "Episodes", items: episodes, wide: true),
-                   open: open, remotePlaybackAction: episodeRemotePlaybackAction)
+                   open: open, remotePlaybackAction: episodeRemotePlaybackAction,
+                   detailEpisodeActivity: detailEpisodeActivityScope == nil ? nil : detailEpisodeActivityMenu)
+    }
+
+    private struct DetailEpisodeActivityScope: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let seriesID: String
+        let seasonID: String?
+        let style: NativeDetailStyle
+        let section: NativeTitleSection?
+
+        func permits(_ episode: MediaItem) -> Bool {
+            episode.type == "Episode" && EpisodeQueuePlanner.isEligible(episode)
+                && episode.seriesID == seriesID && (seasonID == nil || episode.seasonID == seasonID)
+        }
+    }
+
+    private var detailEpisodeActivityScope: DetailEpisodeActivityScope? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, !kidsModePolicy.enabled, accounts?.kidsMode.isEnabled != true,
+              current.id == item.id, current.type == item.type,
+              let session = catalog.server?.session, session.kind == .jellyfin,
+              let accounts, accounts.active == session else { return nil }
+        let isSeason = current.type == "Season"
+        guard current.type == "Series" || isSeason,
+              let seriesID = isSeason ? current.seriesID : current.id, !seriesID.isEmpty,
+              !isSeason || current.id != seriesID else { return nil }
+        let section = detailStyle == .spotlight ? spotlightSection : titleSectionSelection.resolved(in: visibleTitleSections)
+        return .init(session: session, profileRevision: accounts.activeProfileRevision, seriesID: seriesID,
+                     seasonID: isSeason ? current.id : nil, style: detailStyle, section: section)
+        #else
+        return nil
+        #endif
+    }
+
+    private func detailEpisodeActivityMenu(for item: MediaItem) -> DetailEpisodeActivityMenu? {
+        let episode = catalog.resolved(item)
+        guard let scope = detailEpisodeActivityScope, scope.permits(episode) else { return nil }
+        let activity = HomeVisibility(data: hiddenHomeTitles)
+        let accountID = scope.session.accountID
+        let resume = HomeVisibility.hasResumeBookmark(episode) && activity.showsInContinueWatching(episode, accountID: accountID)
+        let nextUp = activity.showsInNextUp(episode, accountID: accountID)
+        return .init(episodeID: episode.id, offersResume: resume, offersNextUp: nextUp, disabled: episodeActivityTask != nil) { row in
+            hideEpisodeActivity(row, episode: episode, scope: scope)
+        }
+    }
+
+    private func hideEpisodeActivity(_ row: DetailEpisodeActivityMenu.Row, episode: MediaItem,
+                                     scope: DetailEpisodeActivityScope) {
+        guard episodeActivityTask == nil, detailEpisodeActivityScope == scope,
+              let server = catalog.server, server.session == scope.session else { return }
+        episodeActivityTask = Task {
+            defer { episodeActivityTask = nil }
+            do {
+                let fresh = try await server.item(episode.id)
+                try Task.checkCancellation()
+                guard detailEpisodeActivityScope == scope else { return }
+                guard fresh.id == episode.id, scope.permits(fresh) else { throw MediaServerError.invalidResponse }
+
+                let series = try await server.item(scope.seriesID)
+                try Task.checkCancellation()
+                guard detailEpisodeActivityScope == scope else { return }
+                guard series.id == scope.seriesID, series.type == "Series" else { throw MediaServerError.invalidResponse }
+
+                if let seasonID = scope.seasonID {
+                    let season = try await server.item(seasonID)
+                    try Task.checkCancellation()
+                    guard detailEpisodeActivityScope == scope else { return }
+                    guard season.id == seasonID, season.type == "Season", season.seriesID == scope.seriesID else {
+                        throw MediaServerError.invalidResponse
+                    }
+                }
+                var activity = HomeVisibility(data: hiddenHomeTitles)
+                let viewer = scope.session.accountID
+                switch row {
+                case .resume:
+                    guard HomeVisibility.hasResumeBookmark(fresh), activity.showsInContinueWatching(fresh, accountID: viewer) else { return }
+                    activity.hide(fresh, accountID: viewer)
+                case .nextUp:
+                    guard activity.showsInNextUp(fresh, accountID: viewer) else { return }
+                    activity.hideFromNextUp(fresh, accountID: viewer)
+                }
+                hiddenHomeTitles = activity.data
+            } catch where !Task.isCancelled && detailEpisodeActivityScope == scope {
+                message = error.localizedDescription
+            } catch {}
+        }
     }
 
     private var episodeRemotePlaybackAction: ((MediaItem) -> (() -> Bool)?)? {

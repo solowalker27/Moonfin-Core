@@ -139,6 +139,30 @@ struct PlaylistShelfOccurrence: Identifiable {
     }
 }
 
+struct DetailEpisodeActivityMenu {
+    enum Row: String {
+        case resume
+        case nextUp = "next-up"
+    }
+
+    let episodeID: String
+    let offersResume: Bool
+    let offersNextUp: Bool
+    let disabled: Bool
+    let hide: (Row) -> Void
+
+    @ViewBuilder var actions: some View {
+        if offersResume { button("Hide from Continue Watching", row: .resume) }
+        if offersNextUp { button("Hide from Next Up", row: .nextUp) }
+    }
+
+    private func button(_ title: LocalizedStringKey, row: Row) -> some View {
+        Button(title, systemImage: "eye.slash") { hide(row) }
+            .disabled(disabled)
+            .accessibilityIdentifier("detail.episode.hide-\(row.rawValue).\(episodeID)")
+    }
+}
+
 struct MediaShelf: View {
     let catalog: CatalogModel
     let shelf: CatalogModel.Shelf
@@ -167,6 +191,7 @@ struct MediaShelf: View {
     var openSeries: ((MediaItem) -> Void)? = nil
     var markActivityWatched: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
+    var detailEpisodeActivity: ((MediaItem) -> DetailEpisodeActivityMenu?)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -250,8 +275,11 @@ struct MediaShelf: View {
 
     private func tileWithMenu(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?,
                               playlistOccurrence: Int? = nil) -> some View {
-        tile(item, wide: wide, artwork: artwork, playlistOccurrence: playlistOccurrence)
+        let detailActivity = detailEpisodeActivity?(item)
+        return tile(item, wide: wide, artwork: artwork, playlistOccurrence: playlistOccurrence,
+                    boundsArtworkInteraction: detailActivity != nil)
         .contextMenu {
+            if let detailActivity { detailActivity.actions }
             let current = catalog.resolved(item)
             let hasBookmark = (current.userData?.positionTicks ?? 0) > 0 && current.userData?.played != true
             let playbackTitle: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
@@ -344,9 +372,12 @@ struct MediaShelf: View {
     #endif
 
     @ViewBuilder
-    private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?) -> some View {
+    private func tile(_ item: MediaItem, wide: Bool, artwork: NativeHomeRowImageType?, playlistOccurrence: Int?,
+                      boundsArtworkInteraction: Bool) -> some View {
         let tile = MediaTile(catalog: catalog, item: item, wide: wide, homeImageType: artwork,
-                             playlistOccurrence: playlistOccurrence, boundsArtworkInteraction: changeLatestFavorite != nil || playHomeItem != nil || openSeries != nil || markActivityWatched != nil,
+                             playlistOccurrence: playlistOccurrence,
+                             boundsArtworkInteraction: boundsArtworkInteraction || changeLatestFavorite != nil
+                                 || playHomeItem != nil || openSeries != nil || markActivityWatched != nil,
                              open: open)
         #if os(tvOS)
         if let play = remotePlaybackAction?(item) {
