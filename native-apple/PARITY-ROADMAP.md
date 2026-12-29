@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin iPhone Library, Search, and Discover | Catalog workstream. Compare remaining pinned everyday browsing flows with the native stock-backed routes. | Choose the next exact ordinary navigation, filtering, or title action. |
-| Jellyfin iPhone album playback while browsing | Music workstream. Audit Flutter's Now Playing Back behavior and the native iPhone bottom accessory. | Confirm a bounded album continuation and reopen flow with the same playback owner and session. |
+| Jellyfin iPhone album mini-player artwork and controls | Music workstream. Audit Flutter's compact artwork, Next, and explicit Stop. | Verify direct compact actions on the exact authorized queue without reopening Now Playing. |
 | Jellyfin Apple TV HLS Episode audio and Primary Off on manual steps | Playback workstream. Audit native Siri selection and the verified clean HLS Episode handoff. | Verify exact audio, independent Primary Off, two original ownership acknowledgments, and source time. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone online album mini-player, `27b5d0234`. One focused signed stock test verified Minimize back to browsing, native tab accessory playback controls, continued background playback, and reopening the same queue without a second Start. Close and an independent profile switch each stopped their exact session once. The stale accessory disappeared on the profile change. Dedicated resources were retired.
 - Jellyfin Apple TV Library activity sorting, `8a1173c89`. Two focused signed stock checks verified all six Siri-selected directions for Play Count and Date Episode Added, with Favorites and separate library settings intact. Details and Menu preserved the exact card and adjacent focus. The workflow made no playback calls or provider writes. Dedicated resources were retired.
 - Jellyfin iPhone clean HLS audio and Primary Off on manual episode steps, `e03b4d611`. One focused signed stock test verified reordered AAC and Automatic for an ambiguous match while Primary stayed Off. Real decoded audio and each original EDL position matched. The successor waited for exact old Stop and encoder release, and native Close retired the same session. Dedicated resources were retired.
 - Jellyfin iPhone Library activity sorting, `9ad24c067`. Two focused signed stock checks verified ascending and descending Play Count in Movie and TV Shows libraries, and Date Episode Added in TV Shows. The stock query preserved Favorites, used the title tie-break, and kept preferences separate by viewer and library. Details and Back preserved the ordered view. The workflow made no playback calls or provider writes. Dedicated resources were retired.
