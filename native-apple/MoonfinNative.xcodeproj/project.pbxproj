@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		006E0466A10F8FFC7EA5C8A4 /* LibraryBrowsingPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 182AEED00FF22BC796412905 /* LibraryBrowsingPreferencesTests.swift */; };
 		08387901997D652517867DB9 /* MoonfinNativeTVTopShelf.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 14BDC9ADAC2435F09D543719 /* MoonfinNativeTVTopShelf.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		08C2806556E70F72F8989019 /* JellyfinTVTopShelf.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26FE46D4B9736CD3082F3AEB /* JellyfinTVTopShelf.swift */; };
 		5F1A562D22A7CB8EAB0DE593 /* ServiceProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 73AF1A9FE199A7F878432265 /* ServiceProvider.swift */; };
@@ -5526,6 +5527,7 @@
 				11453D7B1C1C448508F32646 /* DualSubtitleTests.swift in Sources */,
 				99D2526A5CF81D13C4230476 /* LiveStreamingQualityTests.swift in Sources */,
 				E5795B914BD378B9293A992F /* LiveTVChannelPickerTests.swift in Sources */,
+				006E0466A10F8FFC7EA5C8A4 /* LibraryBrowsingPreferencesTests.swift in Sources */,
 				0EE7E5E7F9C03D12CDFD7757 /* LiveTVPlayerGuideTests.swift in Sources */,
 				1FF69838F80A4484DB15B9D1 /* NativeGameControllerPresetTests.swift in Sources */,
 				B43A81DE7E5B41E8FF6A580A /* NativeGameControllerStartTests.swift in Sources */,

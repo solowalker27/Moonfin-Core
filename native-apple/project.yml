@@ -170,6 +170,7 @@ targets:
     platform: tvOS
     sources:
       - Tests/DualSubtitleTests.swift
+      - Tests/LibraryBrowsingPreferencesTests.swift
       - Tests/LiveTVChannelPickerTests.swift
       - Tests/LiveTVPlayerGuideTests.swift
       - Tests/LiveStreamingQualityTests.swift

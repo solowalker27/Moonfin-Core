@@ -585,7 +585,7 @@ struct LibraryItemsView: View {
     @State private var moviePlaylistReturn: MovieCardSelection?
     @State private var movieCardError: (title: LocalizedStringKey, message: String)?
     @State private var deferredTVLetter: (letter: String, query: Query)?
-    @State private var decadePageRequest: UUID?
+    @State private var groupedPageRequest: UUID?
     #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
 
@@ -713,20 +713,21 @@ struct LibraryItemsView: View {
     }
     private var showsAlphabet: Bool {
         #if os(tvOS)
-        if groupsByDecade { return false }
+        if showsGroupedResults { return false }
         #endif
         return alphabetApplies && options.showsAlphabet && activeSearch == nil
     }
 
     #if os(tvOS)
-    private var canGroupByDecade: Bool {
+    private var canGroupLibrary: Bool {
         folderProfileRevision != nil && folderMode?.kind == .movies && folderMode?.folderView == false
     }
 
-    private var groupsByDecade: Bool { canGroupByDecade && options.groupsByDecade }
+    private var activeGrouping: LibraryBrowsingPreferences.Grouping { canGroupLibrary ? options.grouping : .none }
+    private var showsGroupedResults: Bool { activeGrouping != .none }
 
-    private var decadeFillScope: LibraryBrowseTextQuery.Scope? {
-        guard groupsByDecade, activeSearch == nil, loadedQuery == query, canLoadMore,
+    private var groupedFillScope: LibraryBrowseTextQuery.Scope? {
+        guard showsGroupedResults, activeSearch == nil, loadedQuery == query, canLoadMore,
               !refreshingFirstPage, jumpRequestID == nil, error == nil else { return nil }
         return searchScope
     }
@@ -816,15 +817,15 @@ struct LibraryItemsView: View {
         .task(id: facetSources) { await facetOptions.load(sources: facetSources) }
         .task(id: pendingSearch) { await fillSearch(pendingSearch) }
         #if os(tvOS)
-        .task(id: decadeFillScope) { await fillDecadeGroups(decadeFillScope) }
-        .onChange(of: groupsByDecade) { _, grouped in
-            if !grouped, decadePageRequest != nil { cancelBrowseWork() }
+        .task(id: groupedFillScope) { await fillGroupedResults(groupedFillScope) }
+        .onChange(of: showsGroupedResults) { _, grouped in
+            if !grouped, groupedPageRequest != nil { cancelBrowseWork() }
         }
         #endif
         .onChange(of: activeSearch?.scope) { _, _ in
             if loadingSearchPage { cancelBrowseWork() }
             #if os(tvOS)
-            if decadePageRequest != nil { cancelBrowseWork() }
+            if groupedPageRequest != nil { cancelBrowseWork() }
             #endif
         }
         .onChange(of: accounts?.activeProfileRevision) { _, _ in searchText = "" }
@@ -899,12 +900,13 @@ struct LibraryItemsView: View {
         }
         Menu {
             #if os(tvOS)
-            if !groupsByDecade { libraryLayoutPicker }
-            if canGroupByDecade {
+            if !showsGroupedResults { libraryLayoutPicker }
+            if canGroupLibrary {
                 Menu {
-                    Picker("Group By", selection: option(\.groupsByDecade)) {
-                        Text("None").tag(false)
-                        Text("Decade (Year)").tag(true)
+                    Picker("Group By", selection: option(\.grouping)) {
+                        Text("None").tag(LibraryBrowsingPreferences.Grouping.none)
+                        Text("Decade (Year)").tag(LibraryBrowsingPreferences.Grouping.decade)
+                        Text("Parental Rating").tag(LibraryBrowsingPreferences.Grouping.parentalRating)
                     }
                     .pickerStyle(.inline)
                 } label: {
@@ -1057,8 +1059,8 @@ struct LibraryItemsView: View {
 
     @ViewBuilder private func results(_ items: [MediaItem]) -> some View {
         #if os(tvOS)
-        if groupsByDecade {
-            decadeResults(items)
+        if showsGroupedResults {
+            groupedResults(items)
         } else {
             flatResults(items)
         }
@@ -1068,21 +1070,18 @@ struct LibraryItemsView: View {
     }
 
     #if os(tvOS)
-    private func decadeResults(_ items: [MediaItem]) -> some View {
-        let groups = Dictionary(grouping: items) { $0.productionYear.map { $0 / 10 * 10 } }
-        let decades = groups.keys.sorted { ($0 ?? Int.min) > ($1 ?? Int.min) }
-        return LazyVStack(alignment: .leading, spacing: CatalogLayout.spacing) {
-            ForEach(decades, id: \.self) { decade in
-                let key = decade.map(String.init) ?? "unknown"
-                let title = decade.map { "\($0)s" } ?? String(localized: "Unknown")
+    private func groupedResults(_ items: [MediaItem]) -> some View {
+        LazyVStack(alignment: .leading, spacing: CatalogLayout.spacing) {
+            ForEach(LibraryMovieGroup.sections(for: items, grouping: activeGrouping)) { group in
+                let identifier = "catalog.library.\(group.id)"
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(title)
+                    Text(group.title)
                         .font(.title2.bold())
                         .accessibilityAddTraits(.isHeader)
-                        .accessibilityIdentifier("catalog.library.decade.\(key)")
+                        .accessibilityIdentifier(identifier)
                         .padding(.horizontal, CatalogLayout.inset)
-                    NativeHomeMediaRow(items: groups[decade, default: []], style: .classic, prefersWide: false,
-                                       identifier: "catalog.library.decade.\(key)", media: { $0 }) { item, _, _ in
+                    NativeHomeMediaRow(items: group.items, style: .classic, prefersWide: false,
+                                       identifier: identifier, media: { $0 }) { item, _, _ in
                         browseTile(item) { _ in MediaTile(catalog: catalog, item: item, open: open) }
                     }
                 }
@@ -1320,7 +1319,7 @@ struct LibraryItemsView: View {
     private func cancelBrowseWork() {
         queryTask?.cancel()
         #if os(tvOS)
-        decadePageRequest = nil
+        groupedPageRequest = nil
         #endif
         jumpRequestID = nil
         scrollTarget = nil
@@ -1342,7 +1341,7 @@ struct LibraryItemsView: View {
     private func loadMore(search: LibraryBrowseTextQuery? = nil) {
         guard loadedQuery == query, !loading, !loadingSearchPage, jumpRequestID == nil else { return }
         #if os(tvOS)
-        guard decadePageRequest == nil else { return }
+        guard groupedPageRequest == nil else { return }
         #endif
         let current = query
         let offset = nextOffset
@@ -1365,18 +1364,18 @@ struct LibraryItemsView: View {
     }
 
     #if os(tvOS)
-    private func fillDecadeGroups(_ scope: LibraryBrowseTextQuery.Scope?) async {
-        guard let scope, scope == decadeFillScope, !loading, !Task.isCancelled else { return }
+    private func fillGroupedResults(_ scope: LibraryBrowseTextQuery.Scope?) async {
+        guard let scope, scope == groupedFillScope, !loading, !Task.isCancelled else { return }
         let request = UUID()
-        decadePageRequest = request
+        groupedPageRequest = request
         defer {
-            if decadePageRequest == request {
-                decadePageRequest = nil
+            if groupedPageRequest == request {
+                groupedPageRequest = nil
                 loading = false
             }
         }
         func isCurrent() -> Bool {
-            !Task.isCancelled && decadePageRequest == request && groupsByDecade
+            !Task.isCancelled && groupedPageRequest == request && showsGroupedResults
                 && searchScope == scope && activeSearch == nil
         }
         while isCurrent(), canLoadMore {

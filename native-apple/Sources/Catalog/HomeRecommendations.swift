@@ -78,12 +78,12 @@ enum HomeRecommendationScoring {
     static func select(_ items: [MediaItem], anchoredOn base: MediaItem, options: HomeRecommendationOptions) -> [MediaItem] {
         var seen = Set([base.id])
         let types = Set(options.scope.itemTypes())
-        let maximum = options.limitRating ? ratingSeverity(base.officialRating) : nil
+        let maximum = options.limitRating ? ParentalRatingSeverity.rankedValue(for: base.officialRating) : nil
         let eligible = items.filter { item in
             guard !item.id.isEmpty, types.contains(item.type), options.includeWatched || item.userData?.played != true,
                   item.locationType != "Virtual", item.isVirtualItem != true, item.isMissing != true else { return false }
             if let maximum {
-                guard let rating = ratingSeverity(item.officialRating), rating <= maximum else { return false }
+                guard let rating = ParentalRatingSeverity.rankedValue(for: item.officialRating), rating <= maximum else { return false }
             }
             return seen.insert(item.id).inserted
         }
@@ -121,8 +121,10 @@ enum HomeRecommendationScoring {
     private static func diminishing(_ matches: Int, _ weights: [Int]) -> Int {
         weights.prefix(matches).reduce(0, +)
     }
+}
 
-    private static func ratingSeverity(_ raw: String?) -> Int? {
+enum ParentalRatingSeverity {
+    static func rankedValue(for raw: String?) -> Int? {
         guard let rating = raw?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
               !rating.isEmpty else { return nil }
         switch rating {

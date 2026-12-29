@@ -9,6 +9,10 @@ struct LibraryBrowsingPreferences {
         var id: Self { self }
     }
 
+    enum Grouping: String {
+        case none, decade, parentalRating
+    }
+
     enum FolderOrder: String, Codable {
         case directoriesFirst
         case selectedSort
@@ -30,7 +34,7 @@ struct LibraryBrowsingPreferences {
         var siloFacets = SiloLibraryFacetSelection()
         var folderView: Bool?
         var folderOrder: FolderOrder?
-        var groupsByDecade = false
+        var grouping: Grouping = .none
 
         var filter: LibraryFilter {
             get { filters.legacy }
@@ -48,6 +52,7 @@ struct LibraryBrowsingPreferences {
         let folderView: Bool?
         let folderOrder: FolderOrder?
         let groupsByDecade: Bool?
+        let grouping: String?
     }
 
     private var libraryOptions: [String: Saved]
@@ -67,7 +72,8 @@ struct LibraryBrowsingPreferences {
         return Options(sort: sort, filters: filters, layout: saved?.layout ?? .grid,
                        showsAlphabet: saved?.showsAlphabet ?? false, siloFacets: saved?.siloFacets ?? .init(),
                        folderView: saved?.folderView, folderOrder: saved?.folderOrder,
-                       groupsByDecade: saved?.groupsByDecade ?? false)
+                       grouping: saved?.grouping.flatMap(Grouping.init(rawValue:))
+                           ?? (saved?.groupsByDecade == true ? .decade : .none))
     }
 
     mutating func save(_ options: Options, scope: Scope) {
@@ -77,12 +83,62 @@ struct LibraryBrowsingPreferences {
                                      showsAlphabet: options.showsAlphabet,
                                      siloFacets: options.siloFacets.isEmpty ? nil : options.siloFacets,
                                      folderView: options.folderView, folderOrder: options.folderOrder,
-                                     groupsByDecade: options.groupsByDecade ? true : nil)
+                                     groupsByDecade: options.grouping == .decade ? true : nil,
+                                     grouping: options.grouping == .none ? nil : options.grouping.rawValue)
     }
 
     private func key(_ scope: Scope) -> String? {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return (try? encoder.encode(scope))?.base64EncodedString()
+    }
+}
+
+struct LibraryMovieGroup: Identifiable {
+    let id: String
+    let title: String
+    let items: [MediaItem]
+
+    static func sections(for items: [MediaItem], grouping: LibraryBrowsingPreferences.Grouping) -> [Self] {
+        switch grouping {
+        case .none:
+            return []
+        case .decade:
+            let groups = Dictionary(grouping: items) { $0.productionYear.map { $0 / 10 * 10 } }
+            return groups.keys.sorted { ($0 ?? Int.min) > ($1 ?? Int.min) }.map { decade in
+                let id = "decade." + (decade.map(String.init) ?? "unknown")
+                let title = decade.map { "\($0)s" } ?? String(localized: "Unknown")
+                return Self(id: id, title: title, items: groups[decade, default: []])
+            }
+        case .parentalRating:
+            let groups = Dictionary(grouping: items) { item in
+                let rating = item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                return rating.isEmpty ? "Unrated" : rating
+            }
+            let order = groups.keys.map(ParentalRatingOrder.init).sorted()
+            return order.map { rating in
+                let title = rating.label == "Unrated" ? String(localized: "Unrated") : rating.label
+                return Self(id: "rating." + rating.label, title: title, items: groups[rating.label, default: []])
+            }
+        }
+    }
+}
+
+private struct ParentalRatingOrder: Comparable {
+    let label: String
+    let sortsLast: Bool
+    let severity: Int
+
+    init(label: String) {
+        self.label = label
+        sortsLast = ["Other", "Unknown", "Unrated"].contains(label)
+        let unrated = ["UNRATED", "NOT RATED", "NR", "UR", "UNKNOWN", "OTHER"].contains(label.uppercased())
+        severity = ParentalRatingSeverity.rankedValue(for: label) ?? (unrated ? 999 : 500)
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.sortsLast != rhs.sortsLast { return !lhs.sortsLast }
+        if lhs.severity != rhs.severity { return lhs.severity < rhs.severity }
+        return lhs.label.utf16.lexicographicallyPrecedes(rhs.label.utf16)
     }
 }

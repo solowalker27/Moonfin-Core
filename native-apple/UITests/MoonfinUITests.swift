@@ -8204,17 +8204,27 @@ final class MoonfinUITests: XCTestCase {
     // library_browse_group_by_test.dart covers genuine decade ordering and missing production years.
     @MainActor
     func testAppleTVJellyfinMovieLibraryGroupsByDecadeAndPreservesPlaybackFocus() async throws {
+        try await verifyAppleTVJellyfinGroupedLibrary(byParentalRating: false)
+    }
+
+    // library_browse_group_by_test.dart puts recognized ratings mildest first and unrated titles last.
+    @MainActor
+    func testAppleTVJellyfinMovieLibraryGroupsByParentalRatingAndPersistsScope() async throws {
+        try await verifyAppleTVJellyfinGroupedLibrary(byParentalRating: true)
+    }
+
+    @MainActor
+    private func verifyAppleTVJellyfinGroupedLibrary(byParentalRating: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"
         guard let address = environment[prefix + "URL"], let url = URL(string: address), url.host == "127.0.0.1",
               let key = environment[prefix + "KEY"], let libraryID = environment[prefix + "OWNED"],
               let peerName = environment[prefix + "DECADE_PEER_NAME"] else {
-            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV library decade fixture.")
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV grouped Movie library fixture.")
         }
         func id(_ name: String) throws -> String { try XCTUnwrap(environment[prefix + name]) }
         let independentID = try id("OTHER")
         let resumeID = try id("RESUME")
-        let sourceID = try id("RESUME_SOURCE")
         let outsideID = try id("DECOY")
         struct Receipt: Decodable {
             struct Page: Decodable, Equatable {
@@ -8379,7 +8389,7 @@ final class MoonfinUITests: XCTestCase {
             menuReach("Group By")
             remote.press(.select)
             let target = element(choice, in: app)
-            XCTAssertTrue(target.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(target.waitForExistence(timeout: timeout), "The Apple TV local Jellyfin Movie library needs the \(choice) grouping choice.")
             menuReach(choice, moves: 5)
             remote.press(.select)
             closeOptions()
@@ -8391,7 +8401,11 @@ final class MoonfinUITests: XCTestCase {
             remote.press(.select)
             closeOptions()
         }
-        func heading(_ value: String) -> XCUIElement { app.staticTexts["catalog.library.decade.\(value)"].firstMatch }
+        let headingScope = byParentalRating ? "rating" : "decade"
+        let firstHeading = byParentalRating ? "G" : "2010"
+        let bookmarkHeading = byParentalRating ? "R" : "1990"
+        let unratedHeading = byParentalRating ? "Unrated" : "unknown"
+        func heading(_ value: String) -> XCUIElement { app.staticTexts["catalog.library.\(headingScope).\(value)"].firstMatch }
         func card(_ id: String) -> XCUIElement { element("catalog.item.\(id)", in: app) }
         let newest = card(try id("NEWEST"))
         let middle = card(try id("MIDDLE"))
@@ -8400,25 +8414,25 @@ final class MoonfinUITests: XCTestCase {
         let unknown = card(try id("UNKNOWN"))
         let folder = card(try id("FOLDER"))
         let outside = card(outsideID)
-        let libraryName = "Decade Archive"
-        let independentName = "Other Decade Archive"
+        let libraryName = byParentalRating ? "Rating Archive" : "Decade Archive"
+        let independentName = "Other " + libraryName
         openLibrary(libraryName, id: libraryID)
         XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
-        XCTAssertFalse(heading("2010").exists || heading("unknown").exists || outside.exists)
+        XCTAssertFalse(heading(firstHeading).exists || heading(unratedHeading).exists || outside.exists)
         let flat = try await receipt()
         XCTAssertEqual(flat.pages.map(\.offset), [0])
         XCTAssertTrue(flat.pages.allSatisfy { $0.parent == "owned" && $0.role == "owner" && $0.authorized && $0.years.isEmpty })
         XCTAssertTrue(flat.details.isEmpty && flat.transport.isEmpty && flat.writes.isEmpty)
 
-        chooseGrouping("Decade (Year)")
-        let grouped = try await received("Decade mode should load the second owned raw page in normal title order.") {
+        chooseGrouping(byParentalRating ? "Parental Rating" : "Decade (Year)")
+        let grouped = try await received("Grouped mode should load the second owned raw page in normal title order.") {
             $0.pages.contains { $0.offset == 60 }
         }
         XCTAssertEqual(grouped.pages.map(\.offset), [0, 60])
         XCTAssertTrue(grouped.pages.allSatisfy { $0.parent == "owned" && $0.role == "owner" && $0.authorized &&
             $0.sort == "SortName" && $0.direction == "Ascending" && $0.limit == 60 && $0.recursive == "true" && $0.types == "Movie" && $0.years.isEmpty })
         XCTAssertTrue(grouped.details.isEmpty && grouped.transport.isEmpty && grouped.writes.isEmpty)
-        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(heading(firstHeading).waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertFalse(jump.exists)
         for _ in 0..<5 where !focused(newest) { remote.press(.down) }
         try await waitForFocus(newest)
@@ -8428,59 +8442,74 @@ final class MoonfinUITests: XCTestCase {
         try await waitForFocus(older)
         remote.press(.right)
         try await waitForFocus(selected)
+        if byParentalRating {
+            XCTAssertTrue(heading("PG-13").exists && heading("R").exists)
+            let adultsOnly = card(try id("ADULT_RATING"))
+            remote.press(.down)
+            try await waitForFocus(adultsOnly)
+            XCTAssertTrue(heading("NC-17").exists)
+        }
         remote.press(.down)
         try await waitForFocus(unknown)
-        XCTAssertTrue(heading("unknown").exists)
+        XCTAssertTrue(heading(unratedHeading).exists)
         remote.press(.up)
+        if byParentalRating { remote.press(.up) }
         if focused(older) { remote.press(.right) }
         try await waitForFocus(selected)
         XCTAssertFalse(outside.exists)
 
-        remote.press(.select, forDuration: 1)
-        let resume = element("Resume", in: app)
-        XCTAssertTrue(resume.waitForExistence(timeout: timeout), app.debugDescription)
-        menuReach("Resume", moves: 5)
-        remote.press(.menu)
-        XCTAssertTrue(resume.waitForNonExistence(timeout: timeout), app.debugDescription)
-        try await waitForFocus(selected)
-        let cancelled = try await receipt()
-        XCTAssertEqual(cancelled.pages, grouped.pages)
-        XCTAssertTrue(cancelled.transport.isEmpty && cancelled.details.isEmpty && cancelled.writes.isEmpty)
-        remote.press(.select, forDuration: 1)
-        XCTAssertTrue(resume.waitForExistence(timeout: timeout), app.debugDescription)
-        menuReach("Resume", moves: 5)
-        remote.press(.select)
-        XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
-        let moving = try await received("The bookmarked original should progress after the explicit context action.") {
-            $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > 185_000_000 }
+        let expectedTransport: [Receipt.Event]
+        if byParentalRating {
+            expectedTransport = []
+        } else {
+            let sourceID = try id("RESUME_SOURCE")
+            remote.press(.select, forDuration: 1)
+            let resume = element("Resume", in: app)
+            XCTAssertTrue(resume.waitForExistence(timeout: timeout), app.debugDescription)
+            menuReach("Resume", moves: 5)
+            remote.press(.menu)
+            XCTAssertTrue(resume.waitForNonExistence(timeout: timeout), app.debugDescription)
+            try await waitForFocus(selected)
+            let cancelled = try await receipt()
+            XCTAssertEqual(cancelled.pages, grouped.pages)
+            XCTAssertTrue(cancelled.transport.isEmpty && cancelled.details.isEmpty && cancelled.writes.isEmpty)
+            remote.press(.select, forDuration: 1)
+            XCTAssertTrue(resume.waitForExistence(timeout: timeout), app.debugDescription)
+            menuReach("Resume", moves: 5)
+            remote.press(.select)
+            XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+            let moving = try await received("The bookmarked original should progress after the explicit context action.") {
+                $0.transport.contains { $0.event == "progress" && ($0.position ?? 0) > 185_000_000 }
+            }
+            let start = try XCTUnwrap(moving.transport.first { $0.event == "start" })
+            let session = try XCTUnwrap(start.session)
+            XCTAssertEqual(start.position, 180_000_000)
+            XCTAssertEqual(start.source, sourceID)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertTrue(moving.transport.contains { $0.event == "stream" && $0.status == 206 })
+            remote.press(.menu)
+            XCTAssertTrue(close.waitForNonExistence(timeout: timeout), app.debugDescription)
+            try await waitForFocus(selected)
+            XCTAssertTrue(heading(bookmarkHeading).exists)
+            let stopped = try await received("The single original session should send an accepted Stop.") {
+                $0.transport.contains { $0.event == "stop" && $0.status == 204 && $0.session == session }
+            }
+            XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
+                           ["negotiate", "start", "stop"])
+            XCTAssertTrue(stopped.transport.allSatisfy { $0.item == resumeID && $0.authorized })
+            XCTAssertEqual(stopped.pages, grouped.pages)
+            expectedTransport = stopped.transport
         }
-        let start = try XCTUnwrap(moving.transport.first { $0.event == "start" })
-        let session = try XCTUnwrap(start.session)
-        XCTAssertEqual(start.position, 180_000_000)
-        XCTAssertEqual(start.source, sourceID)
-        XCTAssertEqual(start.method, "DirectPlay")
-        XCTAssertTrue(moving.transport.contains { $0.event == "stream" && $0.status == 206 })
-        remote.press(.menu)
-        XCTAssertTrue(close.waitForNonExistence(timeout: timeout), app.debugDescription)
-        try await waitForFocus(selected)
-        XCTAssertTrue(heading("1990").exists)
-        let stopped = try await received("The single original session should send an accepted Stop.") {
-            $0.transport.contains { $0.event == "stop" && $0.status == 204 && $0.session == session }
-        }
-        XCTAssertEqual(stopped.transport.filter { ["negotiate", "start", "stop"].contains($0.event) }.map(\.event),
-                       ["negotiate", "start", "stop"])
-        XCTAssertTrue(stopped.transport.allSatisfy { $0.item == resumeID && $0.authorized })
-        XCTAssertEqual(stopped.pages, grouped.pages)
         remote.press(.select)
         XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertTrue(details.exists && !close.exists)
         remote.press(.menu)
         XCTAssertTrue(details.waitForNonExistence(timeout: timeout), app.debugDescription)
         try await waitForFocus(selected)
-        XCTAssertTrue(heading("1990").exists)
+        XCTAssertTrue(heading(bookmarkHeading).exists)
         returnToLibraries(libraryName)
         openLibrary(libraryName, id: libraryID)
-        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(heading(firstHeading).waitForExistence(timeout: timeout), app.debugDescription)
 
         func selectYearsAction(_ choice: String) {
             openOptions()
@@ -8504,32 +8533,32 @@ final class MoonfinUITests: XCTestCase {
         let filtered = try await received("The independent Years filter should request only 1994 within the same library.") {
             $0.pages.contains { $0.years == "1994" }
         }
-        XCTAssertTrue(heading("1990").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(heading(bookmarkHeading).waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertTrue(selected.exists)
-        XCTAssertFalse(heading("2010").exists || unknown.exists)
+        XCTAssertFalse(heading(firstHeading).exists || unknown.exists)
         XCTAssertTrue(filtered.pages.filter { !$0.years.isEmpty }.allSatisfy { $0.years == "1994" && $0.parent == "owned" && $0.offset == 0 })
         selectYearsAction("Clear Years")
-        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(heading(firstHeading).waitForExistence(timeout: timeout), app.debugDescription)
 
         toggleFolder()
         XCTAssertTrue(folder.waitForExistence(timeout: timeout), app.debugDescription)
-        XCTAssertFalse(heading("2010").exists || selected.exists)
+        XCTAssertFalse(heading(firstHeading).exists || selected.exists)
         openOptions()
         XCTAssertFalse(group.exists, "A folder view must not offer title grouping.")
         closeOptions()
         toggleFolder()
-        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(heading(firstHeading).waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertFalse(folder.exists)
 
         returnToLibraries(libraryName)
         openLibrary(independentName, id: independentID)
         XCTAssertTrue(outside.waitForExistence(timeout: timeout), app.debugDescription)
-        XCTAssertFalse(heading("1990").exists, "The actor's other library still uses its own flat preference.")
+        XCTAssertFalse(heading(bookmarkHeading).exists, "The actor's other library still uses its own flat preference.")
         returnToLibraries(independentName)
         app.terminate()
         app.launch()
         openLibrary(libraryName, id: libraryID)
-        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(heading(firstHeading).waitForExistence(timeout: timeout), app.debugDescription)
         returnToLibraries(libraryName)
 
         func switchViewer(_ name: String) {
@@ -8555,7 +8584,7 @@ final class MoonfinUITests: XCTestCase {
         switchViewer(peerName)
         openLibrary(libraryName, id: libraryID)
         XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
-        XCTAssertFalse(heading("2010").exists || heading("1990").exists)
+        XCTAssertFalse(heading(firstHeading).exists || heading(bookmarkHeading).exists)
         let peerFlat = try await received("The peer should browse its own unchanged default flat library.") {
             $0.pages.contains { $0.role == "peer" && $0.parent == "owned" }
         }
@@ -8565,18 +8594,24 @@ final class MoonfinUITests: XCTestCase {
         switchViewer(try XCTUnwrap(environment[prefix + "USER"]))
         let beforeOwnerReturn = try await receipt()
         openLibrary(libraryName, id: libraryID)
-        XCTAssertTrue(heading("2010").waitForExistence(timeout: timeout), app.debugDescription)
-        let beforeFlat = try await received("The original profile should again reach the second raw Decade page.") {
+        XCTAssertTrue(heading(firstHeading).waitForExistence(timeout: timeout), app.debugDescription)
+        let beforeFlat = try await received("The original profile should again reach the second raw grouped page.") {
             $0.pages.dropFirst(beforeOwnerReturn.pages.count).contains { $0.role == "owner" && $0.parent == "owned" && $0.offset == 60 }
         }
+        if byParentalRating {
+            let decade = app.staticTexts["catalog.library.decade.2010"].firstMatch
+            chooseGrouping("Decade (Year)")
+            XCTAssertTrue(decade.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(heading(firstHeading).exists)
+        }
         chooseGrouping("None")
-        XCTAssertTrue(heading("2010").waitForNonExistence(timeout: timeout), app.debugDescription)
+        XCTAssertTrue(heading(firstHeading).waitForNonExistence(timeout: timeout), app.debugDescription)
         XCTAssertTrue(unknown.exists)
         let final = try await receipt()
         XCTAssertEqual(final.pages, beforeFlat.pages, "Restoring flat order should reuse the exact loaded library pages.")
         XCTAssertTrue(final.pages.allSatisfy { $0.authorized && ["owned", "other", "folder"].contains($0.parent) })
         XCTAssertTrue(final.details.allSatisfy { $0.item == resumeID && $0.role == "owner" && $0.authorized && $0.status == 200 })
-        XCTAssertEqual(final.transport, stopped.transport)
+        XCTAssertEqual(final.transport, expectedTransport)
         XCTAssertTrue(final.writes.isEmpty && final.serverSearches == 0)
     }
 
