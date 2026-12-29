@@ -743,6 +743,8 @@ struct SearchView: View {
         if let server = catalog.server, authorizesSearchPlaylist(selection) {
             #if os(iOS)
             let allowsCreation = UIDevice.current.userInterfaceIdiom == .phone
+            #elseif os(tvOS)
+            let allowsCreation = true
             #else
             let allowsCreation = false
             #endif
@@ -769,8 +771,7 @@ struct SearchView: View {
         guard let selection = searchPlaylistReturnFocus else { return }
         searchPlaylistReturnFocus = nil
         func canRestore() -> Bool {
-            searchPlaylist == nil && isCurrentMovieResult(selection.match, request: selection.query,
-                                                         category: selection.category, revision: selection.revision)
+            searchPlaylist == nil && isCurrentPlaylistResult(selection)
         }
         guard canRestore() else { return }
         focusedResult = nil

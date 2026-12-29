@@ -28,6 +28,8 @@ TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
          "testStockJellyfinAppleTVSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
 TV_EPISODE_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
                  "testStockJellyfinAppleTVSearchEpisodeAddsOnlyTheFocusedLeafToThePrivatePlaylist")
+TV_CREATE_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                "testStockJellyfinAppleTVSearchCreatesPrivatePlaylistsWithExactlyOneMovieOrEpisode")
 TV_SEED = ("MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/"
            "testSeedStockJellyfinSearchCategoriesViewer")
 
@@ -189,15 +191,13 @@ def main():
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--episode", action="store_true", help="Only verify the Episode playlist workflow.")
-    mode.add_argument("--create", action="store_true", help="Only verify private create with Movie or Episode seed on iPhone.")
+    mode.add_argument("--create", action="store_true", help="Only verify private create with a Movie or Episode seed.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    if args.create and args.platform != "iphone":
-        parser.error("The Search playlist creation scenario uses iPhone.")
     operation = "create" if args.create else ("episode" if args.episode else "movie")
     with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-{operation}-playlist-",
                             dir=args.receipt.resolve().parent) as temporary:
@@ -248,9 +248,11 @@ def main():
                 if args.create:
                     env.update({prefix + "MODE": "create",
                                 "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_CREATE_EPISODE": episodes["RESUME"],
+                                "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_CREATE_EPISODE_SIBLING": episodes["FRESH"],
                                 "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_EPISODE_PARENT": episodes["EPISODE_PARENT"]})
                 if args.platform == "tvos":
-                    scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_EPISODE_UI if args.episode else TV_UI)
+                    selector = TV_CREATE_UI if args.create else (TV_EPISODE_UI if args.episode else TV_UI)
+                    scheme, tests = "MoonfinNativeTV", (TV_SEED, selector)
                     env.update({
                         prefix + "OUTSIDE": movies["DECOY"],
                         "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": values["URL"],
