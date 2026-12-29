@@ -88,6 +88,18 @@ final class PlaybackInformationTests: XCTestCase {
     #if os(iOS)
     @MainActor
     func testStockJellyfinIPhoneMovieSubRipKeepsTheExactNativeAudioAndCue() async throws {
+        try await verifyStockJellyfinMovieSubRipKeepsTheExactNativeAudioAndCue()
+    }
+    #elseif os(tvOS)
+    @MainActor
+    func testStockJellyfinAppleTVMovieSubRipKeepsTheExactNativeAudioAndCue() async throws {
+        try await verifyStockJellyfinMovieSubRipKeepsTheExactNativeAudioAndCue()
+    }
+    #endif
+
+    #if os(iOS) || os(tvOS)
+    @MainActor
+    private func verifyStockJellyfinMovieSubRipKeepsTheExactNativeAudioAndCue() async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
@@ -97,9 +109,14 @@ final class PlaybackInformationTests: XCTestCase {
             let startTicks: Int64
         }
         let env = ProcessInfo.processInfo.environment
+        #if os(tvOS)
+        let fixtureKey = "MOONFIN_TV_MOVIE_EXTERNAL_SUBRIP"
+        #else
+        let fixtureKey = "MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"
+        #endif
         guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let user = env["MOONFIN_BROWSE_SEARCH_USER"], let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
-              let data = env["MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"]?.data(using: .utf8) else {
+              let data = env[fixtureKey]?.data(using: .utf8) else {
             throw XCTSkip("Run with the exact stock Jellyfin Movie SubRip fixture.")
         }
         let movie = try XCTUnwrap(JSONDecoder().decode([Movie].self, from: data).first)

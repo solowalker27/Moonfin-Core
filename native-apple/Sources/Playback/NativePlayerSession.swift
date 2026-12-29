@@ -689,7 +689,7 @@ final class NativePlayerSession {
             } catch {
                 guard generation == attempt, !Task.isCancelled else { return }
                 isLoading = false
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 if preparedNativeItem?.jellyfinNativeMovieSubRip != nil {
                     preparedMovieSubRipAwaitingEdlChoice = preparedNativeItem
                 }
@@ -2432,11 +2432,7 @@ final class NativePlayerSession {
         }
         #if os(iOS) || os(tvOS)
         if let selection = request.trackSelection {
-            #if os(iOS)
             let subRip = selection.nativeJellyfinMovieSubRip
-            #else
-            let subRip: PlaybackSubtitleTrack? = nil
-            #endif
             if selection.prefersNativeJellyfinMovieSubtitleOff || subRip != nil {
                 return try await prepareJellyfinNativeMovieSubtitle(selection, subRip: subRip, using: server, attempt: attempt)
             }

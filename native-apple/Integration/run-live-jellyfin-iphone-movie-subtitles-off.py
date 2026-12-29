@@ -32,6 +32,8 @@ TV_DIRECT = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfin
 TV_FALLBACK = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsOffKeepsTheExactServerFallback"
 SRT_HOST = "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneMovieSubRipKeepsTheExactNativeAudioAndCue"
 SRT_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieDetailsSubRip"
+TV_SRT_HOST = "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVMovieSubRipKeepsTheExactNativeAudioAndCue"
+TV_SRT_UI = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsSubRip"
 SRT_MOVIES = (*MOVIES, {"title": "East Signal Test Feature", "codec": "h264", "encoder": "libx264", "start": 12})
 SRT_CUE = "Original French signal"
 
@@ -172,12 +174,10 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Apple TV selectors and an embedded forced cue.")
-    parser.add_argument("--external-subrip", action="store_true", help="Verify exact iPhone external SubRip startup and refusal.")
+    parser.add_argument("--external-subrip", action="store_true", help="Verify exact external SubRip startup and redirect refusal.")
     parser.add_argument("--fallback-only", action="store_true",
                         help="Check only the incompatible Movie’s exact server fallback.")
     args = parser.parse_args()
-    if args.external_subrip and args.apple_tv:
-        parser.error("--external-subrip runs the iPhone SubRip batch")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
@@ -218,13 +218,21 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF": json.dumps(candidates),
                     "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF_FALLBACK": "1" if args.fallback_only else "",
                 })
-                if args.external_subrip:
-                    env["TEST_RUNNER_MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"] = json.dumps(candidates)
-                    tests = (f"{SRT_UI}UsesExactFallback",) if args.fallback_only else (
-                        SRT_HOST, *(f"{SRT_UI}{case}" for case in ("KeepsExactDirectPlay", "UsesExactFallback", "RefusesRedirect"))
-                    )
-                elif args.apple_tv:
+                if args.apple_tv:
                     env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED"] = library
+                if args.external_subrip:
+                    platform = "TV" if args.apple_tv else "IPHONE"
+                    env[f"TEST_RUNNER_MOONFIN_{platform}_MOVIE_EXTERNAL_SUBRIP"] = json.dumps(candidates)
+                    ui = TV_SRT_UI if args.apple_tv else SRT_UI
+                    host = TV_SRT_HOST if args.apple_tv else SRT_HOST
+                    cases = ("UsesExactFallback",) if args.fallback_only else (
+                        "KeepsExactDirectPlay", "UsesExactFallback", "RefusesRedirect",
+                    )
+                    tests = (host,) if not args.fallback_only else ()
+                    if args.apple_tv:
+                        tests = (TV_SEED, *tests)
+                    tests += tuple(f"{ui}{case}" for case in cases)
+                elif args.apple_tv:
                     env["TEST_RUNNER_MOONFIN_TV_MOVIE_SUBTITLES_OFF"] = json.dumps(candidates)
                     tests = (TV_SEED, TV_FALLBACK) if args.fallback_only else (TV_SEED, TV_AVKIT, TV_DIRECT, TV_FALLBACK)
                 else:

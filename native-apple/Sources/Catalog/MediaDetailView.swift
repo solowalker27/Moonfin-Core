@@ -1339,7 +1339,6 @@ struct MediaDetailView: View {
                     switch choices.subtitles {
                     case .off:
                         choices.prefersNativeJellyfinMovieSubtitleOff = true
-                    #if os(iOS)
                     case .track(let index):
                         let sources = current.mediaSources?.filter { $0.id == scope.sourceID }
                         if sources?.count == 1, details.tracks.filter({ $0.id == index }).count == 1 {
@@ -1347,8 +1346,7 @@ struct MediaDetailView: View {
                                 $0.id == index && $0.isJellyfinExternalSubRip
                             }
                         }
-                    #endif
-                    default:
+                    case .automatic:
                         break
                     }
                 }

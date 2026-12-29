@@ -180,7 +180,7 @@ struct PlaybackServer {
             selectedTracks = nil
         }
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let movieSubRip: PlaybackSubtitleTrack? = if request.serverKind == .jellyfin, request.isMovie,
             !request.isEpisode, !request.isAudio, !request.isLive, request.localURL == nil, !googleCast,
             jellyfinBitmapSelection == nil, requestedSource == request.mediaSourceID,
@@ -276,7 +276,7 @@ struct PlaybackServer {
             candidate = info.sources.first
         }
         guard let source = candidate else {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if movieSubRip != nil { throw JellyfinMovieSubtitleFailure.unavailable }
             #endif
             throw PlaybackFailure("The server did not provide the selected media source.")
@@ -307,7 +307,7 @@ struct PlaybackServer {
             throw error
         }
 
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let movieSubRip,
            info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count != 1
             || source.information.tracks.filter({ $0.id == movieSubRip.id }).count != 1
