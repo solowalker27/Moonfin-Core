@@ -14,15 +14,14 @@ struct SearchView: View {
     @State private var titleActionTask: Task<Void, Never>?
     @State private var titleActionFailure: (title: LocalizedStringKey, message: String)?
     @State private var searchPlaylist: SearchPlaylistSelection?
-    #if os(iOS)
     @AppStorage(HomeVisibility.storageKey) private var hiddenHomeTitles = Data()
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
+    #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
     @State private var voiceSearch = NativeVoiceSearch.make()
     #endif
     #if os(tvOS)
-    @Environment(\.catalogIsAtRoot) private var atCatalogRoot
     @Environment(\.catalogOpenFullDetails) private var openFullDetails
     @Environment(\.quickLookRouter) private var quickLookRouter
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -713,11 +712,9 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.movie.favorite.\(item.id)")
         .disabled(titleActionTask != nil)
-        #if os(iOS)
         activityVisibilityActions(for: item, seriesID: nil) {
             isCurrentMovieResult(match, request: request, category: category, revision: revision)
         }
-        #endif
         if kidsModePolicy.allows(.editLibrary) {
             playlistAction(for: match, request: request, category: category, revision: revision)
         }
@@ -896,23 +893,30 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.episode.series.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
-        #if os(iOS)
         activityVisibilityActions(for: item, seriesID: seriesID, matchesCurrentSearch: isCurrent)
-        #endif
         if kidsModePolicy.allows(.editLibrary) {
             playlistAction(for: match, request: request, category: category, revision: revision)
         }
     }
 
-    #if os(iOS)
     private enum ActivityHide: String {
         case resume
         case nextUp = "next-up"
     }
 
+    private var supportsSearchActivityVisibility: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #elseif os(tvOS)
+        true
+        #else
+        false
+        #endif
+    }
+
     @ViewBuilder private func activityVisibilityActions(for item: MediaItem, seriesID: String?,
                                                          matchesCurrentSearch: @escaping @MainActor () -> Bool) -> some View {
-        if UIDevice.current.userInterfaceIdiom == .phone, atCatalogRoot,
+        if supportsSearchActivityVisibility, atCatalogRoot,
            let server = catalog.server, server.session.kind == .jellyfin, accounts.active == server.session {
             let visibility = HomeVisibility(data: hiddenHomeTitles)
             let viewer = server.session.accountID
@@ -964,7 +968,6 @@ struct SearchView: View {
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
         .accessibilityIdentifier("catalog.search.hide-\(row.rawValue).\(item.id)")
     }
-    #endif
 
     private func offersSeriesActions(for match: NativeSearchSections.Match) -> Bool {
         allowsLocalSearchActions && match.item.type == "Series"

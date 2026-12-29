@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify iPhone Search Home hides keep the exact stock Jellyfin bookmarks."""
+"""Verify Apple Search Home hides keep the exact stock Jellyfin bookmarks."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -20,6 +20,10 @@ NEXT_UP = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-next-u
 HIDE = NEXT_UP["HIDE"]
 TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
         "testStockJellyfinIPhoneSearchHidesOnlyTheSelectedLocalActivityWithoutResettingResume")
+TV_SEED = ("MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/"
+           "testSeedStockJellyfinHomeNextUpHideViewers")
+TV_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+           "testStockJellyfinAppleTVSearchHidesOnlyTheSelectedLocalActivityWithoutResettingResume")
 
 
 def add_movies(stock, viewer, other):
@@ -70,7 +74,8 @@ class SearchActivityRelay(HIDE["HideRelay"]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -92,10 +97,10 @@ def main():
     # Reuse the proven stock Episode/Sibling/Next Up fixture while adding a separate Movie library.
     libraries = (("Home Hide Television", "tvshows", "/media/television"),
                  ("Search Activity Movies", "movies", "/media/movies"))
-    temporary = TemporaryDirectory(prefix="moonfin-stock-iphone-search-activity-",
+    temporary = TemporaryDirectory(prefix=f"moonfin-stock-{args.platform}-search-activity-",
                                    dir=args.receipt.resolve().parent)
     with temporary as temp, HIDE["fixture"](Path(temp), media, libraries=libraries) as data:
-        address, (stock, viewer, other, password, _) = data
+        address, (stock, viewer, other, password, peer_password) = data
         NEXT_UP["arrange"](stock, viewer, other, combined=False)
         add_movies(stock, viewer, other)
         before = capture(stock, viewer, other)
@@ -116,12 +121,24 @@ def main():
                 "TEST_RUNNER_MOONFIN_SEARCH_ACTIVITY_KEY": relay.fixture_key,
                 "TEST_RUNNER_MOONFIN_SEARCH_ACTIVITY_STOCK": json.dumps(stock),
             })
+            scheme, tests = "MoonfinNative", (TEST,)
+            if args.platform == "tvos":
+                scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_TEST)
+                env.update({
+                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_URL": env["TEST_RUNNER_MOONFIN_SEARCH_ACTIVITY_URL"],
+                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_USERNAME": HIDE["VIEWER"],
+                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_OTHER_USERNAME": NEXT_UP["OTHER"],
+                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_OTHER_PASSWORD": peer_password,
+                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_STOCK": json.dumps({**stock, "legacyHiddenSeries": None}),
+                })
             try:
                 status = subprocess.run([
-                    "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                    "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                     "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                     "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO", "-jobs", "3",
-                    "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST,
+                    "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                    *("-only-testing:" + test for test in tests),
                 ], env=env).returncode
             finally:
                 relay.shutdown()
@@ -132,7 +149,7 @@ def main():
                 summary = json.loads(subprocess.check_output([
                     "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
                 ]))
-                assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+                assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 assert before == after
                 assert not any(relay.receipt[key] for key in ("transport", "edl", "writes", "otherWrites"))
             return status

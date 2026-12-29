@@ -1504,7 +1504,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let viewer: String
             let otherViewer: String
             let combined: Bool
-            let legacyHiddenSeries: String
+            let legacyHiddenSeries: String?
         }
         func signIn(_ role: String) async throws -> ServerSession {
             let prefix = "MOONFIN_TV_NEXT_UP_HIDE_\(role)"
@@ -1532,8 +1532,8 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         }
         defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
-        let legacy = [active.accountID: Set(["series:\(stock.legacyHiddenSeries)"])]
-        defaults.set(try JSONEncoder().encode(legacy), forKey: "hiddenHomeTitles")
+        let legacy = stock.legacyHiddenSeries.map { [active.accountID: Set(["series:\($0)"])] } ?? [:]
+        defaults.set(try JSONEncoder().encode(legacy), forKey: HomeVisibility.storageKey)
         let accounts = Accounts(demo: false, defaults: defaults)
         let fixtureViewers = Set([active.userName, other.userName])
         for saved in accounts.saved where saved.baseURL.host == "127.0.0.1" && fixtureViewers.contains(saved.userName) {
