@@ -587,6 +587,7 @@ struct LibraryItemsView: View {
     var studio: MediaItem? = nil
     var genreScope: GenreScope? = nil
     var usesTypedGenreGrouping = false
+    var genreLibraryScopeMenu: GenreLibraryScopeMenu? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(Accounts.self) private var accounts: Accounts?
     #if os(iOS)
@@ -599,6 +600,7 @@ struct LibraryItemsView: View {
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     private enum BrowseFocus: Hashable {
         case alphabet
+        case genreLibraryScope
         case genres
         case options
         case title(String, groupID: String? = nil)
@@ -988,6 +990,11 @@ struct LibraryItemsView: View {
     }
 
     @ViewBuilder private var browseActions: some View {
+        #if os(tvOS)
+        if let genreLibraryScopeMenu {
+            genreLibraryScopeMenu.focused($browseFocus, equals: .genreLibraryScope)
+        }
+        #endif
         if let library, library.collectionType == "photos", items.contains(where: { $0.type == "Photo" }) {
             PhotoGalleryButton(catalog: catalog, album: library)
         }
@@ -1703,12 +1710,10 @@ private struct GenreLibraryFilterView: View {
 
     static func isAvailable(catalog: CatalogModel, accounts: Accounts, policy: KidsModePolicy) -> Bool {
         #if os(iOS)
-        guard let session = catalog.server?.session else { return false }
-        return UIDevice.current.userInterfaceIdiom == .phone && session.kind == .jellyfin &&
-            accounts.active == session && !policy.enabled
-        #else
-        return false
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
         #endif
+        guard let session = catalog.server?.session else { return false }
+        return session.kind == .jellyfin && accounts.active == session && !policy.enabled
     }
 
     private var libraries: [MediaItem] {
@@ -1721,35 +1726,56 @@ private struct GenreLibraryFilterView: View {
     var body: some View {
         let available = Self.isAvailable(catalog: catalog, accounts: accounts, policy: kidsModePolicy)
         let library = libraries.first { $0.id == selectedLibraryID }
+        let menu = available && (!libraries.isEmpty || selectedLibraryID != nil)
+            ? GenreLibraryScopeMenu(libraries: libraries, library: library, selection: $selectedLibraryID)
+            : nil
         Group {
             if available && (selectedLibraryID == nil || library != nil) {
                 LibraryItemsView(catalog: catalog, library: library, open: open, genre: genre,
                                  genreScope: library.flatMap { GenreScope.library($0.collectionType) } ?? .moviesAndShows,
-                                 usesTypedGenreGrouping: library != nil)
+                                 usesTypedGenreGrouping: library != nil, genreLibraryScopeMenu: menu)
                     .id(selectedLibraryID)
             } else {
                 ContentUnavailableView("Libraries Unavailable", systemImage: "rectangle.stack")
                     .navigationTitle(genre.name)
+                    #if os(tvOS)
+                    .safeAreaInset(edge: .top) {
+                        if let menu {
+                            menu.frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, CatalogLayout.inset)
+                        }
+                    }
+                    #endif
             }
         }
+        #if os(iOS)
         .toolbar {
-            if available, !libraries.isEmpty || selectedLibraryID != nil {
-                ToolbarItem {
-                    Menu {
-                        Picker("Library", selection: $selectedLibraryID) {
-                            Text("All Libraries").tag(nil as String?)
-                            ForEach(libraries) { library in
-                                Text(library.name).tag(Optional(library.id))
-                            }
-                        }
-                        .pickerStyle(.inline)
-                    } label: {
-                        Label(library?.name ?? String(localized: "All Libraries"), systemImage: "rectangle.stack")
-                    }
-                    .accessibilityIdentifier("catalog.genre.library-filter")
+            if let menu {
+                ToolbarItem { menu }
+            }
+        }
+        #endif
+    }
+}
+
+struct GenreLibraryScopeMenu: View {
+    let libraries: [MediaItem]
+    let library: MediaItem?
+    @Binding var selection: String?
+
+    var body: some View {
+        Menu {
+            Picker("Library", selection: $selection) {
+                Text("All Libraries").tag(nil as String?)
+                ForEach(libraries) { library in
+                    Text(library.name).tag(Optional(library.id))
                 }
             }
+            .pickerStyle(.inline)
+        } label: {
+            Label(library?.name ?? String(localized: "All Libraries"), systemImage: "rectangle.stack")
         }
+        .accessibilityIdentifier("catalog.genre.library-filter")
     }
 }
 

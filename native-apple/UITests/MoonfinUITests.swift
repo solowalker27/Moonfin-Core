@@ -9880,7 +9880,12 @@ final class MoonfinUITests: XCTestCase {
         try await verifyAppleTVJellyfinGroupedLibrary(.typedGenre)
     }
 
-    private enum StockLibraryGrouping { case decade, rating, metadata, series, favoriteFocus, typedGenre }
+    @MainActor
+    func testAppleTVJellyfinGenreLibraryPickerKeepsExactScopedResults() async throws {
+        try await verifyAppleTVJellyfinGroupedLibrary(.genreLibraryFilter)
+    }
+
+    private enum StockLibraryGrouping { case decade, rating, metadata, series, favoriteFocus, typedGenre, genreLibraryFilter }
 
     @MainActor
     private func verifyAppleTVJellyfinGroupedLibrary(_ grouping: StockLibraryGrouping) async throws {
@@ -9946,7 +9951,15 @@ final class MoonfinUITests: XCTestCase {
                 let fields: String
             }
             let pages: [Page]
+            struct HeldGenrePage: Decodable { let parent: String }
+            struct GenreReply: Decodable {
+                let parent: String?
+                let offset: Int
+                let status: Int
+            }
             let genrePages: [GenrePage]?
+            let heldGenrePages: [HeldGenrePage]?
+            let genreReplies: [GenreReply]?
             let facets: [Facet]
             let transport: [Event]
             let details: [Details]
@@ -9959,8 +9972,9 @@ final class MoonfinUITests: XCTestCase {
             let serverSearches: Int
             let heldFavorite: HeldFavorite?
         }
-        func receipt() async throws -> Receipt {
-            var request = URLRequest(url: url.appending(path: "fixture/state"))
+        func receipt(_ route: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = route == "release" ? "POST" : "GET"
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             let (data, response) = try await URLSession.shared.data(for: request)
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
@@ -9985,6 +9999,7 @@ final class MoonfinUITests: XCTestCase {
         let libraries = element("Libraries", in: app)
         let settings = element("Settings", in: app)
         let options = element("catalog.view-options", in: app)
+        let libraryFilter = element("catalog.genre.library-filter", in: app)
         let genres = element("catalog.genres", in: app)
         let jump = element("catalog.alphabet.jump", in: app)
         let search = app.textFields["catalog.library.search"].firstMatch
@@ -9997,7 +10012,8 @@ final class MoonfinUITests: XCTestCase {
         func focused(_ control: XCUIElement) -> Bool {
             guard control.exists else { return false }
             if control.hasFocus { return true }
-            return control.otherElements.allElementsBoundByAccessibilityElement.contains { $0.exists && $0.hasFocus }
+            let descendants = control == libraryFilter ? control.descendants(matching: .any) : control.otherElements
+            return descendants.allElementsBoundByAccessibilityElement.contains { $0.exists && $0.hasFocus }
         }
         func menuFocused(_ title: String) -> Bool {
             // tvOS can change a menu row between Cell and Other as it scrolls into focus.
@@ -10051,14 +10067,14 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(bar.waitForNonExistence(timeout: timeout), app.debugDescription)
         }
         func openOptions() {
-            let headers = [search, genres, options, jump]
+            let headers = [search, genres, libraryFilter, options, jump]
             for _ in 0..<8 where !headers.contains(where: focused) {
                 remote.press(focused(libraries) ? .down : .up)
             }
             for _ in 0..<5 where !focused(options) {
                 if focused(jump) || focused(search) {
                     remote.press(.left)
-                } else if focused(genres) {
+                } else if focused(genres) || focused(libraryFilter) {
                     remote.press(.right)
                 }
             }
@@ -10107,6 +10123,130 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(focused(account) || focused(profileRow), app.debugDescription)
             remote.press(.select)
             XCTAssertTrue(account.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+
+        if grouping == .genreLibraryFilter {
+            let movieParent = try id("OWNED")
+            let seriesParent = try id("SERIES")
+            let genre = try id("MOVIE_GENRE")
+            let movie = card(try id("NEWEST"))
+            let seriesID = try id("SERIES_NEWEST")
+            let show = card(seriesID)
+            let listing = app.navigationBars["Showcase"]
+            func pages(in parent: String?, offsets: [Int]) async throws -> [Receipt.GenrePage] {
+                let report = try await received("The selected scope must step through its exact Genre cursor.") {
+                    ($0.genrePages ?? []).filter { $0.parent == parent }.count >= offsets.count
+                }
+                let pages = (report.genrePages ?? []).filter { $0.parent == parent }
+                XCTAssertEqual(pages.map(\.offset), offsets)
+                let type = parent == movieParent ? "Movie" : parent == seriesParent ? "Series" : "Movie,Series"
+                XCTAssertTrue(pages.allSatisfy { page in
+                    page.authorized && page.genre == genre && page.types == type && page.recursive == "true" &&
+                        page.fields.split(separator: ",").contains("Studios") == (parent != nil)
+                })
+                return pages
+            }
+            func focusRow(_ identifier: String) {
+                let link = element(identifier, in: app)
+                let row = app.cells.containing(.button, identifier: identifier).firstMatch
+                for _ in 0..<16 where !focused(row) && !focused(link) { remote.press(.down) }
+                for _ in 0..<16 where !focused(row) && !focused(link) { remote.press(.up) }
+                XCTAssertTrue(focused(row) || focused(link), app.debugDescription)
+            }
+            func focusLibraryFilter() async throws {
+                let headers = [libraryFilter, options, jump]
+                for _ in 0..<8 where !headers.contains(where: focused) {
+                    remote.press(focused(libraries) ? .down : .up)
+                }
+                for _ in 0..<4 where !focused(libraryFilter) { remote.press(.left) }
+                try await waitForFocus(libraryFilter)
+            }
+            func chooseLibrary(_ name: String) async throws {
+                try await focusLibraryFilter()
+                remote.press(.select)
+                XCTAssertTrue(element(name, in: app).waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertTrue(element("All Libraries", in: app).exists, app.debugDescription)
+                for _ in 0..<8 where !menuFocused(name) { remote.press(.down) }
+                for _ in 0..<8 where !menuFocused(name) { remote.press(.up) }
+                XCTAssertTrue(menuFocused(name), app.debugDescription)
+                remote.press(.select)
+            }
+            func studioCard(_ studio: String) -> XCUIElement {
+                element("catalog.library.studio.\(studio).item.\(seriesID)", in: app)
+            }
+
+            focusTopTab(libraries)
+            let allGenres = element("catalog.genres.all", in: app)
+            if !allGenres.waitForExistence(timeout: 2) { remote.press(.select) }
+            focusRow("catalog.genres.all")
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars["Genres"].waitForExistence(timeout: timeout), app.debugDescription)
+            focusRow("genre." + genre)
+            remote.press(.select)
+            XCTAssertTrue(listing.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(libraryFilter.waitForExistence(timeout: timeout), "Select the Genre library with Siri Remote.")
+            XCTAssertTrue(movie.waitForExistence(timeout: timeout) && show.exists, app.debugDescription)
+            _ = try await pages(in: nil, offsets: [0])
+
+            try await chooseLibrary("Metadata Archive")
+            _ = try await received("The first Movie request remains held before switching to Series.") {
+                $0.heldGenrePages?.map(\.parent) == [movieParent] &&
+                    $0.genreReplies?.contains { $0.parent == movieParent } == false
+            }
+            try await chooseLibrary("Series Archive")
+            XCTAssertTrue(show.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(movie.exists)
+            try await focusLibraryFilter()
+            _ = try await receipt("release")
+            _ = try await received("Stock must return the old authorized Movie page after the switch.") {
+                $0.genreReplies?.contains { $0.parent == movieParent && $0.offset == 0 && $0.status == 200 } == true
+            }
+            XCTAssertTrue(show.exists && focused(libraryFilter), app.debugDescription)
+            XCTAssertFalse(movie.exists)
+
+            chooseGrouping("Studio")
+            let initial = try await pages(in: seriesParent, offsets: [0, 60])
+            let first = studioCard("A24")
+            let exact = studioCard("Warner Bros.")
+            XCTAssertTrue(first.waitForExistence(timeout: timeout) && exact.exists, app.debugDescription)
+            for _ in 0..<8 where !focused(exact) {
+                let siblings = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@",
+                    "catalog.library.studio.Warner Bros..item."))
+                remote.press(siblings.allElementsBoundByAccessibilityElement.contains(where: focused) ? .left : .down)
+            }
+            try await waitForFocus(exact)
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: timeout), app.debugDescription)
+            _ = try await received("Only the owning viewer's exact Series should open.") {
+                $0.details.contains { $0.item == seriesID && $0.role == "owner" && $0.authorized && $0.status == 200 }
+            }
+            remote.press(.menu)
+            XCTAssertTrue(listing.waitForExistence(timeout: timeout), app.debugDescription)
+            try await waitForFocus(exact)
+            XCTAssertFalse(focused(first))
+            let returned = try await pages(in: seriesParent, offsets: [0, 60])
+            XCTAssertEqual(returned, initial)
+
+            try await chooseLibrary("Metadata Archive")
+            XCTAssertTrue(movie.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(show.exists || first.exists)
+            chooseGrouping("Decade (Year)")
+            _ = try await pages(in: movieParent, offsets: [0, 0, 60])
+            XCTAssertTrue(app.staticTexts["catalog.library.decade.2010"].waitForExistence(timeout: timeout))
+
+            try await chooseLibrary("All Libraries")
+            XCTAssertTrue(movie.waitForExistence(timeout: timeout) && show.exists, app.debugDescription)
+            XCTAssertFalse(app.staticTexts["catalog.library.decade.2010"].exists)
+            _ = try await pages(in: nil, offsets: [0, 0])
+            try await chooseLibrary("Series Archive")
+            XCTAssertTrue(first.waitForExistence(timeout: timeout) && exact.exists, app.debugDescription)
+            _ = try await pages(in: seriesParent, offsets: [0, 60, 0, 60])
+            let final = try await receipt()
+            XCTAssertEqual(Set(final.details.filter { $0.role == "owner" && $0.authorized && $0.status == 200 }.map(\.item)),
+                           [seriesID])
+            XCTAssertTrue(final.genrePages?.allSatisfy(\.authorized) == true)
+            XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty)
+            return
         }
 
         if grouping == .typedGenre {
@@ -10235,7 +10375,7 @@ final class MoonfinUITests: XCTestCase {
         let libraryName = switch grouping {
         case .decade: "Decade Archive"
         case .rating: "Rating Archive"
-        case .metadata, .favoriteFocus, .typedGenre: "Metadata Archive"
+        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter: "Metadata Archive"
         case .series: "Series Archive"
         }
         let independentName = series ? "Metadata Archive" : "Other " + libraryName

@@ -54,6 +54,8 @@ TV_LIBRARY_GENRE_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinGroupsMoviesAndSeriesInsideTheirLibraryGenres")
 IPHONE_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                      "testStockIPhoneJellyfinGenreLibraryPickerKeepsExactScopedResults")
+TV_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                "testAppleTVJellyfinGenreLibraryPickerKeepsExactScopedResults")
 GROUPING_GENRE = "Showcase"
 TV_LIBRARY_SERIES_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                  "testAppleTVJellyfinSeriesLibraryGroupsAndPreservesTheExactOccurrence")
@@ -1009,7 +1011,7 @@ class TypedLibraryGenreGroupingRelay(TVLibraryDecadeRelay):
         return super().catalog_rejection(path, query)
 
 
-class IPhoneGenreLibraryFilterRelay(TypedLibraryGenreGroupingRelay):
+class GenreLibraryFilterRelay(TypedLibraryGenreGroupingRelay):
     def catalog_rejection(self, path, query):
         genre = query.get("genreids")
         if path.endswith("/Items") and genre and not query.get("parentid"):
@@ -1231,6 +1233,8 @@ def main():
                       help="Exercise native Apple TV grouping rails inside typed Jellyfin library genres.")
     mode.add_argument("--iphone-genre-library-filter", action="store_true",
                       help="Exercise changing the authorized local Library scope from an iPhone Genre.")
+    mode.add_argument("--tv-genre-library-filter", action="store_true",
+                      help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
                       help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
     mode.add_argument("--iphone-library-groups", action="store_true", help="Exercise iPhone Movie and Series grouping by all stock metadata.")
@@ -1249,10 +1253,10 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    genre_library_filter = options.iphone_genre_library_filter
+    genre_library_filter = options.iphone_genre_library_filter or options.tv_genre_library_filter
     genre_groups = options.iphone_library_genre_groups or options.tv_library_genre_groups or genre_library_filter
-    iphone_groups = options.iphone_library_groups or options.iphone_library_genre_groups or genre_library_filter
-    series_groups = iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups
+    iphone_groups = options.iphone_library_groups or options.iphone_library_genre_groups or options.iphone_genre_library_filter
+    series_groups = iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups or options.tv_genre_library_filter
     grouped_favorite = options.tv_library_grouped_favorite_focus
     grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
                       or grouped_favorite or series_groups)
@@ -1279,7 +1283,9 @@ def main():
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
     elif genre_library_filter:
-        fixture, test, handler = "iphone-genre-library-filter", IPHONE_GENRE_LIBRARY_FILTER_TEST, IPhoneGenreLibraryFilterRelay
+        fixture = "tv-genre-library-filter" if options.tv_genre_library_filter else "iphone-genre-library-filter"
+        test = TV_GENRE_LIBRARY_FILTER_TEST if options.tv_genre_library_filter else IPHONE_GENRE_LIBRARY_FILTER_TEST
+        handler = GenreLibraryFilterRelay
     elif genre_groups:
         fixture = "tv-library-genre-groups" if options.tv_library_genre_groups else "iphone-library-genre-groups"
         test = TV_LIBRARY_GENRE_GROUPS_TEST if options.tv_library_genre_groups else IPHONE_LIBRARY_GENRE_GROUPS_TEST
