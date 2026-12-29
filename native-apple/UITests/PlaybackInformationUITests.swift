@@ -4407,16 +4407,21 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode() async throws {
-        try await verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: false)
+        try await verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: false, usesHLS: false)
     }
 
     @MainActor
     func testStockJellyfinIPhoneSecondarySettingsRankWithoutSelectingAndPreserveChoice() async throws {
-        try await verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: true)
+        try await verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: true, usesHLS: false)
     }
 
     @MainActor
-    private func verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: Bool) async throws {
+    func testStockJellyfinIPhoneSecondaryHLSSettingsAndExactEpisodeChoice() async throws {
+        try await verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: true, usesHLS: true)
+    }
+
+    @MainActor
+    private func verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: Bool, usesHLS: Bool) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 struct Track: Decodable { let id: Int; let name: String; let cue: String }
@@ -4425,6 +4430,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 let title: String
                 let startTicks: Int64
                 let tracks: [String: Track]
+                let primaryAudio: Int?
             }
             let series: String
             let season: String
@@ -4535,10 +4541,10 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             XCTAssertFalse(option.exists, app.debugDescription)
         }
-        func verifyPrimary() {
+        func verifyPrimary(_ title: String = "English") {
             let captions = playerButton("playback.externalSubtitles")
-            let english = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS[c] %@", "English"), object: captions)
-            XCTAssertEqual(XCTWaiter.wait(for: [english], timeout: 6), .completed, app.debugDescription)
+            let selected = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS[c] %@", title), object: captions)
+            XCTAssertEqual(XCTWaiter.wait(for: [selected], timeout: 6), .completed, app.debugDescription)
         }
         func choosePrimary() {
             playerButton("playback.externalSubtitles").tap()
@@ -4559,7 +4565,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue((playerButton("playback.audioTracks").value as? String)?.contains("English") == true)
         }
         func verifyVisible(_ secondaryTrack: Stock.Episode.Track, name: String) throws {
-            verifyPrimary()
+            verifyPrimary(usesHLS ? "Off" : "English")
             XCTAssertTrue(secondary.wait(for: \.label, toEqual: secondaryTrack.cue, timeout: 8), app.debugDescription)
             let photo = XCUIScreen.main.screenshot()
             let picture = try XCTUnwrap(photo.image.cgImage)
@@ -4595,7 +4601,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             let session = try XCTUnwrap(start.session)
             XCTAssertEqual(start.source, episode.source)
-            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.method, usesHLS ? "Transcode" : "DirectPlay")
             XCTAssertEqual(start.ticks, episode.startTicks)
             XCTAssertTrue(start.authorized)
             let edl = try await wait("Use the exact Episode EDL.", after: count) {
@@ -4637,6 +4643,118 @@ final class PlaybackInformationUITests: XCTestCase {
             let startIndex = try XCTUnwrap(history.firstIndex { $0.event == "start" && $0.session == current })
             XCTAssertLessThan(stopIndex, startIndex)
             return current
+        }
+
+        if usesHLS {
+            let otherSpanish = try XCTUnwrap(first.tracks["spa"])
+            XCTAssertEqual(otherSpanish.name, spanish.name)
+            XCTAssertNotEqual(otherSpanish.cue, spanish.cue)
+            let detailsSubtitles = app.buttons["detail.subtitles"].firstMatch
+
+            func chooseDetailsSubtitle(_ title: String) {
+                for _ in 0..<5 where !detailsSubtitles.isHittable { app.swipeUp() }
+                XCTAssertTrue(detailsSubtitles.isHittable, app.debugDescription)
+                detailsSubtitles.tap()
+                let sheet = app.navigationBars["Subtitle Track"]
+                XCTAssertTrue(sheet.waitForExistence(timeout: 6), app.debugDescription)
+                app.buttons[title].firstMatch.tap()
+                XCTAssertTrue(sheet.waitForNonExistence(timeout: 6), app.debugDescription)
+                XCTAssertEqual(detailsSubtitles.value as? String, title)
+            }
+
+            func navigateTo(_ episode: Stock.Episode) {
+                let back = app.navigationBars["Details"].buttons["BackButton"].firstMatch
+                XCTAssertTrue(back.isHittable, app.debugDescription)
+                back.tap()
+                let card = app.buttons["catalog.item." + episode.item].firstMatch
+                XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+                card.tap()
+            }
+
+            func startHLS(_ episode: Stock.Episode, primary: String, encodedIndex: Int = -1) async throws -> String {
+                chooseDetailsSubtitle(primary)
+                let before = try await events().count
+                for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+                openPlayback(in: app)
+                let session = try await opened(episode, after: before)
+                let manifest = try await wait("The exact root and source must return the stock HLS playlist.", after: before) {
+                    $0.event == "secondaryHLSRoot" && $0.session == session && $0.status == 200
+                }
+                XCTAssertEqual(manifest.item, episode.item)
+                XCTAssertEqual(manifest.source, episode.source)
+                XCTAssertTrue(manifest.authorized)
+                XCTAssertEqual(manifest.hlsSubtitleIndex, encodedIndex)
+                XCTAssertEqual(manifest.hlsAudioIndex, try XCTUnwrap(episode.primaryAudio))
+                if encodedIndex >= 0 { XCTAssertEqual(manifest.hlsSubtitleMethod, "encode") }
+                return session
+            }
+
+            func stopHLS(_ session: String, episode: Stock.Episode) async throws {
+                await closeNativePlayer(in: app, returningTo: episode.title, scrollsToReturnedTitle: true)
+                _ = try await stop(session, episode: episode)
+                let freed = try await wait("Every exact accepted HLS Stop releases its own encoder.") {
+                    $0.event == "encoderRelease" && $0.session == session && $0.status == 204
+                }
+                XCTAssertTrue(freed.authorized)
+            }
+
+            let original = try await startHLS(next, primary: "Off")
+            verifyPrimary("Off")
+            let beforeSelection = try await events()
+            XCTAssertFalse(beforeSelection.contains { $0.event == "subtitle" })
+            playerButton("playback.externalSubtitles").tap()
+            app.buttons["playback.secondarySubtitle"].firstMatch.tap()
+            let ranked = app.buttons[spanish.name].firstMatch
+            let frenchOption = app.buttons[decoy.name].firstMatch
+            XCTAssertTrue(ranked.waitForExistence(timeout: 5) && frenchOption.isHittable, app.debugDescription)
+            XCTAssertLessThan(ranked.frame.midY, frenchOption.frame.midY, "The preferred language only ranks the distinct sidecars.")
+            tapMenuItem(ranked)
+            try verifyVisible(spanish, name: "Stock HLS exact selected Spanish on the original Episode clock")
+            try await stopHLS(original, episode: next)
+
+            let burned = try await startHLS(next, primary: decoy.name, encodedIndex: decoy.id)
+            let burnedPicture = try await verifyAlternateAACVisibleText(decoy.cue, decoys: [spanish.cue])
+            attach(burnedPicture, named: "Stock HLS authored burned-in French with no saved secondary overlay")
+            XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
+            try await stopHLS(burned, episode: next)
+
+            navigateTo(first)
+            let other = try await startHLS(first, primary: "Off")
+            verifyPrimary("Off")
+            XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
+            try await stopHLS(other, episode: first)
+
+            navigateTo(next)
+            let restored = try await startHLS(next, primary: "Off")
+            try verifyVisible(spanish, name: "Stock HLS exact restored Spanish after burned-in and other Episode playback")
+            chooseSecondary(nil)
+            try await stopHLS(restored, episode: next)
+
+            let staysOff = try await startHLS(next, primary: "Off")
+            verifyPrimary("Off")
+            XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
+            try await stopHLS(staysOff, episode: next)
+
+            let final = try await events()
+            XCTAssertEqual(Set(sessions).count, 5)
+            XCTAssertEqual(final.filter { $0.event == "start" }.compactMap(\.session), sessions)
+            XCTAssertEqual(final.filter { $0.event == "stop" }.compactMap(\.session), sessions)
+            XCTAssertEqual(final.filter { $0.event == "encoderRelease" }.compactMap(\.session), sessions)
+            let reads = final.enumerated().filter { $0.element.event == "subtitle" }
+            XCTAssertEqual(reads.count, 2)
+            for (read, expectedSession) in zip(reads, [original, restored]) {
+                XCTAssertTrue(read.element.authorized)
+                XCTAssertEqual(read.element.status, 200)
+                XCTAssertEqual(read.element.item, next.item)
+                XCTAssertEqual(read.element.source, next.source)
+                XCTAssertEqual(read.element.subtitleIndex, spanish.id)
+                let opened = try XCTUnwrap(final.firstIndex { $0.event == "secondaryHLSRoot" && $0.session == expectedSession })
+                let closed = try XCTUnwrap(final.firstIndex { $0.event == "stop" && $0.session == expectedSession })
+                XCTAssertLessThan(opened, read.offset)
+                XCTAssertLessThan(read.offset, closed)
+            }
+            XCTAssertFalse(final.contains { $0.event == "stream" })
+            return
         }
 
         if checksPreferences {

@@ -237,7 +237,7 @@ struct NativePlayerView: View {
         if isStandaloneJellyfinVideo { return tvSecondarySubtitlePreferences.tracks(for: session) }
         #elseif os(iOS)
         if let settings = session.iPhoneSecondarySubtitleSettings {
-            return SecondarySubtitleRules.offeredTracks(session.externalSubtitleTracks, primary: session.selectedExternalSubtitle,
+            return SecondarySubtitleRules.offeredTracks(session.secondarySubtitleTracks, primary: session.selectedExternalSubtitle,
                                                         secondary: session.selectedSecondaryExternalSubtitle,
                                                         enabled: settings.enabled, preferredLanguage: settings.language)
         }
@@ -950,10 +950,11 @@ struct NativePlayerView: View {
                     NativeAudioTrackMenu(session: session, onInteraction: revealPlayerActions,
                                          onAudioChoice: standalonePhoneAudioMemory, jellyfinHLSAudio: jellyfinHLSAudio)
                 }
+                let secondarySubtitles = session.offersDownloadedSubtitleOff ? [] : offeredSecondarySubtitles
                 if !session.isFinished, session.prompt == nil,
-                   canDownloadSubtitles || session.offersPrimarySubtitleTracks {
+                   canDownloadSubtitles || session.offersPrimarySubtitleTracks || !secondarySubtitles.isEmpty {
                     NativeSubtitleMenu(
-                        session: session, secondaryTracks: session.offersDownloadedSubtitleOff ? [] : offeredSecondarySubtitles,
+                        session: session, secondaryTracks: secondarySubtitles,
                         download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
                         adjustPrimaryDelay: { activeSubtitleDelayTrack = .primary },
                         adjustPrimaryAppearance: iPhonePrimaryTextAppearanceAction,

@@ -18,6 +18,9 @@ struct PlaybackServer {
         let runtime: Double?
         let method: String
         var externalSubtitles: [PlaybackSubtitleTrack] = []
+        #if os(iOS)
+        var verifiedIPhoneHLSSecondarySubRip: [PlaybackSubtitleTrack] = []
+        #endif
         var preferredExternalSubtitle: Int? = nil
         var usesPlexPreplaySubtitle = false
         var preferredPlexAudio: PlexPreplayAudio.Choice?
@@ -416,7 +419,7 @@ struct PlaybackServer {
                 externalSubtitles.append(contentsOf: sidecars)
             }
         }
-        let resolved = Stream(
+        var resolved = Stream(
             url: finalURL,
             sourceID: source.id,
             sessionID: info.sessionID,
@@ -433,6 +436,21 @@ struct PlaybackServer {
             jellyfinBitmapTracks: bitmapTracks,
             jellyfinBitmapSelection: selectedBitmap
         )
+        #if os(iOS)
+        if !googleCast, request.isEpisode, request.episodeContext != nil,
+           source.id.caseInsensitiveCompare(request.itemID) == .orderedSame,
+           info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count == 1,
+           let hlsQuery = jellyfinHLSQuery(in: resolved) {
+            let captions = Self.jellyfinSubtitleQuery(in: hlsQuery)
+            if captions.indices == ["-1"], captions.methods.isEmpty || captions.methods == ["encode"] {
+                let sidecars = source.mediaStreams?.tracks ?? []
+                resolved.verifiedIPhoneHLSSecondarySubRip = sidecars.filter { track in
+                    track.supportsSecondary && track.isJellyfinExternalSubRip
+                        && source.information.tracks.filter { $0.id == track.id }.count == 1
+                }
+            }
+        }
+        #endif
         #if os(iOS) || os(tvOS)
         if !googleCast, selectedTracks?.subtitles == .off, subtitleIndices == ["-1"],
            jellyfinHLSAudio(in: resolved) != nil {
@@ -576,7 +594,19 @@ struct PlaybackServer {
         let supportsEpisode = request.isEpisode && request.episodeContext != nil && request.trackSelection?.subtitles == .off
         let supportsTitle = request.isMovie || supportsEpisode
         #endif
-        guard request.serverKind == .jellyfin, supportsTitle, !request.isLive, !request.isAudio,
+        guard supportsTitle, let query = jellyfinHLSQuery(in: stream) else { return nil }
+        let subtitles = Self.jellyfinSubtitleQuery(in: query)
+        let selection = query.filter { $0.name.caseInsensitiveCompare("AudioStreamIndex") == .orderedSame }
+        guard selection.count == 1, let selected = selection.first?.value.flatMap(Int.init),
+              subtitles.indices.isEmpty || subtitles.indices == ["-1"],
+              let audio = stream.information?.audio, audio.count > 1,
+              Set(audio.map(\.id)).count == audio.count,
+              audio.contains(where: { $0.id == selected }) else { return nil }
+        return JellyfinHLSAudioMenu(selected: selected, tracks: audio)
+    }
+
+    private func jellyfinHLSQuery(in stream: Stream) -> [URLQueryItem]? {
+        guard request.serverKind == .jellyfin, !request.isLive, !request.isAudio,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
               request.deviceID?.isEmpty == false, stream.method == "Transcode", stream.usesServerEncoder,
@@ -598,15 +628,9 @@ struct PlaybackServer {
             let matches = query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
             return matches.count == 1 ? matches[0].value : nil
         }
-        let subtitles = Self.jellyfinSubtitleQuery(in: query)
         guard value("MediaSourceId")?.caseInsensitiveCompare(source) == .orderedSame,
-              value("PlaySessionId") == session,
-              let selected = value("AudioStreamIndex").flatMap(Int.init),
-              subtitles.indices.isEmpty || subtitles.indices == ["-1"],
-              let audio = stream.information?.audio, audio.count > 1,
-              Set(audio.map(\.id)).count == audio.count,
-              audio.contains(where: { $0.id == selected }) else { return nil }
-        return JellyfinHLSAudioMenu(selected: selected, tracks: audio)
+              value("PlaySessionId") == session else { return nil }
+        return query
     }
 
     func replacingJellyfinHLSAudio(_ id: Int, in previous: Stream, position: Double,

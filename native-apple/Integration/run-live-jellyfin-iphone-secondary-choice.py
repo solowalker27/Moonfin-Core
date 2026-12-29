@@ -5,6 +5,7 @@ import argparse
 from http.server import ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -28,15 +29,16 @@ EPISODES = (
 TESTS = {
     "restore": "testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode",
     "settings": "testStockJellyfinIPhoneSecondarySettingsRankWithoutSelectingAndPreserveChoice",
+    "hls-settings": "testStockJellyfinIPhoneSecondaryHLSSettingsAndExactEpisodeChoice",
 }
 
 
-def write_episodes(root):
+def write_episodes(root, episodes=EPISODES):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
     (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
-    for ordinal, (name, cut, captions) in enumerate(EPISODES, 1):
+    for ordinal, (name, cut, captions) in enumerate(episodes, 1):
         stem = season / f"{SERIES} S01E0{ordinal}"
         DIAGNOSTICS["write_movie"](stem.with_suffix(".mp4"), "libx264", "640x360", duration=85,
                                    color="navy", dual_audio=True)
@@ -66,7 +68,7 @@ def write_episodes(root):
             multiplexed.replace(original)
 
 
-def prepare(address):
+def prepare(address, authored_episodes=EPISODES):
     admin = Jellyfin(address)
     DIAGNOSTICS["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -93,7 +95,7 @@ def prepare(address):
             if [episode.get("IndexNumber") for episode in episodes] == [1, 2] and all(
                     episode.get("MediaSources") and sum(track["Type"] == "Subtitle" for track in
                     episode["MediaSources"][0]["MediaStreams"]) == len(authored[2])
-                    for episode, authored in zip(episodes, EPISODES)):
+                    for episode, authored in zip(episodes, authored_episodes)):
                 break
         sleep(1)
     else:
@@ -101,11 +103,13 @@ def prepare(address):
     season, = viewer.request(f"/Shows/{item}/Seasons?UserId={user}")["Items"]
     library, = [row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == LIBRARY]
     stock = {"series": item, "season": season["Id"], "library": library, "episodes": []}
-    for episode, (name, cut, captions) in zip(episodes, EPISODES):
+    for episode, (name, cut, captions) in zip(episodes, authored_episodes):
         source, = episode["MediaSources"]
         assert episode["Name"] == name and source["Container"] == "mp4" and source["Id"] == episode["Id"]
         media = source["MediaStreams"]
-        assert {track["Language"] for track in media if track["Type"] == "Audio"} == {"eng", "jpn"}
+        audio = [track for track in media if track["Type"] == "Audio"]
+        assert {track["Language"] for track in audio} == {"eng", "jpn"}
+        primary_audio, = [track["Index"] for track in audio if track["Language"] == "eng"]
         tracks = {}
         for language, cue in captions.items():
             row, = [track for track in media if track["Type"] == "Subtitle" and track["Language"] == language]
@@ -120,16 +124,35 @@ def prepare(address):
         edl = f"/Plugins/Edl/ByItem/{episode['Id']}?" + urlencode({"mediaSourceId": source["Id"]})
         assert viewer.request(edl).decode().strip() == f"0 {cut} 0"
         stock["episodes"].append({"item": episode["Id"], "source": source["Id"], "title": name,
-                                  "startTicks": cut * 10_000_000, "tracks": tracks})
+                                  "startTicks": cut * 10_000_000, "tracks": tracks, "primaryAudio": primary_audio})
     return stock, user, password
+
+
+class SecondaryChoiceRelay(DIAGNOSTICS["DiagnosticRelay"]):
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        fields = path.lower().split("/")
+        if self.command != "GET" or len(fields) != 4 or fields[1] != "videos" or fields[3] != "master.m3u8":
+            return
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        selected = query.get("subtitlestreamindex", "")
+        with self.server.lock:
+            self.server.receipt["events"].append({
+                "event": "secondaryHLSRoot", "item": fields[2].replace("-", ""),
+                "source": query.get("mediasourceid"), "session": query.get("playsessionid"),
+                "status": status, "authorized": (token[1] if token else query.get("api_key")) in self.server.tokens,
+                "hlsSubtitleIndex": int(selected) if selected.lstrip("-").isdigit() else None,
+                "hlsAudioIndex": int(query["audiostreamindex"]) if query.get("audiostreamindex", "").isdigit() else None,
+                "hlsSubtitleMethod": query.get("subtitlemethod", "").lower(),
+            })
 
 
 def run_suite(args, address, stock, user, password):
     selector = "MoonfinNativeUITests/PlaybackInformationUITests/" + TESTS[args.scenario]
-    if args.scenario == "settings":
+    if args.scenario in {"settings", "hls-settings"}:
         tracks = stock["episodes"][1]["tracks"]
         assert tracks["fra"]["id"] < tracks["spa"]["id"], "The stock source must list the nonpreferred track first."
-    with ThreadingHTTPServer(("127.0.0.1", 0), DIAGNOSTICS["DiagnosticRelay"]) as relay:
+    with ThreadingHTTPServer(("127.0.0.1", 0), SecondaryChoiceRelay) as relay:
         relay.upstream = urlsplit(address)
         relay.viewer_id = user
         relay.fixture_item = stock["episodes"][0]["item"]
@@ -177,7 +200,11 @@ def main():
         parser.error("The simulator requires DerivedData and a fresh result bundle.")
     with TemporaryDirectory(prefix="moonfin-stock-iphone-secondary-choice-") as name:
         root = Path(name)
-        write_episodes(root)
+        authored_episodes = EPISODES
+        if args.scenario == "hls-settings":
+            title, cut, captions = EPISODES[0]
+            authored_episodes = ((title, cut, dict(captions, spa="UNSELECTED SPANISH FIRST EPISODE")), EPISODES[1])
+        write_episodes(root, authored_episodes)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -188,7 +215,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, user, password = prepare(address)
+            stock, user, password = prepare(address, authored_episodes)
             print(json.dumps({"stockSecondaryChoice": stock}, sort_keys=True), flush=True)
             if args.device:
                 run_suite(args, address, stock, user, password)
