@@ -3195,6 +3195,159 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(final.playback.isEmpty)
     }
 
+    // test/livetv/guide_dialog_test.dart and test/livetv/incomplete_recording_test.dart
+    @MainActor
+    func testStockJellyfinStandaloneGuideRecordsAndRefreshesOnlyTheCurrentAiring() async throws {
+        struct Fixture: Decodable {
+            let title: String
+            let channel: String
+            let program: String
+        }
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let method: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let program: String?
+                let timer: String?
+            }
+
+            let reads: [Event]
+            let writes: [Event]
+            let laterRequests: [Event]
+            let guide: [Event]
+            let playback: [Event]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_CURRENT_GUIDE_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_CURRENT_GUIDE_KEY"], let password = env["MOONFIN_CURRENT_GUIDE_PASSWORD"],
+              let raw = env["MOONFIN_CURRENT_GUIDE_AIRING"] else {
+            throw XCTSkip("Run with the stock Jellyfin current-airing Guide fixture.")
+        }
+        let airing = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+        let programPath = "/LiveTv/Programs/" + airing.program
+
+        func receipt(_ phase: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address.absoluteString, username: "dvr-viewer", password: password)
+        defer { app.terminate() }
+        let libraries = app.navigationBars["Libraries"]
+        let tab = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 where !libraries.exists {
+            tap(tab)
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraries.exists, app.debugDescription)
+        tap(app.buttons["Live TV"].firstMatch)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+        let guide = app.scrollViews["liveGuide.standalone.schedule"]
+        let card = guide.buttons[airing.title + ", " + airing.channel].firstMatch
+        let selected = app.navigationBars[airing.title].firstMatch
+        let record = app.buttons["Record"].firstMatch
+        let watch = app.buttons["Watch Live"].firstMatch
+        let cancelRecording = app.buttons["liveGuide.standalone.cancelRecording"].firstMatch
+        let active = app.staticTexts["Recording in Progress"].firstMatch
+        let nowOnly = app.buttons["Record Now Only"].firstMatch
+        let laterOnly = app.buttons["Record Future Showing Only"].firstMatch
+        let both = app.buttons["Record Now and Future Showing"].firstMatch
+        let recording = app.alerts["Recording"]
+
+        func openOptions() {
+            tap(record)
+            XCTAssertTrue(nowOnly.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(laterOnly.exists && both.exists, app.debugDescription)
+        }
+
+        XCTAssertTrue(card.waitForExistence(timeout: 8) && card.isHittable, app.debugDescription)
+        tap(card)
+        XCTAssertTrue(selected.waitForExistence(timeout: 8) && watch.exists, app.debugDescription)
+        XCTAssertFalse(cancelRecording.exists || active.exists, app.debugDescription)
+
+        openOptions()
+        let dismiss = app.buttons["Cancel"].firstMatch
+        if dismiss.exists {
+            tap(dismiss)
+        } else {
+            app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.15)).tap()
+        }
+        XCTAssertTrue(nowOnly.waitForNonExistence(timeout: 8), app.debugDescription)
+        let dismissed = try await receipt()
+        XCTAssertTrue(dismissed.writes.isEmpty && dismissed.laterRequests.isEmpty && dismissed.playback.isEmpty)
+
+        openOptions()
+        tap(laterOnly)
+        XCTAssertTrue(recording.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(recording.staticTexts["Later showing requested."].exists)
+        tap(recording.buttons["OK"])
+        XCTAssertTrue(record.exists && watch.exists && !cancelRecording.exists, app.debugDescription)
+        let later = try await receipt()
+        XCTAssertTrue(later.writes.isEmpty && later.playback.isEmpty)
+        XCTAssertEqual(later.laterRequests.count, 1)
+        let request = try XCTUnwrap(later.laterRequests.first)
+        XCTAssertEqual(request.program, airing.program)
+        XCTAssertTrue(request.authorized && request.status == 204)
+
+        openOptions()
+        _ = try await receipt("deny-current", method: "POST")
+        tap(nowOnly)
+        XCTAssertTrue(recording.waitForExistence(timeout: 8), app.debugDescription)
+        tap(recording.buttons["OK"])
+        XCTAssertTrue(record.exists && !cancelRecording.exists && !active.exists, app.debugDescription)
+        let denied = try await receipt()
+        XCTAssertTrue(denied.writes.isEmpty && denied.playback.isEmpty)
+        XCTAssertEqual(denied.laterRequests.count, 1)
+        XCTAssertTrue(denied.reads.dropFirst(later.reads.count).contains {
+            $0.path == programPath && $0.status == 403 && $0.authorized
+        })
+
+        _ = try await receipt("allow-current", method: "POST")
+        openOptions()
+        tap(nowOnly)
+        XCTAssertTrue(active.waitForExistence(timeout: 15), app.debugDescription)
+        if recording.exists { tap(recording.buttons["OK"]) }
+        XCTAssertTrue(watch.exists && cancelRecording.exists && !record.exists, app.debugDescription)
+        let saved = try await receipt()
+        XCTAssertEqual(saved.writes.count, 1)
+        let write = try XCTUnwrap(saved.writes.first)
+        XCTAssertEqual(write.method, "POST")
+        XCTAssertEqual(write.path, "/LiveTv/Timers")
+        XCTAssertEqual(write.program, airing.program)
+        XCTAssertTrue(write.authorized && write.status == 204)
+        let reads = saved.reads.dropFirst(denied.reads.count)
+        XCTAssertTrue(reads.contains { $0.path == "/Users/Me" && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(reads.contains { $0.path == programPath && $0.authorized && $0.status == 200 && $0.timer != nil })
+        XCTAssertTrue(reads.contains {
+            $0.path.hasPrefix("/LiveTv/Timers/") && $0.path != "/LiveTv/Timers/Defaults"
+                && $0.authorized && $0.status == 200
+        })
+        XCTAssertEqual(saved.laterRequests.count, 1)
+        XCTAssertTrue(saved.playback.isEmpty)
+
+        let back = selected.buttons["BackButton"].firstMatch
+        tap(back.exists ? back : selected.buttons.firstMatch)
+        XCTAssertTrue(card.waitForExistence(timeout: 8) && card.isHittable, app.debugDescription)
+        tap(card)
+        XCTAssertTrue(selected.waitForExistence(timeout: 8) && cancelRecording.exists && watch.exists, app.debugDescription)
+        let final = try await receipt()
+        XCTAssertEqual(final.guide.count, denied.guide.count + 1)
+        XCTAssertEqual(final.writes.count, 1)
+        XCTAssertTrue(final.playback.isEmpty)
+    }
+
     // test/livetv/guide_dialog_test.dart and test/livetv/schedule_timer_test.dart
     @MainActor
     func testStockJellyfinStandaloneGuideCancelsOnlyTheSelectedActiveAndFutureTimer() async throws {

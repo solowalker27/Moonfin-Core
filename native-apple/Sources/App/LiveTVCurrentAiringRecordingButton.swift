@@ -6,6 +6,11 @@ struct LiveTVCurrentAiringRecordingButton: View {
         let offer: MoonbaseCompleteShowingOffer
     }
 
+    private struct Completion {
+        let outcome: MoonbaseCompleteShowingWorkflow.Outcome
+        let confirmedProgram: LiveTVProgram?
+    }
+
     let client: LiveTVClient
     let program: LiveTVProgram
     let channelID: String
@@ -13,6 +18,8 @@ struct LiveTVCurrentAiringRecordingButton: View {
     let title: String
     @Binding var busy: Bool
     var authorize: () throws -> Void = {}
+    var recordInScope: ((LiveTVRecordingAiring) async throws -> LiveTVProgram)? = nil
+    var onConfirmedProgram: ((LiveTVProgram) -> Void)? = nil
     let onResult: (MoonbaseCompleteShowingWorkflow.Outcome) -> Void
 
     @State private var pending: Pending?
@@ -68,24 +75,27 @@ struct LiveTVCurrentAiringRecordingButton: View {
                 pending = Pending(airing: airing, offer: offer)
                 return nil
             }
-            try await createCurrentRecording(airing)
-            return .currentScheduled
+            let confirmedProgram = try await createCurrentRecording(airing)
+            return Completion(outcome: .currentScheduled, confirmedProgram: confirmedProgram)
         }
     }
 
-    private func createCurrentRecording(_ airing: LiveTVRecordingAiring) async throws {
+    private func createCurrentRecording(_ airing: LiveTVRecordingAiring) async throws -> LiveTVProgram? {
+        if let recordInScope { return try await recordInScope(airing) }
         try await client.record(airing.program.id) {
             try await client.validateRecording(.recordProgram, airing: airing)
             try authorize()
         }
+        return nil
     }
 
     private func record(_ choice: MoonbaseCompleteShowingWorkflow.Choice, pending: Pending) {
         run {
             let airing = pending.airing
             if choice != .currentOnly { try pending.offer.validate(for: airing, session: client.session, at: .now) }
-            return try await MoonbaseCompleteShowingWorkflow.run(choice, recordCurrent: {
-                try await createCurrentRecording(airing)
+            var confirmedProgram: LiveTVProgram?
+            let outcome = try await MoonbaseCompleteShowingWorkflow.run(choice, recordCurrent: {
+                confirmedProgram = try await createCurrentRecording(airing)
             }, scheduleLater: {
                 try await moonbase.schedule(pending.offer, for: airing) {
                     let latest = try await client.recordingAiring(channelID: channelID)
@@ -93,10 +103,11 @@ struct LiveTVCurrentAiringRecordingButton: View {
                     try authorize()
                 }
             })
+            return Completion(outcome: outcome, confirmedProgram: confirmedProgram)
         }
     }
 
-    private func run(_ operation: @escaping () async throws -> MoonbaseCompleteShowingWorkflow.Outcome?) {
+    private func run(_ operation: @escaping () async throws -> Completion?) {
         guard !busy else { return }
         busy = true
         task = Task {
@@ -106,7 +117,10 @@ struct LiveTVCurrentAiringRecordingButton: View {
             }
             do {
                 try authorize()
-                if let result = try await operation(), !Task.isCancelled { onResult(result) }
+                if let result = try await operation(), !Task.isCancelled {
+                    onResult(result.outcome)
+                    if let program = result.confirmedProgram { onConfirmedProgram?(program) }
+                }
             } catch where Task.isCancelled {
                 return
             } catch {

@@ -20,6 +20,7 @@ struct LiveTVProgram: Decodable, Identifiable {
     let startDate: String?
     let endDate: String?
     let timerID: String?
+    let recordingStatus: String?
     let seriesTimerID: String?
     let channelID: String?
     let isMovie: Bool?
@@ -34,7 +35,7 @@ struct LiveTVProgram: Decodable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case id = "Id", name = "Name", episodeTitle = "EpisodeTitle", season = "ParentIndexNumber"
         case episode = "IndexNumber", overview = "Overview", startDate = "StartDate", endDate = "EndDate"
-        case timerID = "TimerId", seriesTimerID = "SeriesTimerId", channelID = "ChannelId"
+        case timerID = "TimerId", recordingStatus = "Status", seriesTimerID = "SeriesTimerId", channelID = "ChannelId"
         case isMovie = "IsMovie", isSeries = "IsSeries", isSports = "IsSports"
         case isNews = "IsNews", isKids = "IsKids", isPremiere = "IsPremiere", imageTags = "ImageTags"
         case backdropImageTags = "BackdropImageTags"
@@ -1256,16 +1257,20 @@ struct LiveTVProgramView: View {
     private var recordingRows: some View {
         let program = updatedGuideProgram ?? self.program
         if scheduled || program.timerID.map({ !$0.isEmpty && $0 != cancelledGuideTimerID }) == true {
+            #if os(iOS)
+            if standaloneRecordingScope != nil, program.recordingStatus == "InProgress", program.isAiring(at: .now) {
+                Label("Recording in Progress", systemImage: "record.circle")
+            } else {
+                Label("Recording Scheduled", systemImage: "checkmark.circle")
+            }
+            #else
             Label("Recording Scheduled", systemImage: "checkmark.circle")
+            #endif
             if let target = guideCancellation(for: program), target.singleTimerID != cancelledGuideTimerID {
                 guideCancellationButton(target)
             }
         } else if program.isAiring(at: .now), let channelID = program.channelID, !channelID.isEmpty {
-            LiveTVCurrentAiringRecordingButton(client: client, program: program, channelID: channelID,
-                                              title: "Record", busy: $saving) { outcome in
-                if outcome.recordedCurrentAiring { scheduled = true }
-                message = outcome.message
-            }
+            currentAiringRecordingButton(program, channelID: channelID)
         } else if let end = program.end, end > .now {
             Button("Record", systemImage: "record.circle") { recordFutureAiring(program) }
                 .disabled(saving)
@@ -1288,6 +1293,57 @@ struct LiveTVProgramView: View {
         } else if program.isSeries == true, let end = program.end, end > .now {
             Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeriesForAiring(program) }
                 .disabled(saving)
+        }
+    }
+
+    @ViewBuilder
+    private func currentAiringRecordingButton(_ airing: LiveTVProgram, channelID: String) -> some View {
+        #if os(iOS)
+        if let scope = standaloneRecordingScope {
+            LiveTVCurrentAiringRecordingButton(client: client, program: airing, channelID: channelID,
+                                              title: "Record", busy: $saving, authorize: {
+                guard canRecordCurrentGuideAiring(airing, in: scope) else {
+                    throw LiveTVPlaybackRecordingError.airingChanged
+                }
+            }, recordInScope: { captured in
+                guard captured.program.id == airing.id, captured.channelID == channelID,
+                      captured.program.start == airing.start, captured.program.end == airing.end else {
+                    throw LiveTVPlaybackRecordingError.airingChanged
+                }
+                return try await client.recordStandaloneCurrentAiring(captured) {
+                    canRecordCurrentGuideAiring(airing, in: scope)
+                }
+            }, onConfirmedProgram: { fresh in
+                guard canRecordCurrentGuideAiring(airing, in: scope) else { return }
+                updatedGuideProgram = fresh
+                cancelledGuideTimerID = nil
+                confirmedSkippedSeries = nil
+                onGuideRecordingChanged?()
+            }) { outcome in
+                message = outcome.message
+            }
+        } else {
+            genericCurrentAiringRecordingButton(airing, channelID: channelID)
+        }
+        #else
+        genericCurrentAiringRecordingButton(airing, channelID: channelID)
+        #endif
+    }
+
+    #if os(iOS)
+    private func canRecordCurrentGuideAiring(_ airing: LiveTVProgram, in scope: LiveTVStandaloneGuideRecordingScope) -> Bool {
+        let current = updatedGuideProgram ?? program
+        return scope.authorized() && current.id == airing.id && current.channelID == scope.channelID
+            && current.start == airing.start && current.end == airing.end && current.isAiring(at: .now)
+            && (current.timerID == nil || current.timerID == cancelledGuideTimerID)
+    }
+    #endif
+
+    private func genericCurrentAiringRecordingButton(_ airing: LiveTVProgram, channelID: String) -> some View {
+        LiveTVCurrentAiringRecordingButton(client: client, program: airing, channelID: channelID,
+                                          title: "Record", busy: $saving) { outcome in
+            if outcome.recordedCurrentAiring { scheduled = true }
+            message = outcome.message
         }
     }
 
