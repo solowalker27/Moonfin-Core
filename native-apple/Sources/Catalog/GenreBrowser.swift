@@ -224,6 +224,25 @@ struct GenreBrowser: Sendable {
                                        excludesEpisodes: false, recursive: false)
     }
 
+    func movieCollectionPlaybackRequest(collectionID: String, genre: GenreCategory) throws -> URLRequest {
+        guard server.session.kind == .jellyfin, !server.session.userID.isEmpty, !server.session.token.isEmpty,
+              !collectionID.isEmpty, !genre.id.isEmpty else { throw MediaServerError.invalidURL }
+        return try catalogItemsRequest(parentID: collectionID, genre: genre, scope: .movies, offset: 0,
+            sortBy: LibrarySort.title.mediaSortKey, sortOrder: LibrarySort.title.mediaSortOrder,
+            fields: LibrarySort.title.browseCardFields + ",UserData,MediaSources", filters: [], limit: nil,
+            excludesEpisodes: false, recursive: false)
+    }
+
+    // A single complete response gives playback one ordered membership snapshot.
+    static func completeMovieCollectionPlaybackMembers(_ page: MediaPage) throws -> [MediaItem] {
+        guard page.total == page.items.count,
+              page.items.allSatisfy({ $0.type == "Movie" && !$0.id.isEmpty && !$0.hasChildren }),
+              Set(page.items.map { $0.id.lowercased() }).count == page.items.count else {
+            throw MediaServerError.invalidResponse
+        }
+        return page.items
+    }
+
     @MainActor
     func collectionMembers(collectionID: String, genre: GenreCategory, scope: GenreScope,
                            whileCurrent: () -> Bool) async throws -> [MediaItem] {
@@ -248,14 +267,14 @@ struct GenreBrowser: Sendable {
 
     private func catalogItemsRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                                      sortBy: String, sortOrder: String, fields: String, filters: [URLQueryItem],
-                                     limit: Int, excludesEpisodes: Bool, recursive: Bool = true,
+                                     limit: Int?, excludesEpisodes: Bool, recursive: Bool = true,
                                      collapsesCollections: Bool = false) throws -> URLRequest {
         let parameters = query([
             ("ParentId", parentID), ("Recursive", recursive ? "true" : "false"),
             ("IncludeItemTypes", collapsesCollections ? scope.itemTypes + ",BoxSet" : scope.itemTypes),
             ("GenreIds", genre.id), ("ExcludeItemTypes", excludesEpisodes ? "Episode" : nil),
             ("CollapseBoxSetItems", collapsesCollections ? "true" : nil),
-            ("StartIndex", String(max(0, offset))), ("Limit", String(limit)),
+            ("StartIndex", String(max(0, offset))), ("Limit", limit.map(String.init)),
             ("SortBy", sortBy), ("SortOrder", sortOrder), ("Fields", fields), ("EnableTotalRecordCount", "true")
         ])
         return try server.request(path: ["Users", server.session.userID, "Items"], query: parameters + filters)

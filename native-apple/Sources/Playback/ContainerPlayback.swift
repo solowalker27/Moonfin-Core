@@ -59,6 +59,27 @@ enum ContainerPlaybackPlanner {
         serverKind: ServerKind? = nil
     ) -> ContainerPlaybackPlan? {
         guard let kind = ContainerPlaybackPlan.Kind(container, serverKind: serverKind) else { return nil }
+        return plan(for: container, kind: kind, entries: entries, resume: resume, startingAt: itemID,
+                    startsAtFirstEntry: startsAtFirstEntry, now: now)
+    }
+
+    static func genreMovieCollectionPlan(for container: MediaItem, entries: [MediaItem], resume: Bool,
+                                         startsAtFirstEntry: Bool) -> ContainerPlaybackPlan? {
+        guard container.type == "BoxSet" else { return nil }
+        let playable = entries.compactMap { item -> MediaItem? in
+            guard item.type == "Movie", isPlayableCollectionVideo(item),
+                  let sources = item.mediaSources, sources.contains(where: { !$0.id.isEmpty }) else { return nil }
+            var verified = item
+            if sources.count == 1 { verified.preferredMediaSourceID = sources[0].id }
+            return verified
+        }
+        return plan(for: container, kind: .collection, entries: playable, resume: resume, startingAt: nil,
+                    startsAtFirstEntry: startsAtFirstEntry, now: .now)
+    }
+
+    private static func plan(for container: MediaItem, kind: ContainerPlaybackPlan.Kind, entries: [MediaItem],
+                             resume: Bool, startingAt itemID: String?, startsAtFirstEntry: Bool,
+                             now: Date) -> ContainerPlaybackPlan? {
         let playable: [MediaItem]
         switch kind {
         case .episodic:

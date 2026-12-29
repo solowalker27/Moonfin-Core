@@ -373,10 +373,11 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
     func testSeedStockIPhoneLibraryGroupingViewers() async throws {
         let fixture = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"
+        let movieGenreQueue = fixture["MOONFIN_IPHONE_MOVIE_GENRE_COLLECTION_QUEUE"] == "1"
         guard let address = fixture[prefix + "URL"], let url = URL(string: address), url.host() == "127.0.0.1",
               let username = fixture[prefix + "USER"], let password = fixture[prefix + "PASSWORD"],
               let peerName = fixture[prefix + "DECADE_PEER_NAME"], let peerPassword = fixture[prefix + "DECADE_PEER_PASSWORD"],
-              fixture[prefix + "SERIES"] != nil else {
+              fixture[prefix + "SERIES"] != nil || movieGenreQueue else {
             throw XCTSkip("Run with the disposable stock iPhone Jellyfin library grouping fixture.")
         }
         let defaults = UserDefaults.standard
@@ -403,6 +404,12 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
             layout.move(row: HomeLayout.genres, aheadOf: HomeLayout.featured,
                         defaults: [HomeLayout.featured, HomeLayout.genres], accountID: viewer.accountID)
             defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        }
+        if movieGenreQueue {
+            var defaultsByAccount = LibraryCollectionGroupingDefaults()
+            defaultsByAccount.setEnabled(true, for: viewer.accountID)
+            defaults.set(defaultsByAccount.data, forKey: LibraryCollectionGroupingDefaults.storageKey)
+            defaults.set(true, forKey: "resumePlayback")
         }
         if fixture["MOONFIN_IPHONE_GENRE_COLLECTIONS"] == "1" {
             var defaultsByAccount = LibraryCollectionGroupingDefaults()

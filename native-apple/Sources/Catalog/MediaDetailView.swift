@@ -1227,8 +1227,18 @@ struct MediaDetailView: View {
                                                                  restricted: kidsModePolicy.enabled)
     }
 
+    private var playableMovieGenreCollection: LibraryGenreCollectionScope? {
+        #if os(iOS)
+        if let scope = genreCollectionScope, UIDevice.current.userInterfaceIdiom == .phone, scope.type == .movies,
+           authorizesGenreCollection(scope), children.contains(where: ContainerPlaybackPlanner.isPlayableCollectionVideo) {
+            return scope
+        }
+        #endif
+        return nil
+    }
+
     private var containerPlaybackKind: ContainerPlaybackPlan.Kind? {
-        guard genreCollectionScope == nil else { return nil }
+        if genreCollectionScope != nil { return playableMovieGenreCollection == nil ? nil : .collection }
         return ContainerPlaybackPlan.Kind(current, serverKind: catalog.server?.session.kind)
     }
 
@@ -1479,6 +1489,9 @@ struct MediaDetailView: View {
 
     private var canShuffleContainer: Bool {
         guard let kind = containerPlaybackKind, kind != .episodic else { return false }
+        if playableMovieGenreCollection != nil {
+            return children.filter(ContainerPlaybackPlanner.isPlayableCollectionVideo).count > 1
+        }
         if kind == .collection { return children.count > 1 || (current.childCount ?? 0) > 1 }
         return (kidsModePolicy.enabled || offersJellyfinTVPlaylistShuffle) && children.count > 1
     }
@@ -1719,7 +1732,7 @@ struct MediaDetailView: View {
         #if os(tvOS)
         if kind == .collection { return resumePlayback && collectionOffersResume ? "Resume" : "Play" }
         #endif
-        guard kind == .episodic else { return "Play All" }
+        guard kind == .episodic || playableMovieGenreCollection != nil else { return "Play All" }
         let canResume = children.contains { $0.userData?.played != true && ($0.userData?.positionTicks ?? 0) > 0 }
         return resumePlayback && canResume ? "Resume" : "Play"
     }
@@ -1738,14 +1751,35 @@ struct MediaDetailView: View {
         let container = current
         let loadedChildren = children
         let profileRevision = accounts?.activeProfileRevision
+        let collectionScope = genreCollectionScope
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
-                let plan = try await catalog.containerPlayback(
-                    for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren,
-                    startsAtFirstEntry: startsAtFirstEntry, policy: kidsModePolicy, startingAtCollectionMember: member,
-                    collectionSort: collectionSort
-                )
+                let plan: ContainerPlaybackPlan?
+                if let collectionScope {
+                    guard collectionScope == playableMovieGenreCollection, member == nil,
+                          let server = catalog.server else { return }
+                    let fresh = try await server.item(collectionScope.collectionID)
+                    try Task.checkCancellation()
+                    guard authorizesGenreCollection(collectionScope) else { return }
+                    guard fresh.id == collectionScope.collectionID, fresh.type == "BoxSet" else {
+                        throw MediaServerError.invalidResponse
+                    }
+                    let browser = GenreBrowser(server: server)
+                    let request = try browser.movieCollectionPlaybackRequest(collectionID: fresh.id, genre: collectionScope.genre)
+                    let page = try JSONDecoder().decode(MediaPage.self, from: await server.send(request))
+                    try Task.checkCancellation()
+                    guard authorizesGenreCollection(collectionScope) else { return }
+                    let entries = try GenreBrowser.completeMovieCollectionPlaybackMembers(page)
+                    plan = ContainerPlaybackPlanner.genreMovieCollectionPlan(for: fresh, entries: entries,
+                        resume: resumePlayback && !shuffle, startsAtFirstEntry: shuffle)
+                } else {
+                    plan = try await catalog.containerPlayback(
+                        for: container, resume: resumePlayback && !shuffle, loadedChildren: loadedChildren,
+                        startsAtFirstEntry: startsAtFirstEntry, policy: kidsModePolicy, startingAtCollectionMember: member,
+                        collectionSort: collectionSort
+                    )
+                }
                 try Task.checkCancellation()
                 if let plan {
                     if plan.kind == .collection {

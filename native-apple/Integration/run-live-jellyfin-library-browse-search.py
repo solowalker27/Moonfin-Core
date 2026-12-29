@@ -56,6 +56,10 @@ TV_LIBRARY_COLLECTION_DEFAULT_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
 IPHONE_GENRE_COLLECTIONS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                  "testStockIPhoneJellyfinTypedGenreCollectionsKeepExactMembersAndBack")
 GENRE_COLLECTIONS_CONTRACT = "LibraryBrowsingPreferencesTests/testJellyfinGenreCollectionRequestsKeepTypedParentAndMemberScope"
+IPHONE_MOVIE_GENRE_QUEUE_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                                "testStockIPhoneJellyfinMovieGenreCollectionPlaysAndShufflesTheCompleteExactQueue")
+IPHONE_MOVIE_GENRE_QUEUE_CONTRACT = ("MoonfinNativeTests/ContainerPlaybackTests/"
+                                    "testScopedMovieCollectionPlaybackRequiresCompleteExactMoviesAndPreservesBookmark")
 TV_GENRE_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                             "testAppleTVJellyfinTypedGenreCollectionsKeepMembersAndSiriBack")
 TV_LIBRARY_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -955,6 +959,63 @@ def arrange_genre_collections(root, administrator, viewer, viewer_id, values, *,
     return result
 
 
+def arrange_movie_genre_queue(root, administrator, viewer, viewer_id, values):
+    genre = exact_grouping_genre(viewer, viewer_id, values["OWNED"], "Movie", values["NEWEST"], values["UNKNOWN"], values["RESUME"])
+    path = f"/Users/{viewer_id}/Items?"
+    scope = dict(GenreIds=genre, IncludeItemTypes="Movie", SortBy="SortName", SortOrder="Ascending")
+    own = viewer.request(path + urlencode(scope | dict(ParentId=values["OWNED"], Recursive="true")))["Items"]
+    assert len(own) == 61
+
+    name = "ZA Restricted Same Genre Film"
+    folder = root / "media" / "hidden-movie" / (name + " (2001)")
+    folder.mkdir(parents=True)
+    os.link(root / "playback-template.mp4", folder / (folder.name + ".mp4"))
+    (folder / (folder.name + ".nfo")).write_text(f"<movie><title>{name}</title><year>2001</year><genre>{GROUPING_GENRE}</genre></movie>")
+    administrator.add_library("Hidden Genre Archive", "movies", "/media/hidden-movie")
+    administrator.request("/Library/Refresh", "POST")
+    for _ in range(45):
+        library = next((item for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+                        if item["Name"] == "Hidden Genre Archive"), None)
+        if library:
+            hidden = viewer.request(path + urlencode(scope | dict(ParentId=library["Id"], Recursive="true")))["Items"]
+            if len(hidden) == 1:
+                break
+        time.sleep(1)
+    else:
+        raise RuntimeError("The restricted outside matching Movie did not index in the disposable fixture.")
+    hidden_id = hidden[0]["Id"]
+    expected = {item["Id"] for item in own} | {values["DECOY"]}
+    name = "AA Exact Scoped Movie Queue"
+    visible_ids = [item["Id"] for item in own] + [values["DECOY"]]
+    boxes = seed_exact_collections(administrator, viewer, viewer_id,
+                                  [(name, visible_ids + [values["UNKNOWN"], hidden_id])])
+    collection = boxes[name][0]
+    details = f"/Users/{viewer_id}/Items/{values['NEWEST']}"
+    viewer.request(f"/UserItems/{values['NEWEST']}/UserData", "POST", {"PlaybackPositionTicks": 180_000_000})
+    assert viewer.request(details)["UserData"]["PlaybackPositionTicks"] == 180_000_000
+    policy = administrator.request(f"/Users/{viewer_id}")["Policy"]
+    policy.update(EnableAllFolders=False, EnabledFolders=[values["OWNED"], values["OTHER"]])
+    administrator.request(f"/Users/{viewer_id}/Policy", "POST", policy)
+    try:
+        viewer.request(path + urlencode(scope | dict(ParentId=library["Id"], Recursive="true")))
+    except RuntimeError as error:
+        if not str(error).endswith('returned HTTP 401'):
+            raise
+    else:
+        raise RuntimeError("The exact Movie fixture viewer unexpectedly has access to the hidden parent.")
+
+    member_query = scope | dict(ParentId=collection, Recursive="false", Fields="Overview,Genres,SortName,UserData,MediaSources",
+                                EnableTotalRecordCount="true")
+    members = viewer.request(path + urlencode(member_query))
+    ids = [item["Id"] for item in members["Items"]]
+    assert members["TotalRecordCount"] == len(ids) == len(expected) == 62 and set(ids) == expected and ids[0] == values["NEWEST"]
+    sources = {item["Id"]: item["MediaSources"][0]["Id"] for item in members["Items"]}
+    assert all(sources.values())
+    assert members["Items"][0]["UserData"]["PlaybackPositionTicks"] == 180_000_000
+    return dict(COLLECTION_GENRE=genre, MOVIE_COLLECTION=collection,
+                PLAY_QUEUE_AUTHORIZED=values["DECOY"], PLAY_QUEUE_HIDDEN=hidden_id), ids, sources
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -1200,7 +1261,8 @@ class LibraryCollectionBrowseRelay(TVLibraryDecadeRelay):
                     if parent in server.collection_members:
                         server.receipt["collectionMembers"].append(dict(parent=parent, status=status, authorized=authorized,
                             recursive=query.get("recursive", ""), genre=query.get("genreids", ""),
-                            types=query.get("includeitemtypes", ""), ids=[item["Id"] for item in items]))
+                            types=query.get("includeitemtypes", ""), ids=[item["Id"] for item in items],
+                            includesAllMovies=("limit" not in query and "MediaSources" in query.get("fields", "").split(","))))
                     else:
                         server.receipt["collectionPages"].append(dict(parent=parent, status=status, authorized=authorized,
                             role=server.roles.get(viewer), collapse=query.get("collapseboxsetitems", ""),
@@ -1493,6 +1555,8 @@ def main():
                       help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
                       help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
+    mode.add_argument("--iphone-movie-genre-collection-queue", action="store_true",
+                      help="Exercise exact real scoped Movie Collection queue Play and Shuffle on iPhone.")
     mode.add_argument("--tv-genre-collections", action="store_true",
                       help="Exercise the exact Apple TV Movie and Series Genre Collections, scoped members and Siri Back.")
     mode.add_argument("--iphone-genre-collections", action="store_true",
@@ -1524,6 +1588,7 @@ def main():
     tv_library_collections = options.tv_library_collections or options.tv_library_collection_default or options.tv_genre_collections
     collection_default = options.iphone_library_collection_default or options.tv_library_collection_default
     genre_collections = options.iphone_genre_collections or options.tv_genre_collections
+    movie_genre_queue = options.iphone_movie_genre_collection_queue
     library_collections = options.iphone_library_collections or tv_library_collections or collection_default or genre_collections
     iphone_genre_library_filter = options.iphone_genre_library_filter or options.iphone_home_genre_library_filter
     tv_genre_library_filter = options.tv_genre_library_filter or options.tv_home_genre_library_filter
@@ -1536,7 +1601,7 @@ def main():
                      tv_genre_library_filter or tv_library_collections)
     grouped_favorite = options.tv_library_grouped_favorite_focus
     grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
-                      or grouped_favorite or series_groups)
+                      or grouped_favorite or series_groups or movie_genre_queue)
     playlist_stop_mode = options.tv_playlist_next or options.tv_playlist_previous
     observes_playlist_steps = bool(playlist_stop_mode or options.tv_playlist_terminal_next)
     uses_row_playlist = bool(options.tv_playlist_row_play or observes_playlist_steps)
@@ -1573,6 +1638,8 @@ def main():
         fixture = "tv-library-genre-groups" if options.tv_library_genre_groups else "iphone-library-genre-groups"
         test = TV_LIBRARY_GENRE_GROUPS_TEST if options.tv_library_genre_groups else IPHONE_LIBRARY_GENRE_GROUPS_TEST
         handler = TypedLibraryGenreGroupingRelay
+    elif movie_genre_queue:
+        fixture, test, handler = "iphone-movie-genre-collection-queue", IPHONE_MOVIE_GENRE_QUEUE_TEST, LibraryCollectionBrowseRelay
     elif library_collections:
         if options.tv_genre_collections:
             fixture, test = "tv-genre-collections", TV_GENRE_COLLECTIONS_TEST
@@ -1666,15 +1733,19 @@ def main():
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif grouped_movies:
-                metadata_groups = options.tv_library_metadata_groups or grouped_favorite or series_groups
+                metadata_groups = options.tv_library_metadata_groups or grouped_favorite or series_groups or movie_genre_queue
                 fixture_values, decade_initial, decade_snapshot = arrange_grouped_movies(
                     root, address, administrator, viewer, viewer_id,
                     parental_ratings=options.tv_library_ratings or metadata_groups, metadata_groups=metadata_groups,
-                    stable_favorite_focus=grouped_favorite, filter_genre=genre_groups or genre_collections)
+                    stable_favorite_focus=grouped_favorite, filter_genre=genre_groups or genre_collections or movie_genre_queue)
                 if series_groups:
                     fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id,
                                                                  filter_genre=genre_groups or genre_collections))
-                if genre_collections:
+                if movie_genre_queue:
+                    genre_queue_fixture, queue_ids, queue_sources = arrange_movie_genre_queue(
+                        root, administrator, viewer, viewer_id, fixture_values)
+                    fixture_values.update(genre_queue_fixture)
+                elif genre_collections:
                     fixture_values.update(arrange_genre_collections(root, administrator, viewer, viewer_id, fixture_values,
                                           includes_cross_library_members=options.tv_genre_collections))
                 elif library_collections:
@@ -1816,7 +1887,11 @@ def main():
                     if series_groups:
                         relay.parents[fixture_values["SERIES"]] = "series"
                     relay.receipt.update(transport=[], details=[], writes=[], facets=[], initial=decade_initial)
-                    if library_collections:
+                    if movie_genre_queue:
+                        relay.collection_libraries = {fixture_values["OWNED"]}
+                        relay.collection_members = {fixture_values["MOVIE_COLLECTION"]}
+                        relay.receipt.update(collectionPages=[], collectionMembers=[], queueIDs=queue_ids, queueSources=queue_sources)
+                    elif library_collections:
                         relay.collection_libraries = {fixture_values["OWNED"], fixture_values["SERIES"]}
                         relay.collection_members = {fixture_values["MOVIE_COLLECTION"], fixture_values["SERIES_COLLECTION"]}
                         if genre_collections:
@@ -1929,6 +2004,7 @@ def main():
                         "1" if options.tv_library_collection_default else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_GENRE_COLLECTIONS": "1" if options.iphone_genre_collections else "",
                     "TEST_RUNNER_MOONFIN_TV_GENRE_COLLECTIONS": "1" if options.tv_genre_collections else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_GENRE_COLLECTION_QUEUE": "1" if movie_genre_queue else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_TV_SEARCH_MOVIE_CONTEXT": "1" if options.tv_search_movie_context else "",
@@ -1938,7 +2014,7 @@ def main():
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
                           options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults,
-                          grouped_movies and not iphone_groups, uses_playlist_movies,
+                          grouped_movies and not iphone_groups and not movie_genre_queue, uses_playlist_movies,
                           options.tv_search_movie_context))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
@@ -1956,9 +2032,12 @@ def main():
                     tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
                 if uses_playlist_movies or options.tv_search_movie_context:
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
-                if grouped_movies and not iphone_groups:
+                if grouped_movies and not iphone_groups and not movie_genre_queue:
                     tests.append(TV_LIBRARY_GROUPED_FAVORITE_SEED if grouped_favorite else TV_LIBRARY_DECADE_SEED)
-                if library_collections:
+                if movie_genre_queue:
+                    tests.extend(("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers",
+                                  IPHONE_MOVIE_GENRE_QUEUE_CONTRACT))
+                elif library_collections:
                     if not tv:
                         tests.append("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers")
                         if not genre_collections:
@@ -2014,14 +2093,31 @@ def main():
                     if grouped_movies:
                         final = decade_snapshot()
                         relay.receipt["final"] = final
-                        if options.tv_library_ratings or options.tv_library_metadata_groups or grouped_favorite or series_groups:
+                        if movie_genre_queue:
+                            transport = relay.receipt["transport"]
+                            starts = [event for event in transport if event["event"] == "start"]
+                            stops = [event for event in transport if event["event"] == "stop"]
+                            assert len(starts) == len(stops) == 2 and {event["session"] for event in starts} == {event["session"] for event in stops}
+                            assert starts[0]["item"] == fixture_values["NEWEST"] and starts[0]["position"] == 180_000_000
+                            assert starts[1]["position"] == 0 and starts[1]["item"] in queue_ids
+                            assert all(event["authorized"] and event["status"] == 204 and
+                                       event["source"] == queue_sources[event["item"]] for event in starts + stops)
+                            assert all(event["authorized"] and event["item"] in {start["item"] for start in starts}
+                                       for event in transport)
+                            assert not relay.receipt["writes"]
+                        elif options.tv_library_ratings or options.tv_library_metadata_groups or grouped_favorite or series_groups:
                             assert final == decade_initial and not relay.receipt["transport"], (decade_initial, final)
                         else:
                             assert final["ownerBookmark"] > decade_initial["ownerBookmark"], (decade_initial, final)
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
-                    if genre_collections:
+                    if movie_genre_queue:
+                        reads = [read for read in relay.receipt["collectionMembers"] if read["includesAllMovies"]]
+                        assert len(reads) == 2 and all(read["authorized"] and read["status"] == 200 and
+                            read["parent"] == fixture_values["MOVIE_COLLECTION"] and read["genre"] == fixture_values["COLLECTION_GENRE"] and
+                            read["recursive"] == "false" and read["types"] == "Movie" and read["ids"] == queue_ids for read in reads)
+                    elif genre_collections:
                         genre = fixture_values["COLLECTION_GENRE"]
                         for label, root_key, kind in (("MOVIE", "OWNED", "Movie"), ("SERIES", "SERIES", "Series")):
                             parent = fixture_values[root_key]

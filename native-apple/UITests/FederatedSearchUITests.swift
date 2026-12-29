@@ -4,6 +4,165 @@ import XCTest
 final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
+    func testStockIPhoneJellyfinMovieGenreCollectionPlaysAndShufflesTheCompleteExactQueue() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard fixture["MOONFIN_IPHONE_MOVIE_GENRE_COLLECTION_QUEUE"] == "1",
+              let url = fixture[prefix + "URL"].flatMap(URL.init(string:)), url.host() == "127.0.0.1",
+              let key = fixture[prefix + "KEY"] else { throw XCTSkip("Run the stock iPhone Movie Genre Collection queue fixture.") }
+        func id(_ suffix: String) throws -> String { try XCTUnwrap(fixture[prefix + suffix]) }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let source: String?
+                let session: String?
+                let position: Int64?
+                let method: String?
+            }
+            struct Read: Decodable {
+                let parent: String
+                let genre: String
+                let types: String
+                let recursive: String
+                let authorized: Bool
+                let status: Int
+                let ids: [String]
+                let includesAllMovies: Bool?
+            }
+            let transport: [Event]
+            let collectionMembers: [Read]
+            let queueSources: [String: String]
+            let queueIDs: [String]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: bytes)
+        }
+        func received(_ ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var value = try await receipt()
+            while !ready(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                value = try await receipt()
+            }
+            XCTAssertTrue(ready(value))
+            return value
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let genre = try id("COLLECTION_GENRE")
+        let collection = try id("MOVIE_COLLECTION")
+        let authorizedOutside = try id("PLAY_QUEUE_AUTHORIZED")
+        let nonmatching = try id("UNKNOWN")
+        let hidden = try id("PLAY_QUEUE_HIDDEN")
+        let resumed = try id("NEWEST")
+        let collectionCard = app.buttons["catalog.item." + collection].firstMatch
+        let details = app.navigationBars["Details"]
+        let queueButton = app.buttons["playback.queue"].firstMatch
+        let close = app.playerCloseControl
+        let pause = app.buttons["Pause"].firstMatch
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.43))
+        let nativeQueue = app.navigationBars["Playback Queue"]
+        let queueRows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.queue.item."))
+        let members = try await receipt()
+        XCTAssertEqual(members.queueIDs.count, 62)
+        XCTAssertEqual(members.queueIDs.first, resumed)
+        XCTAssertTrue(members.queueIDs.contains(authorizedOutside))
+        XCTAssertFalse(members.queueIDs.contains(nonmatching) || members.queueIDs.contains(hidden))
+
+        tap(app.tabBars.buttons["Libraries"].firstMatch)
+        tap(app.buttons["catalog.library." + (try id("OWNED"))].firstMatch)
+        tap(app.buttons["catalog.genres"].firstMatch)
+        tap(app.buttons["genre." + genre].firstMatch)
+        tap(collectionCard)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+
+        func reveal(_ control: XCUIElement) {
+            for _ in 0..<4 where !control.isHittable { picture.tap() }
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+        }
+        func verifyQueue(first: String, inOrder: Bool) {
+            reveal(pause)
+            tap(pause)
+            reveal(queueButton)
+            tap(queueButton)
+            XCTAssertTrue(nativeQueue.waitForExistence(timeout: 8), app.debugDescription)
+            let expected = members.queueIDs.filter { $0 != first }
+            let list = app.collectionViews.firstMatch
+            let basis = list.exists ? list : app
+            let start = basis.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.80))
+            let end = basis.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.35))
+            var ordered: [String] = []
+            var seen: Set<String> = []
+            for _ in 0..<23 {
+                let visible = queueRows.allElementsBoundByAccessibilityElement.filter { $0.exists && $0.isHittable }
+                    .sorted { $0.frame.minY < $1.frame.minY }
+                for row in visible {
+                    let id = String(row.identifier.dropFirst("playback.queue.item.".count))
+                    if seen.insert(id).inserted { ordered.append(id) }
+                }
+                if seen.count >= expected.count { break }
+                start.press(forDuration: 0.05, thenDragTo: end)
+            }
+            XCTAssertEqual(seen, Set(expected))
+            if inOrder { XCTAssertEqual(ordered, expected) }
+            XCTAssertFalse(seen.contains(nonmatching) || seen.contains(hidden))
+            tap(nativeQueue.buttons["Done"])
+        }
+
+        let beforePlay = try await receipt()
+        XCTAssertTrue(beforePlay.transport.isEmpty)
+        let play = app.buttons["detail.play-container"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(play.label, "Resume")
+        tap(play)
+        let playing = try await received { $0.transport.contains { $0.event == "start" } && $0.transport.contains { $0.event == "stream" } }
+        let first = try XCTUnwrap(playing.transport.first { $0.event == "start" })
+        XCTAssertEqual(first.item, resumed)
+        XCTAssertEqual(first.position, 180_000_000)
+        XCTAssertEqual(first.source, members.queueSources[resumed])
+        XCTAssertTrue(first.authorized)
+        XCTAssertEqual(first.method, "DirectPlay")
+        verifyQueue(first: resumed, inOrder: true)
+        reveal(close)
+        tap(close)
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        let playStopped = try await received { $0.transport.filter { $0.event == "stop" }.count >= 1 }
+        XCTAssertEqual(playStopped.transport.filter { $0.event == "stop" }.map(\.session), [first.session])
+
+        tap(app.buttons["Shuffle"].firstMatch)
+        let shuffling = try await received { $0.transport.filter { $0.event == "start" }.count >= 2 }
+        let shuffled = try XCTUnwrap(shuffling.transport.last { $0.event == "start" })
+        XCTAssertTrue(members.queueIDs.contains(shuffled.item))
+        XCTAssertEqual(shuffled.position, 0)
+        XCTAssertEqual(shuffled.source, members.queueSources[shuffled.item])
+        XCTAssertTrue(shuffled.authorized)
+        XCTAssertEqual(shuffled.method, "DirectPlay")
+        verifyQueue(first: shuffled.item, inOrder: false)
+        reveal(close)
+        tap(close)
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        let finished = try await received { $0.transport.filter { $0.event == "stop" }.count >= 2 }
+        XCTAssertEqual(finished.transport.filter { $0.event == "stop" }.map(\.session), [first.session, shuffled.session])
+        XCTAssertTrue(finished.transport.allSatisfy { $0.authorized && [first.item, shuffled.item].contains($0.item) })
+        let reads = finished.collectionMembers.filter { $0.includesAllMovies == true }
+        XCTAssertEqual(reads.count, 2)
+        XCTAssertTrue(reads.allSatisfy { $0.parent == collection && $0.genre == genre && $0.types == "Movie" &&
+            $0.recursive == "false" && $0.authorized && $0.status == 200 && $0.ids == members.queueIDs })
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(app.navigationBars["Showcase"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(collectionCard.isHittable)
+    }
+
+    @MainActor
     func testStockIPhoneJellyfinTypedGenreCollectionsKeepExactMembersAndBack() async throws {
         let fixture = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"

@@ -3,6 +3,58 @@ import XCTest
 @testable import MoonfinNative
 
 final class ContainerPlaybackTests: XCTestCase {
+    func testScopedMovieCollectionPlaybackRequiresCompleteExactMoviesAndPreservesBookmark() throws {
+        let viewer = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://jellyfin.example")), serverName: "Fixture",
+                                   kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "queue")
+        let browser = GenreBrowser(server: .init(session: viewer))
+        let genre = GenreCategory(id: "exact-genre", name: "Genre", count: nil)
+        let request = try browser.movieCollectionPlaybackRequest(collectionID: "exact-collection", genre: genre)
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.path, "/Users/viewer/Items")
+        let values = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        let query = Dictionary(uniqueKeysWithValues: values.map { ($0.name, $0.value ?? "") })
+        XCTAssertEqual(query["ParentId"], "exact-collection")
+        XCTAssertEqual(query["GenreIds"], genre.id)
+        XCTAssertEqual(query["IncludeItemTypes"], "Movie")
+        XCTAssertEqual(query["Recursive"], "false")
+        XCTAssertEqual(query["SortBy"], "SortName")
+        XCTAssertEqual(query["EnableTotalRecordCount"], "true")
+        XCTAssertTrue(Set(query["Fields"]?.split(separator: ",") ?? []).isSuperset(of: ["MediaSources", "UserData"]))
+        XCTAssertNil(query["Limit"])
+        XCTAssertNil(query["CollapseBoxSetItems"])
+
+        let ordered: [[String: Any]] = [
+            ["Id": "watched", "Name": "First Movie", "Type": "Movie", "MediaSources": [["Id": "watched-source"]],
+             "UserData": ["Played": true]],
+            ["Id": "resume", "Name": "Middle Movie", "Type": "Movie", "MediaSources": [["Id": "resume-source"]],
+             "UserData": ["PlaybackPositionTicks": 180_000_000]],
+            ["Id": "virtual", "Name": "Missing Movie", "Type": "Movie", "LocationType": "Virtual"],
+            ["Id": "linked", "Name": "Outside Movie", "Type": "Movie", "MediaSources": [["Id": "linked-source"]]],
+        ]
+        func snapshot(_ rows: [[String: Any]], total: Int?) throws -> MediaPage {
+            let payload: [String: Any] = ["Items": rows, "TotalRecordCount": total.map { $0 as Any } ?? NSNull()]
+            return try JSONDecoder().decode(MediaPage.self, from: JSONSerialization.data(withJSONObject: payload))
+        }
+        let exact = try GenreBrowser.completeMovieCollectionPlaybackMembers(snapshot(ordered, total: ordered.count))
+        let collection = MediaItem(id: "exact-collection", name: "Stock BoxSet", type: "BoxSet")
+        let resumed = try XCTUnwrap(ContainerPlaybackPlanner.genreMovieCollectionPlan(
+            for: collection, entries: exact, resume: true, startsAtFirstEntry: false))
+        XCTAssertEqual(resumed.first.id, "resume")
+        XCTAssertEqual(resumed.resumeTicks, 180_000_000)
+        XCTAssertEqual(resumed.upcoming.map(\.id), ["linked"])
+        let shuffled = try XCTUnwrap(ContainerPlaybackPlanner.genreMovieCollectionPlan(
+            for: collection, entries: exact, resume: false, startsAtFirstEntry: true))
+        XCTAssertEqual(shuffled.first.id, "watched")
+        XCTAssertEqual(shuffled.upcoming.map(\.id), ["resume", "linked"])
+        XCTAssertEqual(shuffled.resumeTicks, 0)
+
+        for incomplete in [try snapshot(ordered, total: nil), try snapshot(ordered, total: 5),
+                            try snapshot([ordered[0], ordered[0]], total: 2),
+                            try snapshot([["Id": "series", "Name": "Wrong Type", "Type": "Series"]], total: 1)] {
+            XCTAssertThrowsError(try GenreBrowser.completeMovieCollectionPlaybackMembers(incomplete))
+        }
+    }
+
     // The Series/Season playback selection in lib/ui/screens/detail/item_detail_screen.dart.
     func testPartlyWatchedSeriesResumesTheEpisodeInProgress() throws {
         let series = MediaItem(id: "series", name: "Series", type: "Series")
