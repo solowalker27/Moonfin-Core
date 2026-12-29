@@ -336,7 +336,7 @@ struct JellyfinSeriesAudioChoices {
         return Startup(scope: scope, itemID: next.itemID, sourceID: next.mediaSourceID, identity: identity)
     }
 
-    fileprivate static func match(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> PlaybackInformation.Track? {
+    static func match(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> PlaybackInformation.Track? {
         let audio = tracks.filter { $0.kind == .audio }
         let candidates = audio.compactMap { track in Self.identity(of: track).map { (track.id, $0) } }
         guard let id = identity.match(in: candidates) else { return nil }

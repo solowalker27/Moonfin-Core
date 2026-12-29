@@ -2285,6 +2285,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 let title: String
                 let source: String
                 let audioIndex: Int?
+                let bitmapIndex: Int?
                 let startTicks: Int64
                 let originalEnd: Int64
             }
@@ -2300,7 +2301,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let episode = try environment["MOONFIN_IPHONE_HLS_AUDIO_EPISODE"].map {
             try JSONDecoder().decode(Episode.self, from: Data($0.utf8))
         }
-        let sameEpisodeCaption = episode != nil && (activeSRT || activePGS)
+        let episodeCaption = episode != nil && (activeSRT || activePGS)
         let expectsReplacement = mode == "held" || episode?.next != nil
         struct Receipt: Decodable {
             struct Signal: Decodable {
@@ -2446,7 +2447,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let pause = nativeTransport(in: app, paused: false).firstMatch
         let resume = nativeTransport(in: app, paused: true).firstMatch
         func toggleTransport(from control: XCUIElement, to changed: XCUIElement) {
-            if sameEpisodeCaption {
+            if episodeCaption {
                 // AVKit can omit the state label during an Episode's HLS startup.
                 // Confirm each transport change through the authorized stock session receipt.
                 let transport = app.buttons["Play/Pause"].firstMatch
@@ -2608,6 +2609,11 @@ final class PlaybackInformationUITests: XCTestCase {
             (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
         }
         if let episode, let next = episode.next {
+            let carriesBitmap = manualPick && activePGS
+            let nextBitmap = carriesBitmap && mode != "ambiguous-bitmap" ? try XCTUnwrap(next.bitmapIndex) : nil
+            if let nextBitmap {
+                XCTAssertNotEqual(nextBitmap, bitmap?.index, "The successor carries a separately indexed bitmap.")
+            }
             func nextPlaybackEvent(_ event: SubtitleReport) -> Bool {
                 ["negotiate", "edl", "hls", "start", "progress", "stop", "subtitle"].contains(event.event)
                     && (canonicalID(event.item) == canonicalID(next.item) || event.source.map(canonicalID) == canonicalID(next.source))
@@ -2643,7 +2649,12 @@ final class PlaybackInformationUITests: XCTestCase {
                 }?.ticks, originalClock)
                 reveal(audio, message: "Cancel must return to the original Japanese audio control.")
                 XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true)
-                XCTAssertTrue(resume.exists)
+                if carriesBitmap {
+                    XCTAssertTrue(app.buttons["Play/Pause"].firstMatch.exists)
+                    try await checkActiveCue(at: "after dismissing Episodes")
+                } else {
+                    XCTAssertTrue(resume.exists)
+                }
                 openEpisodes()
                 attach(app.screenshot(), named: "Exact iPhone HLS manual Episodes picker")
                 successorRow.tap()
@@ -2700,19 +2711,20 @@ final class PlaybackInformationUITests: XCTestCase {
                 let closed: Receipt
                 if retainsOriginal {
                     XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
+                    if carriesBitmap { try await checkActiveCue(at: "refused manual Episode Stop") }
                     let retained = try await receipt()
                     XCTAssertTrue(signal(880, in: retained, session: active))
                     XCTAssertFalse(retained.events.contains { $0.event == "encoderRelease" && $0.session == active })
                     XCTAssertEqual(retained.events.last {
                         exact($0, in: active) && ($0.event == "progress" || $0.event == "start")
                     }?.ticks, originalClock)
-                    PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+                    toggleTransport(from: resume, to: pause)
                     let moving = try await wait("Native Play must retain the exact original source after refusal.") {
                         $0.events.dropFirst(retained.events.count).contains {
                             $0.event == "progress" && exact($0, in: active) && $0.paused == false && ($0.ticks ?? 0) > originalClock
                         }
                     }
-                    PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+                    toggleTransport(from: pause, to: resume)
                     _ = try await wait("The retained source must pause after advancing and before native Close.") {
                         $0.events.dropFirst(moving.events.count).contains {
                             $0.event == "progress" && exact($0, in: active) && $0.paused == true && ($0.ticks ?? 0) > originalClock
@@ -2753,6 +2765,11 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             let frequency = try XCTUnwrap(delivered.signals.first { $0.session == nextSession && $0.source == next.source }?.frequency)
             let ambiguous = mode == "ambiguous"
+            if nextBitmap != nil {
+                try await assertExternalPGSPixels(.green, in: app, stage: "picked successor at its original EDL start")
+            } else if carriesBitmap {
+                try await assertExternalPGSPixels(nil, in: app, stage: "ambiguous successor kept captions Off")
+            }
             XCTAssertEqual(Double(frequency), ambiguous ? 520 : 960, accuracy: 35,
                            "The exact iPhone Episode transition must carry the mapped HLS audio, or retain default English for ambiguous metadata.")
             let stopped = try XCTUnwrap(delivered.events.firstIndex {
@@ -2783,7 +2800,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let movingNext = try await wait("The successor must play past its original EDL start before testing native controls.") {
                 $0.events.contains { nextProgress($0) && $0.paused == false && ($0.ticks ?? 0) > next.startTicks }
             }
-            PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            toggleTransport(from: pause, to: resume)
             let pausedNext = try await wait("Native Pause must hold the exact Next Up successor.") {
                 $0.events.dropFirst(movingNext.events.count).contains { nextProgress($0) && $0.paused == true }
             }
@@ -2791,13 +2808,17 @@ final class PlaybackInformationUITests: XCTestCase {
             reveal(audio, message: "The successor must offer the native exact-source audio action.")
             XCTAssertTrue((audio.value as? String)?.contains(ambiguous ? "English" : "Japanese") == true)
             XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
+            if carriesBitmap && nextBitmap == nil {
+                reveal(captions, message: "The successor must retain explicit Off for ambiguous embedded captions.")
+                XCTAssertEqual(captions.value as? String, "Off")
+            }
             attach(app.screenshot(), named: manualPick ? "Exact iPhone manual HLS successor" : "Exact iPhone Next Up HLS successor")
-            PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+            toggleTransport(from: resume, to: pause)
             let resumed = try await wait("Native Play resumes the same successor and its exact source clock.") {
                 $0.events.dropFirst(pausedNext.events.count).contains { nextProgress($0) && $0.paused == false && ($0.ticks ?? 0) > pausedAt }
             }
             if manualPick {
-                PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+                toggleTransport(from: pause, to: resume)
                 _ = try await wait("The moving successor must pause on the same advanced source before native Close.") {
                     $0.events.dropFirst(resumed.events.count).contains { nextProgress($0) && $0.paused == true && ($0.ticks ?? 0) > pausedAt }
                 }
@@ -2818,7 +2839,17 @@ final class PlaybackInformationUITests: XCTestCase {
                 return $0.authorized && canonicalID($0.item) == canonicalID(role.0)
                     && $0.source.map(canonicalID) == canonicalID(role.1)
             })
-            XCTAssertFalse(final.events.contains { $0.event == "subtitle" || $0.source.map(canonicalID) == canonicalID(episode.decoy) })
+            XCTAssertFalse(final.events.contains { $0.source.map(canonicalID) == canonicalID(episode.decoy) })
+            let subtitleReads = final.events.filter { $0.event == "subtitle" }
+            if let bitmap {
+                let expected = [(item, source, bitmap.index)] + (nextBitmap.map { [(next.item, next.source, $0)] } ?? [])
+                XCTAssertEqual(subtitleReads.compactMap(\.subtitleIndex), expected.map { $0.2 })
+                XCTAssertEqual(subtitleReads.map { canonicalID($0.item) }, expected.map { canonicalID($0.0) })
+                XCTAssertEqual(subtitleReads.compactMap { $0.source.map(canonicalID) }, expected.map { canonicalID($0.1) })
+                XCTAssertTrue(subtitleReads.allSatisfy { $0.authorized && $0.status == 200 })
+            } else {
+                XCTAssertTrue(subtitleReads.isEmpty)
+            }
             XCTAssertEqual(final.viewerConfigurationWrites, 0)
             return
         }
@@ -2847,7 +2878,7 @@ final class PlaybackInformationUITests: XCTestCase {
                        expectsReplacement ? [original, active] : [original])
         XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.status == 204 }.compactMap(\.session),
                        expectsReplacement ? [original, active] : [original])
-        if activePGS || sameEpisodeCaption {
+        if activePGS || episodeCaption {
             XCTAssertEqual(closed.events.dropFirst(beforeClose).filter {
                 $0.event == "encoderRelease" && $0.session == active && $0.authorized
             }.map(\.status), [204])

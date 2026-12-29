@@ -99,13 +99,25 @@ def create_media(root, with_srt=False, *, with_pgs=False):
                   bitmaps=bitmaps.get(edition, ()))
 
 
-def create_episode_media(root, *, next_episode=False, ambiguous=False, with_srt=False, with_pgs=False):
+def create_episode_media(root, *, next_episode=False, ambiguous=False, ambiguous_bitmap=False, with_srt=False, with_pgs=False):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
     (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
     (season / "season.nfo").write_text("<season><seasonnumber>1</seasonnumber></season>\n")
     bitmaps = write_switch_bitmaps(root) if with_pgs else {}
+    successor_bitmaps = ()
+    if with_pgs and next_episode:
+        write_bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
+        selected = root / "successor-selected.sup"
+        forced = root / "successor-forced.sup"
+        write_bitmap(selected, display_times=(8.6, 12, 15, 20, 25, 30), clear_time=75, color=(145, 34, 54))
+        write_bitmap(forced, display_times=(8.8,), clear_time=75)
+        successor_bitmaps = ((forced, FORCED_PGS, "forced"), (selected, EMBEDDED_PGS, "0"))
+        if ambiguous_bitmap:
+            competing = root / "successor-competing.sup"
+            write_bitmap(competing, display_times=(8.7,), clear_time=75, color=(114, 210, 225))
+            successor_bitmaps += ((competing, EMBEDDED_PGS, "0"),)
     for title, number, cut, tones, edl in (
         (EPISODE, 1, EDITION, (440, 880), EPISODE_EDL),
         (OTHER_EPISODE_EDITION, 1, DECOY, (620, 1040), "0 11 0\n"),
@@ -117,7 +129,7 @@ def create_episode_media(root, *, next_episode=False, ambiguous=False, with_srt=
         if successor:
             tones = (960, 1040, 520) if ambiguous else (960, 520)
             tracks = (JAPANESE, JAPANESE, ENGLISH) if ambiguous else (JAPANESE, ENGLISH)
-            write_cut(stem, tones, nfo, "0 9 0\n", tracks=tracks)
+            write_cut(stem, tones, nfo, "0 9 0\n", tracks=tracks, bitmaps=successor_bitmaps)
         else:
             text = (CAPTION if cut == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
             end = "00:00:13,000" if with_srt else "00:00:36,000"
@@ -159,7 +171,8 @@ def exact_episode(viewer, owner, admin):
     raise RuntimeError("Stock did not index the two exact Episode 1 versions and its same-season sibling.")
 
 
-def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_episode=False, ambiguous=False):
+def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_episode=False, ambiguous=False,
+            ambiguous_bitmap=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -242,25 +255,35 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
         caption = {"index": sidecar["Index"], "text": CAPTION, "name": caption_name}
     bitmap = None
     if with_pgs:
-        def exact_track(edition, title, forced):
+        def exact_tracks(edition, title, forced, count=1):
             candidates = [row for row in edition["MediaStreams"] if row.get("Type") == "Subtitle"]
             matching = [row for row in candidates if row.get("Title") == title
                         and (row.get("Codec") or "").lower() == "pgssub"]
-            assert len(matching) == 1, [(row.get("Codec"), row.get("Title"), row.get("IsForced")) for row in candidates]
-            track, = matching
-            assert track.get("IsExternal") is False and track.get("IsForced") == forced and track["Language"] == "spa"
-            return track
+            assert len(matching) == count, [(row.get("Codec"), row.get("Title"), row.get("IsForced")) for row in candidates]
+            assert all(track.get("IsExternal") is False and track.get("IsForced") == forced
+                       and track["Language"] == "spa" for track in matching)
+            return matching
 
-        def extract(edition, track):
-            data = viewer.request(f"/Videos/{item['Id']}/{edition['Id']}/Subtitles/{track['Index']}/0/Stream.pgssub")
+        def extract(item_id, edition, track):
+            data = viewer.request(f"/Videos/{item_id}/{edition['Id']}/Subtitles/{track['Index']}/0/Stream.pgssub")
             assert data.startswith(b"PG")
             return data
 
-        exact, forced = exact_track(source, EMBEDDED_PGS, False), exact_track(source, FORCED_PGS, True)
-        different = exact_track(decoy, EMBEDDED_PGS, False)
+        exact, = exact_tracks(source, EMBEDDED_PGS, False)
+        forced, = exact_tracks(source, FORCED_PGS, True)
+        different, = exact_tracks(decoy, EMBEDDED_PGS, False)
         assert exact["Index"] == different["Index"] and exact["Index"] != forced["Index"]
-        assert len({extract(source, exact), extract(source, forced), extract(decoy, different)}) == 3
+        original_bitmaps = {extract(item["Id"], edition, track) for edition, track in
+                            ((source, exact), (source, forced), (decoy, different))}
+        assert len(original_bitmaps) == 3
         bitmap = {"index": exact["Index"], "name": exact["Title"], "decoyName": forced["Title"]}
+        if next_episode:
+            next_bitmaps = exact_tracks(next_source, EMBEDDED_PGS, False, count=2 if ambiguous_bitmap else 1)
+            next_forced, = exact_tracks(next_source, FORCED_PGS, True)
+            assert all(track["Index"] not in (exact["Index"], next_forced["Index"]) for track in next_bitmaps)
+            assert len(original_bitmaps | {extract(successor["Id"], next_source, track)
+                                           for track in (*next_bitmaps, next_forced)}) == 4 + len(next_bitmaps)
+            scope["next"]["bitmapIndex"] = None if ambiguous_bitmap else next_bitmaps[0]["Index"]
     library, = [row["Id"] for row in viewer.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
     return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"],
             "edition": source["Name"], "decoy": decoy["Id"], "audio": [track["Index"] for track in audio],
@@ -315,7 +338,8 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
             if refuses_release:
                 self.observe_response(path, query, body, 409)
                 return 409
-        if (self.server.mode in {"held", "refused", "release-refused", "ambiguous", "close-held"} and path == "/Sessions/Playing/Stopped"
+        if (self.server.mode in {"held", "refused", "release-refused", "ambiguous", "ambiguous-bitmap", "close-held"}
+                and path == "/Sessions/Playing/Stopped"
                 and body and self.authorized(query)):
             report = json.loads(body)
             with self.server.lock:
@@ -488,7 +512,8 @@ def main():
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
-    parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous", "close-held"), default="held")
+    parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous",
+                                           "ambiguous-bitmap", "close-held"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
     parser.add_argument("--tv-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on Apple TV.")
     parser.add_argument("--iphone-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on iPhone.")
@@ -496,9 +521,8 @@ def main():
     if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt
                                 or args.tv_next_episode or args.tv_episodes_picker):
         parser.error("--tv-caption-pgs requires the Apple TV Movie or same-Episode fixture")
-    if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt
-                                    or args.iphone_next_episode or args.iphone_episodes_picker):
-        parser.error("--iphone-caption-pgs requires the iPhone Movie or same-Episode fixture")
+    if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt or args.iphone_next_episode):
+        parser.error("--iphone-caption-pgs requires the iPhone Movie, same-Episode, or manual Episodes fixture")
     with_pgs = args.tv_caption_pgs or args.iphone_caption_pgs
     if args.mode == "mismatched-caption" and not (args.caption_srt or with_pgs):
         parser.error("mismatched-caption requires an SRT or embedded PGS fixture")
@@ -521,6 +545,9 @@ def main():
     if args.mode == "close-held" and not episode_picker:
         parser.error("close-held requires an Episodes picker fixture")
     ambiguous = args.mode == "ambiguous"
+    ambiguous_bitmap = args.mode == "ambiguous-bitmap"
+    if ambiguous_bitmap and not (args.iphone_episodes_picker and args.iphone_caption_pgs):
+        parser.error("ambiguous-bitmap requires the iPhone embedded PGS Episodes picker fixture")
     episode = args.iphone_episode or args.tv_episode or successor
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
@@ -528,7 +555,7 @@ def main():
         root = Path(temp)
         if episode:
             create_episode_media(root, next_episode=successor, ambiguous=ambiguous,
-                                 with_srt=args.caption_srt, with_pgs=with_pgs)
+                                 ambiguous_bitmap=ambiguous_bitmap, with_srt=args.caption_srt, with_pgs=with_pgs)
         else:
             create_media(root, args.caption_srt, with_pgs=with_pgs)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
@@ -542,7 +569,8 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, args.caption_srt, with_pgs=with_pgs,
-                                      episode=episode, next_episode=successor, ambiguous=ambiguous)
+                                      episode=episode, next_episode=successor, ambiguous=ambiguous,
+                                      ambiguous_bitmap=ambiguous_bitmap)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
