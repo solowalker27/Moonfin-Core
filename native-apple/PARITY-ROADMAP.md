@@ -12,8 +12,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV linked Details Back after owner confirmation | Reproduce immediate and settled Menu on the authorized replacement profile | Verify one-level owner navigation, with no unexpected profile switch or loss of the local Back path. |
-| Jellyfin iPhone Episode Search quick actions | Audit pinned Episode actions and exact authorized native mutation routes | Verify supported per-episode actions, exact readback, preserved siblings and ordinary Details and Back. |
+| Jellyfin Apple TV grouped Movie context focus | Verify the observed pending Favorite removal across a grouping change | Keep the current category or navigation focus while applying the exact authorized result. |
+| Jellyfin Apple TV Episode Search quick actions | Reuse signed leaf mutation and parent resolution with Siri Remote focus | Verify exact state changes, Go to Series, inert dismissal, stable Search and no playback requests. |
 | Jellyfin Apple TV Episode HLS audio and embedded PGS carry | Audit the existing signed TV caption startup and episode transition scopes | Verify both identities and exact old cleanup on the supported TV manual and Next Up routes. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,11 +21,15 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone Episode Search quick actions, `2993bb86f`. Signed stock verified four exact leaf writes and readback, Go to Series for the verified parent, ordinary Details and Back, query-change cancellation, and unchanged sibling and peer data. The run made zero playback requests. Dedicated resources were retired.
+
+- Jellyfin Apple TV linked owner Details Back, `1b5c64a95`. Signed stock reproduced the failed first Menu both immediately and after three idle seconds. The fixed owner route passed both timings, returned to the same owner’s Libraries, and made no playback, write or disallowed requests. Dedicated resources were retired.
+
 - Jellyfin iPhone Next Up HLS audio and external SRT carry, `985c79064`. Two signed stock cases verified terminal Play Next and early Credits autoplay. Each held original Stop and encoder cleanup separately, then carried 960 Hz and one visible authorized SRT at original successor second 9. The exact successor stopped once on Close. Dedicated resources were retired.
 
 - Jellyfin Apple TV Movie Search Add to Playlist, `ca3489784`. Signed stock verified exact owned private playlist add, before and after membership, pure Menu and Cancel, rejection after a privacy change, exact Siri Remote card return, and zero playback or wrong-viewer requests. Dedicated resources were retired.
 
-- Jellyfin Apple TV linked Movie and Series Library Group By, `7b029df3a`. Signed two-server stock verified all four modes in both libraries, exact independent cursors, repeated-card local Back without re-fetch, isolated preferences and confirmed linked owner Details. The run made no disallowed reads, writes or playback requests. One earlier immediate Menu press left linked Details open. Settled Back on that destination remains under investigation. Dedicated resources were retired.
+- Jellyfin Apple TV linked Movie and Series Library Group By, `7b029df3a`. Signed two-server stock verified all four modes in both libraries, exact independent cursors, repeated-card local Back without re-fetch, isolated preferences and confirmed linked owner Details. The run made no disallowed reads, writes or playback requests. One earlier immediate Menu press left linked Details open. The separate owner Back fix is recorded above. Dedicated resources were retired.
 
 - Jellyfin iPhone manual Episode HLS audio and external SRT carry, `f909947cc`. Two signed stock cases verified exact original Stop and encoder release before the successor, reordered 960 Hz at its original EDL second 9, and one authenticated visible SRT read or explicit Off when the matching sidecar was missing. Dedicated resources were retired.
 
