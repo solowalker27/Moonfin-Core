@@ -186,17 +186,14 @@ struct PlaybackServer {
             && jellyfinBitmapSelection == nil && requestedSource == request.mediaSourceID
         let canonicalJellyfinMovie = eligibleJellyfinMovie
             && requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame
-        let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
-        let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
-        let movieAudio: JellyfinMovieNativeAudio?
-        if eligibleJellyfinMovie, let source = requestedSource, !source.isEmpty,
-           let alternateAudio = selectedTracks?.nativeAlternateJellyfinMovieAudio(parentID: request.itemID, sourceID: source) {
-            if preferringNativeJellyfinSubtitle, !forceTranscoding {
-                try await approveAlternateMovieAudio(alternateAudio, sourceID: source)
-            }
-            movieAudio = alternateAudio
-        } else {
-            movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
+        let alternateAudio = eligibleJellyfinMovie && requestedSource?.isEmpty == false
+            ? selectedTracks?.nativeAlternateJellyfinMovieAudio(parentID: request.itemID, sourceID: requestedSource) : nil
+        let nativeMovie = canonicalJellyfinMovie || alternateAudio != nil
+        let movieSubRip = nativeMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
+        let movieEmbedded = nativeMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
+        let movieAudio = alternateAudio ?? (canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil)
+        if let alternateAudio, let source = requestedSource, preferringNativeJellyfinSubtitle, !forceTranscoding {
+            try await approveAlternateMovieTracks(alternateAudio, sourceID: source, subRip: movieSubRip, embedded: movieEmbedded)
         }
         let nativeMovieCaptionIndex = movieSubRip?.id ?? movieEmbedded?.index
         let selectsNativeMovieTracks = nativeMovieCaptionIndex != nil || movieAudio != nil
@@ -871,7 +868,8 @@ struct PlaybackServer {
     }
 
     #if os(iOS) || os(tvOS)
-    private func approveAlternateMovieAudio(_ audio: JellyfinMovieNativeAudio, sourceID: String) async throws {
+    private func approveAlternateMovieTracks(_ audio: JellyfinMovieNativeAudio, sourceID: String,
+                                              subRip: PlaybackSubtitleTrack?, embedded: JellyfinMovieEmbeddedText?) async throws {
         let path = baseURL.appending(component: "Users").appending(component: request.userID)
             .appending(component: "Items").appending(component: request.itemID)
         let url = path.appending(queryItems: [URLQueryItem(name: "Fields", value: "MediaSources")])
@@ -892,6 +890,17 @@ struct PlaybackServer {
               let tracks = source.mediaInformation?.tracks.filter({ $0.id == audio.index }), tracks.count == 1,
               tracks.first.flatMap(JellyfinMovieNativeAudio.init) == audio else {
             throw JellyfinMovieTrackFailure.audioUnavailable
+        }
+        if let captionIndex = subRip?.id ?? embedded?.index {
+            let matches = source.mediaInformation?.tracks.filter { $0.id == captionIndex } ?? []
+            guard matches.count == 1, let track = matches.first else { throw JellyfinMovieTrackFailure.subtitleUnavailable }
+            if let subRip {
+                guard track.isExternal == true, source.subtitleStreams?.tracks.filter({ $0.id == captionIndex }) == [subRip] else {
+                    throw JellyfinMovieTrackFailure.subtitleUnavailable
+                }
+            } else if JellyfinMovieEmbeddedText(track) != embedded {
+                throw JellyfinMovieTrackFailure.subtitleUnavailable
+            }
         }
     }
     #endif

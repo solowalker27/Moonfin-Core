@@ -33,6 +33,21 @@ TV_TESTS = (
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateMovieAACDirectPlaysAndResetsForPrimary",
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateMovieAACRetiresIncompatibleProbe",
 )
+CAPTION_TESTS = (
+    "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneAlternateAACPreservesExactCaptionChoices",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAACWithOffDirectPlays",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAACWithEmbeddedDirectPlays",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAACWithSubRipDirectPlays",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAACWithOffUsesExactFallback",
+)
+TV_CAPTION_TESTS = (
+    TV_TESTS[0],
+    "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVAlternateAACPreservesExactCaptionChoices",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAACWithOffDirectPlays",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAACWithEmbeddedDirectPlays",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAACWithSubRipDirectPlays",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAACWithSubRipUsesExactFallback",
+)
 LIBRARY = "Exact AAC Editions"
 TITLE = "Moonfin Alternate AAC Versions"
 STEM = f"{TITLE} (2025)"
@@ -50,11 +65,18 @@ PROFILE = {
     "TranscodingProfiles": [{"Container": "mp4", "Type": "Video", "Protocol": "hls", "Context": "Streaming",
                              "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3", "MaxAudioChannels": "8",
                              "SegmentLength": 3, "MinSegments": 1, "CopyTimestamps": False}],
-    "SubtitleProfiles": [{"Format": "mov_text", "Method": "Embed"}],
+    "SubtitleProfiles": [{"Format": "mov_text", "Method": "Embed"},
+                         {"Format": "srt", "Method": "External"},
+                         {"Format": "subrip", "Method": "External"}],
 }
 
 
-def media(root):
+def edition_cue(edition, language):
+    label = edition.split()[1]
+    return f"{label} edition {language} caption"
+
+
+def media(root, captions=False):
     folder = root / "media/movies" / STEM
     (folder / "edl").mkdir(parents=True)
     (folder / f"{STEM}.nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
@@ -74,6 +96,19 @@ def media(root):
             "-disposition:a:0", "default", "-disposition:a:1", "0", "-metadata:s:s:0", "language=eng",
             "-disposition:s:0", "default+forced", str(path),
         ], check=True)
+        if captions:
+            french = root / "french.srt"
+            french.write_text(f"1\n00:00:01,000 --> 00:00:32,000\n{edition_cue(edition, 'French')}\n")
+            remuxed = root / "captions.mp4"
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-i", str(french),
+                "-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text", "-movflags", "+faststart",
+                "-metadata:s:s:1", "language=fra", "-metadata:s:s:1", "handler_name=French selection",
+                "-disposition:s:1", "0", str(remuxed),
+            ], check=True)
+            remuxed.replace(path)
+            path.with_suffix(".spa.srt").write_text(
+                f"1\n00:00:01,000 --> 00:00:32,000\n{edition_cue(edition, 'Spanish')}\n")
         (folder / "edl" / f"{path.stem}.edl").write_text(f"0 {opening} 0\n")
         paths[edition] = path
     return paths
@@ -115,7 +150,7 @@ def ordinary(address):
     raise RuntimeError("Ordinary viewer did not receive the exact grouped editions")
 
 
-def negotiate(viewer, user, item, source, audio_index=None):
+def negotiate(viewer, user, item, source, audio_index=None, subtitle_index=None):
     payload = {
         "UserId": user, "MediaSourceId": source, "EnableDirectPlay": audio_index is None,
         "EnableDirectStream": audio_index is None, "EnableTranscoding": True, "AutoOpenLiveStream": False,
@@ -123,6 +158,10 @@ def negotiate(viewer, user, item, source, audio_index=None):
     }
     if audio_index is not None:
         payload["AudioStreamIndex"] = audio_index
+    if subtitle_index is not None:
+        payload["SubtitleStreamIndex"] = subtitle_index
+        if subtitle_index >= 0:
+            payload["AlwaysBurnInSubtitleWhenTranscoding"] = True
     result = viewer.request(f"/Items/{item}/PlaybackInfo?" + urlencode({"userId": user}), "POST", payload)
     matches = [row for row in result.get("MediaSources", []) if row["Id"].casefold() == source.casefold()]
     assert len(matches) == 1 and result.get("PlaySessionId")
@@ -156,7 +195,7 @@ class EditionRelay(MOVIE["NativeMovieRelay"]):
         super().reply(status, body, content_type, headers)
 
 
-def verify_stock_sources(viewer, user, item, paths):
+def verify_stock_sources(viewer, user, item, paths, captions=False):
     sources = {edition: next(source for source in item["MediaSources"] if edition in source["Path"])
                for edition, *_ in EDITIONS}
     assert sources[EDITIONS[0][0]]["Id"] == item["Id"]
@@ -182,6 +221,42 @@ def verify_stock_sources(viewer, user, item, paths):
                        approvedRootContainsSource=source["Id"] in ids.values(),
                        authorizedSourceItem=exact["Id"] == source["Id"],
                        authoredSHA256=hashlib.sha256(expected).hexdigest())
+        if captions:
+            def matching_track(streams, *, language, codecs, external):
+                track, = [track for track in streams if track["Type"] == "Subtitle" and track["Language"] == language
+                          and track.get("Codec", "").lower() in codecs and track["IsExternal"] is external]
+                return track
+
+            source_streams = source["MediaStreams"]
+            offered_streams = offered["MediaStreams"]
+            embedded = matching_track(source_streams, language="fra", codecs={"mov_text"}, external=False)
+            sidecar = matching_track(source_streams, language="spa", codecs={"srt", "subrip"}, external=True)
+            embedded_offer = matching_track(offered_streams, language="fra", codecs={"mov_text"}, external=False)
+            sidecar_offer = matching_track(offered_streams, language="spa", codecs={"srt", "subrip"}, external=True)
+            intrinsic = ("Index", "Codec", "Language", "Title", "DisplayTitle", "Path", "IsExternal", "IsForced", "IsHearingImpaired")
+            assert all(embedded.get(key) == embedded_offer.get(key) for key in intrinsic)
+            assert all(sidecar.get(key) == sidecar_offer.get(key) for key in intrinsic)
+            assert not embedded["IsForced"] and sidecar["Path"].endswith(".spa.srt")
+            source_id, index = source["Id"], sidecar["Index"]
+            read = f"/Videos/{item['Id']}/{source_id}/Subtitles/{index}/Stream.js"
+            source_read = f"/Videos/{source_id}/{source_id}/Subtitles/{index}/Stream.js"
+            expected_cue = edition_cue(edition, "Spanish")
+            for path in (read, source_read):
+                url = viewer.address + path
+                with urlopen(Request(url, headers={"Authorization": viewer.authorization}), timeout=15) as response:
+                    assert response.status == 200 and response.geturl() == url
+                    text = response.read().decode()
+                    assert expected_cue in text
+                    assert all(edition_cue(other, "Spanish") not in text for other, *_ in EDITIONS if other != edition)
+            details.update(embeddedIndex=embedded["Index"], embeddedName=embedded["DisplayTitle"],
+                           embeddedCue=edition_cue(edition, "French"),
+                           embeddedDelivery=embedded_offer.get("DeliveryMethod"),
+                           sidecarIndex=index, sidecarName=sidecar["DisplayTitle"], sidecarCue=expected_cue,
+                           sidecarDelivery=sidecar_offer.get("DeliveryMethod"),
+                           sidecarOfferPath=urlsplit(sidecar_offer.get("DeliveryUrl") or "").path,
+                           exactRootSidecarPath=read, exactSourceSidecarPath=source_read, verifiesNoSiblingCue=True,
+                           captionDecoys=[edition_cue(other, language) for other, *_ in EDITIONS if other != edition
+                                          for language in ("French", "Spanish")])
         if offered["SupportsDirectPlay"]:
             # A versioned URI must still be exact across both whole-body and AVKit-style byte ranges.
             root_status, root_body, _ = read_asset(viewer, item["Id"], source["Id"], session)
@@ -202,6 +277,18 @@ def verify_stock_sources(viewer, user, item, paths):
             viewer.request("/Videos/ActiveEncodings?" + urlencode(
                 {"deviceId": "moonfin-fixture", "playSessionId": fallback_session}), "DELETE")
             details.update(fallbackSource=fallback["Id"], initialAndFallbackReleaseAccepted=True)
+            if captions:
+                checks = {}
+                for intent, subtitle in (("off", -1), ("embedded", embedded["Index"]), ("subrip", sidecar["Index"])):
+                    rendition, replacement = negotiate(viewer, user, item["Id"], source["Id"], japanese["Index"], subtitle)
+                    query = parse_qs(urlsplit(rendition.get("TranscodingUrl") or "").query)
+                    normalized = {key.lower(): value for key, value in query.items()}
+                    assert rendition["Id"] == source["Id"] and normalized["audiostreamindex"] == [str(japanese["Index"])]
+                    assert normalized.get("subtitlestreamindex", ["-1"]) == [str(subtitle)]
+                    viewer.request("/Videos/ActiveEncodings?" + urlencode(
+                        {"deviceId": "moonfin-fixture", "playSessionId": replacement}), "DELETE")
+                    checks[intent] = {"audio": japanese["Index"], "subtitle": subtitle, "acceptedRelease": True}
+                details["captionFallbacks"] = checks
         data["editions"].append(details)
     assert [e["native"] for e in data["editions"]] == [True, True, False]
     return data
@@ -255,16 +342,20 @@ def main():
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Siri Remote and tvOS selectors.")
-    parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS), action="append")
+    parser.add_argument("--captions", action="store_true", help="Include version-specific authored embedded and external captions.")
+    parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS, *CAPTION_TESTS, *TV_CAPTION_TESTS), action="append")
     args = parser.parse_args()
-    expected = TV_TESTS if args.apple_tv else TESTS
+    if args.captions:
+        expected = TV_CAPTION_TESTS if args.apple_tv else CAPTION_TESTS
+    else:
+        expected = TV_TESTS if args.apple_tv else TESTS
     if args.only_testing and not all(test in expected for test in args.only_testing):
         parser.error("--only-testing must name a selector in the selected platform batch")
     if args.device and (args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
         parser.error("The simulator run requires a derived-data path and fresh result bundle")
     with tempfile.TemporaryDirectory(prefix="moonfin-stock-alternate-aac-") as path:
         root = Path(path)
-        paths = media(root)
+        paths = media(root, captions=args.captions)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         output = subprocess.check_output(
@@ -277,7 +368,7 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             viewer, user, password, item = ordinary(address)
-            stock = verify_stock_sources(viewer, user, item, paths)
+            stock = verify_stock_sources(viewer, user, item, paths, captions=args.captions)
             print(json.dumps({"stockEditionProof": stock}, sort_keys=True), flush=True)
             if args.device:
                 run_tests(address, user, password, stock, args.device, args.derived_data, args.result_bundle,

@@ -613,6 +613,167 @@ final class PlaybackInformationTests: XCTestCase {
     }
     #endif
 
+    #if os(iOS)
+    @MainActor
+    func testStockJellyfinIPhoneAlternateAACPreservesExactCaptionChoices() async throws {
+        guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
+        try await verifyStockJellyfinAlternateAACCaptionChoices(platform: "IPHONE")
+    }
+    #elseif os(tvOS)
+    @MainActor
+    func testStockJellyfinAppleTVAlternateAACPreservesExactCaptionChoices() async throws {
+        guard #available(tvOS 27, *) else { throw XCTSkip("The live PCM meter requires tvOS 27.") }
+        try await verifyStockJellyfinAlternateAACCaptionChoices(platform: "TV")
+    }
+    #endif
+
+    #if os(iOS) || os(tvOS)
+    @available(iOS 27, tvOS 27, *)
+    @MainActor
+    private func verifyStockJellyfinAlternateAACCaptionChoices(platform: String) async throws {
+        struct Stock: Decodable {
+            struct Edition: Decodable {
+                let source: String
+                let audio: Int
+                let tones: [Double]
+                let startTicks: Int64
+                let embeddedIndex: Int
+                let sidecarIndex: Int
+                let sidecarCue: String
+            }
+            let title: String
+            let root: String
+            let editions: [Edition]
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let user = env["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let data = env["MOONFIN_\(platform)_ALTERNATE_AAC"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the stock grouped alternate AAC caption fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        XCTAssertEqual(stock.editions.count, 3)
+        let primary = stock.editions[0]
+        let alternate = stock.editions[1]
+        XCTAssertEqual(primary.sidecarIndex, alternate.sidecarIndex, "The sibling must present the same provider index.")
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: user, password: password,
+                                                   deviceID: "fixture-alternate-movie-aac-text")
+        let root = try await MediaServer(session: viewer).item(stock.root)
+        let source = try XCTUnwrap(root.mediaSources?.first { $0.id == alternate.source })
+        let audio = try XCTUnwrap(source.mediaInformation?.tracks.first { $0.kind == .audio && $0.id == alternate.audio })
+        let expectedAudio = try XCTUnwrap(JellyfinMovieNativeAudio(audio))
+        let embeddedTrack = try XCTUnwrap(source.mediaInformation?.tracks.first { $0.id == alternate.embeddedIndex })
+        let embedded = try XCTUnwrap(JellyfinMovieEmbeddedText(embeddedTrack))
+        let sidecar = try XCTUnwrap(source.subtitleStreams?.tracks.first { $0.id == alternate.sidecarIndex })
+        XCTAssertTrue(sidecar.isJellyfinExternalSubRip)
+
+        var base = PlaybackTrackSelection()
+        base.changeSource(to: alternate.source)
+        base.audioIndex = alternate.audio
+        base.jellyfinMovieNativeAudio = expectedAudio
+        base.jellyfinAlternateMovieAudioParentID = stock.root
+
+        func playbackRequest(_ selection: PlaybackTrackSelection) -> PlaybackRequest {
+            var request = PlaybackRequest(title: stock.title, itemID: stock.root, serverURL: address,
+                                          userID: viewer.userID, authorization: viewer.authorization, accessToken: viewer.token,
+                                          usesJellyfinEDL: true, mediaSourceID: alternate.source, deviceID: viewer.deviceID,
+                                          serverKind: .jellyfin, accountID: viewer.accountID, isMovie: true)
+            request.trackSelection = selection
+            return request
+        }
+
+        for mode in ["off", "embedded", "subrip"] {
+            var selection = base
+            switch mode {
+            case "embedded":
+                selection.subtitles = .track(embedded.index)
+                selection.jellyfinMovieEmbeddedText = embedded
+            case "subrip":
+                selection.subtitles = .track(sidecar.id)
+                selection.jellyfinExternalSubRip = sidecar
+            default:
+                selection.subtitles = .off
+                selection.prefersNativeJellyfinMovieSubtitleOff = true
+            }
+            var reports: [(Int64, String?)] = []
+            weak var observed: NativePlayerSession?
+            let session = NativePlayerSession(request: playbackRequest(selection), onPosition: {
+                reports.append(($0, observed?.subtitleText))
+            })
+            observed = session
+            defer { session.stop() }
+            session.player.setMediaSelectionCriteria(
+                AVPlayerMediaSelectionCriteria(preferredLanguages: ["en"], preferredMediaCharacteristics: []),
+                forMediaCharacteristic: .legible
+            )
+            await session.start()
+            session.player.pause()
+            let opening = try XCTUnwrap(reports.first)
+            XCTAssertEqual(opening.0, alternate.startTicks, mode)
+            XCTAssertEqual(session.playbackInformation?.methodTitle, "Direct Play", mode)
+            XCTAssertEqual(session.remoteSubtitleTarget?.sourceID, alternate.source)
+            XCTAssertFalse(session.player.appliesMediaSelectionCriteriaAutomatically)
+            let item = try XCTUnwrap(session.player.currentItem)
+            let audioMatch = await NativeMediaTracks.matchingEpisodeTrack(expectedAudio.identity, kind: .audible, in: item.asset)
+            let audible = try XCTUnwrap(audioMatch)
+            let legibleGroup = try await item.asset.loadMediaSelectionGroup(for: .legible)
+            let legible = try XCTUnwrap(legibleGroup)
+            let caption = item.currentMediaSelection.selectedMediaOption(in: legible)
+            XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: audible.group), audible.option)
+            if mode == "embedded" {
+                let match = await NativeMediaTracks.matchingEpisodeTrack(embedded.identity, kind: .legible, in: item.asset)
+                XCTAssertEqual(caption, try XCTUnwrap(match).option)
+            } else {
+                XCTAssertNil(caption, mode)
+            }
+            if mode == "subrip" {
+                XCTAssertEqual(session.selectedExternalSubtitle, sidecar.id)
+                XCTAssertEqual(opening.1, alternate.sidecarCue)
+                XCTAssertFalse(session.secondarySubtitleTracks.contains { $0.id == sidecar.id })
+            } else {
+                XCTAssertNil(session.selectedExternalSubtitle)
+            }
+            let tone = try await stockMovieNativeAudioFrequency(session, item: item, language: "ja", platform: platform)
+            XCTAssertEqual(tone, try XCTUnwrap(alternate.tones.last), accuracy: 65)
+            XCTAssertGreaterThan(abs(tone - (try XCTUnwrap(primary.tones.last))), 150)
+            XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: legible), caption)
+            if mode == "subrip" { XCTAssertEqual(session.subtitleText, alternate.sidecarCue) }
+            print("Stock \(platform) alternate \(mode) EDL \(alternate.startTicks) and native AAC \(tone) Hz.")
+            await session.stopAndWaitForReporting()
+        }
+
+        if platform == "IPHONE" {
+            struct Receipt: Decodable {
+                struct Entry: Decodable { let event: String; let item: String; let authorized: Bool; let status: Int }
+                let events: [Entry]
+            }
+            func events() async throws -> [Receipt.Entry] {
+                var request = URLRequest(url: address.appending(path: "fixture/state"))
+                request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+                let (data, response) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                return try JSONDecoder().decode(Receipt.self, from: data).events
+            }
+            let sibling = try XCTUnwrap(root.mediaSources?.first { $0.id == primary.source })
+            let siblingSidecar = try XCTUnwrap(sibling.subtitleStreams?.tracks.first { $0.id == sidecar.id })
+            XCTAssertNotEqual(siblingSidecar, sidecar)
+            var wrongCaption = base
+            wrongCaption.subtitles = .track(sidecar.id)
+            wrongCaption.jellyfinExternalSubRip = siblingSidecar
+            let refusal = NativePlayerSession(request: playbackRequest(wrongCaption))
+            defer { refusal.stop() }
+            let checkpoint = try await events().count
+            await refusal.start()
+            XCTAssertNil(refusal.player.currentItem)
+            XCTAssertEqual(refusal.prompt, .playback("The selected subtitle is unavailable.", canTranscode: false))
+            let attempted = try await events().dropFirst(checkpoint)
+            XCTAssertEqual(attempted.map(\.event), ["editionApproval"])
+            XCTAssertTrue(attempted.allSatisfy { $0.authorized && $0.status == 200 && $0.item == stock.root })
+        }
+    }
+    #endif
+
     func testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback() throws {
         let data = Data("""
         {

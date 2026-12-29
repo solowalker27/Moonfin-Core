@@ -1369,26 +1369,14 @@ struct MediaDetailView: View {
                     }
                     if explicitPrimarySubtitleScope == scope,
                        choices.audioIndex == nil || choices.jellyfinMovieNativeAudio != nil {
-                        switch choices.subtitles {
-                        case .off:
-                            choices.prefersNativeJellyfinMovieSubtitleOff = true
-                        case .track(let index):
-                            let selected = details.tracks.filter { $0.id == index }
-                            if let exactSource, selected.count == 1 {
-                                choices.jellyfinExternalSubRip = exactSource.subtitleStreams?.tracks.first {
-                                    $0.id == index && $0.isJellyfinExternalSubRip
-                                }
-                                choices.jellyfinMovieEmbeddedText = selected.first.flatMap(JellyfinMovieEmbeddedText.init)
-                            }
-                        case .automatic:
-                            break
-                        }
+                        describeNativeJellyfinMovieCaption(&choices, source: exactSource, tracks: details.tracks)
                     }
                 }
                 #endif
                 #if os(iOS) || os(tvOS)
-                if current.type == "Movie", choices.subtitles == .automatic, !choices.prefersNativeJellyfinExternalPGS,
+                if current.type == "Movie", !choices.prefersNativeJellyfinExternalPGS,
                    let scope = preplaySubtitleScope, explicitMovieAudioScope == scope, let details = fetched,
+                   choices.subtitles == .automatic || explicitPrimarySubtitleScope == scope,
                    scope.itemID == details.id, scope.sourceID == mediaSourceID, scope.sourceID == choices.sourceID,
                    scope.sourceID.caseInsensitiveCompare(scope.itemID) != .orderedSame, let index = choices.audioIndex,
                    let sources = details.mediaSources, sources.count > 1,
@@ -1398,7 +1386,12 @@ struct MediaDetailView: View {
                    let tracks = source.mediaInformation?.tracks.filter({ $0.id == index }), tracks.count == 1,
                    let nativeAudio = tracks.first.flatMap(JellyfinMovieNativeAudio.init) {
                     choices.jellyfinMovieNativeAudio = nativeAudio
-                    choices.jellyfinAlternateMovieAudioParentID = scope.itemID
+                    if explicitPrimarySubtitleScope == scope {
+                        describeNativeJellyfinMovieCaption(&choices, source: source, tracks: source.mediaInformation?.tracks ?? [])
+                    }
+                    if choices.nativeJellyfinMovieAudio != nil {
+                        choices.jellyfinAlternateMovieAudioParentID = scope.itemID
+                    }
                 }
                 #endif
                 selected.preferredMediaSourceID = choices.sourceID
@@ -1407,6 +1400,27 @@ struct MediaDetailView: View {
         }
         return selected
     }
+
+    #if os(iOS) || os(tvOS)
+    private func describeNativeJellyfinMovieCaption(
+        _ selection: inout PlaybackTrackSelection, source: MediaItem.Source?, tracks: [PlaybackInformation.Track]
+    ) {
+        switch selection.subtitles {
+        case .off:
+            selection.prefersNativeJellyfinMovieSubtitleOff = true
+        case .track(let index):
+            let selected = tracks.filter { $0.id == index }
+            if let source, selected.count == 1 {
+                selection.jellyfinExternalSubRip = source.subtitleStreams?.tracks.first {
+                    $0.id == index && $0.isJellyfinExternalSubRip
+                }
+                selection.jellyfinMovieEmbeddedText = selected.first.flatMap(JellyfinMovieEmbeddedText.init)
+            }
+        case .automatic:
+            break
+        }
+    }
+    #endif
 
     #if os(tvOS)
     private var isJellyfinTVPlaylist: Bool {

@@ -112,8 +112,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     #if os(iOS) || os(tvOS)
     func nativeAlternateJellyfinMovieAudio(parentID: String, sourceID: String?) -> JellyfinMovieNativeAudio? {
         guard let sourceID, sourceID == self.sourceID, sourceID.caseInsensitiveCompare(parentID) != .orderedSame,
-              jellyfinAlternateMovieAudioParentID == parentID, subtitles == .automatic else { return nil }
-        return exactJellyfinMovieAudio
+              jellyfinAlternateMovieAudioParentID == parentID else { return nil }
+        return nativeJellyfinMovieAudio
     }
     #endif
 
