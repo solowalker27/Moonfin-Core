@@ -21,6 +21,7 @@ BROWSE = SERIES["BROWSE"]
 DVR = SERIES["DVR"]
 TESTS = (SERIES["TV_SEED"], "MoonfinNativeTVUITests/MoonfinUITests/"
          "testStockJellyfinAppleTVLibrarySeriesAddsOnlyExactEpisodesToOwnedPrivatePlaylist")
+IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneLibrarySeriesContextActionsAndPrivatePlaylist"
 LIBRARY_NAME = "Series Playlist Archive"
 TARGET_NAME = "Quill Expansion"
 PEER_NAME = "Quill Neighbor"
@@ -49,9 +50,13 @@ def arrange_media(root, admin):
     admin.request("/Library/Refresh", "POST")
 
 
-def prepare(root, address):
+def prepare(root, address, *, iphone=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
+    if iphone:
+        configuration = admin.request("/System/Configuration")
+        configuration["MinResumeDurationSeconds"] = 0
+        admin.request("/System/Configuration", "POST", configuration)
     username = "quill-owner-" + secrets.token_hex(4)
     owner, owner_id, password = SERIES["sign_in"](address, admin, username, "quill-stock-series-playlist-owner")
     peer, peer_id, _ = SERIES["sign_in"](address, admin, "quill-peer-" + secrets.token_hex(4), "quill-stock-series-playlist-peer")
@@ -114,7 +119,35 @@ def prepare(root, address):
     assert len(initial["selected"]) == 62 and prefix.count(expected[0]) == 21
     stock = dict(library=libraries[LIBRARY_NAME], target=target, neighbor=neighbor, playlist=selected, stale=alternate,
                  public=public, peer=peer_list, expectedEpisodes=expected, blocked=blocked)
-    return admin, (owner_id, username, password), stock, initial, status_snapshot, make_stale_public
+    def series_state(account, user, series):
+        item = account.request(f"/Users/{user}/Items/{series}?Fields=RecursiveItemCount")
+        children = account.request(f"/Shows/{series}/Episodes?" + urlencode(dict(UserId=user)))["Items"]
+        assert item["Id"] == series and item["Type"] == "Series"
+        assert all(row["SeriesId"] == series and row["Type"] == "Episode" for row in children)
+        return dict(favorite=item["UserData"].get("IsFavorite"), watched=item["UserData"].get("Played"),
+                    unwatched=item["UserData"].get("UnplayedItemCount"), count=item.get("RecursiveItemCount"),
+                    children=[[row["Id"], row["UserData"]["Played"], row["UserData"]["PlaybackPositionTicks"]] for row in children])
+
+    def series_actions_snapshot():
+        return dict(neighbor=series_state(owner, owner_id, neighbor), peerNeighbor=series_state(peer, peer_id, neighbor))
+
+    if iphone:
+        authorized = episodes(target)
+        earlier, = [episode for episode in authorized if (episode.get("ParentIndexNumber"), episode.get("IndexNumber")) == (1, 1)]
+        resume, = [episode for episode in authorized if (episode.get("ParentIndexNumber"), episode.get("IndexNumber")) == (1, 2)]
+        fresh, = [episode for episode in outside if (episode.get("ParentIndexNumber"), episode.get("IndexNumber")) == (1, 1)]
+        owner.request(f"/UserPlayedItems/{earlier['Id']}", "POST")
+        position = f"/UserItems/{resume['Id']}/UserData"
+        owner.request(position, "POST", {"PlaybackPositionTicks": 180_000_000})
+        assert owner.request(position)["PlaybackPositionTicks"] == 180_000_000
+        related = owner.request("/Shows/NextUp?" + urlencode(dict(UserId=owner_id, SeriesId=target, Limit=1, EnableResumable="true")))["Items"]
+        assert [child["Id"] for child in related] == [resume["Id"]]
+        peer.request(f"/UserFavoriteItems/{neighbor}", "POST")
+        peer.request(f"/UserItems/{fresh['Id']}/UserData", "POST", {"PlaybackPositionTicks": 310_000_000})
+        for name, child in (("resume", resume), ("fresh", fresh)):
+            media = owner.request(f"/Users/{owner_id}/Items/{child['Id']}?Fields=MediaSources")["MediaSources"]
+            stock[name] = dict(item=child["Id"], source=media[0]["Id"], title=child["Name"])
+    return admin, (owner_id, username, password), stock, initial, status_snapshot, make_stale_public, series_actions_snapshot
 
 
 class Relay(BROWSE["SearchMoviePlaybackRelay"]):
@@ -149,7 +182,8 @@ class Relay(BROWSE["SearchMoviePlaybackRelay"]):
         super().observe_response(path, query, body, status)
         server = self.server
         authorized = self.authorized()
-        if self.command == "GET" and (path == f"/Shows/{server.target}/Episodes" or path == f"/Playlists/{server.playlist}/Items"):
+        if (self.command == "GET" and "limit" in query
+                and path in {f"/Shows/{server.target}/Episodes", f"/Playlists/{server.playlist}/Items"}):
             page = dict(kind="series" if path.startswith("/Shows/") else "playlist", status=status,
                         offset=int(query.get("startindex", "0")), limit=int(query.get("limit", "0")),
                         authorized=authorized and query.get("userid") == server.viewer_id,
@@ -161,11 +195,72 @@ class Relay(BROWSE["SearchMoviePlaybackRelay"]):
                 server.receipt["writes"].append(dict(item=query.get("ids"), status=status, authorized=authorized, path=path))
 
 
-def assert_receipt(receipt, stock):
+class IPhoneActionsRelay(Relay):
+    do_DELETE = BROWSE["LibraryRelay"].exchange
+
+    def request_rejection(self, path, query, body):
+        endpoint, _, item = path.rpartition("/")
+        if self.command in {"POST", "DELETE"} and endpoint in {"/UserFavoriteItems", "/UserPlayedItems"}:
+            if item != self.server.neighbor or not self.authorized() or "userid" in query:
+                with self.server.lock:
+                    self.server.receipt["unexpectedWrites"].append(path)
+                return 403
+        return super().request_rejection(path, query, body)
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        server = self.server
+        endpoint, _, item = path.rpartition("/")
+        if self.command in {"POST", "DELETE"} and endpoint in {"/UserFavoriteItems", "/UserPlayedItems"}:
+            snapshot = server.mutation_snapshot()
+            authorized = self.authorized()
+            with server.lock:
+                server.receipt["mutations"].append(dict(endpoint=endpoint, method=self.command, item=item,
+                                                        status=status, authorized=authorized, snapshot=snapshot))
+        elif self.command == "GET":
+            if path == "/Shows/NextUp" and query.get("seriesid"):
+                event, series = "nextUp", query["seriesid"]
+            elif path.startswith("/Shows/") and path.endswith("/Episodes") and "limit" not in query:
+                event, series = "episodes", path.split("/")[2]
+            else:
+                return
+            authorized = self.authorized() and query.get("userid") == server.viewer_id
+            with server.lock:
+                server.receipt["seriesReads"].append(dict(event=event, series=series, status=status, authorized=authorized))
+
+
+def assert_iphone_actions(receipt, stock):
+    starts = [event for event in receipt["transport"] if event["event"] == "start"]
+    stops = [event for event in receipt["transport"] if event["event"] == "stop"]
+    assert [(event["item"], event["source"], event["position"]) for event in starts] == [
+        (stock["resume"]["item"], stock["resume"]["source"], 180_000_000),
+        (stock["fresh"]["item"], stock["fresh"]["source"], 0)]
+    assert len(stops) == 2 and len({event["session"] for event in starts}) == 2
+    assert [(event["item"], event["source"], event["session"]) for event in starts] == [
+        (event["item"], event["source"], event["session"]) for event in stops]
+    assert all(event["authorized"] and event["status"] == 204 and event["method"] == "DirectPlay" for event in starts + stops)
+    writes = receipt["mutations"]
+    assert [(event["endpoint"], event["method"]) for event in writes] == [
+        ("/UserFavoriteItems", "POST"), ("/UserPlayedItems", "POST"),
+        ("/UserFavoriteItems", "DELETE"), ("/UserPlayedItems", "DELETE")]
+    assert all(event["item"] == stock["neighbor"] and event["authorized"] and 200 <= event["status"] < 300 for event in writes)
+    assert all(event["snapshot"]["peerNeighbor"] == receipt["initialActions"]["peerNeighbor"] for event in writes)
+    assert receipt["finalActions"]["peerNeighbor"] == receipt["initialActions"]["peerNeighbor"]
+    assert [(state["favorite"], state["watched"], state["unwatched"]) for state in (
+        event["snapshot"]["neighbor"] for event in writes)] == [(True, False, 2), (True, True, 0), (False, True, 0), (False, False, 2)]
+    assert all(child[1:] == [True, 0] for child in writes[1]["snapshot"]["neighbor"]["children"])
+    assert all(child[1:] == [False, 0] for child in writes[-1]["snapshot"]["neighbor"]["children"])
+
+
+def assert_receipt(receipt, stock, *, iphone=False):
     expected = stock["expectedEpisodes"]
     assert receipt["wrongViewer"] == receipt["outsidePages"] == receipt["serverSearches"] == 0
     assert receipt["madeStalePublic"] and receipt["rejectedReadback"]
-    assert not receipt["transport"] and not receipt["unexpectedWrites"]
+    assert not receipt["unexpectedWrites"]
+    if iphone:
+        assert_iphone_actions(receipt, stock)
+    else:
+        assert not receipt["transport"]
     assert receipt["writes"] == [dict(item=stock["target"], status=204, authorized=True,
                                        path=f"/Playlists/{stock['playlist']}/Items")]
     initial, final = receipt["initial"], receipt["final"]
@@ -185,13 +280,17 @@ def assert_receipt(receipt, stock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="moonfin-live-tvos-series-library-playlist-") as temporary:
+    iphone = args.platform == "iphone"
+    tests = (IPHONE_TEST,) if iphone else TESTS
+    scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
+    with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-series-library-playlist-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -203,10 +302,12 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            admin, (viewer, username, password), stock, initial, status_snapshot, make_stale_public = prepare(root, address)
+            admin, (viewer, username, password), stock, initial, status_snapshot, make_stale_public, mutation_snapshot = prepare(
+                root, address, iphone=iphone)
             print("Stock Jellyfin " + admin.request("/System/Info/Public")["Version"], flush=True)
             print("Verified 62 existing entries including duplicates and 67 authorized cross-season Series Episodes.", flush=True)
-            with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
+            handler = IPhoneActionsRelay if iphone else Relay
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.viewer_id = viewer
@@ -219,6 +320,11 @@ def main():
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0,
                                      details=[], transport=[], initial=initial, reads=[], writes=[], unexpectedWrites=[],
                                      madeStalePublic=False, rejectedReadback=False)
+                if iphone:
+                    relay.neighbor = stock["neighbor"]
+                    relay.movie_ids.update([stock["neighbor"], stock["resume"]["item"], stock["fresh"]["item"]])
+                    relay.receipt.update(initialActions=mutation_snapshot(), mutations=[], seriesReads=[])
+                    relay.mutation_snapshot = mutation_snapshot
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 relay_url = f"http://127.0.0.1:{relay.server_port}"
@@ -231,22 +337,32 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_LIBRARY_SERIES_PLAYLIST_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_LIBRARY_SERIES_PLAYLIST_STOCK": json.dumps(stock),
                 })
+                if iphone:
+                    env.update({
+                        "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_SERIES_ACTIONS_URL": relay_url,
+                        "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_SERIES_ACTIONS_USER": username,
+                        "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_SERIES_ACTIONS_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_SERIES_ACTIONS_KEY": relay.fixture_key,
+                        "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_SERIES_ACTIONS_STOCK": json.dumps(stock),
+                    })
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
-                        *("-only-testing:" + test for test in TESTS), "-resultBundlePath", str(args.result_bundle.resolve()),
+                        *("-only-testing:" + test for test in tests), "-resultBundlePath", str(args.result_bundle.resolve()),
                     ], check=True, env=env)
                     summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                                   "--path", str(args.result_bundle.resolve())]))
-                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(TESTS), 0, 0)
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     relay.shutdown()
                     thread.join()
                     relay.receipt["final"] = status_snapshot()
+                    if iphone:
+                        relay.receipt["finalActions"] = mutation_snapshot()
                     args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
-                assert_receipt(relay.receipt, stock)
+                assert_receipt(relay.receipt, stock, iphone=iphone)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 

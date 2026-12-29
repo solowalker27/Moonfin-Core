@@ -49,18 +49,8 @@ struct AddToLibraryListView: View {
     var privatePlaylistIsCurrent: (@MainActor () -> Bool)? = nil
     var verifiesPrivatePlaylistMembership = false
     var allowsPrivatePlaylistCreation = false
-    #if os(tvOS)
     var addsSeriesToPrivatePlaylist = false
     @State private var pendingSeriesAddition: LibraryListsClient.SeriesPlaylistAddition?
-    #endif
-
-    private var hasPendingSeriesAddition: Bool {
-        #if os(tvOS)
-        pendingSeriesAddition != nil
-        #else
-        false
-        #endif
-    }
 
     private var selectsPrivatePlaylist: Bool { privatePlaylistIsCurrent != nil }
     private var isCurrent: Bool { privatePlaylistIsCurrent?() ?? true }
@@ -85,12 +75,10 @@ struct AddToLibraryListView: View {
                         }
                         ForEach(lists) { list in
                             Button(list.name, systemImage: kind.icon) {
-                                #if os(tvOS)
                                 if addsSeriesToPrivatePlaylist {
                                     addSeries(to: list)
                                     return
                                 }
-                                #endif
                                 save {
                                     if let privatePlaylistIsCurrent {
                                         try await client.addToOwnedPrivatePlaylist(
@@ -102,7 +90,7 @@ struct AddToLibraryListView: View {
                                     }
                                 }
                             }
-                            .disabled(saving || privateCreateAccepted || hasPendingSeriesAddition)
+                            .disabled(saving || privateCreateAccepted || pendingSeriesAddition != nil)
                             .accessibilityIdentifier("library-list.item.\(list.id)")
                         }
                     } else if error == nil {
@@ -112,7 +100,6 @@ struct AddToLibraryListView: View {
                     if selectsPrivatePlaylist { Text("Playlists") }
                     else { Text("Existing \(kind.title)") }
                 }
-                #if os(tvOS)
                 if let pendingSeriesAddition, let privatePlaylistIsCurrent {
                     Button("Verify Playlist", systemImage: "arrow.clockwise") {
                         save {
@@ -123,7 +110,6 @@ struct AddToLibraryListView: View {
                     .disabled(saving)
                     .accessibilityIdentifier("library-list.verify-series")
                 }
-                #endif
                 if let error {
                     Section { Text(error).foregroundStyle(.secondary) }
                     if lists == nil {
@@ -160,7 +146,6 @@ struct AddToLibraryListView: View {
         }
     }
 
-    #if os(tvOS)
     private func addSeries(to list: MediaItem) {
         guard pendingSeriesAddition == nil, let privatePlaylistIsCurrent else { return }
         save {
@@ -176,7 +161,6 @@ struct AddToLibraryListView: View {
             try await client.verifyOwnedPrivateSeriesPlaylistAddition(addition, whileCurrent: privatePlaylistIsCurrent)
         }
     }
-    #endif
 
     private var trimmedName: String { newName.trimmingCharacters(in: .whitespacesAndNewlines) }
 

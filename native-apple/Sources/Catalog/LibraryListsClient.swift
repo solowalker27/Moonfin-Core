@@ -367,7 +367,6 @@ struct LibraryListsClient {
         }
     }
 
-    #if os(tvOS)
     struct SeriesPlaylistAddition {
         fileprivate let list: MediaItem
         fileprivate let seriesID: String
@@ -477,7 +476,6 @@ struct LibraryListsClient {
         try Task.checkCancellation()
         guard whileCurrent() else { throw CancellationError() }
     }
-    #endif
 
     @MainActor
     private func exactPlaylistSeed(_ item: MediaItem, allowsEpisode: Bool,
