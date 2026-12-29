@@ -32,6 +32,7 @@ SERVER_VISIBILITY_PLAN = "MoonfinNativeTests/HomeRecommendationTests/testServerM
 TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
 TV_SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack"
 TV_MIXED_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMixedRecommendationsPreserveBothAnchorsAndLateFocus"
+TV_SOURCES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMixedRecommendationVisibilitySwitchesSources"
 ANCHOR = "Atlas"
 TAIL = "Orchard Signal"
 WATCHED = "Atlas Previously Watched"
@@ -131,7 +132,7 @@ def prepare(root, origin, series):
     return viewer, username, password, stock
 
 
-def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=False):
+def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=False, tv_sources_visibility=False):
     administrator = DVR["Jellyfin"](origin)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     username = "atlas-viewer-" + secrets.token_hex(4)
@@ -139,7 +140,8 @@ def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=Fal
     template = BROWSE["create_template"](root)
     series_anchor = "Atlas Observatory"
     hidden_series = "Atlas Restricted Series"
-    extra_movies = [f"Atlas Server Entry {number:02d}" for number in range(1, 17)] if server_visibility else []
+    extra_count = 9 if tv_sources_visibility else 16
+    extra_movies = [f"Atlas Server Entry {number:02d}" for number in range(1, extra_count + 1)] if server_visibility else []
     locations = [
         ("movies", LIBRARY, "movies", [ANCHOR, WATCHED, *VISIBLE[2:10], *extra_movies]),
         ("shows", "Atlas TV Archive", "tvshows", [series_anchor, *VISIBLE[10:18], TAIL]),
@@ -243,6 +245,8 @@ def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=Fal
                      userHiddenSeed=title(hidden_seed)["id"])
     if server_visibility:
         stock["serverVisibility"] = True
+        if tv_sources_visibility:
+            stock["tvSourcesVisibility"] = True
         stock["viewer"] = viewer
         anchor = stock["anchor"]["id"]
         payload = owner.request(f"/Items/{anchor}/Similar?" + urlencode(dict(UserId=viewer, Limit=100, bypass="moonfin")))
@@ -335,6 +339,30 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
 def assert_receipt(receipt, stock):
     assert receipt["playback"] == receipt["writes"] == []
     content = stock["content"]
+    if stock.get("tvSourcesVisibility"):
+        assert receipt["mixedRecommendationOffset"] == 0
+        scoped = receipt["recommendations"]
+        assert len(scoped) == 6
+        candidates, similar = scoped[:4], scoped[4:]
+        assert all(row["kind"] == "candidates" and row["types"] == content
+                   and row["authorized"] and row["status"] == 200 for row in candidates)
+        assert sorted(row["parent"] for row in candidates) == sorted(stock["allowedLibraries"] * 2)
+        anchors = {stock["anchor"]["id"], stock["secondAnchor"]["id"]}
+        assert {row["anchor"] for row in similar} == anchors
+        assert all(row["kind"] == "similar" and row["caller"] == stock["viewer"]
+                   and row["bypass"] == "moonfin" and row["authorized"] and row["status"] == 200 for row in similar)
+        seeds = [row for row in receipt["playedSeeds"] if row["types"] == "Movie,Episode"]
+        assert sorted(row["parent"] for row in seeds) == sorted(stock["allowedLibraries"] * 2)
+        assert all(row["authorized"] and row["status"] == 200 for row in seeds)
+        responses = receipt["serverSimilar"]
+        assert len(responses) == 2 and {row["anchor"] for row in responses} == anchors
+        first = next(row for row in responses if row["anchor"] == stock["anchor"]["id"])
+        ids = [item["id"] for item in first["items"]]
+        assert len(ids) > 15 and set(ids) & stock["userHiddenStatuses"].keys()
+        assert not set(ids) & stock["hiddenStatuses"].keys()
+        details = {row["item"] for row in receipt["details"] if row["authorized"] and row["status"] == 200}
+        assert {stock["secondAnchor"]["id"], stock["tail"]["id"], ids[-1]} <= details
+        return
     if stock.get("serverVisibility"):
         exact_reads = receipt["recommendations"][receipt["mixedRecommendationOffset"]:]
         anchors = {stock["anchor"]["id"], stock["secondAnchor"]["id"]}
@@ -400,6 +428,8 @@ def main():
                                help="Verify the iPhone Moonfin-ranked mixed shelf with hidden stock libraries.")
     media_options.add_argument("--server-visibility", action="store_true",
                                help="Verify iPhone Media Server Similar with only visible mixed seed parents.")
+    media_options.add_argument("--tv-sources-visibility", action="store_true",
+                               help="Verify both Apple TV mixed sources through one stock native Edit Home transition.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -409,7 +439,11 @@ def main():
         parser.error("Use a fresh result bundle.")
     if (args.mixed_visibility or args.server_visibility) and args.platform != "iphone":
         parser.error("The mixed visibility fixtures require iPhone.")
-    if args.server_visibility:
+    if args.tv_sources_visibility and args.platform != "tvos":
+        parser.error("The both-sources visibility fixture requires Apple TV.")
+    if args.tv_sources_visibility:
+        media = "sources_visibility"
+    elif args.server_visibility:
         media = "server_visibility"
     elif args.mixed_visibility:
         media = "mixed_visibility"
@@ -428,10 +462,12 @@ def main():
         ], text=True).strip()
         try:
             origin = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            visibility = args.mixed_visibility or args.server_visibility or args.tv_sources_visibility
             viewer, username, password, stock = (
-                prepare_mixed(root, origin, scope_visibility=args.mixed_visibility or args.server_visibility,
-                              server_visibility=args.server_visibility)
-                if args.mixed or args.mixed_visibility or args.server_visibility else prepare(root, origin, args.series)
+                prepare_mixed(root, origin, scope_visibility=visibility,
+                              server_visibility=args.server_visibility or args.tv_sources_visibility,
+                              tv_sources_visibility=args.tv_sources_visibility)
+                if args.mixed or visibility else prepare(root, origin, args.series)
             )
             print("Stock Jellyfin " + DVR["Jellyfin"](origin).request("/System/Info/Public")["Version"], flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), RecommendationRelay) as relay:
@@ -447,13 +483,16 @@ def main():
                            for key, value in {"URL": relay_url, "KEY": relay.fixture_key,
                                               "USER": username, "PASSWORD": password, "STOCK": json.dumps(stock)}.items()})
                 if args.platform == "tvos":
-                    tv_selector = {"movie": TV_UI, "series": TV_SERIES_UI, "mixed": TV_MIXED_UI}[media]
+                    tv_selector = {
+                        "movie": TV_UI, "series": TV_SERIES_UI, "mixed": TV_MIXED_UI, "sources_visibility": TV_SOURCES_UI,
+                    }[media]
                     scheme, tests = "MoonfinNativeTV", (SERIES["TV_SEED"], tv_selector)
+                    seed_media = "mixed" if args.tv_sources_visibility else media
                     env.update({"TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": relay_url,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": username,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
-                                f"TEST_RUNNER_MOONFIN_TV_{media.upper()}_RECOMMENDATION_ROW": "1"})
+                                f"TEST_RUNNER_MOONFIN_TV_{seed_media.upper()}_RECOMMENDATION_ROW": "1"})
                 elif args.server_visibility:
                     scheme, tests = "MoonfinNative", (SERVER_VISIBILITY_UI,) if args.ui_only else (SERVER_VISIBILITY_PLAN, SERVER_VISIBILITY_UI)
                 elif args.mixed_visibility:
