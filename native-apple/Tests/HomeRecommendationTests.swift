@@ -108,7 +108,7 @@ final class HomeRecommendationTests: XCTestCase {
         XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: [], options: options))
         XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: [library("audio", type: "music")], options: options))
         options.provider = .server
-        XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: libraries, options: options))
+        XCTAssertEqual(HomeRecommendationPlanning.visibleParents(in: libraries, options: options), ["shows", "movies", "mixed"])
         options.provider = .local
 
         let episode = played("episode", type: "Episode", date: "2026-05-06T10:12:13.900Z")
@@ -148,6 +148,46 @@ final class HomeRecommendationTests: XCTestCase {
         let serverSimilar = try jellyfin.request(for: .similar("anchor", limit: 100, bypassPlugin: true))
         XCTAssertEqual(serverSimilar.url?.path, "/proxy/Items/anchor/Similar")
         XCTAssertEqual(try query(serverSimilar)["bypass"], "moonfin")
+    }
+
+    // Server Similar keeps its supplied order and existing watched/rating policy.
+    func testServerMixedRecommendationsScopeSeedsAndKeepSimilarOrder() throws {
+        var films = MediaItem(id: "films", name: "Films", type: "CollectionFolder")
+        films.collectionType = "movies"
+        var shows = MediaItem(id: "shows", name: "Shows", type: "CollectionFolder")
+        shows.collectionType = "tvshows"
+        var options = HomeRecommendationOptions(scope: .both, provider: .server, limitRating: true)
+        XCTAssertEqual(HomeRecommendationPlanning.visibleParents(in: [films, shows], options: options), ["films", "shows"])
+        XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: [], options: options))
+        let jellyfin = server(.jellyfin)
+        for seed in HomeRecommendationOptions.Seed.allCases {
+            options.seed = seed
+            let request = try jellyfin.request(for: .recommendationSeeds(options, parentID: "shows"))
+            XCTAssertEqual(request.url?.path, "/proxy/Users/viewer/Items")
+            let fields = try query(request)
+            XCTAssertEqual(fields["ParentId"], "shows")
+            XCTAssertEqual(fields["Filters"], "IsPlayed")
+            XCTAssertEqual(fields["IncludeItemTypes"], seed == .recent ? "Movie,Episode" : "Movie,Series")
+            XCTAssertEqual(fields["IsFavorite"], seed == .favorites ? "true" : nil)
+            XCTAssertEqual(fields["SortBy"], seed == .random ? "Random" : "DatePlayed")
+        }
+        let similar = try jellyfin.request(for: .similar("anchor", limit: 100, bypassPlugin: true))
+        XCTAssertEqual(similar.url?.path, "/proxy/Items/anchor/Similar")
+        let queryValues = try query(similar)
+        XCTAssertEqual(queryValues["UserId"], "viewer")
+        XCTAssertEqual(queryValues["Limit"], "100")
+        XCTAssertEqual(queryValues["bypass"], "moonfin")
+        XCTAssertNil(queryValues["ParentId"])
+
+        let anchor = MediaItem(id: "anchor", name: "Atlas", type: "Movie", officialRating: "PG-13", genres: ["Drama"])
+        let hidden = MediaItem(id: "hidden", name: "Orchard Signal", type: "Series", officialRating: "PG")
+        let highlyMatched = MediaItem(id: "visible", name: "Atlas Entry", type: "Movie", officialRating: "PG", genres: ["Drama"])
+        let adult = MediaItem(id: "rating", name: "Adult Drama", type: "Movie", officialRating: "R")
+        var watched = MediaItem(id: "watched", name: "Watched", type: "Movie", officialRating: "PG")
+        watched.userData = .init(played: true)
+        XCTAssertEqual(HomeRecommendationScoring.select([hidden, adult, watched, highlyMatched, hidden],
+                                                       anchoredOn: anchor, options: options).map(\.id),
+                       ["hidden", "visible"])
     }
 
     func testRecommendationPreferencesAndRowsStayScopedToAnAccount() {

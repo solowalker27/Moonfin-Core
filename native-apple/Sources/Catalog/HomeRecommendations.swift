@@ -164,7 +164,7 @@ struct HomeRecommendationShelf: Sendable {
 
 enum HomeRecommendationPlanning {
     static func visibleParents(in libraries: [MediaItem], options: HomeRecommendationOptions) -> [String]? {
-        guard options.scope == .both, options.provider == .local else { return nil }
+        guard options.scope == .both else { return nil }
         let parents = LibraryNavigationSettingsClient.compatibleHomeParents(in: libraries, for: options.scope)
         return parents.isEmpty ? nil : parents
     }
@@ -188,7 +188,7 @@ struct HomeRecommendationClient: Sendable {
         let rowIDs = options.rowIDs
         guard !rowIDs.isEmpty else { return [] }
         let parents: [String]?
-        if honorsLibraryVisibility && options.scope == .both && options.provider == .local {
+        if honorsLibraryVisibility && options.scope == .both {
             parents = HomeRecommendationPlanning.visibleParents(in: await server.visibleJellyfinHomeLibraries(), options: options)
         } else {
             parents = nil
@@ -233,7 +233,7 @@ struct HomeRecommendationClient: Sendable {
                        limit: Int, parents: [String]?) async -> HomeRecommendationShelf? {
         let genres = anchor.genres ?? []
         var pool: [MediaItem]
-        if let parents {
+        if let parents, options.provider == .local {
             pool = await candidates(options.scope, genres: genres, parents: parents)
         } else {
             async let similar = items(.similar(anchor.id, limit: 100, bypassPlugin: options.provider == .server))

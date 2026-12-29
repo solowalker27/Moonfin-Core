@@ -4273,6 +4273,9 @@ struct HomeLayoutEditor: View {
             Picker("Recommendations From", selection: recommendationBinding(\.provider)) {
                 ForEach(HomeRecommendationOptions.Provider.allCases) { Text($0.title).tag($0) }
             }
+            #if os(iOS)
+            .accessibilityIdentifier("home.recommendations.provider")
+            #endif
             Toggle("Include Watched Titles", isOn: recommendationBinding(\.includeWatched))
             Toggle("Limit to Anchor’s Age Rating", isOn: recommendationBinding(\.limitRating))
         }

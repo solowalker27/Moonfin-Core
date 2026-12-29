@@ -109,7 +109,16 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneMixedRecommendationsHonorLibraryVisibility() async throws {
-        try await verifyStockJellyfinIPhoneRecommendationRail(scope: .mixed, verifiesVisibility: true)
+        try await verifyStockJellyfinIPhoneRecommendationRail(scope: .mixed, visibility: .moonfin)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneServerMixedRecommendationsHonorVisibleSeeds() async throws {
+        try await verifyStockJellyfinIPhoneRecommendationRail(scope: .mixed, visibility: .server)
+    }
+
+    private enum StockRecommendationVisibility {
+        case ordinary, moonfin, server
     }
 
     private enum StockRecommendationScope: String {
@@ -118,7 +127,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     private func verifyStockJellyfinIPhoneRecommendationRail(scope: StockRecommendationScope,
-                                                            verifiesVisibility: Bool = false) async throws {
+                                                            visibility: StockRecommendationVisibility = .ordinary) async throws {
         struct Stock: Decodable {
             struct Title: Decodable { let id: String; let title: String; let type: String? }
             let anchor: Title
@@ -133,6 +142,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let userHiddenLibraries: [String]?
             let userHiddenSeed: String?
             let allowedLibraries: [String]?
+            let viewer: String?
         }
         struct Receipt: Decodable {
             struct Recommendation: Decodable {
@@ -140,10 +150,19 @@ final class PlaybackInformationUITests: XCTestCase {
                 let types: String?
                 let anchor: String?
                 let parent: String?
+                let caller: String?
+                let bypass: String?
                 let authorized: Bool
                 let status: Int
             }
             struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
+            struct Similar: Decodable {
+                let anchor: String
+                let caller: String
+                let bypass: String
+                let items: [Stock.Title]
+            }
+            let serverSimilar: [Similar]?
             let recommendations: [Recommendation]
             let mixedRecommendationOffset: Int?
             let playedSeeds: [Recommendation]
@@ -152,8 +171,15 @@ final class PlaybackInformationUITests: XCTestCase {
             let writes: [String]
         }
         let env = ProcessInfo.processInfo.environment
-        let media = verifiesVisibility ? "MIXED_VISIBILITY" : scope.rawValue.uppercased()
-        let prefix = "MOONFIN_IPHONE_\(media)_RECOMMENDATIONS_"
+        let verifiesVisibility = visibility != .ordinary
+        let serverSource = visibility == .server
+        let fixtureMedia: String
+        switch visibility {
+        case .ordinary: fixtureMedia = scope.rawValue.uppercased()
+        case .moonfin: fixtureMedia = "MIXED_VISIBILITY"
+        case .server: fixtureMedia = "SERVER_VISIBILITY"
+        }
+        let prefix = "MOONFIN_IPHONE_\(fixtureMedia)_RECOMMENDATIONS_"
         guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
               let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
               let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
@@ -186,9 +212,19 @@ final class PlaybackInformationUITests: XCTestCase {
         let count = scope == .mixed ? "2" : "1"
         let countOption = app.buttons[count].firstMatch
         if countOption.waitForExistence(timeout: 3) { countOption.tap() } else { app.staticTexts[count].firstMatch.tap() }
+        if serverSource {
+            let provider = app.descendants(matching: .any)["home.recommendations.provider"].firstMatch
+            for _ in 0..<5 where !provider.isHittable { app.swipeUp() }
+            XCTAssertTrue(provider.isHittable, app.debugDescription)
+            provider.tap()
+            let server = app.buttons["Media Server"].firstMatch
+            if server.waitForExistence(timeout: 3) { server.tap() } else { app.staticTexts["Media Server"].firstMatch.tap() }
+        }
         if scope != .movie {
             let media = app.descendants(matching: .any)["home.recommendations.media"].firstMatch
-            for _ in 0..<3 where !media.isHittable { app.swipeUp() }
+            for _ in 0..<3 where !media.isHittable {
+                if serverSource { app.swipeDown() } else { app.swipeUp() }
+            }
             XCTAssertTrue(media.isHittable, app.debugDescription)
             media.tap()
             let label = scope == .mixed ? "Movies and TV Shows" : "TV Shows"
@@ -228,13 +264,25 @@ final class PlaybackInformationUITests: XCTestCase {
         let rail = try XCTUnwrap(recommendationRail(), app.debugDescription)
         let viewport = visibleFrame(of: rail)
         XCTAssertGreaterThanOrEqual(viewport.height, 110, app.debugDescription)
-        let tail = rail.buttons["catalog.item." + stock.tail.id].firstMatch
+        let before = try await receipt()
+        let serverCards: [Stock.Title]
+        let tailItem: Stock.Title
+        if serverSource {
+            let responses = try XCTUnwrap(before.serverSimilar)
+            let first = try XCTUnwrap(responses.first { $0.anchor == stock.anchor.id })
+            serverCards = first.items
+            XCTAssertGreaterThan(serverCards.count, 15)
+            tailItem = try XCTUnwrap(serverCards.last)
+        } else {
+            serverCards = []
+            tailItem = stock.tail
+        }
+        let tail = rail.buttons["catalog.item." + tailItem.id].firstMatch
         func visible(_ item: XCUIElement, in viewport: CGRect) -> Bool {
             guard item.exists else { return false }
             let frame = item.frame
             return viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
         }
-        let before = try await receipt()
         if !verifiesVisibility {
             XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
         }
@@ -267,9 +315,19 @@ final class PlaybackInformationUITests: XCTestCase {
             if verifiesVisibility {
                 let parents = try XCTUnwrap(stock.allowedLibraries).sorted()
                 XCTAssertEqual(parents.count, 2)
-                XCTAssertEqual(mixedReads.map(\.kind), Array(repeating: "candidates", count: 4))
-                XCTAssertEqual(mixedReads.map(\.types), Array(repeating: "Movie,Series", count: 4))
-                XCTAssertEqual(mixedReads.compactMap(\.parent).sorted(), (parents + parents).sorted())
+                if serverSource {
+                    let caller = try XCTUnwrap(stock.viewer)
+                    XCTAssertEqual(mixedReads.map(\.kind), ["similar", "similar"])
+                    XCTAssertEqual(Set(mixedReads.compactMap(\.anchor)), [stock.anchor.id, series.id])
+                    XCTAssertTrue(mixedReads.allSatisfy { $0.caller == caller && $0.bypass == "moonfin" })
+                    let responses = try XCTUnwrap(before.serverSimilar)
+                    XCTAssertEqual(Set(responses.map(\.anchor)), [stock.anchor.id, series.id])
+                    XCTAssertTrue(responses.allSatisfy { $0.caller == caller && $0.bypass == "moonfin" })
+                } else {
+                    XCTAssertEqual(mixedReads.map(\.kind), Array(repeating: "candidates", count: 4))
+                    XCTAssertEqual(mixedReads.map(\.types), Array(repeating: "Movie,Series", count: 4))
+                    XCTAssertEqual(mixedReads.compactMap(\.parent).sorted(), (parents + parents).sorted())
+                }
                 let seedReads = before.playedSeeds.filter { $0.types == "Movie,Episode" }
                 XCTAssertEqual(seedReads.count, 2)
                 XCTAssertEqual(seedReads.compactMap(\.parent).sorted(), parents)
@@ -278,7 +336,9 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertEqual(hidden.values.sorted(), [200, 200, 200])
                 XCTAssertEqual(try XCTUnwrap(stock.userHiddenLibraries).count, 2)
                 XCTAssertTrue(hidden.keys.contains(try XCTUnwrap(stock.userHiddenSeed)))
-                XCTAssertTrue(hidden.keys.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
+                if !serverSource {
+                    XCTAssertTrue(hidden.keys.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
+                }
             } else {
                 XCTAssertEqual(mixedReads.filter { $0.kind == "candidates" }.map(\.types), ["Movie,Series", "Movie,Series"])
                 XCTAssertEqual(Set(mixedReads.compactMap(\.anchor)), Set([stock.anchor.id, series.id]))
@@ -295,35 +355,53 @@ final class PlaybackInformationUITests: XCTestCase {
                                                          dy: viewport.midY - app.frame.minY))
         let end = originCoordinate.withOffset(CGVector(dx: viewport.minX - app.frame.minX + 25,
                                                        dy: viewport.midY - app.frame.minY))
+        let hiddenServerCards = Set(serverCards.map(\.id)).intersection((stock.userHiddenStatuses ?? [:]).keys)
+        let hiddenServerButtons = hiddenServerCards.map { rail.buttons["catalog.item." + $0].firstMatch }
+        var sawHiddenServerCard = hiddenServerButtons.contains(where: \.exists)
+        if serverSource {
+            XCTAssertFalse(hiddenServerCards.isEmpty)
+            let firstPair = serverCards.prefix(2).map { rail.buttons["catalog.item." + $0.id].firstMatch }
+            XCTAssertTrue(firstPair.allSatisfy { visible($0, in: viewport) }, app.debugDescription)
+            XCTAssertLessThan(firstPair[0].frame.midX, firstPair[1].frame.midX)
+        }
         for _ in 0..<22 {
             if visible(tail, in: viewport) { break }
             start.press(forDuration: 0.06, thenDragTo: end)
+            if serverSource && !sawHiddenServerCard { sawHiddenServerCard = hiddenServerButtons.contains(where: \.exists) }
         }
+        if serverSource { XCTAssertTrue(sawHiddenServerCard, app.debugDescription) }
         XCTAssertTrue(visible(tail, in: viewport) && tail.isHittable,
                       "A title ranked after the initial 15 stays reachable. " + app.debugDescription)
         XCTAssertFalse(rail.buttons["catalog.item." + stock.watched.id].exists)
         for hidden in stock.hiddenIDs ?? [stock.hidden.id] {
             XCTAssertFalse(rail.buttons["catalog.item." + hidden].exists)
         }
-        if verifiesVisibility {
+        if verifiesVisibility && !serverSource {
             let hidden = try XCTUnwrap(stock.userHiddenStatuses)
             XCTAssertTrue(hidden.keys.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
         }
         let scrolled = try await receipt()
         XCTAssertEqual(scrolled.recommendations.count, before.recommendations.count)
 
-        tail.tap()
+        if serverSource {
+            let label = tail.staticTexts[tailItem.title].firstMatch
+            XCTAssertTrue(label.isHittable, app.debugDescription)
+            originCoordinate.withOffset(CGVector(dx: label.frame.midX - app.frame.minX,
+                                                  dy: label.frame.midY - app.frame.minY)).tap()
+        } else {
+            tail.tap()
+        }
         let details = app.navigationBars["Details"]
         XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
         let title = app.staticTexts.matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", stock.tail.title
+            format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", tailItem.title
         )).firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
         details.buttons["BackButton"].tap()
         XCTAssertTrue(details.waitForNonExistence(timeout: 8))
         XCTAssertTrue(heading.isHittable, app.debugDescription)
         let returnedRail = try XCTUnwrap(recommendationRail(), app.debugDescription)
-        let returnedTail = returnedRail.buttons["catalog.item." + stock.tail.id].firstMatch
+        let returnedTail = returnedRail.buttons["catalog.item." + tailItem.id].firstMatch
         XCTAssertTrue(visible(returnedTail, in: visibleFrame(of: returnedRail)) && returnedTail.isHittable, app.debugDescription)
         if scope == .mixed {
             let series = try XCTUnwrap(stock.secondAnchor)
@@ -341,7 +419,7 @@ final class PlaybackInformationUITests: XCTestCase {
         if verifiesVisibility {
             XCTAssertEqual(final.playedSeeds.filter { $0.types == "Movie,Episode" }.count, 2)
         }
-        XCTAssertTrue(final.details.contains { $0.item == stock.tail.id && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(final.details.contains { $0.item == tailItem.id && $0.authorized && $0.status == 200 })
         XCTAssertTrue(final.playback.isEmpty && final.writes.isEmpty)
     }
 
