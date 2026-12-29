@@ -76,6 +76,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var externalSubtitleTab: TVExternalSubtitleControls? = nil
     var castTab: TVPlaybackCastCredits? = nil
     var onOpenQueue: (() -> Void)?
+    var onOpenWatchTogether: (() -> Void)?
     var onVideoNext: (() -> Void)?
     var onVideoPrevious: (() -> Void)?
     var titleFavorite: PlaybackTitleFavorite?
@@ -138,6 +139,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onOpenTimeline = onOpenTimeline
         coordinator.onCycleVideoFit = onCycleVideoFit
         coordinator.onOpenQueue = onOpenQueue
+        coordinator.onOpenWatchTogether = onOpenWatchTogether
         coordinator.onVideoNext = onVideoNext
         coordinator.onVideoPrevious = onVideoPrevious
         coordinator.onSelectTitleFavorite = titleFavorite?.select
@@ -169,6 +171,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
                                               videoFit: onCycleVideoFit == nil ? nil : videoFit,
                                               hasExternalSubtitlesTab: externalSubtitleTab != nil,
                                               showsQueue: onOpenQueue != nil,
+                                              showsWatchTogether: onOpenWatchTogether != nil,
                                               showsVideoNext: onVideoNext != nil,
                                               showsVideoPrevious: onVideoPrevious != nil,
                                               titleFavorite: titleFavorite?.state,
@@ -287,6 +290,12 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
             }
             items.append(UIMenu(title: String(localized: "Chapters"), image: UIImage(systemName: "bookmark"),
                                 identifier: UIMenu.Identifier("playback.chapters"), children: actions))
+        }
+        if configuration.showsWatchTogether {
+            items.append(UIAction(title: String(localized: "Watch Together"), image: UIImage(systemName: "person.2.wave.2"),
+                                  identifier: UIAction.Identifier("playback.syncPlay.album")) { [weak coordinator] _ in
+                coordinator?.onOpenWatchTogether?()
+            })
         }
         if configuration.showsChapters {
             items.append(UIAction(title: String(localized: "Chapters"), image: UIImage(systemName: "bookmark"),
@@ -446,6 +455,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         let videoFit: PlaybackVideoFit?
         let hasExternalSubtitlesTab: Bool
         let showsQueue: Bool
+        let showsWatchTogether: Bool
         let showsVideoNext: Bool
         let showsVideoPrevious: Bool
         let titleFavorite: PlaybackTitleFavorite.State?
@@ -547,6 +557,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var onOpenTimeline: (() -> Void)?
         var onCycleVideoFit: (() -> Void)?
         var onOpenQueue: (() -> Void)?
+        var onOpenWatchTogether: (() -> Void)?
         var onVideoNext: (() -> Void)?
         var onVideoPrevious: (() -> Void)?
         var onSelectTitleFavorite: ((Bool) -> Void)?

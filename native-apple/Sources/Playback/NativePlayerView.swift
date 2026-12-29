@@ -85,7 +85,7 @@ struct NativePlayerView: View {
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @State private var activeSubtitleDelayTrack: SubtitleDelayPanel.Track?
     @State private var showsAudiobookControls = false
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private struct AlbumGroupPresentation: Identifiable {
         let id = UUID()
         let actions: SyncPlayAlbumActions
@@ -210,6 +210,16 @@ struct NativePlayerView: View {
         .frame(maxWidth: 760)
         .padding(.bottom, 90)
         .allowsHitTesting(false)
+    }
+
+    private var canOpenTVAlbumGroup: Bool {
+        syncPlayAlbumActions?.isQueueLoaded == true && showsJellyfinMusicNowPlaying && session.isReadyForSyncPlay
+    }
+
+    private func openTVAlbumGroup() {
+        guard canOpenTVAlbumGroup, let syncPlayAlbumActions, syncPlayAlbumActions.coordinator.group == nil,
+              albumGroupPresentation == nil else { return }
+        albumGroupPresentation = AlbumGroupPresentation(actions: syncPlayAlbumActions)
     }
     #endif
     private struct ApprovedSubtitleSearch {
@@ -1366,6 +1376,7 @@ struct NativePlayerView: View {
                 content
             }
         }.onExitCommand {
+            if albumGroupPresentation != nil { return }
             if showsAudiobookSleepReplacement { cancelTVAudiobookSleepReplacement() }
             else if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
             else if showsSubtitleAdjustmentPanel { closeSubtitleAdjustmentPanel() }
@@ -1475,6 +1486,13 @@ struct NativePlayerView: View {
             }, join: { group in
                 try await presentation.actions.perform(.join(group), session)
             })
+        }
+        #elseif os(tvOS)
+        .sheet(item: $albumGroupPresentation) { presentation in
+            TVSyncPlayAlbumCreationView { name in
+                try await presentation.actions.perform(.create(name), session)
+            }
+            .presentationSizing(.fitted)
         }
         #endif
         #if os(tvOS)
@@ -1903,7 +1921,11 @@ struct NativePlayerView: View {
         }
         #else
         let liveChannels = tvLiveChannels
-        if !synchronized, !session.request.isAudio, !session.request.isLive || liveChannels != nil {
+        if !synchronized, session.request.isAudio, syncPlayAlbumActions != nil {
+            TVVideoPlaybackSurface(player: session.player, speeds: [], selectedSpeed: session.videoPlaybackSpeed,
+                                   onSelectSpeed: session.setVideoPlaybackSpeed,
+                                   onOpenWatchTogether: canOpenTVAlbumGroup ? openTVAlbumGroup : nil)
+        } else if !synchronized, !session.request.isAudio, !session.request.isLive || liveChannels != nil {
             if let liveChannels, liveChannels.session.kind == .jellyfin {
                 let scope = LiveTVGuideProgramWatch(channelID: liveChannels.channelID, authorized: {
                     tvLiveChannels == liveChannels && channelSwitch == nil && authorizesLiveChannelSelection()

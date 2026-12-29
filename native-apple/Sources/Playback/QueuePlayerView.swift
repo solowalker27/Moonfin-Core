@@ -341,10 +341,13 @@ struct QueuePlayerView: View {
     }
 
     private func albumGroupActions(for playbackID: UUID) -> SyncPlayAlbumActions? {
+        #if os(iOS) || os(tvOS)
+        guard let syncPlayAlbum, syncPlayAlbum.isCurrent(), !queue.didFinishCurrent else { return nil }
         #if os(iOS)
-        guard let syncPlayAlbum, finishedLoadingQueue, syncPlayAlbum.isCurrent(),
-              syncPlayAlbum.coordinator.group == nil, !queue.didFinishCurrent else { return nil }
-        return SyncPlayAlbumActions(coordinator: syncPlayAlbum.coordinator) { operation, player in
+        guard finishedLoadingQueue, syncPlayAlbum.coordinator.group == nil else { return nil }
+        #endif
+        return SyncPlayAlbumActions(coordinator: syncPlayAlbum.coordinator, isQueueLoaded: finishedLoadingQueue) { operation, player in
+            guard finishedLoadingQueue else { throw CancellationError() }
             let requests = queue.preceding + [queue.current] + queue.upcoming
             let album = SyncPlayCoordinator.AlbumQueue(itemIDs: requests.map(\.itemID), index: queue.preceding.count)
             guard requests.allSatisfy({
@@ -368,10 +371,12 @@ struct QueuePlayerView: View {
                         guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { return nil }
                         return SyncPlayTime.ticks(player.navigationPosition)
                     }, retireLocalPlayback: retire)
+            #if os(iOS)
             case .join(let group):
                 guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { throw CancellationError() }
                 try await syncPlayAlbum.coordinator.joinFromLocalAlbum(group, isCurrent: isCurrent,
                                                                        retireLocalPlayback: retire)
+            #endif
             }
         }
         #else

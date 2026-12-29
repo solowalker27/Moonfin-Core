@@ -9,10 +9,13 @@ struct SyncPlayAlbumContext {
 struct SyncPlayAlbumActions {
     enum Operation {
         case create(String)
+        #if os(iOS)
         case join(SyncPlayGroup)
+        #endif
     }
 
     let coordinator: SyncPlayCoordinator
+    let isQueueLoaded: Bool
     let perform: @MainActor (Operation, NativePlayerSession) async throws -> Void
 }
 
@@ -182,6 +185,94 @@ private struct SyncPlayAlbumJoinView: View {
             do {
                 try await join(group)
                 didJoin()
+            } catch is CancellationError {
+                error = String(localized: "The current playback changed.")
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+#endif
+
+#if os(tvOS)
+struct TVSyncPlayAlbumCreationView: View {
+    let create: @MainActor (String) async throws -> Void
+
+    private enum Focus: Hashable {
+        case name, create, cancel, pending
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focus: Focus?
+    @State private var groupName = ""
+    @State private var creating = false
+    @State private var error: String?
+
+    private var proposedName: String { groupName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 24) {
+            Text("Watch Together").font(.largeTitle.bold())
+            Text("Share this album queue and your current playback position.")
+                .foregroundStyle(.secondary)
+            TextField("Group Name", text: $groupName)
+                .disabled(creating)
+                .focused($focus, equals: .name)
+                .accessibilityIdentifier("syncPlay.album.name")
+            if let error {
+                Text(error)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("syncPlay.album.error")
+            }
+            if creating {
+                ProgressView("Creating Group")
+                    .focusable()
+                    .focusEffectDisabled()
+                    .focused($focus, equals: .pending)
+                    .accessibilityIdentifier("syncPlay.album.pending")
+            } else {
+                Button(action: submit) {
+                    Text("Create and Start Together").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(proposedName.isEmpty)
+                .focused($focus, equals: .create)
+                .accessibilityIdentifier("syncPlay.album.create")
+            }
+            Button(role: .cancel, action: close) {
+                Text("Cancel").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(creating)
+            .focused($focus, equals: .cancel)
+            .accessibilityIdentifier("syncPlay.album.cancel")
+        }
+        .padding(64)
+        .frame(idealWidth: 840)
+        .defaultFocus($focus, .name)
+        .onExitCommand(perform: close)
+        .interactiveDismissDisabled(creating)
+        .onChange(of: creating) { _, creating in
+            focus = creating ? .pending : .cancel
+        }
+    }
+
+    private func close() {
+        guard !creating else { return }
+        dismiss()
+    }
+
+    private func submit() {
+        let name = proposedName
+        guard !creating, !name.isEmpty else { return }
+        creating = true
+        error = nil
+        Task {
+            defer { creating = false }
+            do {
+                try await create(name)
+                dismiss()
             } catch is CancellationError {
                 error = String(localized: "The current playback changed.")
             } catch {

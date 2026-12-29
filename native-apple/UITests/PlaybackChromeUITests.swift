@@ -3375,4 +3375,337 @@ extension XCUIApplication {
         XCTAssertTrue(tabs.firstMatch.exists, "The native content tab should be labeled External Subtitles.")
     }
 }
+@MainActor
+final class TVSyncPlayAlbumCreationUITests: XCTestCase {
+    func testAppleTVCreatesSyncPlayFromTheExactPlayingAlbum() async throws {
+        struct Receipt: Decodable {
+            struct Track: Decodable {
+                let id: String
+                let title: String
+            }
+
+            struct Group: Decodable {
+                let participants: [String]
+                let name: String
+                let state: String
+            }
+
+            struct Creation: Decodable {
+                let group: String
+                let phase: String
+            }
+
+            struct Queue: Decodable {
+                let group: String
+                let ids: [String]
+                let items: [String]
+                let index: Int
+                let position: Int64
+                let reason: String
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let phase: String
+                let group: String?
+                let item: String?
+                let ticks: Int64?
+                let session: String?
+                let paused: Bool?
+                let occurrence: String?
+                let items: [String]?
+                let index: Int?
+                let position: Int64?
+            }
+
+            let viewer: String
+            let other: String
+            let album: String
+            let albumTitle: String
+            let artist: String
+            let library: String
+            let libraryTitle: String
+            let tracks: [Track]
+            let newGroup: String
+            let created: [Creation]
+            let events: [Event]
+            let heldQueue: Queue?
+            let stock: [String: Group]
+            let otherWrites: [String]
+
+            var membership: [Event] {
+                events.filter { ["/SyncPlay/New", "/SyncPlay/SetNewQueue", "/SyncPlay/Leave"].contains($0.path) }
+            }
+
+            func starts(for item: String) -> [Event] { events.filter { $0.path == "/Sessions/Playing" && $0.item == item } }
+            func stops(for session: String) -> [Event] {
+                events.filter { $0.path == "/Sessions/Playing/Stopped" && $0.session == session }
+            }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_SYNCPLAY_ALBUM_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let userID = env["MOONFIN_SYNCPLAY_ALBUM_USER"], let key = env["MOONFIN_SYNCPLAY_ALBUM_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin album and ordinary CreateAndJoinGroups viewer.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var receipt = try await state()
+            while !predicate(receipt) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let initial = try await state()
+        let tracks = initial.tracks
+        XCTAssertEqual(tracks.count, 3)
+        let current = tracks[1]
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(userID)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func expectFocus(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 6), .completed, app.debugDescription, file: file, line: line)
+        }
+
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 10), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            expectFocus(control, file: file, line: line)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let album = app.buttons["catalog.item." + initial.album].firstMatch
+        select(album, moving: [.down, .down, .down, .right, .left, .up, .down])
+        let play = app.buttons["detail.play-container"].firstMatch
+        select(play, moving: [.down, .left, .left, .up])
+
+        func expectTitle(_ title: String) {
+            let text = app.staticTexts.matching(NSPredicate(format: "label == %@", title)).firstMatch
+            XCTAssertTrue(text.waitForExistence(timeout: 12), app.debugDescription)
+        }
+
+        _ = try await observed("Play All reached the next exact track through the normal native album queue.") {
+            $0.starts(for: tracks[0].id).count == 1 && $0.starts(for: current.id).count == 1
+        }
+        expectTitle(current.title)
+        _ = try await observed("The active local track advances in its authorized Jellyfin session.") {
+            $0.events.contains { $0.path == "/Sessions/Playing/Progress" && $0.authorized && $0.item == current.id
+                && $0.paused == false && ($0.ticks ?? 0) >= 100_000_000 }
+        }
+        remote.press(.down)
+        remote.press(.playPause)
+        let baseline = try await observed("The exact original middle track is paused at a nonzero clock.") {
+            $0.starts(for: current.id).count == 1 && $0.events.contains {
+                $0.path == "/Sessions/Playing/Progress" && $0.authorized && $0.item == current.id
+                    && $0.paused == true && ($0.ticks ?? 0) >= 100_000_000
+            }
+        }
+        let localSession = try XCTUnwrap(baseline.starts(for: current.id).first?.session)
+        let position = try XCTUnwrap(baseline.events.last {
+            $0.path == "/Sessions/Playing/Progress" && $0.session == localSession
+                && $0.paused == true && ($0.ticks ?? 0) >= 100_000_000
+        }?.ticks)
+        let watch = app.cells["Watch Together"].firstMatch
+        let name = app.textFields["syncPlay.album.name"].firstMatch
+        let create = app.buttons["syncPlay.album.create"].firstMatch
+        let cancel = app.buttons["syncPlay.album.cancel"].firstMatch
+        let error = app.staticTexts["syncPlay.album.error"].firstMatch
+        let pending = app.descendants(matching: .any)["syncPlay.album.pending"].firstMatch
+
+        func focusWatchTogether() {
+            let info = app.buttons["playback.information.open"].firstMatch
+            if focused(info) { remote.press(.down) }
+            if !watch.exists { remote.press(.up) }
+            XCTAssertTrue(watch.waitForExistence(timeout: 8), app.debugDescription)
+            let transport = [watch, app.cells["Playback Speed"].firstMatch,
+                             app.cells["AVAudibleSettings"].firstMatch]
+            for direction in [XCUIRemote.Button.up, .up, .down, .up, .up]
+                where !transport.contains(where: focused) {
+                remote.press(direction)
+            }
+            for _ in 0..<4 where !focused(watch) {
+                guard let selected = transport.first(where: focused) else { break }
+                remote.press(selected.frame.midX > watch.frame.midX ? .left : .right)
+            }
+            expectFocus(watch)
+        }
+
+        func openCreate() {
+            focusWatchTogether()
+            remote.press(.select)
+            XCTAssertTrue(name.waitForExistence(timeout: 8) && cancel.exists, app.debugDescription)
+            XCTAssertFalse(create.isEnabled, app.debugDescription)
+            expectFocus(name)
+        }
+
+        func enterName() {
+            select(name, moving: [.up, .up])
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 8), app.debugDescription)
+            name.typeText(initial.newGroup)
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(create.exists && create.isEnabled, app.debugDescription)
+        }
+
+        func submit() {
+            openCreate()
+            enterName()
+            select(create, moving: [.down, .down, .up, .left])
+        }
+
+        func expectOriginal(_ receipt: Receipt, afterRefusal: Bool = false) {
+            XCTAssertTrue(name.waitForNonExistence(timeout: 8), app.debugDescription)
+            if afterRefusal {
+                let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(watch) }, object: nil)
+                if XCTWaiter.wait(for: [restored], timeout: 2) != .completed {
+                    XCTContext.runActivity(named: "Recover Siri focus from the native player after a refusal") { _ in
+                        focusWatchTogether()
+                    }
+                }
+            } else {
+                expectFocus(watch)
+            }
+            expectTitle(current.title)
+            XCTAssertEqual(receipt.starts(for: current.id).count, 1)
+            XCTAssertTrue(receipt.stops(for: localSession).isEmpty)
+            for event in receipt.events.dropFirst(baseline.events.count)
+                where event.path == "/Sessions/Playing/Progress" && event.session == localSession {
+                XCTAssertEqual(event.paused, true)
+                XCTAssertLessThan(abs((event.ticks ?? 0) - position), 2_500_000)
+            }
+            XCTAssertEqual(receipt.stock.keys.sorted(), [initial.other])
+            XCTAssertEqual(receipt.stock[initial.other]?.participants, initial.stock[initial.other]?.participants)
+            XCTAssertTrue(receipt.otherWrites.isEmpty)
+        }
+
+        func returnToOriginal(_ receipt: Receipt) {
+            select(cancel, moving: [.down, .down, .up])
+            expectOriginal(receipt, afterRefusal: true)
+        }
+
+        openCreate()
+        enterName()
+        remote.press(.menu)
+        let menuCancel = try await state()
+        XCTAssertTrue(menuCancel.membership.isEmpty)
+        expectOriginal(menuCancel)
+
+        openCreate()
+        select(cancel, moving: [.down, .down])
+        let buttonCancel = try await state()
+        XCTAssertTrue(buttonCancel.membership.isEmpty)
+        expectOriginal(buttonCancel)
+
+        _ = try await state("deny-new")
+        submit()
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let deniedNew = try await state()
+        XCTAssertEqual(deniedNew.membership.map(\.path), ["/SyncPlay/New"])
+        XCTAssertEqual(deniedNew.membership.map(\.status), [403])
+        XCTAssertTrue(deniedNew.membership.allSatisfy(\.authorized))
+        returnToOriginal(deniedNew)
+
+        _ = try await state("deny-queue")
+        submit()
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let deniedQueue = try await observed("Only the group created by this failed handoff was cleaned up.") {
+            $0.membership.count == 4 && $0.stock.keys.sorted() == [initial.other]
+        }
+        let canceledGroup = try XCTUnwrap(deniedQueue.created.first?.group)
+        XCTAssertEqual(deniedQueue.created.first?.phase, "deny-queue")
+        XCTAssertEqual(deniedQueue.membership.map(\.path),
+                       ["/SyncPlay/New", "/SyncPlay/New", "/SyncPlay/SetNewQueue", "/SyncPlay/Leave"])
+        XCTAssertEqual(deniedQueue.membership.map(\.status), [403, 200, 403, 204])
+        XCTAssertTrue(deniedQueue.membership.allSatisfy(\.authorized))
+        XCTAssertEqual(deniedQueue.membership[2].group, canceledGroup)
+        XCTAssertEqual(deniedQueue.membership[2].items, tracks.map(\.id))
+        XCTAssertEqual(deniedQueue.membership[2].index, 1)
+        XCTAssertEqual(deniedQueue.membership[3].group, canceledGroup)
+        XCTAssertNotEqual(canceledGroup, initial.other)
+        returnToOriginal(deniedQueue)
+
+        _ = try await state("hold-queue")
+        submit()
+        let held = try await observed("Stock has accepted the new group and queue while the exact PlayQueue is held.") {
+            $0.membership.count == 6 && $0.heldQueue != nil
+        }
+        let acceptedGroup = try XCTUnwrap(held.created.last?.group)
+        let published = try XCTUnwrap(held.heldQueue)
+        XCTAssertNotEqual(acceptedGroup, canceledGroup)
+        XCTAssertEqual(published.group, acceptedGroup)
+        XCTAssertEqual(published.items, tracks.map(\.id))
+        XCTAssertEqual(published.index, 1)
+        XCTAssertEqual(published.reason, "NewPlaylist")
+        XCTAssertEqual(Set(published.ids).count, 3)
+        XCTAssertLessThan(abs(published.position - position), 2_500_000)
+        XCTAssertTrue(pending.exists && !cancel.isEnabled, app.debugDescription)
+        XCTAssertEqual(held.starts(for: current.id).count, 1)
+        XCTAssertTrue(held.stops(for: localSession).isEmpty)
+
+        _ = try await state("release")
+        let started = try await observed("The original stopped before one synchronized start and Ready on the exact occurrence.") {
+            $0.starts(for: current.id).count == 2 && $0.stops(for: localSession).count == 1
+                && $0.events.contains { $0.path == "/SyncPlay/Ready" && $0.authorized && $0.occurrence == published.ids[1] }
+        }
+        let oldStop = try XCTUnwrap(started.stops(for: localSession).first)
+        XCTAssertTrue(oldStop.authorized && oldStop.status == 204)
+        XCTAssertEqual(oldStop.item, current.id)
+        XCTAssertLessThan(abs((oldStop.ticks ?? 0) - published.position), 2_500_000)
+        let synchronized = try XCTUnwrap(started.starts(for: current.id).last)
+        XCTAssertTrue(synchronized.authorized)
+        XCTAssertNotEqual(synchronized.session, localSession)
+        XCTAssertLessThan(abs((synchronized.ticks ?? 0) - published.position), 5_000_000)
+        let oldStopIndex = try XCTUnwrap(started.events.firstIndex { $0.path == oldStop.path && $0.session == localSession })
+        let newStartIndex = try XCTUnwrap(started.events.firstIndex { $0.path == synchronized.path && $0.session == synchronized.session })
+        XCTAssertLessThan(oldStopIndex, newStartIndex)
+        XCTAssertTrue(name.waitForNonExistence(timeout: 8), app.debugDescription)
+        let groupQueue = app.buttons["syncPlay.transport.queue"]
+        XCTAssertTrue(groupQueue.waitForExistence(timeout: 8), app.debugDescription)
+        let synchronizedTitle = app.staticTexts.matching(NSPredicate(format: "label == %@", current.title))
+        XCTAssertTrue(synchronizedTitle.allElementsBoundByIndex.contains(where: \.isEnabled), app.debugDescription)
+
+        let final = try await state("finish")
+        XCTAssertEqual(final.membership.map(\.path),
+                       ["/SyncPlay/New", "/SyncPlay/New", "/SyncPlay/SetNewQueue", "/SyncPlay/Leave", "/SyncPlay/New", "/SyncPlay/SetNewQueue"])
+        XCTAssertEqual(final.membership.map(\.status), [403, 200, 403, 204, 200, 204])
+        XCTAssertTrue(final.membership.allSatisfy(\.authorized))
+        XCTAssertEqual(final.stock[acceptedGroup]?.participants, [initial.viewer])
+        XCTAssertEqual(final.stock[initial.other]?.participants, initial.stock[initial.other]?.participants)
+        XCTAssertNil(final.stock[canceledGroup])
+        XCTAssertTrue(final.otherWrites.isEmpty)
+    }
+}
+
 #endif

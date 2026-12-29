@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an iPhone Jellyfin album player's exact SyncPlay creation handoff."""
+"""Verify an iPhone or Apple TV Jellyfin album player's exact SyncPlay creation handoff."""
 
 from contextlib import ExitStack
 from pathlib import Path
@@ -7,6 +7,7 @@ import argparse
 from http.server import ThreadingHTTPServer
 import json
 import os
+import re
 import runpy
 import secrets
 import subprocess
@@ -29,7 +30,9 @@ GUEST = "audience-viewer"
 OTHER_GROUP = "Existing Neighbor Group"
 NEW_GROUP = "Share This Album"
 NEW, SET_QUEUE, LEAVE_GROUP = "/SyncPlay/New", "/SyncPlay/SetNewQueue", "/SyncPlay/Leave"
-TEST = "MoonfinNativeUITests/SyncPlayAlbumCreationUITests/testStockJellyfinCreatesGroupFromExactPlayingIPhoneAlbum"
+PHONE_TEST = "MoonfinNativeUITests/SyncPlayAlbumCreationUITests/testStockJellyfinCreatesGroupFromExactPlayingIPhoneAlbum"
+TV_TEST = "MoonfinNativeTVUITests/TVSyncPlayAlbumCreationUITests/testAppleTVCreatesSyncPlayFromTheExactPlayingAlbum"
+TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 
 
 def json_post(client, path, body=None):
@@ -48,15 +51,16 @@ def group_rows(client):
             for row in client.request("/SyncPlay/List")}
 
 
-def stock(cleanup):
+def stock(cleanup, viewer_name=VIEWER, first_track_duration=150):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-syncplay-album-")))
     album_folder = root / "media" / ARTIST / ALBUM
     album_folder.mkdir(parents=True)
     (root / "config").mkdir()
     (root / "cache").mkdir()
     for number, (title, frequency) in enumerate(zip(TRACKS, (433, 509, 613)), start=1):
+        duration = first_track_duration if number == 1 else 150
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                        f"sine=frequency={frequency}:duration=150", "-metadata", f"title={title}",
+                        f"sine=frequency={frequency}:duration={duration}", "-metadata", f"title={title}",
                         "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
                         "-metadata", f"album={ALBUM}", "-metadata", f"track={number}/3",
                         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
@@ -72,7 +76,7 @@ def stock(cleanup):
     admin = LEAVE["LIVE"]["Jellyfin"](address)
     LEAVE["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
     admin.add_library(MUSIC_LIBRARY, "music", "/media")
-    viewer, viewer_id, password = LEAVE["viewer"](admin, address, VIEWER, "CreateAndJoinGroups")
+    viewer, viewer_id, password = LEAVE["viewer"](admin, address, viewer_name, "CreateAndJoinGroups")
     neighbor, _, _ = LEAVE["viewer"](admin, address, NEIGHBOR, "CreateAndJoinGroups")
     guest, _, _ = LEAVE["viewer"](admin, address, GUEST, "JoinGroups")
     assert 200 <= json_post(neighbor, "/SyncPlay/New", {"GroupName": OTHER_GROUP}) < 300
@@ -120,7 +124,11 @@ class AlbumCreationRelay(QUEUE["QueueRelay"]):
                 fixture.release_queue.set()
             elif action not in {"state", "finish"}:
                 return self.reply(404)
-            return self.reply(200, json.dumps(fixture.snapshot()).encode())
+            snapshot = fixture.snapshot()
+            if action == "finish":
+                with fixture.lock:
+                    fixture.receipt["stockAtFinish"] = snapshot["stock"]
+            return self.reply(200, json.dumps(snapshot).encode())
         return super().exchange()
 
     def request_rejection(self, path, query, payload):
@@ -152,7 +160,7 @@ class AlbumCreationRelay(QUEUE["QueueRelay"]):
         fixture = self.server
         if self.command == "POST" and path == NEW and 200 <= status < 300:
             created = json.loads(body)
-            assert created["GroupName"] == NEW_GROUP and created["Participants"] == [VIEWER]
+            assert created["GroupName"] == NEW_GROUP and created["Participants"] == [fixture.receipt["viewer"]]
             with fixture.lock:
                 fixture.group_id = created["GroupId"]
                 fixture.receipt["created"].append({"group": fixture.group_id, "phase": fixture.phase})
@@ -186,13 +194,17 @@ class AlbumCreationRelay(QUEUE["QueueRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
 
+    apple_tv = args.platform == "tvos"
+    viewer_name = "sync-guest" if apple_tv else VIEWER
     with ExitStack() as cleanup:
-        admin, address, viewer, viewer_id, password, _, other, library, album, tracks = stock(cleanup)
+        fixture = stock(cleanup, viewer_name, first_track_duration=4 if apple_tv else 150)
+        admin, address, viewer, viewer_id, password, _, other, library, album, tracks = fixture
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), AlbumCreationRelay))
         relay.upstream = urlsplit(address)
         relay.viewer_id = viewer_id
@@ -209,7 +221,7 @@ def main():
         relay.did_request_queue = False
         relay.track_ids = [row["Id"] for row in tracks]
         relay.receipt = dict(version=admin.request("/System/Info/Public")["Version"],
-                             viewer=VIEWER, other=other, album=album, albumTitle=ALBUM,
+                             viewer=viewer_name, other=other, album=album, albumTitle=ALBUM,
                              library=library, libraryTitle=MUSIC_LIBRARY, artist=ARTIST,
                              tracks=[{"id": row["Id"], "title": row["Name"]} for row in tracks],
                              newGroup=NEW_GROUP, created=[], events=[], otherWrites=[])
@@ -229,19 +241,30 @@ def main():
         env = dict(os.environ, TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_URL=relay_url,
                    TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_PASSWORD=password,
                    TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_KEY=relay.fixture_key)
+        scheme = "MoonfinNative"
+        selectors = (PHONE_TEST,)
+        if apple_tv:
+            scheme = "MoonfinNativeTV"
+            selectors = (TV_SEED, TV_TEST)
+            token = re.search(r'\bToken="([^"]+)"', viewer.authorization)[1]
+            relay.tokens.add(token)
+            env.update(TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_USER=viewer_id,
+                       TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_URL=relay_url,
+                       TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_USER=viewer_id,
+                       TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_TOKEN=token)
         try:
             status = subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST,
+                *("-only-testing:" + selector for selector in selectors),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")
         if status == 0:
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(selectors), 0, 0)
             assert not relay.receipt["otherWrites"] and relay.receipt["heldQueue"]["items"] == relay.track_ids
         return status
 

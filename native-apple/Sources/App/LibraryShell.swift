@@ -623,14 +623,25 @@ struct MoonfinLibraryShell: View {
     }
 
     private func syncPlayAlbumContext(for presented: PresentedPlayback) -> SyncPlayAlbumContext? {
+        #if os(iOS) || os(tvOS)
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, presented.containerKind == .album,
-              let session, session.kind == .jellyfin, let syncPlay, syncPlay.group == nil,
-              presented.request.matchesServerSession(session) else { return nil }
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard presented.containerKind == .album, let session, session.kind == .jellyfin,
+              let syncPlay, presented.request.matchesServerSession(session)
+        else { return nil }
+        #if os(iOS)
+        guard syncPlay.group == nil else { return nil }
+        #endif
         let revision = accounts.activeProfileRevision
         return SyncPlayAlbumContext(coordinator: syncPlay, server: session, isCurrent: {
-            accounts.active == session && accounts.activeProfileRevision == revision && !kidsModePolicy.enabled
-                && playback?.phonePresentationID == presented.phonePresentationID
+            guard accounts.active == session, accounts.activeProfileRevision == revision, !kidsModePolicy.enabled
+            else { return false }
+            #if os(tvOS)
+            return playback?.tvPresentationID == presented.tvPresentationID
+            #else
+            return playback?.phonePresentationID == presented.phonePresentationID
+            #endif
         })
         #else
         return nil

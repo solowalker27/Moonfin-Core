@@ -219,7 +219,7 @@ final class SyncPlayCoordinator {
         await perform(.setQueue(items, index: 0, position: position))
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     struct AlbumQueue: Equatable {
         let itemIDs: [String]
         let index: Int
@@ -325,6 +325,9 @@ final class SyncPlayCoordinator {
         }
     }
 
+    #endif
+
+    #if os(iOS)
     func joinFromLocalAlbum(_ requestedGroup: SyncPlayGroup, isCurrent: () -> Bool,
                             retireLocalPlayback: () async -> Bool) async throws {
         guard group == nil, !changingMembership, !isReconnecting, albumHandoffID == nil, isCurrent(),
