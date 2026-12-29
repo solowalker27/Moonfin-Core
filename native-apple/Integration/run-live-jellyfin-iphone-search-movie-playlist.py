@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run iPhone Movie Search's existing-playlist picker against disposable Jellyfin."""
+"""Run the iPhone or Apple TV Search Movie playlist picker against disposable Jellyfin."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -19,9 +19,13 @@ BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-brow
 DVR = BROWSE["DVR"]
 TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
         "testStockJellyfinIPhoneSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
+TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
+         "testStockJellyfinAppleTVSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
+TV_SEED = ("MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/"
+           "testSeedStockJellyfinSearchCategoriesViewer")
 
 
-def prepare(root, address):
+def prepare(root, address, *, search_person):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     configuration = admin.request("/System/Configuration")
@@ -38,7 +42,7 @@ def prepare(root, address):
     viewer.authorization += ', Token="' + login["AccessToken"] + '"'
     viewer_id = login["User"]["Id"]
 
-    movies = BROWSE["arrange_library_card_play"](root, admin, viewer, viewer_id)
+    movies = BROWSE["arrange_library_card_play"](root, admin, viewer, viewer_id, search_person=search_person)
     lists, initial, snapshot = BROWSE["arrange_library_card_playlists"](address, admin, viewer, viewer_id, movies)
     changing = "/Playlists/" + lists["OTHER_PLAYLIST"]
 
@@ -90,14 +94,16 @@ def verify(receipt, movies, lists):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="moonfin-live-iphone-search-movie-playlist-", dir=args.receipt.resolve().parent) as temporary:
+    with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-movie-playlist-",
+                            dir=args.receipt.resolve().parent) as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -109,7 +115,8 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            admin, (owner, user, password), movies, lists, initial, snapshot, set_visibility = prepare(root, address)
+            admin, (owner, user, password), movies, lists, initial, snapshot, set_visibility = prepare(
+                root, address, search_person=args.platform == "tvos")
             print("Stock Jellyfin " + admin.request("/System/Info/Public")["Version"], flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), SearchPlaylistRelay) as relay:
                 relay.upstream = urlsplit(address)
@@ -132,17 +139,28 @@ def main():
                 values = {"URL": f"http://127.0.0.1:{relay.server_port}", "KEY": relay.fixture_key, "USER": user,
                           "PASSWORD": password, "TARGET": movies["RESUME"], "ADJACENT": movies["FRESH"], **lists}
                 env = dict(os.environ, **{prefix + key: value for key, value in values.items()})
+                if args.platform == "tvos":
+                    scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_UI)
+                    env.update({
+                        prefix + "OUTSIDE": movies["DECOY"],
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": values["URL"],
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": user,
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": owner,
+                    })
+                else:
+                    scheme, tests = "MoonfinNative", (TEST,)
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
-                        "-only-testing:" + TEST, "-resultBundlePath", str(args.result_bundle.resolve()),
+                        *("-only-testing:" + test for test in tests), "-resultBundlePath", str(args.result_bundle.resolve()),
                     ], check=True, env=env)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
                     ]))
-                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     relay.shutdown()
                     thread.join()

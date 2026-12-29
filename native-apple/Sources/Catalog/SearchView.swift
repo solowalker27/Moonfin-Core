@@ -13,10 +13,10 @@ struct SearchView: View {
     @State private var contextPlaybackTask: Task<Void, Never>?
     @State private var movieMutationTask: Task<Void, Never>?
     @State private var movieMutationError: String?
+    @State private var moviePlaylist: MoviePlaylistSelection?
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
-    @State private var moviePlaylist: MoviePlaylistSelection?
     @State private var voiceSearch = NativeVoiceSearch.make()
     #endif
     #if os(tvOS)
@@ -28,6 +28,7 @@ struct SearchView: View {
     @Namespace private var jellyfinCategoryFocus
     @State private var jellyfinReturnFocus: JellyfinReturnFocus?
     @State private var jellyfinPlaybackReturnFocus: JellyfinReturnFocus?
+    @State private var moviePlaylistReturnFocus: MoviePlaylistSelection?
     @State private var typedSuggestions: (request: JellyfinSuggestionRequest, names: [String])?
     #endif
     @State private var query = ""
@@ -182,10 +183,13 @@ struct SearchView: View {
 
     var body: some View {
         searchContent
-        #if os(iOS)
             .onChange(of: searchQuery) { moviePlaylist = nil }
             .onChange(of: categorySelection) { moviePlaylist = nil }
             .onChange(of: accounts.activeProfileRevision) { moviePlaylist = nil }
+        #if os(tvOS)
+            .onChange(of: contextPlaybackIsAtSearchRoot) { if !contextPlaybackIsAtSearchRoot { moviePlaylist = nil } }
+            .sheet(item: $moviePlaylist, onDismiss: restoreMoviePlaylistFocus, content: moviePlaylistPicker)
+        #else
             .sheet(item: $moviePlaylist, content: moviePlaylistPicker)
         #endif
     }
@@ -696,20 +700,21 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.movie.favorite.\(item.id)")
         .disabled(movieMutationTask != nil)
-        #if os(iOS)
         if kidsModePolicy.allows(.editLibrary) {
             Button("Add to Playlist", systemImage: "music.note.list") {
                 guard moviePlaylist == nil, movieMutationTask == nil, kidsModePolicy.allows(.editLibrary),
                       isCurrentMovieResult(match, request: request, category: category, revision: revision) else { return }
-                moviePlaylist = MoviePlaylistSelection(match: match, query: request, category: category, revision: revision)
+                let selection = MoviePlaylistSelection(match: match, query: request, category: category, revision: revision)
+                #if os(tvOS)
+                moviePlaylistReturnFocus = selection
+                #endif
+                moviePlaylist = selection
             }
             .accessibilityIdentifier("catalog.search.movie.playlist.\(item.id)")
             .disabled(movieMutationTask != nil || moviePlaylist != nil)
         }
-        #endif
     }
 
-    #if os(iOS)
     private struct MoviePlaylistSelection: Identifiable {
         let id = UUID()
         let match: NativeSearchSections.Match
@@ -729,6 +734,22 @@ struct SearchView: View {
     private func authorizesMoviePlaylist(_ selection: MoviePlaylistSelection) -> Bool {
         moviePlaylist?.id == selection.id && kidsModePolicy.allows(.editLibrary)
             && isCurrentMovieResult(selection.match, request: selection.query, category: selection.category, revision: selection.revision)
+    }
+
+    #if os(tvOS)
+    private func restoreMoviePlaylistFocus() {
+        guard let selection = moviePlaylistReturnFocus else { return }
+        moviePlaylistReturnFocus = nil
+        func canRestore() -> Bool {
+            moviePlaylist == nil && isCurrentMovieResult(selection.match, request: selection.query,
+                                                         category: selection.category, revision: selection.revision)
+        }
+        guard canRestore() else { return }
+        focusedResult = nil
+        Task {
+            await Task.yield()
+            if canRestore() { focusedResult = selection.match.id }
+        }
     }
     #endif
 
