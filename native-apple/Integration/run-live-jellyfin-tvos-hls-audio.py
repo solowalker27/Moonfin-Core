@@ -476,14 +476,19 @@ def main():
     parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous", "close-held"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
     parser.add_argument("--tv-caption-pgs", action="store_true", help="Select and retain the exact Movie embedded PGS on Apple TV.")
+    parser.add_argument("--iphone-caption-pgs", action="store_true", help="Select and retain the exact Movie embedded PGS on iPhone.")
     args = parser.parse_args()
     if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt or args.tv_episode
                                 or args.tv_next_episode or args.tv_episodes_picker):
         parser.error("--tv-caption-pgs requires the Apple TV Movie fixture")
+    if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt or args.iphone_episode
+                                    or args.iphone_next_episode or args.iphone_episodes_picker):
+        parser.error("--iphone-caption-pgs requires the iPhone Movie fixture")
+    with_pgs = args.tv_caption_pgs or args.iphone_caption_pgs
     if args.caption_srt and args.iphone_episode:
         parser.error("--caption-srt is a Movie fixture")
-    if args.mode == "mismatched-caption" and not (args.caption_srt or args.tv_caption_pgs):
-        parser.error("mismatched-caption requires --caption-srt or --tv-caption-pgs")
+    if args.mode == "mismatched-caption" and not (args.caption_srt or with_pgs):
+        parser.error("mismatched-caption requires an SRT or embedded PGS fixture")
     if args.iphone_episode and args.platform != "iphone":
         parser.error("--iphone-episode requires --platform iphone")
     if args.tv_episode and (args.platform != "tvos" or args.caption_srt):
@@ -511,7 +516,7 @@ def main():
         if episode:
             create_episode_media(root, next_episode=successor, ambiguous=ambiguous)
         else:
-            create_media(root, args.caption_srt, with_pgs=args.tv_caption_pgs)
+            create_media(root, args.caption_srt, with_pgs=with_pgs)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -522,12 +527,12 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, args.caption_srt, with_pgs=args.tv_caption_pgs,
+            stock, password = prepare(address, args.caption_srt, with_pgs=with_pgs,
                                       episode=episode, next_episode=successor, ambiguous=ambiguous)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
-            if args.tv_caption_pgs:
+            if with_pgs:
                 print("Stock authorized distinct embedded SUP data on the exact edition and its two decoys.", flush=True)
             with (ThreadingHTTPServer(("127.0.0.1", 0), AudioRelay) as relay,
                   ThreadPoolExecutor(max_workers=2) as samples):
@@ -568,6 +573,8 @@ def main():
                     env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"] = args.mode
                     if args.caption_srt:
                         env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] = "1"
+                    if args.iphone_caption_pgs:
+                        env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_PGS"] = "1"
                 if args.iphone_episodes_picker:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] = "1"
                 if args.iphone_episode or args.iphone_next_episode or args.iphone_episodes_picker:

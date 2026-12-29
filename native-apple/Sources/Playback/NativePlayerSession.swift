@@ -3329,16 +3329,12 @@ final class NativePlayerSession {
 
     private enum JellyfinHLSAudioSubtitle: Equatable {
         case externalSubRip(PlaybackSubtitleTrack)
-        #if os(tvOS)
         case embeddedPGS(PlaybackInformation.Track)
-        #endif
 
         var id: Int {
             switch self {
             case .externalSubRip(let track): track.id
-            #if os(tvOS)
             case .embeddedPGS(let track): track.id
-            #endif
             }
         }
 
@@ -3346,19 +3342,15 @@ final class NativePlayerSession {
             switch self {
             case .externalSubRip(let track):
                 return stream.externalSubtitles.contains(track)
-            #if os(tvOS)
             case .embeddedPGS(let track):
                 return Self.embeddedTrack(track.id, in: stream) == track
-            #endif
             }
         }
 
-        #if os(tvOS)
         static func embeddedTrack(_ id: Int, in stream: PlaybackServer.Stream) -> PlaybackInformation.Track? {
             guard !stream.hasEncodedJellyfinSubtitle, stream.jellyfinBitmapTracks.contains(where: { $0.id == id }) else { return nil }
             return stream.information?.subtitles.first { $0.id == id && $0.codec == "PGS" && $0.isExternal == false }
         }
-        #endif
     }
 
     private func activeJellyfinHLSAudioSubtitle(in stream: PlaybackServer.Stream) -> JellyfinHLSAudioSubtitle? {
@@ -3367,12 +3359,13 @@ final class NativePlayerSession {
            let track = stream.externalSubtitles.first(where: { $0.id == id && $0.isJellyfinExternalSubRip }) {
             return .externalSubRip(track)
         }
-        #if os(tvOS)
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
         if subtitleCues == nil, bitmapSubtitleCues != nil, jellyfinPGSClient(for: stream) != nil,
            let track = JellyfinHLSAudioSubtitle.embeddedTrack(id, in: stream) {
             return .embeddedPGS(track)
         }
-        #endif
         return nil
     }
 
