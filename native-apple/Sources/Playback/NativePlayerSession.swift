@@ -485,7 +485,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var subtitleObserver: Any?
     private var subtitleCues: PlaybackSubtitleCues?
-    @ObservationIgnored private var verifiedIPhoneJellyfinHLSPrimarySubRip: PlaybackSubtitleTrack?
+    @ObservationIgnored private var verifiedJellyfinHLSPrimarySubRip: PlaybackSubtitleTrack?
     @ObservationIgnored private var holdsJellyfinHLSReplacementSubtitle = false
     private var bitmapSubtitleCues: PGSSubtitleTimeline?
     @ObservationIgnored private let bitmapRenderer = PGSSubtitleRenderer()
@@ -1443,7 +1443,7 @@ final class NativePlayerSession {
         case .explicit, .plexEpisode: plexEpisodeIdentity = self.plexEpisodeIdentity(of: track)
         }
         let keepsNativeSubtitlesOff = plexEpisodeIdentity != nil && permitsCappedPlexSubtitleSelection(for: stream)
-        let exactSubRipScope = iPhoneJellyfinHLSPrimarySubRipScope(for: track)
+        let exactSubRipScope = jellyfinHLSPrimarySubRipScope(for: track)
         if selectedSecondaryExternalSubtitle == trackID { selectSecondaryExternalSubtitle(nil) }
         selectedExternalSubtitle = trackID
         let attempt = generation
@@ -1474,7 +1474,7 @@ final class NativePlayerSession {
                     group = try? await playerItem.asset.loadMediaSelectionGroup(for: .legible)
                 }
                 guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
-                if let exactSubRipScope, iPhoneJellyfinHLSPrimarySubRipScope(for: track) != exactSubRipScope {
+                if let exactSubRipScope, jellyfinHLSPrimarySubRipScope(for: track) != exactSubRipScope {
                     selectedExternalSubtitle = nil
                     return
                 }
@@ -1490,7 +1490,7 @@ final class NativePlayerSession {
                     playerItem.select(nil, in: group)
                 }
                 applyExternalSubtitle(content)
-                if exactSubRipScope != nil { verifiedIPhoneJellyfinHLSPrimarySubRip = track }
+                if exactSubRipScope != nil { verifiedJellyfinHLSPrimarySubRip = track }
                 if let plexEpisodeIdentity, !keepsNativeSubtitlesOff {
                     recordedEpisodeTracks.subtitle = .track(plexEpisodeIdentity)
                 }
@@ -1937,9 +1937,12 @@ final class NativePlayerSession {
                                       itemID: request.itemID, mediaSourceID: sourceID)
     }
 
-    private func iPhoneJellyfinHLSPrimarySubRipScope(for track: PlaybackSubtitleTrack) -> JellyfinSecondarySubtitleChoices.Scope? {
+    private func jellyfinHLSPrimarySubRipScope(for track: PlaybackSubtitleTrack) -> JellyfinSecondarySubtitleChoices.Scope? {
+        #if os(iOS) || os(tvOS)
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, request.isEpisode, request.episodeContext != nil,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard request.isEpisode, request.episodeContext != nil,
               request.trackSelection?.subtitles == .off, let stream,
               stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
               server?.jellyfinCleanHLSAudioTrack(in: stream) != nil, stream.matchesJellyfinHLSPrimarySubRip(track) else { return nil }
@@ -2028,7 +2031,7 @@ final class NativePlayerSession {
     }
 
     func setExternalSubtitle(_ cues: PlaybackSubtitleCues?, bitmap: PGSSubtitleTimeline? = nil) {
-        verifiedIPhoneJellyfinHLSPrimarySubRip = nil
+        verifiedJellyfinHLSPrimarySubRip = nil
         subtitleCues = cues
         bitmapSubtitleCues = bitmap
         bitmapRenderer.reset { self.subtitleBitmap = $0 }
@@ -3815,13 +3818,13 @@ final class NativePlayerSession {
         }
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
-        if let track = verifiedIPhoneJellyfinHLSPrimarySubRip, selectedExternalSubtitle == track.id,
-           subtitleCues != nil, bitmapSubtitleCues == nil, iPhoneJellyfinHLSPrimarySubRipScope(for: track) != nil {
+        #endif
+        if let track = verifiedJellyfinHLSPrimarySubRip, selectedExternalSubtitle == track.id,
+           subtitleCues != nil, bitmapSubtitleCues == nil, jellyfinHLSPrimarySubRipScope(for: track) != nil {
             let secondary = loadedJellyfinHLSSecondarySubRip
             guard selectedSecondaryExternalSubtitle == nil || secondary != nil else { return nil }
             return .primarySubRip(track, secondary: secondary)
         }
-        #endif
         if request.isEpisode, request.episodeContext != nil,
            request.trackSelection?.subtitles == .off, selectedSecondaryExternalSubtitle == nil,
            let stream, stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,

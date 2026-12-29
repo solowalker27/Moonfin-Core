@@ -279,9 +279,13 @@ def verify(args, address, stock, password, *, primary_pgs_quality=False, primary
                 fixture_variable = "MOONFIN_IPHONE_PRIMARY_PGS_HLS_QUALITY"
             fixture.update({key: stock[key] for key in ("seriesTitle", "audioName", "bitmap")})
         if primary_subrip_quality:
-            selectors = ["MoonfinNativeUITests/PlaybackInformationUITests/"
-                         "testStockIPhoneHLSQualityRetainsExactPrimaryAndIndependentSecondarySubRip"]
-            fixture_variable = "MOONFIN_IPHONE_PRIMARY_SUBRIP_HLS_QUALITY"
+            test = "HLSQualityRetainsExactPrimaryAndIndependentSecondarySubRip"
+            if is_tv:
+                selectors = [TV_SEED, f"MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTV{test}"]
+                fixture_variable = "MOONFIN_TV_PRIMARY_SUBRIP_HLS_QUALITY"
+            else:
+                selectors = [f"MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhone{test}"]
+                fixture_variable = "MOONFIN_IPHONE_PRIMARY_SUBRIP_HLS_QUALITY"
             fixture.update({key: stock[key] for key in ("audioName", "secondary", "captionStartTicks", "captionPeriodTicks")})
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
