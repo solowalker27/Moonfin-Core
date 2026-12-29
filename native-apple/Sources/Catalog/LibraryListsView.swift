@@ -272,13 +272,26 @@ struct EditLibraryListView: View {
     @State private var pendingRemoval: RemovalSelection?
     @State private var saving = false
     @State private var error: String?
+
+    private enum RowID: Hashable {
+        case offset(Int)
+        case occurrence(String)
+    }
+
+    private struct EditorRow: Identifiable {
+        let id: RowID
+        let index: Int
+        let item: MediaItem
+    }
+
     #if os(tvOS)
     private enum EditorFocus: Hashable {
-        case row(Int)
+        case row(RowID)
         case done
     }
 
     @FocusState private var editorFocus: EditorFocus?
+    @State private var verifiedMoveScope: PlaylistEntryRemoval.Scope?
     #endif
 
     private struct RemovalSelection {
@@ -308,7 +321,12 @@ struct EditLibraryListView: View {
                     if entries.isEmpty {
                         ContentUnavailableView("No Titles", systemImage: kind.icon)
                     }
-                    ForEach(Array(entries.enumerated()), id: \.offset) { index, item in
+                    let rows = entries.enumerated().map { index, item in
+                        EditorRow(id: rowID(for: item, at: index, uniqueIDs: uniqueIDs), index: index, item: item)
+                    }
+                    ForEach(rows) { row in
+                        let index = row.index
+                        let item = row.item
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.name)
@@ -319,8 +337,10 @@ struct EditLibraryListView: View {
                             Spacer()
                             Menu("Manage \(item.name)", systemImage: "ellipsis.circle") {
                                 if kind == .playlist {
-                                    moveButton("Move Up", symbol: "arrow.up", entries: entries, from: index, to: index - 1)
-                                    moveButton("Move Down", symbol: "arrow.down", entries: entries, from: index, to: index + 1)
+                                    moveButton("Move Up", symbol: "arrow.up", entries: entries, uniqueIDs: uniqueIDs,
+                                               from: index, to: index - 1)
+                                    moveButton("Move Down", symbol: "arrow.down", entries: entries, uniqueIDs: uniqueIDs,
+                                               from: index, to: index + 1)
                                 }
                                 let removalTitle: LocalizedStringKey = kind == .playlist
                                     ? LocalizedStringKey("Remove from Playlist") : "Remove from \(kind.singular)"
@@ -332,7 +352,8 @@ struct EditLibraryListView: View {
                             .labelStyle(.iconOnly)
                             .disabled(saving)
                             #if os(tvOS)
-                            .focused($editorFocus, equals: .row(index))
+                            .focused($editorFocus, equals: .row(row.id))
+                            .accessibilityIdentifier("library-list.edit.row.\(index).\(item.playlistEntryID ?? "")")
                             #endif
                         }
                     }
@@ -373,17 +394,64 @@ struct EditLibraryListView: View {
         }
     }
 
+    private func rowID(for item: MediaItem, at index: Int, uniqueIDs: Set<String>) -> RowID {
+        #if os(tvOS)
+        if requiresExactPlaylistRemoval, let entryID = item.playlistEntryID, uniqueIDs.contains(entryID) {
+            return .occurrence(entryID)
+        }
+        #endif
+        return .offset(index)
+    }
+
     @ViewBuilder
-    private func moveButton(_ title: String, symbol: String, entries: [MediaItem], from: Int, to: Int) -> some View {
+    private func moveButton(_ title: String, symbol: String, entries: [MediaItem], uniqueIDs: Set<String>,
+                            from: Int, to: Int) -> some View {
         if let move = PlaylistEntryMove(entries: entries, from: from, to: to) {
             Button(title, systemImage: symbol) {
+                #if os(tvOS)
+                if requiresExactPlaylistRemoval {
+                    moveOwnedEntry(move, visible: entries, from: from)
+                    return
+                }
+                #endif
                 update {
                     try await client.move(move, in: list)
                     await reload()
                 }
             }
+            #if os(tvOS)
+            .disabled(requiresExactPlaylistRemoval && (!uniqueIDs.contains(move.entryID) || !canMoveOwnedEntries))
+            #endif
         }
     }
+
+    #if os(tvOS)
+    private var canMoveOwnedEntries: Bool {
+        guard let scope = verifiedMoveScope else { return false }
+        return playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
+    }
+
+    private func moveOwnedEntry(_ move: PlaylistEntryMove, visible: [MediaItem], from source: Int) {
+        guard canMoveOwnedEntries, let scope = verifiedMoveScope else { return }
+        func isCurrent() -> Bool {
+            playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
+        }
+        update {
+            verifiedMoveScope = nil
+            let updated = try await client.moveOwnedPlaylistEntry(from: source, to: move.index, in: list,
+                                                                 visible: visible, whileCurrent: isCurrent)
+            guard isCurrent() else { return }
+            entries = updated
+            verifiedMoveScope = scope
+            Task {
+                await Task.yield()
+                guard isCurrent(), let entries, entries.indices.contains(move.index),
+                      entries[move.index].playlistEntryID == move.entryID else { return }
+                editorFocus = .row(.occurrence(move.entryID))
+            }
+        }
+    }
+    #endif
 
     private func canRemove(_ item: MediaItem, uniqueIDs: Set<String>) -> Bool {
         guard kind == .playlist else { return true }
@@ -420,7 +488,13 @@ struct EditLibraryListView: View {
                     Task {
                         await Task.yield()
                         guard isPlaylistRemovalCurrent(removal.scope), let entries = self.entries else { return }
-                        editorFocus = entries.isEmpty ? .done : .row(min(priorIndex, entries.count - 1))
+                        if entries.isEmpty {
+                            editorFocus = .done
+                        } else {
+                            let index = min(priorIndex, entries.count - 1)
+                            let uniqueIDs = PlaylistEntryRemoval.uniqueEntryIDs(in: entries)
+                            editorFocus = .row(rowID(for: entries[index], at: index, uniqueIDs: uniqueIDs))
+                        }
                     }
                 }
                 #endif
@@ -433,7 +507,22 @@ struct EditLibraryListView: View {
 
     private func reload() async {
         error = nil
-        do { entries = try await client.entries(in: list, kind: kind) }
+        #if os(tvOS)
+        verifiedMoveScope = nil
+        #endif
+        do {
+            let updated = try await client.entries(in: list, kind: kind)
+            #if os(tvOS)
+            if requiresExactPlaylistRemoval, let scope = playlistRemovalScope, isPlaylistRemovalCurrent(scope) {
+                let complete = try? await client.isCompleteOwnedPlaylistOrder(in: list, visible: updated) {
+                    playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
+                }
+                guard !Task.isCancelled, playlistRemovalScope == scope, isPlaylistRemovalCurrent(scope) else { return }
+                if complete == true { verifiedMoveScope = scope }
+            }
+            #endif
+            entries = updated
+        }
         catch where Task.isCancelled {}
         catch { self.error = error.localizedDescription }
     }

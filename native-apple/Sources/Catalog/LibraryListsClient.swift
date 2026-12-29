@@ -683,7 +683,11 @@ struct LibraryListsClient {
     }
 
     private func isOwnedPrivatePlaylist(_ list: MediaItem) async throws -> Bool {
-        guard server.session.kind == .jellyfin, list.type == "Playlist", !list.id.isEmpty else { return false }
+        try await ownedPrivatePlaylistDetails(list) != nil
+    }
+
+    private func ownedPrivatePlaylistDetails(_ list: MediaItem) async throws -> Data? {
+        guard server.session.kind == .jellyfin, list.type == "Playlist", !list.id.isEmpty else { return nil }
         struct Visibility: Decodable {
             let openAccess: Bool?
             let isPublic: Bool?
@@ -698,15 +702,60 @@ struct LibraryListsClient {
         do {
             let data = try await server.send(server.request(path: path))
             let visibility = try JSONDecoder().decode(Visibility.self, from: data)
-            guard (visibility.openAccess ?? visibility.isPublic) == false else { return false }
+            guard (visibility.openAccess ?? visibility.isPublic) == false else { return nil }
             try Task.checkCancellation()
             // Jellyfin reserves the playlist users collection for the owner.
             _ = try await server.send(server.request(path: path + ["Users"]))
-            return true
+            return data
         } catch MediaServerError.http(403), MediaServerError.http(404) {
-            return false
+            return nil
         }
     }
+
+    #if os(tvOS)
+    @MainActor
+    func isCompleteOwnedPlaylistOrder(in list: MediaItem, visible: [MediaItem],
+                                      whileCurrent: @MainActor () -> Bool) async throws -> Bool {
+        struct StoredOrder: Decodable {
+            let itemIDs: [String]?
+            enum CodingKeys: String, CodingKey { case itemIDs = "ItemIds" }
+        }
+
+        try checkPlaylistScope(whileCurrent)
+        guard let metadata = try await ownedPrivatePlaylistDetails(list) else { return false }
+        try checkPlaylistScope(whileCurrent)
+        let stored = try JSONDecoder().decode(StoredOrder.self, from: metadata)
+        // Jellyfin's numeric move index uses the stored order even when the viewer cannot see an entry.
+        return stored.itemIDs?.map { $0.lowercased() } == visible.map { $0.id.lowercased() }
+    }
+
+    @MainActor
+    func moveOwnedPlaylistEntry(from source: Int, to destination: Int, in list: MediaItem, visible: [MediaItem],
+                                whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+        let path = ["Playlists", list.id, "Items"]
+        let fresh = try await orderedPlaylistPageItems(path: path, whileCurrent: whileCurrent)
+        guard fresh.map(PlaylistMembership.init) == visible.map(PlaylistMembership.init),
+              let move = PlaylistEntryMove(entries: fresh, from: source, to: destination),
+              PlaylistEntryRemoval.uniqueEntryIDs(in: fresh).contains(move.entryID),
+              try await isCompleteOwnedPlaylistOrder(in: list, visible: fresh, whileCurrent: whileCurrent) else {
+            throw MediaServerError.invalidResponse
+        }
+        var expected = fresh.map(PlaylistMembership.init)
+        let entry = expected.remove(at: source)
+        expected.insert(entry, at: destination)
+
+        let mutation = try request(.movePlaylistEntry(playlist: list.id, entryID: move.entryID,
+                                                     index: move.index, after: move.after))
+        let (bytes, _) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
+        bytes.task.cancel()
+        let updated = try await orderedPlaylistPageItems(path: path, whileCurrent: whileCurrent)
+        guard updated.map(PlaylistMembership.init) == expected,
+              try await isCompleteOwnedPlaylistOrder(in: list, visible: updated, whileCurrent: whileCurrent) else {
+            throw MediaServerError.invalidResponse
+        }
+        return updated
+    }
+    #endif
 
     func entries(in list: MediaItem, kind: LibraryListKind) async throws -> [MediaItem] {
         switch kind {

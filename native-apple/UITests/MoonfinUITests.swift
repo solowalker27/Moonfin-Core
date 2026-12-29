@@ -7850,7 +7850,7 @@ final class MoonfinUITests: XCTestCase {
 
     @MainActor
     private func openTVSavedTitleList(_ name: String, named selectedName: String, in app: XCUIApplication,
-                                      remote: XCUIRemote) -> XCUIElement {
+                                      remote: XCUIRemote, horizontalSelection: Bool = false) -> XCUIElement {
         app.launch()
         let libraries = element("Libraries", in: app)
         XCTAssertTrue(libraries.waitForExistence(timeout: 15), app.debugDescription)
@@ -7865,7 +7865,8 @@ final class MoonfinUITests: XCTestCase {
         remote.press(.select)
         let selected = element(selectedName, in: app)
         XCTAssertTrue(selected.waitForExistence(timeout: 10), app.debugDescription)
-        for _ in 0..<6 where !hasTVPlaylistFocus(selected) { remote.press(.down) }
+        if horizontalSelection, !hasTVPlaylistFocus(selected) { remote.press(.down) }
+        for _ in 0..<6 where !hasTVPlaylistFocus(selected) { remote.press(horizontalSelection ? .right : .down) }
         XCTAssertTrue(hasTVPlaylistFocus(selected), app.debugDescription)
         remote.press(.select)
 
@@ -9175,6 +9176,174 @@ final class MoonfinUITests: XCTestCase {
 
     // The pinned playlist removal confirms a selected playlist entry before sending its occurrence key.
     @MainActor
+    func testStockJellyfinAppleTVMovesOnlyTheExactOwnedPlaylistOccurrence() async throws {
+        struct Stock: Decodable {
+            let target: [String]
+            let stale: [String]
+            let repeated: [String]
+            let restricted: [String]
+        }
+        struct Receipt: Decodable {
+            struct Move: Decodable {
+                let index: Int
+                let entry: String
+                let status: Int
+                let authorized: Bool
+                let order: [[String]]
+            }
+            let moves: [Move]
+            let staleChanged: Bool
+            let unexpectedWrites: [String]
+            let playbackRequests: Int
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_PLAYLIST_MOVE_"
+        guard let url = env[prefix + "URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run the disposable stock Apple TV playlist movement fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        func detailTitle(_ name: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", name)).firstMatch
+        }
+        let directory = detailTitle("Playlists")
+        let more = element("detail.moreActions", in: app)
+        func row(_ index: Int, _ entry: String) -> XCUIElement {
+            element("library-list.edit.row.\(index).\(entry)", in: app)
+        }
+        func focused(_ item: XCUIElement) -> Bool { hasTVPlaylistFocus(item) }
+        func expectFocus(_ item: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(item), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(150)) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusDown(_ item: XCUIElement) async throws {
+            for _ in 0..<9 where !focused(item) { remote.press(.down) }
+            try await expectFocus(item)
+        }
+        func menuFocused(_ title: String) -> Bool {
+            focused(app.cells.containing(.other, identifier: title).firstMatch) || focused(app.buttons[title].firstMatch)
+        }
+        func moveToMenuItem(_ title: String, limit: Int = 8) -> Bool {
+            for _ in 0..<limit where !menuFocused(title) { remote.press(.down) }
+            return menuFocused(title)
+        }
+        func openEditor(_ name: String) async throws {
+            XCTAssertTrue(detailTitle(name).waitForExistence(timeout: 8), app.debugDescription)
+            let play = element("detail.play-container", in: app)
+            let shuffle = element("detail.shuffle-container", in: app)
+            for _ in 0..<5 where ![play, shuffle, more].contains(where: focused) { remote.press(.down) }
+            for _ in 0..<5 where !focused(more) { remote.press(.right) }
+            try await expectFocus(more)
+            remote.press(.select)
+            XCTAssertTrue(moveToMenuItem("Edit Playlist"), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openFromDirectory(_ name: String) async throws {
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+            let choice = element(name, in: app)
+            XCTAssertTrue(choice.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<7 where !focused(choice) { remote.press(.right) }
+            try await expectFocus(choice)
+            remote.press(.select)
+            try await openEditor(name)
+        }
+        func closeEditor(_ name: String) async throws {
+            remote.press(.menu)
+            XCTAssertTrue(app.navigationBars[name].waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(detailTitle(name).exists, app.debugDescription)
+            try await expectFocus(more)
+            remote.press(.menu)
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+            try await expectFocus(element(name, in: app))
+        }
+        func openRow(_ index: Int, _ entry: String) async throws {
+            let action = row(index, entry)
+            XCTAssertTrue(action.waitForExistence(timeout: 8), app.debugDescription)
+            try await focusDown(action)
+            remote.press(.select)
+        }
+        func expectUnavailable(_ title: String, name: String) {
+            let action = element(title, in: app)
+            if action.waitForExistence(timeout: 3) {
+                XCTAssertFalse(moveToMenuItem(title, limit: 4), app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(action.waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+            XCTAssertTrue(app.navigationBars[name].exists, app.debugDescription)
+        }
+
+        let stale = "Changed Queue"
+        let evening = "Evening Queue"
+        let ambiguous = "Repeated Media Queue"
+        let restricted = "Restricted Queue"
+        openTVSavedTitleList("Playlists", named: stale, in: app, remote: remote)
+        defer { app.terminate() }
+        try await openEditor(stale)
+        try await openRow(0, stock.stale[0])
+        XCTAssertTrue(moveToMenuItem("Move Down"), app.debugDescription)
+        let changed = try await control("change-order")
+        XCTAssertTrue(changed.staleChanged && changed.moves.isEmpty)
+        remote.press(.select)
+        XCTAssertTrue(element("Refresh", in: app).waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await control()
+        XCTAssertTrue(refused.moves.isEmpty && refused.unexpectedWrites.isEmpty)
+        try await closeEditor(stale)
+
+        try await openFromDirectory(evening)
+        let entry = stock.target[2]
+        try await openRow(2, entry)
+        XCTAssertTrue(moveToMenuItem("Move Up"), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(element("Move Up", in: app).waitForNonExistence(timeout: 8), app.debugDescription)
+        let cancelled = try await control()
+        XCTAssertTrue(cancelled.moves.isEmpty)
+
+        try await openRow(2, entry)
+        XCTAssertTrue(moveToMenuItem("Move Up"), app.debugDescription)
+        remote.press(.select)
+        try await expectFocus(row(1, entry))
+        let up = try await control()
+        XCTAssertEqual(up.moves.map(\.index), [1])
+        XCTAssertEqual(up.moves.first?.order.map { $0[1] }, [stock.target[0], entry, stock.target[1]])
+
+        try await openRow(1, entry)
+        XCTAssertTrue(moveToMenuItem("Move Down"), app.debugDescription)
+        remote.press(.select)
+        try await expectFocus(row(2, entry))
+        let down = try await control()
+        XCTAssertEqual(down.moves.map(\.index), [1, 2])
+        XCTAssertEqual(down.moves.last?.order.map { $0[1] }, stock.target)
+        XCTAssertTrue(down.moves.allSatisfy { $0.entry == entry && $0.status == 204 && $0.authorized })
+        try await closeEditor(evening)
+
+        try await openFromDirectory(ambiguous)
+        try await openRow(2, stock.repeated[2])
+        expectUnavailable("Move Up", name: ambiguous)
+        try await closeEditor(ambiguous)
+        try await openFromDirectory(restricted)
+        try await openRow(1, stock.restricted[1])
+        expectUnavailable("Move Up", name: restricted)
+        try await closeEditor(restricted)
+        let final = try await control()
+        XCTAssertEqual(final.moves.count, 2)
+        XCTAssertTrue(final.unexpectedWrites.isEmpty && final.playbackRequests == 0)
+    }
+
+    @MainActor
     func testAppleTVStockJellyfinEditPlaylistRemovesOnlyTheConfirmedOccurrence() async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let origin = fixture["MOONFIN_PLAYLIST_REMOVAL_URL"],
@@ -9296,7 +9465,7 @@ final class MoonfinUITests: XCTestCase {
             remote.press(.select)
         }
 
-        openTVSavedTitleList("Playlists", named: repeated, in: app, remote: remote)
+        openTVSavedTitleList("Playlists", named: repeated, in: app, remote: remote, horizontalSelection: true)
         defer { app.terminate() }
         openEditor(repeated)
         XCTAssertEqual(playlistActions.count, 2)
