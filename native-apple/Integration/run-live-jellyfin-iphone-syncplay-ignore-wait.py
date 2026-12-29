@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Check the exact iPhone SyncPlay member's Ignore Wait against disposable stock Jellyfin."""
+"""Check the exact SyncPlay member's Ignore Wait against disposable stock Jellyfin."""
 
 import argparse
 from contextlib import ExitStack
 from http.server import ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -18,7 +19,9 @@ NATIVE = Path(__file__).resolve().parents[1]
 LEAVE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-syncplay-leave.py"))
 SyncPlayRelay = LEAVE["SyncPlayRelay"]
 GROUP, OWNER, GUEST, TITLE = (LEAVE[key] for key in ("GROUP", "OWNER", "GUEST", "TITLE"))
-TEST = "MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinConfirmsIgnoreWaitForOnlyTheCurrentSyncPlayMember"
+IPHONE_TEST = "MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinConfirmsIgnoreWaitForOnlyTheCurrentSyncPlayMember"
+TV_TEST = "MoonfinNativeTVUITests/TVSyncPlayPlaybackUITests/testAppleTVConfirmsIgnoreWaitForOnlyTheCurrentSyncPlayMember"
+TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 POLICY = "/SyncPlay/SetIgnoreWait"
 CONTROL = {"/fixture/prepare-paused", "/fixture/hold-enable", "/fixture/release-enable", "/fixture/deny-disable",
            "/fixture/allow-disable", "/fixture/finish"}
@@ -89,13 +92,14 @@ class IgnoreWaitRelay(SyncPlayRelay):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
-        admin, address, owner, _, guest_id, password, group_id, item = LEAVE["stock"](cleanup)
+        admin, address, owner, guest, guest_id, password, group_id, item = LEAVE["stock"](cleanup)
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), IgnoreWaitRelay))
         relay.upstream = urlsplit(address)
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -140,12 +144,24 @@ def main():
         environment = dict(os.environ, TEST_RUNNER_MOONFIN_SYNCPLAY_IGNORE_WAIT_URL=url,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_IGNORE_WAIT_PASSWORD=password,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_IGNORE_WAIT_KEY=relay.fixture_key)
+        if args.platform == "tvos":
+            scheme = "MoonfinNativeTV"
+            tests = (TV_SEED, TV_TEST)
+            guest_token = re.search(r'\bToken="([^"]+)"', guest.authorization)[1]
+            relay.tokens.add(guest_token)
+            environment.update(TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_URL=url,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_USER=guest_id,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_TOKEN=guest_token,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_IGNORE_WAIT_USER=guest_id)
+        else:
+            scheme = "MoonfinNative"
+            tests = (IPHONE_TEST,)
         try:
             status = subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST,
+                *("-only-testing:" + test for test in tests),
             ], env=environment).returncode
         finally:
             current = LEAVE["group"](owner, group_id)
@@ -153,7 +169,7 @@ def main():
         if status == 0:
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
             assert not relay.receipt["otherWrites"]
         return status
 
