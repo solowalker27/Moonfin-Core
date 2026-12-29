@@ -2471,6 +2471,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let other: Airing
             let single: Airing
             let rule: String
+            let skipped: Bool?
         }
         struct Receipt: Decodable {
             struct Event: Decodable {
@@ -2530,6 +2531,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let confirm = app.buttons["liveGuide.standalone.confirmCancelSeriesRecording"].firstMatch
         let cancelSingle = app.buttons["liveGuide.standalone.cancelRecording"].firstMatch
         let settings = app.buttons["Series Settings"].firstMatch
+        let skipped = stock.skipped == true
+        let skipStatus = app.staticTexts["liveGuide.standalone.seriesSkippedAiring"].firstMatch
+        let record = app.buttons["Record"].firstMatch
 
         func open(_ airing: Stock.Airing) -> XCUIElement {
             let predicate = NSPredicate(format: "label BEGINSWITH %@", airing.title)
@@ -2571,10 +2575,54 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             XCTAssertTrue(guide.waitForExistence(timeout: 8), app.debugDescription)
         }
 
+        if skipped {
+            let sibling = open(stock.sibling)
+            XCTAssertTrue(cancelSingle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(cancelSeries.exists && settings.exists, app.debugDescription)
+            XCTAssertFalse(skipStatus.exists, app.debugDescription)
+            back(sibling)
+
+            _ = try await receipt("deny-current", method: "POST")
+            let unavailable = open(stock.selected)
+            var rejected = try await receipt()
+            for _ in 0..<20 where !rejected.reads.contains(where: {
+                $0.path == rulePath && $0.status == 403 && $0.authorized
+            }) {
+                try await Task.sleep(for: .milliseconds(200))
+                rejected = try await receipt()
+            }
+            XCTAssertTrue(rejected.reads.contains { $0.path == rulePath && $0.status == 403 && $0.authorized })
+            XCTAssertFalse(skipStatus.exists, app.debugDescription)
+            XCTAssertTrue(record.exists && !cancelSingle.exists, app.debugDescription)
+            XCTAssertTrue(rejected.writes.isEmpty && rejected.playback.isEmpty)
+            back(unavailable)
+            _ = try await receipt("allow-current", method: "POST")
+        }
+
         let selected = open(stock.selected)
         XCTAssertTrue(cancelSeries.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(cancelSingle.exists && settings.exists, app.debugDescription)
+        XCTAssertEqual(cancelSingle.exists, !skipped, app.debugDescription)
+        XCTAssertTrue(settings.exists, app.debugDescription)
+        if skipped {
+            XCTAssertTrue(skipStatus.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(skipStatus.label, "The series recording will skip this airing")
+            XCTAssertTrue(record.exists, app.debugDescription)
+            tap(settings)
+            let settingsBar = app.navigationBars["Series Settings"].firstMatch
+            XCTAssertTrue(settingsBar.waitForExistence(timeout: 8), app.debugDescription)
+            let episodes = app.buttons["dvr.series.episodes"].firstMatch
+            XCTAssertTrue(episodes.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(episodes.value as? String, "New Episodes Only", app.debugDescription)
+            let backFromSettings = settingsBar.buttons["BackButton"].firstMatch
+            tap(backFromSettings.exists ? backFromSettings : settingsBar.buttons.firstMatch)
+            XCTAssertTrue(selected.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(skipStatus.waitForExistence(timeout: 8), app.debugDescription)
+        }
         let initial = try await receipt()
+        if skipped {
+            XCTAssertTrue(initial.reads.contains { $0.path == rulePath && $0.status == 200 && $0.authorized })
+            XCTAssertTrue(initial.reads.contains { $0.path == programPath && $0.status == 200 && $0.authorized })
+        }
         tap(cancelSeries)
         XCTAssertTrue(confirm.waitForExistence(timeout: 8), app.debugDescription)
         let keep = app.buttons["Keep Series Recording"].firstMatch
@@ -2595,7 +2643,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let alert = app.alerts["Recording"]
         XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
         tap(alert.buttons["OK"])
-        XCTAssertTrue(cancelSeries.exists && cancelSingle.exists, app.debugDescription)
+        XCTAssertTrue(cancelSeries.exists, app.debugDescription)
+        XCTAssertEqual(cancelSingle.exists, !skipped, app.debugDescription)
         let denied = try await receipt()
         XCTAssertTrue(denied.reads.dropFirst(dismissed.reads.count).contains {
             $0.path == rulePath && $0.status == 403 && $0.authorized
@@ -2607,7 +2656,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         tap(confirm)
         XCTAssertTrue(cancelSeries.waitForNonExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(selected.exists, app.debugDescription)
-        XCTAssertFalse(settings.exists, app.debugDescription)
+        XCTAssertFalse(settings.exists || skipStatus.exists, app.debugDescription)
         XCTAssertFalse(cancelSingle.exists, app.debugDescription)
         XCTAssertTrue(app.buttons["Record Series"].firstMatch.exists, app.debugDescription)
         let saved = try await receipt()

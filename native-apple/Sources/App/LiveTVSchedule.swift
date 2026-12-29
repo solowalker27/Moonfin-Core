@@ -348,6 +348,31 @@ extension LiveTVClient {
         return updated
     }
 
+    #if os(iOS)
+    @MainActor
+    func standaloneGuideSeriesAiring(_ target: LiveTVStandaloneGuideSeries, isCurrent: () -> Bool) async throws
+        -> LiveTVProgram {
+        guard session.kind == .jellyfin, isCurrent() else { throw CancellationError() }
+        try await requireScheduledRecordingManagement()
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        let request = try MediaServer(session: session).request(path: ["LiveTv", "Programs", target.airing.programID], query: [
+            URLQueryItem(name: "UserId", value: session.userID),
+        ])
+        let result = try await scheduleResponse(for: request)
+        try Task.checkCancellation()
+        let program = try JSONDecoder().decode(LiveTVProgram.self, from: result.data)
+        guard isCurrent(), LiveTVStandaloneGuideSeries(program: program, channelID: target.airing.channelID) == target,
+              let rule = try await exactGuideSeriesRule(target.id),
+              rule.recordAnyChannel == true || rule.channelID == target.airing.channelID else {
+            throw LiveTVStandaloneGuideSeries.Failure.changed
+        }
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        return program
+    }
+    #endif
+
     private func exactGuideSeriesRule(_ id: String) async throws -> LiveTVGuideSeriesRule? {
         let request = try seriesRecordingRequest(id)
         let response: (data: Data, status: Int)

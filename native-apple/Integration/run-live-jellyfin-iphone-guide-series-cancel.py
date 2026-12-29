@@ -33,7 +33,7 @@ AIRINGS = (
 )
 
 
-def prepare_media(media):
+def prepare_media(media, skip_repeat=False):
     (media / "tuner.m3u").write_text(
         '#EXTM3U\n#EXTINF:-1 tvg-id="series" tvg-name="Series DVR Channel",Series DVR Channel\n'
         'http://127.0.0.1:8096/synthetic-tuner-not-played\n'
@@ -54,16 +54,21 @@ def prepare_media(media):
             ET.SubElement(airing, "sub-title").text = episode
             ET.SubElement(airing, "category").text = "Series"
             ET.SubElement(airing, "episode-num", system="xmltv_ns").text = f"0.{number - 1}."
+            if skip_repeat and episode == "Harbor Opening":
+                ET.SubElement(airing, "new")
+                ET.SubElement(airing, "premiere").text = "First showing"
+            if skip_repeat and episode == "Harbor Followup":
+                ET.SubElement(airing, "previously-shown", start="20241201180000 +0000")
     ET.ElementTree(guide).write(media / "guide.xml", encoding="utf-8", xml_declaration=True)
 
 
 @contextmanager
-def fixture(parent):
+def fixture(parent, skip_repeat=False):
     with TemporaryDirectory(prefix="moonfin-stock-guide-series-cancel-", dir=parent) as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
-        prepare_media(root / "media")
+        prepare_media(root / "media", skip_repeat)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
@@ -81,7 +86,7 @@ def fixture(parent):
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 
 
-def arrange(admin, admin_id, viewer, viewer_id):
+def arrange(admin, admin_id, viewer, viewer_id, skip_repeat=False):
     def guide():
         query = urlencode({"UserId": admin_id})
         rows = admin.request("/LiveTv/Programs?" + query)["Items"]
@@ -97,7 +102,8 @@ def arrange(admin, admin_id, viewer, viewer_id):
         defaults = admin.request("/LiveTv/Timers/Defaults?" + urlencode({"ProgramId": program["Id"]}))
         defaults.update(PrePaddingSeconds=0, PostPaddingSeconds=0)
         if as_series:
-            defaults.update(RecordNewOnly=False, SkipEpisodesInLibrary=False, RecordAnyTime=True, RecordAnyChannel=False)
+            defaults.update(RecordNewOnly=skip_repeat and name == "sibling", SkipEpisodesInLibrary=False,
+                            RecordAnyTime=True, RecordAnyChannel=False)
         admin.request("/LiveTv/SeriesTimers" if as_series else "/LiveTv/Timers", "POST", defaults)
 
     create("sibling", as_series=True)
@@ -106,13 +112,22 @@ def arrange(admin, admin_id, viewer, viewer_id):
     records = {}
 
     def viewer_guide():
+        listing = {program["Id"]: program for program in viewer.request(
+            "/LiveTv/Programs?" + urlencode({"UserId": viewer_id})
+        )["Items"]} if skip_repeat else {}
         for name, _, episode, _, _ in AIRINGS:
             program_id = programs[name]["Id"]
             query = urlencode({"UserId": viewer_id})
             airing = viewer.request("/LiveTv/Programs/" + program_id + "?" + query)
             records[name] = dict(title=airing["Name"], episode=episode, program=program_id,
                                  channelID=airing["ChannelId"], timer=airing.get("TimerId"), rule=airing.get("SeriesTimerId"))
-        return records if all(item["timer"] for item in records.values()) else None
+            if skip_repeat and name == "selected":
+                listing_row = listing.get(program_id, {})
+                if not (airing.get("IsRepeat") and airing.get("SeriesTimerId") and "TimerId" not in airing
+                        and listing_row.get("SeriesTimerId") == airing["SeriesTimerId"] and "TimerId" not in listing_row):
+                    return None
+        return records if all(item["timer"] for name, item in records.items()
+                              if name != "selected" or not skip_repeat) else None
 
     stock = ACTIVE["wait_for"](viewer_guide, "Stock Jellyfin did not attach all four exact timers to the guide.")
     expected, other = stock["selected"]["rule"], stock["other"]["rule"]
@@ -121,7 +136,13 @@ def arrange(admin, admin_id, viewer, viewer_id):
     scope = viewer.request("/LiveTv/SeriesTimers/" + expected)
     other_scope = viewer.request("/LiveTv/SeriesTimers/" + other)
     assert scope["Id"] == expected and other_scope["Id"] == other
-    return dict(**stock, rule=expected, otherRule=other), scope, other_scope
+    if skip_repeat:
+        assert scope["RecordNewOnly"] is True
+        matching = [timer for timer in viewer.request("/LiveTv/Timers")["Items"]
+                    if timer.get("ProgramId") == stock["selected"]["program"]]
+        assert len(matching) == 1 and matching[0]["Status"] == "Cancelled" and matching[0]["SeriesTimerId"] == expected
+        stock["selected"]["excludedTimer"] = matching[0]["Id"]
+    return dict(**stock, rule=expected, otherRule=other, skipped=skip_repeat), scope, other_scope
 
 
 def snapshot(viewer, viewer_id, stock):
@@ -129,7 +150,7 @@ def snapshot(viewer, viewer_id, stock):
               for row in viewer.request("/LiveTv/Timers")["Items"]}
     rules = {row["Id"]: row for row in viewer.request("/LiveTv/SeriesTimers")["Items"]}
     return {
-        "timers": {name: timers.get(stock[name]["timer"]) for name, _, _, _, _ in AIRINGS},
+        "timers": {name: timers.get(stock[name].get("excludedTimer", stock[name]["timer"])) for name, _, _, _, _ in AIRINGS},
         "rules": [rule for rule in sorted(rules) if rule in {stock["rule"], stock["otherRule"]}],
     }
 
@@ -149,14 +170,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
+    parser.add_argument("--skip-repeat", action="store_true", help="Verify the iPhone Guide when the exact rule skips a repeat.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
-    with fixture(options.receipt.resolve().parent) as (address, admin, admin_id):
+    if options.skip_repeat and options.platform != "iphone":
+        parser.error("--skip-repeat requires the iPhone Guide selector")
+    with fixture(options.receipt.resolve().parent, options.skip_repeat) as (address, admin, admin_id):
         version = admin.request("/System/Info/Public")["Version"]
         viewer, viewer_id, password, token = ACTIVE["authorize_viewer"](admin, address, can_manage=True)
-        stock, target_rule, other_rule = arrange(admin, admin_id, viewer, viewer_id)
+        stock, target_rule, other_rule = arrange(admin, admin_id, viewer, viewer_id, options.skip_repeat)
         before = snapshot(viewer, viewer_id, stock)
         print("Stock Jellyfin " + version, flush=True)
         with ThreadingHTTPServer(("127.0.0.1", 0), SeriesCancellationRelay) as relay:

@@ -1055,6 +1055,9 @@ struct LiveTVProgramView: View {
     @State private var confirmedGuideCancellation: GuideCancellation?
     @State private var cancelledGuideTimerID: String?
     @State private var updatedGuideProgram: LiveTVProgram?
+    #if os(iOS)
+    @State private var confirmedSkippedSeries: LiveTVStandaloneGuideSeries?
+    #endif
 
     private enum GuideCancellation: Hashable {
         case player(LiveTVGuideFutureCancellation)
@@ -1117,6 +1120,10 @@ struct LiveTVProgramView: View {
         .navigationTitle(program.name)
         #if os(tvOS)
         .onExitCommand(perform: closeStandaloneGuide == nil ? nil : closeStandaloneProgram)
+        #elseif os(iOS)
+        .task(id: skippedSeriesCandidate) { [candidate = skippedSeriesCandidate] in
+            await checkSkippedSeriesAiring(candidate)
+        }
         #endif
         .confirmationDialog("Record Series", isPresented: $chooseSeries, titleVisibility: .visible) {
             ForEach(SeriesRecordingEpisodes.allCases) { mode in
@@ -1201,6 +1208,25 @@ struct LiveTVProgramView: View {
     }
     #endif
 
+    #if os(iOS)
+    private var skippedSeriesCandidate: LiveTVStandaloneGuideSeries? {
+        let airing = updatedGuideProgram ?? program
+        guard allowsRecording, !scheduled, airing.timerID == nil, airing.end.map({ $0 > .now }) == true,
+              let scope = standaloneRecordingScope, scope.authorized() else { return nil }
+        return LiveTVStandaloneGuideSeries(program: airing, channelID: scope.channelID)
+    }
+
+    private func checkSkippedSeriesAiring(_ candidate: LiveTVStandaloneGuideSeries?) async {
+        confirmedSkippedSeries = nil
+        guard let candidate, let scope = standaloneRecordingScope else { return }
+        func isCurrent() -> Bool { scope.authorized() && skippedSeriesCandidate == candidate }
+        guard let fresh = try? await client.standaloneGuideSeriesAiring(candidate, isCurrent: isCurrent),
+              !Task.isCancelled, isCurrent() else { return }
+        updatedGuideProgram = fresh
+        if fresh.timerID == nil { confirmedSkippedSeries = candidate }
+    }
+    #endif
+
     @ViewBuilder
     private var recordingRows: some View {
         let program = updatedGuideProgram ?? self.program
@@ -1220,7 +1246,7 @@ struct LiveTVProgramView: View {
                 .disabled(saving)
         }
         if scheduledSeries || program.seriesTimerID?.isEmpty == false {
-            Label("Series Recording Scheduled", systemImage: "calendar.badge.checkmark")
+            seriesRecordingStatus
             if let timerID = program.seriesTimerID, !timerID.isEmpty {
                 NavigationLink {
                     LiveTVSeriesRecordingView(client: client, timerID: timerID, name: program.name)
@@ -1238,6 +1264,20 @@ struct LiveTVProgramView: View {
             Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeries = true }
                 .disabled(saving)
         }
+    }
+
+    @ViewBuilder
+    private var seriesRecordingStatus: some View {
+        #if os(iOS)
+        if let confirmedSkippedSeries, skippedSeriesCandidate == confirmedSkippedSeries {
+            Label("The series recording will skip this airing", systemImage: "calendar.badge.exclamationmark")
+                .accessibilityIdentifier("liveGuide.standalone.seriesSkippedAiring")
+        } else {
+            Label("Series Recording Scheduled", systemImage: "calendar.badge.checkmark")
+        }
+        #else
+        Label("Series Recording Scheduled", systemImage: "calendar.badge.checkmark")
+        #endif
     }
 
     private func guideCancellationButton(_ target: GuideCancellation) -> some View {
