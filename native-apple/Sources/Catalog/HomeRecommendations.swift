@@ -162,14 +162,45 @@ struct HomeRecommendationShelf: Sendable {
     let items: [MediaItem]
 }
 
+enum HomeRecommendationPlanning {
+    static func visibleParents(in libraries: [MediaItem], options: HomeRecommendationOptions) -> [String]? {
+        guard options.scope == .both, options.provider == .local else { return nil }
+        let parents = LibraryNavigationSettingsClient.compatibleHomeParents(in: libraries, for: options.scope)
+        return parents.isEmpty ? nil : parents
+    }
+
+    static func orderedSeeds(_ pages: [[MediaItem]], mode: HomeRecommendationOptions.Seed) -> [MediaItem] {
+        let items = pages.flatMap { $0 }
+        guard mode == .recent, pages.count > 1 else { return items }
+        return items.sorted {
+            ($0.userData?.lastPlayed ?? .distantPast) > ($1.userData?.lastPlayed ?? .distantPast)
+        }
+    }
+}
+
 struct HomeRecommendationClient: Sendable {
     let server: MediaServer
 
-    func rows(_ options: HomeRecommendationOptions, extendsRail: Bool) async -> [HomeRecommendationShelf] {
+    func rows(_ options: HomeRecommendationOptions, extendsRail: Bool,
+              honorsLibraryVisibility: Bool = false) async -> [HomeRecommendationShelf] {
         let limit = extendsRail ? 100 : HomeRecommendationScoring.previewLimit
         let requiresMatchingParentID = extendsRail && options.scope != .movies
         let rowIDs = options.rowIDs
-        guard !rowIDs.isEmpty, let watched = try? await server.page(.recommendationSeeds(options)).items else { return [] }
+        guard !rowIDs.isEmpty else { return [] }
+        let parents: [String]?
+        if honorsLibraryVisibility && options.scope == .both && options.provider == .local {
+            parents = HomeRecommendationPlanning.visibleParents(in: await server.visibleJellyfinHomeLibraries(), options: options)
+        } else {
+            parents = nil
+        }
+        let watched: [MediaItem]
+        if let parents {
+            let pages = await scopedPages(parents) { .recommendationSeeds(options, parentID: $0) }
+            let types = Set(options.scope.itemTypes(episodes: options.seed == .recent))
+            watched = HomeRecommendationPlanning.orderedSeeds(pages, mode: options.seed).filter { types.contains($0.type) }
+        } else {
+            watched = await items(.recommendationSeeds(options))
+        }
         var anchors: [MediaItem] = []
         var seen = Set<String>()
         for item in watched {
@@ -186,7 +217,9 @@ struct HomeRecommendationClient: Sendable {
         }
         return await withTaskGroup(of: (Int, HomeRecommendationShelf?).self) { group in
             for (index, anchor) in anchors.enumerated() {
-                group.addTask { (index, await shelf(id: rowIDs[index], anchor: anchor, options: options, limit: limit)) }
+                group.addTask {
+                    (index, await shelf(id: rowIDs[index], anchor: anchor, options: options, limit: limit, parents: parents))
+                }
             }
             var result: [(Int, HomeRecommendationShelf)] = []
             for await (index, shelf) in group {
@@ -197,18 +230,48 @@ struct HomeRecommendationClient: Sendable {
     }
 
     private func shelf(id: String, anchor: MediaItem, options: HomeRecommendationOptions,
-                       limit: Int) async -> HomeRecommendationShelf? {
-        async let similar = items(.similar(anchor.id, limit: 100, bypassPlugin: options.provider == .server))
-        async let candidates = options.provider == .local
-            ? items(.recommendationCandidates(options.scope, genres: anchor.genres ?? [])) : []
-        var pool = await similar + candidates
+                       limit: Int, parents: [String]?) async -> HomeRecommendationShelf? {
+        let genres = anchor.genres ?? []
+        var pool: [MediaItem]
+        if let parents {
+            pool = await candidates(options.scope, genres: genres, parents: parents)
+        } else {
+            async let similar = items(.similar(anchor.id, limit: 100, bypassPlugin: options.provider == .server))
+            async let local = options.provider == .local ? candidates(options.scope, genres: genres, parents: nil) : []
+            pool = await similar + local
+        }
         var selected = HomeRecommendationScoring.select(pool, anchoredOn: anchor, options: options, limit: limit)
-        if options.provider == .local, selected.count < HomeRecommendationScoring.previewLimit, !(anchor.genres ?? []).isEmpty {
-            pool += await items(.recommendationCandidates(options.scope, genres: []))
+        if options.provider == .local, selected.count < HomeRecommendationScoring.previewLimit, !genres.isEmpty {
+            pool += await candidates(options.scope, genres: [], parents: parents)
             selected = HomeRecommendationScoring.select(pool, anchoredOn: anchor, options: options, limit: limit)
         }
         guard !selected.isEmpty else { return nil }
         return HomeRecommendationShelf(id: id, anchor: anchor, items: selected)
+    }
+
+    private func candidates(_ scope: HomeRecommendationOptions.Scope, genres: [String], parents: [String]?) async -> [MediaItem] {
+        guard let parents else { return await items(.recommendationCandidates(scope, genres: genres)) }
+        let pages = await scopedPages(parents) { .recommendationCandidates(scope, genres: genres, parentID: $0) }
+        return pages.flatMap { $0 }
+    }
+
+    private func scopedPages(_ parents: [String], endpoint: @Sendable @escaping (String) -> MediaServer.Endpoint
+    ) async -> [[MediaItem]] {
+        var pages = [[MediaItem]]()
+        for offset in stride(from: 0, to: parents.count, by: 5) {
+            guard !Task.isCancelled else { break }
+            let batch = parents.dropFirst(offset).prefix(5)
+            let ordered = await withTaskGroup(of: (Int, [MediaItem]).self) { group in
+                for (position, parent) in batch.enumerated() {
+                    group.addTask { (position, await items(endpoint(parent))) }
+                }
+                var results = Array(repeating: [MediaItem](), count: batch.count)
+                for await (position, items) in group { results[position] = items }
+                return results
+            }
+            pages.append(contentsOf: ordered)
+        }
+        return pages
     }
 
     private func items(_ endpoint: MediaServer.Endpoint) async -> [MediaItem] {

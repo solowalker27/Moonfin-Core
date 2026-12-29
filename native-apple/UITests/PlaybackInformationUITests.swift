@@ -107,12 +107,18 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinIPhoneRecommendationRail(scope: .mixed)
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneMixedRecommendationsHonorLibraryVisibility() async throws {
+        try await verifyStockJellyfinIPhoneRecommendationRail(scope: .mixed, verifiesVisibility: true)
+    }
+
     private enum StockRecommendationScope: String {
         case movie, series, mixed
     }
 
     @MainActor
-    private func verifyStockJellyfinIPhoneRecommendationRail(scope: StockRecommendationScope) async throws {
+    private func verifyStockJellyfinIPhoneRecommendationRail(scope: StockRecommendationScope,
+                                                            verifiesVisibility: Bool = false) async throws {
         struct Stock: Decodable {
             struct Title: Decodable { let id: String; let title: String; let type: String? }
             let anchor: Title
@@ -123,12 +129,17 @@ final class PlaybackInformationUITests: XCTestCase {
             let seedEpisodes: [String]?
             let hiddenIDs: [String]?
             let hiddenStatuses: [String: Int]?
+            let userHiddenStatuses: [String: Int]?
+            let userHiddenLibraries: [String]?
+            let userHiddenSeed: String?
+            let allowedLibraries: [String]?
         }
         struct Receipt: Decodable {
             struct Recommendation: Decodable {
                 let kind: String
                 let types: String?
                 let anchor: String?
+                let parent: String?
                 let authorized: Bool
                 let status: Int
             }
@@ -141,7 +152,8 @@ final class PlaybackInformationUITests: XCTestCase {
             let writes: [String]
         }
         let env = ProcessInfo.processInfo.environment
-        let prefix = "MOONFIN_IPHONE_\(scope.rawValue.uppercased())_RECOMMENDATIONS_"
+        let media = verifiesVisibility ? "MIXED_VISIBILITY" : scope.rawValue.uppercased()
+        let prefix = "MOONFIN_IPHONE_\(media)_RECOMMENDATIONS_"
         guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
               let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
               let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
@@ -188,7 +200,11 @@ final class PlaybackInformationUITests: XCTestCase {
         let heading = app.staticTexts["catalog.shelf.heading.recommendations:1"].firstMatch
         for _ in 0..<12 where !heading.isHittable { app.swipeUp() }
         XCTAssertTrue(heading.isHittable, app.debugDescription)
-        XCTAssertTrue(heading.label.contains(stock.anchor.title))
+        if verifiesVisibility {
+            XCTAssertEqual(heading.label, "Since you watched \(stock.anchor.title)")
+        } else {
+            XCTAssertTrue(heading.label.contains(stock.anchor.title))
+        }
         func recommendationRail() -> XCUIElement? {
             let headingBottom = heading.frame.maxY
             return app.scrollViews.allElementsBoundByIndex.first {
@@ -219,7 +235,9 @@ final class PlaybackInformationUITests: XCTestCase {
             return viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
         }
         let before = try await receipt()
-        XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
+        if !verifiesVisibility {
+            XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
+        }
         XCTAssertTrue(before.recommendations.allSatisfy { $0.authorized && $0.status == 200 })
         let seedType: String
         switch scope {
@@ -246,9 +264,26 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(before.details.contains { $0.item == series.id && $0.authorized && $0.status == 200 })
             // The real picker briefly enables the previous scope before the mixed selection.
             let mixedReads = before.recommendations.dropFirst(try XCTUnwrap(before.mixedRecommendationOffset))
-            XCTAssertEqual(mixedReads.filter { $0.kind == "candidates" }.map(\.types), ["Movie,Series", "Movie,Series"])
-            XCTAssertEqual(Set(mixedReads.compactMap(\.anchor)), Set([stock.anchor.id, series.id]))
-            XCTAssertEqual(mixedReads.count, 4)
+            if verifiesVisibility {
+                let parents = try XCTUnwrap(stock.allowedLibraries).sorted()
+                XCTAssertEqual(parents.count, 2)
+                XCTAssertEqual(mixedReads.map(\.kind), Array(repeating: "candidates", count: 4))
+                XCTAssertEqual(mixedReads.map(\.types), Array(repeating: "Movie,Series", count: 4))
+                XCTAssertEqual(mixedReads.compactMap(\.parent).sorted(), (parents + parents).sorted())
+                let seedReads = before.playedSeeds.filter { $0.types == "Movie,Episode" }
+                XCTAssertEqual(seedReads.count, 2)
+                XCTAssertEqual(seedReads.compactMap(\.parent).sorted(), parents)
+                XCTAssertTrue(seedReads.allSatisfy { $0.authorized && $0.status == 200 })
+                let hidden = try XCTUnwrap(stock.userHiddenStatuses)
+                XCTAssertEqual(hidden.values.sorted(), [200, 200, 200])
+                XCTAssertEqual(try XCTUnwrap(stock.userHiddenLibraries).count, 2)
+                XCTAssertTrue(hidden.keys.contains(try XCTUnwrap(stock.userHiddenSeed)))
+                XCTAssertTrue(hidden.keys.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
+            } else {
+                XCTAssertEqual(mixedReads.filter { $0.kind == "candidates" }.map(\.types), ["Movie,Series", "Movie,Series"])
+                XCTAssertEqual(Set(mixedReads.compactMap(\.anchor)), Set([stock.anchor.id, series.id]))
+                XCTAssertEqual(mixedReads.count, 4)
+            }
             XCTAssertEqual(Set(try XCTUnwrap(stock.hiddenIDs)), Set(try XCTUnwrap(stock.hiddenStatuses).keys))
             XCTAssertEqual(try XCTUnwrap(stock.hiddenStatuses).values.sorted(), [404, 404])
             XCTAssertTrue(seeds.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
@@ -269,6 +304,10 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertFalse(rail.buttons["catalog.item." + stock.watched.id].exists)
         for hidden in stock.hiddenIDs ?? [stock.hidden.id] {
             XCTAssertFalse(rail.buttons["catalog.item." + hidden].exists)
+        }
+        if verifiesVisibility {
+            let hidden = try XCTUnwrap(stock.userHiddenStatuses)
+            XCTAssertTrue(hidden.keys.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
         }
         let scrolled = try await receipt()
         XCTAssertEqual(scrolled.recommendations.count, before.recommendations.count)
@@ -291,10 +330,17 @@ final class PlaybackInformationUITests: XCTestCase {
             let secondHeading = app.staticTexts["catalog.shelf.heading.recommendations:2"].firstMatch
             for _ in 0..<6 where !secondHeading.isHittable { app.swipeUp() }
             XCTAssertTrue(secondHeading.isHittable, app.debugDescription)
-            XCTAssertTrue(secondHeading.label.contains(series.title))
+            if verifiesVisibility {
+                XCTAssertEqual(secondHeading.label, "Since you watched \(series.title)")
+            } else {
+                XCTAssertTrue(secondHeading.label.contains(series.title))
+            }
         }
         let final = try await receipt()
         XCTAssertEqual(final.recommendations.count, before.recommendations.count)
+        if verifiesVisibility {
+            XCTAssertEqual(final.playedSeeds.filter { $0.types == "Movie,Episode" }.count, 2)
+        }
         XCTAssertTrue(final.details.contains { $0.item == stock.tail.id && $0.authorized && $0.status == 200 })
         XCTAssertTrue(final.playback.isEmpty && final.writes.isEmpty)
     }

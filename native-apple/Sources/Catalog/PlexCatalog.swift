@@ -238,7 +238,7 @@ enum PlexCatalog {
             return paged(route("/library/all", ("type", types), ("unwatched", "0"),
                                ("userRating", options.seed == .favorites ? "10" : nil),
                                ("sort", options.seed == .random ? "random" : "lastViewedAt:desc")), limit: 30)
-        case .recommendationCandidates(let scope, let genres):
+        case .recommendationCandidates(let scope, let genres, _):
             return paged(route("/library/all", ("type", recommendationTypes(scope)), ("sort", "originallyAvailableAt:desc"),
                                ("genre", genres.isEmpty ? nil : genres.joined(separator: ","))), limit: 100)
         case .specialFeatures(let id):

@@ -1884,7 +1884,14 @@ struct HomeView: View {
             recommendationReturn = nil
             recommendationSnapshot = nil
             guard load.enabled, !load.options.rowIDs.isEmpty else { return }
-            let rows = await catalog.recommendationShelves(load.options, extendsRail: load.extendedViewerRevision != nil)
+            let extendsRail = load.extendedViewerRevision != nil
+            #if os(iOS)
+            let honorsLibraryVisibility = extendsRail && UIDevice.current.userInterfaceIdiom == .phone
+            #else
+            let honorsLibraryVisibility = false
+            #endif
+            let rows = await catalog.recommendationShelves(load.options, extendsRail: extendsRail,
+                                                           honorsLibraryVisibility: honorsLibraryVisibility)
             if !Task.isCancelled, load == recommendationLoad { recommendationSnapshot = (load, rows) }
         }
     }

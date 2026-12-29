@@ -19,6 +19,21 @@ struct LibraryNavigationSettingsClient: Sendable {
         !excluded.contains(library.id) && (library.guid.map { !excluded.contains($0) } ?? true)
     }
 
+    static func compatibleHomeParents(in libraries: [MediaItem], for scope: HomeRecommendationOptions.Scope) -> [String] {
+        let types: Set<String>
+        switch scope {
+        case .movies: types = ["movies"]
+        case .shows: types = ["tvshows"]
+        case .both: types = ["movies", "tvshows"]
+        }
+        var seen = Set<String>()
+        return libraries.compactMap { library in
+            let type = library.collectionType?.lowercased() ?? ""
+            guard !library.id.isEmpty, type.isEmpty || types.contains(type), seen.insert(library.id).inserted else { return nil }
+            return library.id
+        }
+    }
+
     static func arranged(_ libraries: [MediaItem], configuration: MediaServer.LatestConfiguration,
                          includeHidden: Bool) -> [MediaItem] {
         let hidden = Set(configuration.hiddenViews ?? [])
@@ -63,6 +78,13 @@ struct LibraryNavigationSettingsClient: Sendable {
 }
 
 extension MediaServer {
+    func visibleJellyfinHomeLibraries() async -> [MediaItem] {
+        guard session.kind == .jellyfin,
+              let configuration = try? await LibraryProfileConfigurationClient(server: self).load(),
+              configuration.hiddenViews?.isEmpty == false else { return [] }
+        return (try? await navigationLibraries(configuration: configuration)) ?? []
+    }
+
     func navigationLibraries(configuration: LatestConfiguration? = nil) async throws -> [MediaItem] {
         guard LibraryNavigationSettingsClient.supports(session.kind) else { return try await page(.libraries).items }
         async let response = page(.libraries)

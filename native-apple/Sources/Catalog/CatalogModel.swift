@@ -214,8 +214,13 @@ final class CatalogModel {
         }
     }
 
-    func recommendationShelves(_ options: HomeRecommendationOptions, extendsRail: Bool) async -> [HomeRecommendationShelf] {
-        if let server { return await HomeRecommendationClient(server: server).rows(options, extendsRail: extendsRail) }
+    func recommendationShelves(_ options: HomeRecommendationOptions, extendsRail: Bool,
+                               honorsLibraryVisibility: Bool = false) async -> [HomeRecommendationShelf] {
+        if let server {
+            return await HomeRecommendationClient(server: server).rows(
+                options, extendsRail: extendsRail, honorsLibraryVisibility: honorsLibraryVisibility
+            )
+        }
         guard let id = options.rowIDs.first else { return [] }
         return [HomeRecommendationShelf(id: id, anchor: Self.demoMovie, items: [Self.demoFilm])]
     }

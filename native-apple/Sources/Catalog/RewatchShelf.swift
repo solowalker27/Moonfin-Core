@@ -15,18 +15,7 @@ struct RewatchOptions: Codable, Hashable, Sendable {
 
 enum RewatchSelection {
     static func historyParents(in libraries: [MediaItem], for scope: HomeRecommendationOptions.Scope) -> [String?] {
-        let types: Set<String>
-        switch scope {
-        case .movies: types = ["movies"]
-        case .shows: types = ["tvshows"]
-        case .both: types = ["movies", "tvshows"]
-        }
-        var seen = Set<String>()
-        let ids = libraries.compactMap { library -> String? in
-            let type = library.collectionType?.lowercased() ?? ""
-            guard !library.id.isEmpty, type.isEmpty || types.contains(type), seen.insert(library.id).inserted else { return nil }
-            return library.id
-        }
+        let ids = LibraryNavigationSettingsClient.compatibleHomeParents(in: libraries, for: scope)
         return ids.isEmpty ? [nil] : ids.map(Optional.some)
     }
 
@@ -81,7 +70,8 @@ struct RewatchClient: Sendable {
     let server: MediaServer
 
     func items(_ options: RewatchOptions, honorsLibraryVisibility: Bool = false) async -> [MediaItem] {
-        let libraries = honorsLibraryVisibility && (options.movies || options.shows) ? await visibleLibraries() : []
+        let libraries = honorsLibraryVisibility && (options.movies || options.shows)
+            ? await server.visibleJellyfinHomeLibraries() : []
         async let movies = options.movies ? watched(.movies, in: libraries) : []
         async let shows = options.shows ? showEntries(in: libraries) : []
         async let collections = options.collections ? collectionEntries() : []
@@ -90,13 +80,6 @@ struct RewatchClient: Sendable {
         }
         let entries = await movieEntries + shows + collections
         return RewatchSelection.items(entries, sort: options.sort)
-    }
-
-    private func visibleLibraries() async -> [MediaItem] {
-        guard server.session.kind == .jellyfin,
-              let configuration = try? await LibraryProfileConfigurationClient(server: server).load(),
-              configuration.hiddenViews?.isEmpty == false else { return [] }
-        return (try? await server.navigationLibraries(configuration: configuration)) ?? []
     }
 
     private func watched(_ scope: HomeRecommendationOptions.Scope, in libraries: [MediaItem]) async -> [MediaItem] {

@@ -25,6 +25,8 @@ SERIES_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIP
 MIXED_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMixedRecommendationsPreserveBothAnchorsAndLateCard"
 MIXED_ORDER = "MoonfinNativeTests/HomeRecommendationTests/testMixedRecommendationSourcesKeepBothTypesAndTheirPreviewOrder"
 ORDER = "MoonfinNativeTests/HomeRecommendationTests/testExpandedMovieShelfPreservesItsPreviewOrderForBothSources"
+VISIBILITY_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMixedRecommendationsHonorLibraryVisibility"
+VISIBILITY_PLAN = "MoonfinNativeTests/HomeRecommendationTests/testLocalMixedRecommendationVisibilityScopesSeedsAndCandidates"
 TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
 TV_SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack"
 TV_MIXED_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMixedRecommendationsPreserveBothAnchorsAndLateFocus"
@@ -127,7 +129,7 @@ def prepare(root, origin, series):
     return viewer, username, password, stock
 
 
-def prepare_mixed(root, origin):
+def prepare_mixed(root, origin, *, scope_visibility=False):
     administrator = DVR["Jellyfin"](origin)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     username = "atlas-viewer-" + secrets.token_hex(4)
@@ -141,6 +143,12 @@ def prepare_mixed(root, origin):
         ("restricted-movies", RESTRICTED_LIBRARY, "movies", [HIDDEN]),
         ("restricted-shows", "Restricted Atlas TV Archive", "tvshows", [hidden_series]),
     ]
+    hidden_seed = "Atlas Hidden Watch"
+    user_hidden = [
+        ("hidden-movies", "Hidden Atlas Archive", "movies", [hidden_seed, "Atlas Hidden Movie"]),
+        ("hidden-shows", "Hidden Atlas TV Archive", "tvshows", ["Atlas Hidden Series"]),
+    ] if scope_visibility else []
+    locations.extend(user_hidden)
     for location, library, kind, titles in locations:
         for name in titles:
             create_title(root / "media" / location / (name + " (2005)"), template, kind == "tvshows",
@@ -152,16 +160,18 @@ def prepare_mixed(root, origin):
     content = "Movie,Series"
     params = dict(Recursive="true", IncludeItemTypes=content, Fields="Genres,UserData,ProductionYear,SeriesId")
     expected_visible = {name for entry in locations[:2] for name in entry[3]}
+    expected_owned_hidden = {name for entry in user_hidden for name in entry[3]}
+    expected_titles = expected_visible | expected_owned_hidden | {HIDDEN, hidden_series}
     for _ in range(65):
         indexed = {row["Name"]: row for row in owner.request(items + "?" + urlencode(params))["Items"]}
         libraries = {row["Name"]: row["Id"] for row in owner.request(views)["Items"]}
-        if (indexed.keys() == expected_visible | {HIDDEN, hidden_series}
+        if (indexed.keys() == expected_titles
                 and all(library in libraries for _, library, _, _ in locations)
-                and all(indexed[name].get("Genres") == ["Drama"] for name in expected_visible)):
+                and all(indexed[name].get("Genres") == ["Drama"] for name in expected_visible | expected_owned_hidden)):
             episodes = owner.request(items + "?" + urlencode(params | dict(IncludeItemTypes="Episode")))["Items"]
             seeds = sorted((item for item in episodes if item.get("SeriesId") == indexed[series_anchor]["Id"]),
                            key=lambda item: item["IndexNumber"])
-            if len(seeds) == 2 and len(episodes) == 12:
+            if len(seeds) == 2 and len(episodes) == 12 + int(scope_visibility):
                 break
         time.sleep(1)
     else:
@@ -172,12 +182,24 @@ def prepare_mixed(root, origin):
         return {"id": item["Id"], "title": name, "type": item["Type"]}
 
     allowed_libraries = [libraries[library] for _, library, _, _ in locations[:2]]
+    excluded_libraries = [libraries[library] for _, library, _, _ in user_hidden]
     policy = administrator.request(f"/Users/{viewer}")["Policy"]
-    policy.update(EnableAllFolders=False, EnabledFolders=allowed_libraries)
+    policy.update(EnableAllFolders=False, EnabledFolders=allowed_libraries + excluded_libraries)
     administrator.request(f"/Users/{viewer}/Policy", "POST", policy)
-    assert {row["Id"] for row in owner.request(views)["Items"]} == set(allowed_libraries)
-    visible = owner.request(items + "?" + urlencode(params))["Items"]
-    assert {row["Name"] for row in visible} == expected_visible
+    if scope_visibility:
+        profile = owner.request("/Users/Me")
+        assert profile["Id"] == viewer and not profile["Policy"]["IsAdministrator"]
+        configuration = profile["Configuration"]
+        configuration.update(MyMediaExcludes=excluded_libraries, OrderedViews=list(reversed(allowed_libraries)))
+        owner.request("/Users/Configuration", "POST", configuration)
+        readback = owner.request("/Users/Me")
+        assert readback["Id"] == viewer and readback["Configuration"]["MyMediaExcludes"] == excluded_libraries
+        assert readback["Configuration"]["OrderedViews"] == list(reversed(allowed_libraries))
+    views_query = views + "?IncludeHidden=true" if scope_visibility else views
+    assert {row["Id"] for row in owner.request(views_query)["Items"]} == set(allowed_libraries + excluded_libraries)
+    all_owned = owner.request(items + "?" + urlencode(params))["Items"]
+    assert {row["Name"] for row in all_owned} == expected_visible | expected_owned_hidden
+    visible = [row for row in all_owned if row["Name"] in expected_visible]
     hidden_status = {}
     for name in (HIDDEN, hidden_series):
         restricted = title(name)["id"]
@@ -196,14 +218,26 @@ def prepare_mixed(root, origin):
     seeds_query = params | dict(IncludeItemTypes="Movie,Episode", Filters="IsPlayed",
                                SortBy="DatePlayed", SortOrder="Descending")
     watched = owner.request(items + "?" + urlencode(seeds_query))["Items"]
-    assert [item["Id"] for item in watched] == [title(ANCHOR)["id"], seeds[1]["Id"], seeds[0]["Id"], title(WATCHED)["id"]]
+    expected_watched = [title(ANCHOR)["id"], seeds[1]["Id"], seeds[0]["Id"], title(WATCHED)["id"]]
+    assert [item["Id"] for item in watched] == expected_watched
     assert all(item["SeriesId"] == title(series_anchor)["id"] for item in watched[1:3])
+    if scope_visibility:
+        time.sleep(1)
+        owner.request("/UserPlayedItems/" + title(hidden_seed)["id"], "POST")
+        unscoped = owner.request(items + "?" + urlencode(seeds_query))["Items"]
+        assert [item["Id"] for item in unscoped] == [title(hidden_seed)["id"], *expected_watched]
     stock = dict(anchor=title(ANCHOR), secondAnchor=title(series_anchor), tail=title(TAIL), watched=title(WATCHED),
                  hidden=title(HIDDEN), hiddenIDs=list(hidden_status), hiddenStatuses=hidden_status,
                  seedEpisodes=[seeds[1]["Id"], seeds[0]["Id"]], allowedLibraries=allowed_libraries,
                  content=content, visibleIDs=sorted(item["Id"] for item in visible),
                  movieIDs=sorted(item["Id"] for item in visible if item["Type"] == "Movie"),
                  seriesIDs=sorted(item["Id"] for item in visible if item["Type"] == "Series"))
+    if scope_visibility:
+        controlled = {title(name)["id"]: owner.request(items + "/" + title(name)["id"])["Id"]
+                      for name in sorted(expected_owned_hidden)}
+        assert controlled.keys() == set(controlled.values())
+        stock.update(userHiddenStatuses=dict.fromkeys(controlled, 200), userHiddenLibraries=excluded_libraries,
+                     userHiddenSeed=title(hidden_seed)["id"])
     return viewer, username, password, stock
 
 
@@ -223,7 +257,8 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
             with self.server.lock:
                 self.server.receipt["playback"].append(path)
             return 403
-        if self.command in {"POST", "DELETE", "PUT"} and path.startswith(("/UserItems", "/UserPlayedItems", "/UserFavoriteItems", "/Playlists")):
+        if self.command in {"POST", "DELETE", "PUT"} and path.startswith(
+                ("/UserItems", "/UserPlayedItems", "/UserFavoriteItems", "/Playlists", "/Users/Configuration")):
             with self.server.lock:
                 self.server.receipt["writes"].append(path)
             return 403
@@ -238,10 +273,10 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
         if (path == items and query.get("sortby") == "DatePlayed" and query.get("filters") == "IsPlayed"
                 and query.get("limit") == "30"
                 and query.get("fields") == "Overview,Genres,Tags,People,Studios,SeriesId"):
-            entry = ("playedSeeds", dict(kind="seed", types=query.get("includeitemtypes")))
+            entry = ("playedSeeds", dict(kind="seed", types=query.get("includeitemtypes"), parent=query.get("parentid")))
         elif (path == items and query.get("sortby") == "PremiereDate" and query.get("limit") == "100"
               and query.get("fields") == "Overview,Genres,Tags,People,Studios"):
-            entry = ("recommendations", dict(kind="candidates", types=query.get("includeitemtypes")))
+            entry = ("recommendations", dict(kind="candidates", types=query.get("includeitemtypes"), parent=query.get("parentid")))
         elif query.get("limit") == "100" and (similar := re.fullmatch(r"/Items/([a-f0-9]{32})/Similar", path)):
             entry = ("recommendations", dict(kind="similar", types=None, anchor=similar[1]))
         elif path.startswith(items + "/") and re.fullmatch(r"[a-f0-9]{32}", path.rsplit("/", 1)[-1]):
@@ -258,8 +293,20 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
 
 def assert_receipt(receipt, stock):
     assert receipt["playback"] == receipt["writes"] == []
-    assert {item["kind"] for item in receipt["recommendations"]} == {"candidates", "similar"}
     content = stock["content"]
+    if "userHiddenStatuses" in stock:
+        exact_reads = receipt["recommendations"][receipt["mixedRecommendationOffset"]:]
+        assert len(exact_reads) == 4 and all(row["authorized"] and row["status"] == 200 for row in exact_reads)
+        assert all(row["kind"] == "candidates" and row["types"] == content for row in exact_reads)
+        assert sorted(row["parent"] for row in exact_reads) == sorted(stock["allowedLibraries"] * 2)
+        seeds = [row for row in receipt["playedSeeds"] if row["types"] == "Movie,Episode"]
+        assert sorted(row["parent"] for row in seeds) == sorted(stock["allowedLibraries"])
+        assert all(row["authorized"] and row["status"] == 200 for row in seeds)
+        assert {stock[name]["id"] for name in ("secondAnchor", "tail")} <= {
+            row["item"] for row in receipt["details"] if row["authorized"] and row["status"] == 200}
+        assert all(row["item"] in stock["visibleIDs"] and row["authorized"] for row in receipt["details"])
+        return
+    assert {item["kind"] for item in receipt["recommendations"]} == {"candidates", "similar"}
     if content == "Movie,Series":
         exact_reads = receipt["recommendations"][receipt["mixedRecommendationOffset"]:]
         assert len(exact_reads) == 4 and all(row["authorized"] and row["status"] == 200 for row in exact_reads)
@@ -289,6 +336,8 @@ def main():
     media_options = parser.add_mutually_exclusive_group()
     media_options.add_argument("--series", action="store_true", help="Run only the TV Shows recommendation case for the selected platform.")
     media_options.add_argument("--mixed", action="store_true", help="Run the Movies and TV Shows recommendation case for the selected platform.")
+    media_options.add_argument("--mixed-visibility", action="store_true",
+                               help="Verify the iPhone Moonfin-ranked mixed shelf with hidden stock libraries.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -296,7 +345,9 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    media = "mixed" if args.mixed else ("series" if args.series else "movie")
+    if args.mixed_visibility and args.platform != "iphone":
+        parser.error("The mixed visibility fixture requires iPhone.")
+    media = "mixed_visibility" if args.mixed_visibility else ("mixed" if args.mixed else ("series" if args.series else "movie"))
     with TemporaryDirectory(prefix=f"stock-{args.platform}-{media}-recommendations-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
@@ -311,7 +362,8 @@ def main():
         try:
             origin = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             viewer, username, password, stock = (
-                prepare_mixed(root, origin) if args.mixed else prepare(root, origin, args.series)
+                prepare_mixed(root, origin, scope_visibility=args.mixed_visibility)
+                if args.mixed or args.mixed_visibility else prepare(root, origin, args.series)
             )
             print("Stock Jellyfin " + DVR["Jellyfin"](origin).request("/System/Info/Public")["Version"], flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), RecommendationRelay) as relay:
@@ -334,6 +386,8 @@ def main():
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
                                 f"TEST_RUNNER_MOONFIN_TV_{media.upper()}_RECOMMENDATION_ROW": "1"})
+                elif args.mixed_visibility:
+                    scheme, tests = "MoonfinNative", (VISIBILITY_UI,) if args.ui_only else (VISIBILITY_PLAN, VISIBILITY_UI)
                 elif args.mixed:
                     scheme, tests = "MoonfinNative", (MIXED_UI,) if args.ui_only else (MIXED_ORDER, MIXED_UI)
                 elif args.series:

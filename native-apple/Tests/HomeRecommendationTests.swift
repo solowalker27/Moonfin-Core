@@ -86,6 +86,70 @@ final class HomeRecommendationTests: XCTestCase {
         }
     }
 
+    // Pinned visible-library fanout merges recent histories before selecting anchors.
+    func testLocalMixedRecommendationVisibilityScopesSeedsAndCandidates() throws {
+        func library(_ id: String, type: String?) -> MediaItem {
+            var item = MediaItem(id: id, name: id, type: "CollectionFolder")
+            item.collectionType = type
+            return item
+        }
+        func played(_ id: String, type: String, date: String) -> MediaItem {
+            var item = MediaItem(id: id, name: id, type: type)
+            item.userData = .init(played: true, lastPlayedDate: date)
+            return item
+        }
+
+        let libraries = [
+            library("shows", type: "TVShows"), library("movies", type: "movies"),
+            library("mixed", type: nil), library("audio", type: "music"), library("shows", type: "tvshows")
+        ]
+        var options = HomeRecommendationOptions(scope: .both)
+        XCTAssertEqual(HomeRecommendationPlanning.visibleParents(in: libraries, options: options), ["shows", "movies", "mixed"])
+        XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: [], options: options))
+        XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: [library("audio", type: "music")], options: options))
+        options.provider = .server
+        XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: libraries, options: options))
+        options.provider = .local
+
+        let episode = played("episode", type: "Episode", date: "2026-05-06T10:12:13.900Z")
+        let movie = played("movie", type: "Movie", date: "2026-05-06T10:12:14Z")
+        let older = played("older", type: "Movie", date: "2026-05-05T10:12:14Z")
+        let pages = [[episode], [movie, older]]
+        XCTAssertEqual(HomeRecommendationPlanning.orderedSeeds(pages, mode: .recent).map(\.id),
+                       ["movie", "episode", "older"])
+        XCTAssertEqual(HomeRecommendationPlanning.orderedSeeds(pages, mode: .favorites).map(\.id),
+                       ["episode", "movie", "older"])
+        XCTAssertEqual(HomeRecommendationPlanning.orderedSeeds(pages, mode: .random).map(\.id),
+                       ["episode", "movie", "older"])
+
+        let jellyfin = server(.jellyfin)
+        for seed in HomeRecommendationOptions.Seed.allCases {
+            options.seed = seed
+            let request = try jellyfin.request(for: .recommendationSeeds(options, parentID: "shows"))
+            XCTAssertEqual(request.url?.path, "/proxy/Users/viewer/Items")
+            let fields = try query(request)
+            XCTAssertEqual(fields["ParentId"], "shows")
+            XCTAssertEqual(fields["IncludeItemTypes"], seed == .recent ? "Movie,Episode" : "Movie,Series")
+            XCTAssertEqual(fields["SortBy"], seed == .random ? "Random" : "DatePlayed")
+            XCTAssertEqual(fields["Filters"], "IsPlayed")
+            XCTAssertEqual(fields["IsFavorite"], seed == .favorites ? "true" : nil)
+            XCTAssertEqual(fields["Limit"], "30")
+        }
+        for genres in [["Drama"], []] {
+            let request = try jellyfin.request(for: .recommendationCandidates(.both, genres: genres, parentID: "movies"))
+            let fields = try query(request)
+            XCTAssertEqual(fields["ParentId"], "movies")
+            XCTAssertEqual(fields["IncludeItemTypes"], "Movie,Series")
+            XCTAssertEqual(fields["Genres"], genres.isEmpty ? nil : "Drama")
+            XCTAssertEqual(fields["Limit"], "100")
+        }
+        let fallback = try jellyfin.request(for: .recommendationCandidates(.both, genres: []))
+        XCTAssertNil(try query(fallback)["ParentId"])
+        let serverSimilar = try jellyfin.request(for: .similar("anchor", limit: 100, bypassPlugin: true))
+        XCTAssertEqual(serverSimilar.url?.path, "/proxy/Items/anchor/Similar")
+        XCTAssertEqual(try query(serverSimilar)["bypass"], "moonfin")
+    }
+
     func testRecommendationPreferencesAndRowsStayScopedToAnAccount() {
         var layout = HomeLayout()
         var options = HomeRecommendationOptions()
