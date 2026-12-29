@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Series and Season Episode card actions | Reuse verified exact Episode playback, owner updates and private playlist choices | Verify native Siri transport, exact writes and Back to the same card. |
-| Jellyfin Apple TV standalone Guide Record Series from the current airing | Reuse the three verified iPhone rule outcomes and Siri focus | Verify exact active or skipped timer status and restore the selected airing. |
+| Jellyfin iPhone saved DVR series navigation | Audit the pinned Series Recordings screens and current native Details routes | Verify the selected authorized series and its recordings with exact Back. |
 | Jellyfin Apple TV Video Timeline transport focus | Audit prior focus experiments and supported public APIs | Verify first Siri Play/Pause after Back and Jump, exact previews and coexisting subtitle controls. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV standalone Guide Record Series from a current airing, `09c4d3f3a`. Two signed stock checks verified the three exact mode outcomes, preserved the existing active timer ID, recorded no app playback, and restored each exact Siri airing. Only test navigation needed correction. Dedicated resources were retired.
 
 - Jellyfin Apple TV online PGS Subtitle Delay, `e1f05e435`. Signed stock verified exact bitmap timing, unchanged independent secondary placement, Reset and Off on original Direct Play and embedded HLS. Native Siri Back and the first bare Play/Pause worked. Only the embedded fixture repeated after test navigation corrections. Dedicated resources were retired.
 
