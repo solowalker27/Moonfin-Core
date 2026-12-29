@@ -644,6 +644,8 @@ struct LibraryItemsView: View {
     @State private var moviePlaybackReturn: TitleCardSelection?
     @State private var seriesPlaybackReturn: (card: TitleCardSelection, grouping: LibraryBrowsingPreferences.Grouping)?
     @State private var moviePlaylistReturn: TitleCardSelection?
+    @State private var seriesPlaylist: SeriesPlaylistSelection?
+    @State private var seriesPlaylistReturn: SeriesPlaylistSelection?
     @State private var deferredTVLetter: (letter: String, query: Query)?
     #endif
 
@@ -657,6 +659,15 @@ struct LibraryItemsView: View {
         var focus: BrowseFocus { .title(itemID, groupID: groupID) }
         #endif
     }
+
+    #if os(tvOS)
+    private struct SeriesPlaylistSelection: Identifiable {
+        let id = UUID()
+        let series: MediaItem
+        let card: TitleCardSelection
+        let grouping: LibraryBrowsingPreferences.Grouping
+    }
+    #endif
 
     private struct MoviePlaylistSelection: Identifiable {
         let movie: MediaItem
@@ -1060,6 +1071,13 @@ struct LibraryItemsView: View {
                                      privatePlaylistIsCurrent: {
                     moviePlaylist?.card == selection.card && authorizesMovieCard(selection.card)
                 })
+            }
+        }
+        .sheet(item: $seriesPlaylist, onDismiss: restoreSeriesPlaylistFocus) { selection in
+            if let server = catalog.server, authorizesSeriesPlaylist(selection) {
+                AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.series,
+                                     privatePlaylistIsCurrent: { authorizesSeriesPlaylist(selection) },
+                                     addsSeriesToPrivatePlaylist: true)
             }
         }
         .onDisappear { cardMutationTask?.cancel() }
@@ -1482,9 +1500,26 @@ struct LibraryItemsView: View {
         }
     }
 
+    private func authorizesSeriesPlaylist(_ selection: SeriesPlaylistSelection) -> Bool {
+        seriesPlaylist?.id == selection.id && kidsModePolicy.allows(.editLibrary)
+            && authorizesTVSeriesCard(selection.card, grouping: selection.grouping)
+    }
+
+    private func restoreSeriesPlaylistFocus() {
+        guard let selection = seriesPlaylistReturn else { return }
+        seriesPlaylistReturn = nil
+        guard authorizesTVSeriesCard(selection.card, grouping: selection.grouping) else { return }
+        browseFocus = nil
+        Task {
+            await Task.yield()
+            guard seriesPlaylist == nil, authorizesTVSeriesCard(selection.card, grouping: selection.grouping) else { return }
+            browseFocus = selection.card.focus
+        }
+    }
+
     @ViewBuilder private func tvSeriesContextActions(_ series: MediaItem, selection: TitleCardSelection,
                                                      grouping: LibraryBrowsingPreferences.Grouping) -> some View {
-        let disabled = tvPlaybackIsPresented || cardPlaybackTask != nil || cardMutationTask != nil
+        let disabled = tvPlaybackIsPresented || cardPlaybackTask != nil || cardMutationTask != nil || seriesPlaylist != nil
         let favorite = series.userData?.isFavorite == true
         let identifier = "catalog.library.series."
         if let catalogPlayLibrarySeries, let viewer = selection.scope.query.session {
@@ -1518,6 +1553,16 @@ struct LibraryItemsView: View {
         }
         .accessibilityIdentifier(identifier + "favorite." + series.id)
         .disabled(disabled)
+        if kidsModePolicy.allows(.editLibrary) {
+            Button("Add to Playlist", systemImage: "music.note.list") {
+                guard !disabled, authorizesTVSeriesCard(selection, grouping: grouping) else { return }
+                let playlist = SeriesPlaylistSelection(series: series, card: selection, grouping: grouping)
+                seriesPlaylistReturn = playlist
+                seriesPlaylist = playlist
+            }
+            .accessibilityIdentifier(identifier + "playlist." + series.id)
+            .disabled(disabled)
+        }
     }
 
     private func updateTVSeriesCard(_ mutation: TitleCardMutation, selection: TitleCardSelection,

@@ -367,6 +367,118 @@ struct LibraryListsClient {
         }
     }
 
+    #if os(tvOS)
+    struct SeriesPlaylistAddition {
+        fileprivate let list: MediaItem
+        fileprivate let seriesID: String
+        fileprivate let episodeIDs: [String]
+        fileprivate let previousEntries: [PlaylistMembership]
+    }
+
+    fileprivate struct PlaylistMembership: Equatable {
+        let id: String
+        let type: String
+        let seriesID: String?
+        let entryID: String?
+
+        init(_ item: MediaItem) {
+            id = item.id.lowercased()
+            type = item.type
+            seriesID = item.seriesID?.lowercased()
+            entryID = item.playlistEntryID
+        }
+    }
+
+    private struct OrderedPlaylistPage: Decodable {
+        let items: [MediaItem]
+        let total: Int
+        let start: Int
+
+        enum CodingKeys: String, CodingKey {
+            case items = "Items", total = "TotalRecordCount", start = "StartIndex"
+        }
+    }
+
+    @MainActor
+    func prepareOwnedPrivateSeriesPlaylistAddition(_ item: MediaItem, list: MediaItem,
+                                                    whileCurrent: @MainActor () -> Bool) async throws -> SeriesPlaylistAddition {
+        guard server.session.kind == .jellyfin, item.type == "Series", !item.id.isEmpty else {
+            throw MediaServerError.invalidResponse
+        }
+        try checkPlaylistScope(whileCurrent)
+        let series = try await server.item(item.id)
+        try checkPlaylistScope(whileCurrent)
+        guard series.type == "Series", series.id.caseInsensitiveCompare(item.id) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+        guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
+        let episodes = try await orderedPlaylistPageItems(path: ["Shows", series.id, "Episodes"], whileCurrent: whileCurrent)
+        guard !episodes.isEmpty, episodes.allSatisfy({ episode in
+            episode.type == "Episode" && !episode.id.isEmpty && episode.seriesID?.caseInsensitiveCompare(series.id) == .orderedSame
+                && episode.isMissing != true && episode.isVirtualItem != true && episode.isPlaceholder != true
+                && episode.locationType?.caseInsensitiveCompare("Virtual") != .orderedSame && !episode.isTrailer
+        }) else { throw MediaServerError.invalidResponse }
+        let episodeIDs = episodes.map { $0.id.lowercased() }
+        guard Set(episodeIDs).count == episodeIDs.count else { throw MediaServerError.invalidResponse }
+        let existing = try await orderedPlaylistPageItems(path: ["Playlists", list.id, "Items"], whileCurrent: whileCurrent)
+        guard existing.allSatisfy({ !$0.id.isEmpty && !$0.type.isEmpty }) else { throw MediaServerError.invalidResponse }
+        return SeriesPlaylistAddition(list: list, seriesID: series.id, episodeIDs: episodeIDs,
+                                      previousEntries: existing.map(PlaylistMembership.init))
+    }
+
+    @MainActor
+    func submitOwnedPrivateSeriesPlaylistAddition(_ addition: SeriesPlaylistAddition,
+                                                   whileCurrent: @MainActor () -> Bool) async throws {
+        try checkPlaylistScope(whileCurrent)
+        guard try await isOwnedPrivatePlaylist(addition.list) else { throw MediaServerError.http(403) }
+        let mutation = try request(.add(kind: .playlist, listID: addition.list.id, itemID: addition.seriesID))
+        let (bytes, _) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
+        bytes.task.cancel()
+    }
+
+    @MainActor
+    func verifyOwnedPrivateSeriesPlaylistAddition(_ addition: SeriesPlaylistAddition,
+                                                   whileCurrent: @MainActor () -> Bool) async throws {
+        try checkPlaylistScope(whileCurrent)
+        guard try await isOwnedPrivatePlaylist(addition.list) else { throw MediaServerError.http(403) }
+        let entries = try await orderedPlaylistPageItems(path: ["Playlists", addition.list.id, "Items"], whileCurrent: whileCurrent)
+            .map(PlaylistMembership.init)
+        let previous = addition.previousEntries
+        let appended = entries.dropFirst(previous.count)
+        // Stock Jellyfin preserves duplicate rows and may reuse their occurrence IDs.
+        guard entries.prefix(previous.count).elementsEqual(previous), appended.map(\.id) == addition.episodeIDs,
+              appended.allSatisfy({ $0.type == "Episode" && $0.seriesID == addition.seriesID.lowercased() }) else {
+            throw MediaServerError.invalidResponse
+        }
+    }
+
+    @MainActor
+    private func orderedPlaylistPageItems(path: [String], whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+        var items: [MediaItem] = []
+        var total: Int?
+        repeat {
+            try checkPlaylistScope(whileCurrent)
+            let offset = items.count
+            let request = try server.request(path: path, query: query(("UserId", server.session.userID),
+                ("StartIndex", String(offset)), ("Limit", String(MediaServer.pageSize)), ("EnableTotalRecordCount", "true")))
+            let page = try JSONDecoder().decode(OrderedPlaylistPage.self, from: try await server.send(request))
+            try checkPlaylistScope(whileCurrent)
+            guard total == nil || page.total == total, page.start == offset, page.total >= offset,
+                  page.items.count <= min(MediaServer.pageSize, page.total - offset),
+                  !page.items.isEmpty || offset == page.total else { throw MediaServerError.invalidResponse }
+            total = page.total
+            items.append(contentsOf: page.items)
+        } while items.count < (total ?? 0)
+        return items
+    }
+
+    @MainActor
+    private func checkPlaylistScope(_ whileCurrent: @MainActor () -> Bool) throws {
+        try Task.checkCancellation()
+        guard whileCurrent() else { throw CancellationError() }
+    }
+    #endif
+
     @MainActor
     private func exactPlaylistSeed(_ item: MediaItem, allowsEpisode: Bool,
                                    whileCurrent: @MainActor () -> Bool) async throws -> MediaItem {
