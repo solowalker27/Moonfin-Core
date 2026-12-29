@@ -66,6 +66,57 @@ final class FederatedLibraryTests: XCTestCase {
         XCTAssertFalse(result.hasMore)
     }
 
+    func testGroupingKeepsEqualItemIDsScopedToTheirOwningProfiles() {
+        let origin = profile("origin"), owner = profile("owner")
+        let first = MediaItem(id: "same", name: "Origin", type: "Series", productionYear: 2018, officialRating: "TV-G",
+                              genres: ["Action", "Comedy"], studios: [.init(name: "A24"), .init(name: "Warner Bros.")])
+        let second = MediaItem(id: "same", name: "Owner", type: "Series", productionYear: 1994, officialRating: "TV-MA",
+                               genres: ["Action"], studios: [.init(name: "Warner Bros.")])
+        var index = FederatedLibrary.CardIndex()
+        index.insert(.init(session: origin, item: first))
+        index.insert(.init(session: owner, item: second))
+        let expectedOwners = [origin.accountID, owner.accountID]
+        func grouped(_ option: LibraryBrowsingPreferences.Grouping) -> [LibraryTitleGroup<FederatedLibrary.Card>] {
+            LibraryTitleGroup.sections(for: index.cards, grouping: option) { $0.primary.item }
+        }
+        let genres = grouped(.genres)
+        XCTAssertEqual(genres.map(\.id), ["genre.Action", "genre.Comedy"])
+        XCTAssertEqual(genres[0].items.map(\.id.account), expectedOwners)
+        XCTAssertEqual(genres[1].items.map(\.id.account), [origin.accountID])
+        let studios = grouped(.studio)
+        XCTAssertEqual(studios.map(\.id), ["studio.A24", "studio.Warner Bros."])
+        XCTAssertEqual(studios[1].items.map(\.id.account), expectedOwners)
+        XCTAssertEqual(grouped(.parentalRating).map(\.id), ["rating.TV-G", "rating.TV-MA"])
+        XCTAssertEqual(grouped(.decade).map(\.id), ["decade.2010", "decade.1990"])
+    }
+
+    func testGroupingMetadataUsesTheExactLinkedJellyfinViewerAndParent() throws {
+        let owner = profile("owner")
+        let emby = ServerSession(baseURL: owner.baseURL, serverName: owner.serverName, kind: .emby, userID: owner.userID,
+                                 userName: owner.userName, token: owner.token, deviceID: owner.deviceID)
+        func query(_ session: ServerSession, includeMetadata: Bool, itemType: String) throws -> [String: String] {
+            let request = try MediaServer(session: session).federatedLibraryRequest(
+                libraryID: "owner-library", itemType: itemType, offset: 60, sort: .title, filter: .all,
+                includesGroupingMetadata: includeMetadata)
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.host(), "owner.example.test")
+            XCTAssertEqual(url.path, "/Users/user/Items")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("token-owner") == true)
+            let fields = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: fields.map { ($0.name, $0.value ?? "") })
+        }
+        for type in ["Movie", "Series"] {
+            let typed = try query(owner, includeMetadata: true, itemType: type)
+            XCTAssertEqual(typed["IncludeItemTypes"], type)
+            XCTAssertEqual(typed["ParentId"], "owner-library")
+            XCTAssertEqual(typed["StartIndex"], "60")
+            XCTAssertEqual(typed["Recursive"], "true")
+            XCTAssertTrue(Set(typed["Fields"]?.split(separator: ",") ?? []).isSuperset(of: ["Genres", "Studios"]))
+        }
+        XCTAssertFalse(try query(owner, includeMetadata: false, itemType: "Movie")["Fields"]?.contains("Studios") ?? true)
+        XCTAssertFalse(try query(emby, includeMetadata: true, itemType: "Series")["Fields"]?.contains("Studios") ?? true)
+    }
+
     func testCopyMatchingSearchesAlternativeNamesAndSortsByTheSelectedDirection() async throws {
         let a = profile("a"), b = profile("b")
         let group = FederatedLibrary.Group(kind: .movies, members: [

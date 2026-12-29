@@ -19,6 +19,7 @@ struct FederatedLibrary: Sendable {
         let kind: Kind
         let members: [Member]
         var id: Kind { kind }
+        var isJellyfinGroup: Bool { !members.isEmpty && members.allSatisfy { $0.session.kind == .jellyfin } }
         var videoQualityOptions: [LibraryVideoQuality] {
             LibraryVideoQuality.available(for: members.map(\.session.kind))
         }
@@ -158,7 +159,8 @@ struct FederatedLibrary: Sendable {
         private var titles = CardIndex()
 
         init(group: Group, sort: LibrarySort, filter: LibraryFilter, pageSize: Int = MediaServer.pageSize,
-             browseFilters: LibraryBrowseFilters? = nil, loadPage: Loader? = nil) {
+             browseFilters: LibraryBrowseFilters? = nil, includesGroupingMetadata: Bool = false,
+             loadPage: Loader? = nil) {
             self.sort = sort.limitingCriticRating(to: group.supportsCriticRating)
             self.filter = filter
             self.pageSize = pageSize
@@ -166,7 +168,7 @@ struct FederatedLibrary: Sendable {
             self.loadPage = loadPage ?? { member, offset, sort, filter in
                 try await MediaServer(session: member.session).federatedLibraryItems(
                     libraryID: member.libraryID, itemType: group.kind.itemType, offset: offset, sort: sort, filter: filter,
-                    browseFilters: availableFilters
+                    browseFilters: availableFilters, includesGroupingMetadata: includesGroupingMetadata
                 )
             }
             cursors = group.members.map { Cursor(member: $0) }

@@ -94,26 +94,28 @@ struct LibraryBrowsingPreferences {
     }
 }
 
-struct LibraryTitleGroup: Identifiable {
+private let groupingCatchAllLabels: Set = ["Other", "Unknown", "Unrated"]
+
+struct LibraryTitleGroup<Entry>: Identifiable {
     let id: String
     let title: String
-    let items: [MediaItem]
-    fileprivate static let catchAllLabels: Set = ["Other", "Unknown", "Unrated"]
+    let items: [Entry]
 
-    static func sections(for items: [MediaItem], grouping: LibraryBrowsingPreferences.Grouping) -> [Self] {
+    static func sections(for items: [Entry], grouping: LibraryBrowsingPreferences.Grouping,
+                         title: (Entry) -> MediaItem) -> [Self] {
         switch grouping {
         case .none:
             return []
         case .genres:
             return namedSections(items, key: "genre", fallback: ("Other", String(localized: "Other"))) {
-                $0.genres ?? []
+                title($0).genres ?? []
             }
         case .studio:
             return namedSections(items, key: "studio", fallback: ("Unknown", String(localized: "Unknown"))) {
-                $0.studios?.map(\.name) ?? []
+                title($0).studios?.map(\.name) ?? []
             }
         case .decade:
-            let groups = Dictionary(grouping: items) { $0.productionYear.map { $0 / 10 * 10 } }
+            let groups = Dictionary(grouping: items) { title($0).productionYear.map { $0 / 10 * 10 } }
             return groups.keys.sorted { ($0 ?? Int.min) > ($1 ?? Int.min) }.map { decade in
                 let id = "decade." + (decade.map(String.init) ?? "unknown")
                 let title = decade.map { "\($0)s" } ?? String(localized: "Unknown")
@@ -121,7 +123,7 @@ struct LibraryTitleGroup: Identifiable {
             }
         case .parentalRating:
             let groups = Dictionary(grouping: items) { item in
-                let rating = item.officialRating?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let rating = title(item).officialRating?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 return rating.isEmpty ? "Unrated" : rating
             }
             let order = groups.keys.map(ParentalRatingOrder.init).sorted()
@@ -132,9 +134,9 @@ struct LibraryTitleGroup: Identifiable {
         }
     }
 
-    private static func namedSections(_ items: [MediaItem], key: String, fallback: (label: String, title: String),
-                                      names: (MediaItem) -> [String]) -> [Self] {
-        var groups: [String: [MediaItem]] = [:]
+    private static func namedSections(_ items: [Entry], key: String, fallback: (label: String, title: String),
+                                      names: (Entry) -> [String]) -> [Self] {
+        var groups: [String: [Entry]] = [:]
         for item in items {
             let labels = names(item)
             if labels.isEmpty {
@@ -146,13 +148,19 @@ struct LibraryTitleGroup: Identifiable {
             }
         }
         return groups.keys.sorted { lhs, rhs in
-            let lhsCatchAll = catchAllLabels.contains(lhs)
-            let rhsCatchAll = catchAllLabels.contains(rhs)
+            let lhsCatchAll = groupingCatchAllLabels.contains(lhs)
+            let rhsCatchAll = groupingCatchAllLabels.contains(rhs)
             if lhsCatchAll != rhsCatchAll { return !lhsCatchAll }
             return lhs.utf16.lexicographicallyPrecedes(rhs.utf16)
         }.map { label in
             Self(id: "\(key).\(label)", title: label == fallback.label ? fallback.title : label, items: groups[label, default: []])
         }
+    }
+}
+
+extension LibraryTitleGroup where Entry == MediaItem {
+    static func sections(for items: [MediaItem], grouping: LibraryBrowsingPreferences.Grouping) -> [Self] {
+        sections(for: items, grouping: grouping, title: { $0 })
     }
 }
 
@@ -163,7 +171,7 @@ private struct ParentalRatingOrder: Comparable {
 
     init(label: String) {
         self.label = label
-        sortsLast = LibraryTitleGroup.catchAllLabels.contains(label)
+        sortsLast = groupingCatchAllLabels.contains(label)
         let unrated = ["UNRATED", "NOT RATED", "NR", "UR", "UNKNOWN", "OTHER"].contains(label.uppercased())
         severity = ParentalRatingSeverity.rankedValue(for: label) ?? (unrated ? 999 : 500)
     }

@@ -1115,6 +1115,207 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Online Trailer"].exists)
     }
 
+    // The pinned merged browse groupings operate on the same authorized, deduplicated result set as flat browse.
+    @MainActor
+    func testStockIPhoneLinkedJellyfinGroupsMoviesAndSeriesByTheOwningProfile() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LINKED_GROUPS_"
+        guard let originAddress = fixture[prefix + "ORIGIN_URL"], let origin = URL(string: originAddress), origin.host() == "127.0.0.1",
+              let ownerAddress = fixture[prefix + "OWNER_URL"], let owner = URL(string: ownerAddress), owner.host() == "127.0.0.1",
+              let originPassword = fixture[prefix + "ORIGIN_PASSWORD"], let ownerPassword = fixture[prefix + "OWNER_PASSWORD"],
+              let key = fixture[prefix + "KEY"] else {
+            throw XCTSkip("Run the disposable linked Jellyfin Movie and Series grouping fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable, Equatable {
+                let kind: String
+                let offset: Int
+                let authorized: Bool
+                let fields: String
+                let recursive: String
+                let type: String
+            }
+            let pages: [Page]
+            let disallowed: Int
+            let transport: Int
+            let writes: Int
+        }
+        func receipt(_ server: URL) async throws -> Receipt {
+            var request = URLRequest(url: server.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func loadedBothCursors(_ kind: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(18)
+            for server in [origin, owner] {
+                var state = try await receipt(server)
+                while !state.pages.contains(where: { $0.kind == kind && $0.offset == 60 }), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(180))
+                    state = try await receipt(server)
+                }
+                let pages = state.pages.filter { $0.kind == kind }
+                XCTAssertEqual(pages.map(\.offset), [0, 60])
+                XCTAssertTrue(pages.allSatisfy { $0.authorized && $0.type == (kind == "movies" ? "Movie" : "Series") && $0.recursive == "true"
+                    && Set($0.fields.split(separator: ",")).isSuperset(of: ["Genres", "Studios"]) })
+            }
+        }
+
+        let app = launchChooser()
+        signIn(on: owner, with: app, password: ownerPassword)
+        func openTab(_ title: String) {
+            let button = tab(title, in: app)
+            let bar = app.navigationBars[title]
+            for _ in 0..<4 where !button.isHittable { app.swipeDown() }
+            XCTAssertTrue(button.isHittable, app.debugDescription)
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if !bar.waitForExistence(timeout: 3) {
+                XCUIDevice.shared.press(.home)
+                app.activate()
+                tap(button)
+            }
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openSettingsAccounts() {
+            openTab("Settings")
+            let switchButton = app.buttons["Switch or Add Account"]
+            scrollTo(switchButton, in: app)
+            tap(switchButton)
+        }
+        openSettingsAccounts()
+        signIn(on: origin, with: app, password: originPassword)
+        let category = app.buttons["catalog.library.category"].firstMatch
+        let actions = app.buttons["catalog.merged.view-options"]
+        let group = app.buttons["catalog.library.group"].firstMatch
+        let mergedMovies = app.descendants(matching: .any)["catalog.merged-library.movies"].firstMatch
+        let mergedSeries = app.descendants(matching: .any)["catalog.merged-library.tvshows"].firstMatch
+        func goToLibraries() {
+            openTab("Libraries")
+        }
+        func toggleMerge() {
+            tap(app.buttons["catalog.libraries.scope"])
+            tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        }
+        func openMerged(_ row: XCUIElement, _ name: String) -> XCUIElement {
+            tap(row)
+            let bar = app.navigationBars[name]
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+            return bar
+        }
+        func groupBy(_ name: String) {
+            tap(actions)
+            tap(group)
+            tap(app.buttons[name].firstMatch)
+        }
+        func selectCategory(_ name: String) {
+            if category.label == name { return }
+            tap(category)
+            tap(app.buttons[name].firstMatch)
+            XCTAssertEqual(category.label, name)
+        }
+        func card(_ name: String) -> XCUIElement { app.buttons[name].firstMatch }
+        func expectPair(_ kind: String) {
+            let originCard = card("AA Origin \(kind)")
+            let ownerCard = card("AA Owner \(kind)")
+            XCTAssertTrue(originCard.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(ownerCard.exists, app.debugDescription)
+            if category.exists { XCTAssertNotEqual(originCard.identifier, ownerCard.identifier) }
+        }
+        func belongingTo(_ serverName: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label CONTAINS %@", serverName)).firstMatch
+        }
+
+        goToLibraries()
+        if !mergedMovies.waitForExistence(timeout: 3) { toggleMerge() }
+        let movieBar = openMerged(mergedMovies, "Movies")
+        expectPair("Movie")
+        XCTAssertFalse(category.exists)
+        groupBy("Genres")
+        try await loadedBothCursors("movies")
+        expectPair("Movie")
+        selectCategory("Comedy")
+        expectPair("Movie")
+        groupBy("Parental Rating")
+        selectCategory("G")
+        XCTAssertTrue(card("AA Origin Movie").exists)
+        XCTAssertFalse(card("AA Owner Movie").exists)
+        selectCategory("R")
+        XCTAssertTrue(card("AA Owner Movie").exists)
+        groupBy("Decade (Year)")
+        selectCategory("2010s")
+        expectPair("Movie")
+        groupBy("Studio")
+        selectCategory("Warner Bros.")
+        expectPair("Movie")
+        tap(movieBar.buttons["BackButton"])
+
+        let seriesBar = openMerged(mergedSeries, "TV Shows")
+        expectPair("Series")
+        XCTAssertFalse(category.exists)
+        groupBy("Parental Rating")
+        try await loadedBothCursors("tvshows")
+        selectCategory("TV-G")
+        XCTAssertTrue(card("AA Origin Series").exists)
+        XCTAssertFalse(card("AA Owner Series").exists)
+        selectCategory("TV-MA")
+        XCTAssertTrue(card("AA Owner Series").exists)
+        groupBy("Decade (Year)")
+        selectCategory("2010s")
+        expectPair("Series")
+        groupBy("Studio")
+        selectCategory("Warner Bros.")
+        expectPair("Series")
+        groupBy("Genres")
+        selectCategory("Comedy")
+        expectPair("Series")
+
+        let before = try await receipt(origin)
+        tap(card("AA Origin Series"))
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["AA Origin Series"].exists)
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(seriesBar.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(category.label, "Comedy")
+        expectPair("Series")
+        let returned = try await receipt(origin)
+        XCTAssertEqual(returned.pages, before.pages)
+
+        tap(card("AA Owner Series"))
+        tap(app.buttons["Open on Owner Group"])
+        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["AA Owner Series"].exists)
+        XCTAssertFalse(app.staticTexts["AA Origin Series"].exists)
+        tap(details.buttons["BackButton"])
+        let ownerSeries = openMerged(mergedSeries, "TV Shows")
+        expectPair("Series")
+        XCTAssertFalse(category.exists, "The linked owning profile starts with its own flat preference.")
+        tap(ownerSeries.buttons["BackButton"])
+        openSettingsAccounts()
+        tap(belongingTo("Origin Group"))
+        goToLibraries()
+        toggleMerge()
+        XCTAssertTrue(mergedMovies.waitForNonExistence(timeout: 8))
+        toggleMerge()
+        let restoredMovies = openMerged(mergedMovies, "Movies")
+        XCTAssertTrue(category.waitForExistence(timeout: 8))
+        XCTAssertEqual(category.label, "A24")
+        tap(restoredMovies.buttons["BackButton"])
+        _ = openMerged(mergedSeries, "TV Shows")
+        XCTAssertTrue(category.waitForExistence(timeout: 8))
+        XCTAssertEqual(category.label, "Action")
+        expectPair("Series")
+
+        for server in [origin, owner] {
+            let state = try await receipt(server)
+            XCTAssertTrue(state.pages.allSatisfy(\.authorized))
+            XCTAssertEqual(state.disallowed, 0)
+            XCTAssertEqual(state.transport, 0)
+            XCTAssertEqual(state.writes, 0)
+        }
+    }
+
     @MainActor
     func testMergedLibraryYearsComeFromBothAuthorizedSourcesAndCanBeCombined() throws {
         let app = try launchWithTwoOpenServers()

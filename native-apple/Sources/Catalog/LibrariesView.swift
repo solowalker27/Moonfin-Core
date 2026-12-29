@@ -77,12 +77,8 @@ struct LibrariesView: View {
                     if let discovery {
                         Section("Open Servers") {
                             ForEach(discovery.groups) { group in
-                                NavigationLink {
-                                    FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
-                                } label: {
-                                    Label(group.kind.title, systemImage: group.kind.icon)
-                                }
-                                .accessibilityIdentifier("catalog.merged-library.\(group.kind.rawValue)")
+                                mergedGroupLink(group)
+                                    .accessibilityIdentifier("catalog.merged-library.\(group.kind.rawValue)")
                             }
                             if discovery.failedServerCount > 0 {
                                 Label("Some servers couldn’t be reached.", systemImage: "wifi.exclamationmark")
@@ -204,6 +200,16 @@ struct LibrariesView: View {
             }
         }
         .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
+        #if os(iOS)
+        .navigationDestination(for: FederatedLibrary.Kind.self) { kind in
+            if let group = discovery?.groups.first(where: { $0.kind == kind }) {
+                FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
+            } else {
+                ContentUnavailableView("Open Servers Have Changed", systemImage: "server.rack",
+                                       description: Text("Return to Libraries to see the servers you can browse."))
+            }
+        }
+        #endif
         .navigationDestination(for: LibraryListKind.self) { kind in
             if let server = catalog.server, usesTypedSavedList(kind, server: server),
                accounts.active == server.session, kidsModePolicy.allows(.libraries) {
@@ -257,6 +263,20 @@ struct LibrariesView: View {
                     await catalog.loadHome(force: true)
                 }
             })
+    }
+
+    @ViewBuilder private func mergedGroupLink(_ group: FederatedLibrary.Group) -> some View {
+        let label = Label(group.kind.title, systemImage: group.kind.icon)
+        let destination = FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone && group.isJellyfinGroup {
+            NavigationLink(value: group.kind) { label }
+        } else {
+            NavigationLink { destination } label: { label }
+        }
+        #else
+        NavigationLink { destination } label: { label }
+        #endif
     }
 
     private func loadMergedLibraries(_ sources: [ServerSession]) async {
@@ -929,19 +949,7 @@ struct LibraryItemsView: View {
             libraryLayoutPicker
             #endif
             if canGroupLibrary {
-                Menu {
-                    Picker("Group By", selection: option(\.grouping)) {
-                        Text("None").tag(LibraryBrowsingPreferences.Grouping.none)
-                        Text("Genres").tag(LibraryBrowsingPreferences.Grouping.genres)
-                        Text("Decade (Year)").tag(LibraryBrowsingPreferences.Grouping.decade)
-                        Text("Parental Rating").tag(LibraryBrowsingPreferences.Grouping.parentalRating)
-                        Text("Studio").tag(LibraryBrowsingPreferences.Grouping.studio)
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Label("Group By", systemImage: "rectangle.3.group")
-                }
-                .accessibilityIdentifier("catalog.library.group")
+                LibraryGroupByMenu(grouping: option(\.grouping))
             }
             if folderProfileRevision != nil {
                 Toggle("Folder View", isOn: folderViewSelection)
@@ -1019,7 +1027,7 @@ struct LibraryItemsView: View {
         let groups = showsGroupedResults ? LibraryTitleGroup.sections(for: visible, grouping: activeGrouping) : []
         let currentGroup = groups.first { $0.id == selectedLibraryCategory } ?? groups.first
         #else
-        let currentGroup: LibraryTitleGroup? = nil
+        let currentGroup: LibraryTitleGroup<MediaItem>? = nil
         #endif
         return ScrollView {
             #if os(iOS)
@@ -1087,7 +1095,7 @@ struct LibraryItemsView: View {
         #else
         .safeAreaInset(edge: .top, spacing: 0) {
             if let currentGroup {
-                phoneCategoryMenu(currentGroup, groups: groups)
+                LibraryGroupedCategoryMenu(current: currentGroup, groups: groups, selection: $selectedLibraryCategory)
             }
         }
         .safeAreaInset(edge: .trailing, spacing: 0) {
@@ -1099,7 +1107,7 @@ struct LibraryItemsView: View {
         #endif
     }
 
-    @ViewBuilder private func results(_ items: [MediaItem], selectedGroup: LibraryTitleGroup? = nil) -> some View {
+    @ViewBuilder private func results(_ items: [MediaItem], selectedGroup: LibraryTitleGroup<MediaItem>? = nil) -> some View {
         #if os(tvOS)
         if showsGroupedResults {
             groupedResults(items)
@@ -1114,25 +1122,6 @@ struct LibraryItemsView: View {
         }
         #endif
     }
-
-    #if os(iOS)
-    private func phoneCategoryMenu(_ current: LibraryTitleGroup, groups: [LibraryTitleGroup]) -> some View {
-        Menu {
-            Picker("Category", selection: Binding(get: { current.id }, set: { selectedLibraryCategory = $0 })) {
-                ForEach(groups) { group in Text(group.title).tag(group.id) }
-            }
-            .pickerStyle(.inline)
-        } label: {
-            Label(current.title, systemImage: "chevron.down")
-        }
-        .accessibilityLabel(current.title)
-        .accessibilityIdentifier("catalog.library.category")
-        .padding(.horizontal, CatalogLayout.inset)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
-    }
-    #endif
 
     #if os(tvOS)
     private func groupedResults(_ items: [MediaItem]) -> some View {
@@ -1520,6 +1509,51 @@ struct LibraryItemsView: View {
         return false
     }
 }
+
+struct LibraryGroupByMenu: View {
+    @Binding var grouping: LibraryBrowsingPreferences.Grouping
+
+    var body: some View {
+        Menu {
+            Picker("Group By", selection: $grouping) {
+                Text("None").tag(LibraryBrowsingPreferences.Grouping.none)
+                Text("Genres").tag(LibraryBrowsingPreferences.Grouping.genres)
+                Text("Decade (Year)").tag(LibraryBrowsingPreferences.Grouping.decade)
+                Text("Parental Rating").tag(LibraryBrowsingPreferences.Grouping.parentalRating)
+                Text("Studio").tag(LibraryBrowsingPreferences.Grouping.studio)
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Group By", systemImage: "rectangle.3.group")
+        }
+        .accessibilityIdentifier("catalog.library.group")
+    }
+}
+
+#if os(iOS)
+struct LibraryGroupedCategoryMenu<Entry>: View {
+    let current: LibraryTitleGroup<Entry>
+    let groups: [LibraryTitleGroup<Entry>]
+    @Binding var selection: String?
+
+    var body: some View {
+        Menu {
+            Picker("Category", selection: Binding(get: { current.id }, set: { selection = $0 })) {
+                ForEach(groups) { group in Text(group.title).tag(group.id) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(current.title, systemImage: "chevron.down")
+        }
+        .accessibilityLabel(current.title)
+        .accessibilityIdentifier("catalog.library.category")
+        .padding(.horizontal, CatalogLayout.inset)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+    }
+}
+#endif
 
 struct LibraryBrowseTextQuery: Equatable {
     struct Scope: Equatable {

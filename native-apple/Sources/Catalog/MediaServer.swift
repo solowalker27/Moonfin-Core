@@ -491,7 +491,8 @@ struct MediaServer: Sendable {
     }
 
     func federatedLibraryItems(libraryID: String, itemType: String, offset: Int,
-                               sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil) async throws -> MediaPage {
+                               sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil,
+                               includesGroupingMetadata: Bool = false) async throws -> MediaPage {
         if session.kind == .plex {
             let endpoint = Endpoint.items(parentID: libraryID, startIndex: offset, sort: sort, filter: filter, browseFilters: browseFilters)
             let route = try PlexCatalog.route(for: endpoint)
@@ -502,17 +503,28 @@ struct MediaServer: Sendable {
             let data = try await send(request)
             return try PlexCatalog.decodePage(data, endpoint: endpoint)
         }
-        let basicFields = "Overview,Genres,ProviderIds,SortName,OriginalTitle,DateCreated"
-        let fields = sort.isLastPlayed ? basicFields + ",UserData" : basicFields
+        let request = try federatedLibraryRequest(libraryID: libraryID, itemType: itemType, offset: offset, sort: sort,
+                                                  filter: filter, browseFilters: browseFilters,
+                                                  includesGroupingMetadata: includesGroupingMetadata)
+        return try JSONDecoder().decode(MediaPage.self, from: await send(request))
+    }
+
+    func federatedLibraryRequest(libraryID: String, itemType: String, offset: Int, sort: LibrarySort,
+                                 filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil,
+                                 includesGroupingMetadata: Bool = false) throws -> URLRequest {
+        var fields = "Overview,Genres,ProviderIds,SortName,OriginalTitle,DateCreated"
+        if sort.isLastPlayed { fields += ",UserData" }
+        if includesGroupingMetadata, session.kind == .jellyfin, ["Movie", "Series"].contains(itemType) {
+            fields += ",Studios"
+        }
         let parameters: [(String, String?)] = [
             ("ParentId", libraryID), ("Recursive", "true"), ("IncludeItemTypes", itemType), ("Fields", fields),
             ("StartIndex", String(offset)), ("Limit", String(Self.pageSize)), ("EnableTotalRecordCount", "true"),
             ("SortBy", sort.mediaSortKey), ("SortOrder", sort.mediaSortOrder),
         ]
         let query = parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
-        let data = try await send(request(path: ["Users", session.userID, "Items"],
-                                          query: query + filter.queryItems(for: session.kind, browseFilters: browseFilters)))
-        return try JSONDecoder().decode(MediaPage.self, from: data)
+        return try request(path: ["Users", session.userID, "Items"],
+                           query: query + filter.queryItems(for: session.kind, browseFilters: browseFilters))
     }
 
     func page(_ endpoint: Endpoint, timeout: TimeInterval? = nil) async throws -> MediaPage {

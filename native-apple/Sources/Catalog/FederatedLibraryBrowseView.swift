@@ -11,6 +11,7 @@ struct FederatedLibraryBrowseView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @State private var selectedCategory: String?
     #else
     @FocusState private var focusedCard: FederatedLibrary.Card.ID?
     @State private var deferredTVJump: JumpRequest?
@@ -54,6 +55,7 @@ struct FederatedLibraryBrowseView: View {
     private struct LoadRequest: Equatable {
         let query: Query
         let jump: JumpRequest?
+        let fillsGroups: Bool
     }
 
     private struct ScrollTarget: Equatable {
@@ -79,6 +81,18 @@ struct FederatedLibraryBrowseView: View {
         return group.members.map { .init(session: $0.session, parentID: $0.libraryID, itemTypes: group.kind.itemType) }
     }
 
+    private var canGroupLibrary: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && isAuthorized && accounts.active == catalog.server?.session
+            && group.isJellyfinGroup
+        #else
+        false
+        #endif
+    }
+
+    private var activeGrouping: LibraryBrowsingPreferences.Grouping { canGroupLibrary ? options.grouping : .none }
+    private var showsGroupedResults: Bool { activeGrouping != .none }
+
     private var effectiveSort: LibrarySort { options.sort.limitingCriticRating(to: group.supportsCriticRating) }
 
     private var query: Query {
@@ -89,7 +103,7 @@ struct FederatedLibraryBrowseView: View {
     }
 
     private var alphabetApplies: Bool { LibraryAlphabet.applies(sort: effectiveSort, genreScope: nil) }
-    private var showsAlphabet: Bool { alphabetApplies && options.showsAlphabet }
+    private var showsAlphabet: Bool { !showsGroupedResults && alphabetApplies && options.showsAlphabet }
     private var canJump: Bool {
         isAuthorized && showsAlphabet && loadedOptions == query.options &&
         (!visibleCards.isEmpty || snapshot?.hasMore == true)
@@ -98,7 +112,7 @@ struct FederatedLibraryBrowseView: View {
     private var loadRequest: LoadRequest {
         let current = query
         let jump = showsAlphabet && pendingJump?.query == current ? pendingJump : nil
-        return LoadRequest(query: current, jump: jump)
+        return LoadRequest(query: current, jump: jump, fillsGroups: showsGroupedResults)
     }
 
     private var visibleCards: [FederatedLibrary.Card] {
@@ -115,6 +129,16 @@ struct FederatedLibraryBrowseView: View {
             } else {
                 ScrollViewReader { proxy in
                     catalogScroll
+                        #if os(iOS)
+                        .onChange(of: selectedCategory) { _, _ in
+                            if showsGroupedResults { proxy.scrollTo("catalog.merged.grouped-top", anchor: .top) }
+                        }
+                        .onChange(of: activeGrouping) { _, _ in
+                            selectedCategory = nil
+                            if showsGroupedResults { proxy.scrollTo("catalog.merged.grouped-top", anchor: .top) }
+                        }
+                        .onChange(of: accounts.activeProfileRevision) { _, _ in selectedCategory = nil }
+                        #endif
                         .task(id: scrollTarget) {
                             guard let target = scrollTarget else { return }
                             await Task.yield()
@@ -157,14 +181,25 @@ struct FederatedLibraryBrowseView: View {
     private var catalogScroll: some View {
         let cards = visibleCards
         let currentSnapshot = loadedOptions == query.options ? snapshot : nil
+        #if os(iOS)
+        let groups = LibraryTitleGroup.sections(for: cards, grouping: activeGrouping) { $0.primary.item }
+        let selected = groups.first { $0.id == selectedCategory } ?? groups.first
+        #else
+        let selected: LibraryTitleGroup<FederatedLibrary.Card>? = nil
+        #endif
         return ScrollView {
+            #if os(iOS)
+            if showsGroupedResults {
+                Color.clear.frame(height: 0).accessibilityHidden(true).id("catalog.merged.grouped-top")
+            }
+            #endif
             if let currentSnapshot, currentSnapshot.failedServerCount > 0, !currentSnapshot.allSourcesUnavailable {
                 Label("Some servers couldn’t be browsed.", systemImage: "wifi.exclamationmark")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             if !cards.isEmpty {
-                results(cards)
+                results(selected?.items ?? cards, category: selected?.id)
             } else if loading {
                 ProgressView("Loading Titles")
             } else if currentSnapshot?.allSourcesUnavailable == true {
@@ -182,7 +217,7 @@ struct FederatedLibraryBrowseView: View {
             }
             if !cards.isEmpty && loading {
                 ProgressView()
-            } else if currentSnapshot?.hasMore == true && query.search.isEmpty {
+            } else if currentSnapshot?.hasMore == true && query.search.isEmpty && !showsGroupedResults {
                 Button("Load More") { pageRequest += 1 }
                     .padding()
             }
@@ -198,6 +233,11 @@ struct FederatedLibraryBrowseView: View {
                 .focusSection()
         }
         #else
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let selected {
+                LibraryGroupedCategoryMenu(current: selected, groups: groups, selection: $selectedCategory)
+            }
+        }
         .safeAreaInset(edge: .trailing, spacing: 0) {
             if canJump, horizontalSizeClass == .compact, !dynamicTypeSize.isAccessibilitySize, !voiceOverEnabled {
                 LibraryAlphabetRail(jump: jump)
@@ -207,7 +247,7 @@ struct FederatedLibraryBrowseView: View {
         #endif
     }
 
-    @ViewBuilder private func results(_ cards: [FederatedLibrary.Card]) -> some View {
+    @ViewBuilder private func results(_ cards: [FederatedLibrary.Card], category: String?) -> some View {
         switch options.layout {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing)], spacing: 22) {
@@ -215,7 +255,8 @@ struct FederatedLibraryBrowseView: View {
                     let hit = card.primary
                     VStack(alignment: .leading, spacing: 5) {
                         cardFocus(card.id) {
-                            MediaTile(catalog: catalog(for: hit), item: hit.item) { _ in select(hit) }
+                            MediaTile(catalog: catalog(for: hit), item: hit.item,
+                                      accessibilityID: groupedCardIdentifier(hit.id, category: category)) { _ in select(hit) }
                                 .accessibilityHint(location(of: card))
                         }
                         Text(location(of: card))
@@ -252,13 +293,18 @@ struct FederatedLibraryBrowseView: View {
                         #else
                         .buttonStyle(.plain)
                         #endif
-                        .accessibilityIdentifier("catalog.item.\(hit.item.id)")
+                        .accessibilityIdentifier(groupedCardIdentifier(hit.id, category: category) ?? "catalog.item.\(hit.item.id)")
                     }
                     .id(card.id)
                     .contextMenu { copyActions(card) }
                 }
             }
         }
+    }
+
+    private func groupedCardIdentifier(_ id: FederatedLibrary.Card.ID, category: String?) -> String? {
+        guard let category, let owner = group.members.firstIndex(where: { $0.session.accountID == id.account }) else { return nil }
+        return "catalog.merged.\(category).owner.\(owner).item.\(id.item)"
     }
 
     private func cardFocus<Content: View>(_ id: FederatedLibrary.Card.ID, @ViewBuilder content: () -> Content) -> some View {
@@ -274,6 +320,7 @@ struct FederatedLibraryBrowseView: View {
             Picker("View As", selection: preference(\.layout)) {
                 ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
             }
+            if canGroupLibrary { LibraryGroupByMenu(grouping: preference(\.grouping)) }
             LibrarySortMenu(selection: preference(\.sort), supportsCriticRating: group.supportsCriticRating)
             if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: preference(\.filters))
@@ -389,7 +436,7 @@ struct FederatedLibraryBrowseView: View {
             loadedOptions = current.options
         }
 
-        if request.jump == nil, completedQuery == current {
+        if request.jump == nil, completedQuery == current, !request.fillsGroups || snapshot?.hasMore != true {
             loading = false
             return
         }
@@ -409,7 +456,7 @@ struct FederatedLibraryBrowseView: View {
 
         repeat {
             guard await loadNextPage(for: request) else { break }
-        } while !current.search.isEmpty
+        } while request.fillsGroups || !current.search.isEmpty
         guard !Task.isCancelled, request == loadRequest else { return }
         completedQuery = current
     }
@@ -418,7 +465,7 @@ struct FederatedLibraryBrowseView: View {
         guard !Task.isCancelled, request == loadRequest, snapshot?.hasMore != false else { return false }
         let options = request.query.options
         var nextPager = pager ?? FederatedLibrary.Pager(group: options.group, sort: options.sort, filter: .all,
-                                                        browseFilters: options.filters)
+                                                        browseFilters: options.filters, includesGroupingMetadata: canGroupLibrary)
         do {
             let page = try await nextPager.next()
             guard !Task.isCancelled, request == loadRequest else { return false }
