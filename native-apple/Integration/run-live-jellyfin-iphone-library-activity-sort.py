@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify ordinary iPhone Jellyfin Library activity sorting against unchanged stock responses."""
+"""Verify ordinary iPhone and Apple TV Jellyfin Library activity sorting against stock responses."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -18,7 +18,9 @@ NATIVE = Path(__file__).resolve().parents[1]
 FIXTURE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-search-tv-titles.py"))
 BROWSE, DVR = FIXTURE["BROWSE"], FIXTURE["DVR"]
 HOSTED = "MoonfinNativeTests/LibraryCriticSortTests/testJellyfinLibraryActivitySortPreservesExactRequestAndPreferences"
-UI = "MoonfinNativeUITests/FederatedSearchUITests/testStockJellyfinIPhoneLibraryActivitySortPreservesScopeAndBack"
+IPHONE_UI = "MoonfinNativeUITests/FederatedSearchUITests/testStockJellyfinIPhoneLibraryActivitySortPreservesScopeAndBack"
+TV_UI = "MoonfinNativeTVUITests/MoonfinUITests/testStockJellyfinAppleTVLibraryActivitySortKeepsExactFocus"
+TV_SEED = "MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/testSeedStockJellyfinSearchCategoriesViewer"
 LIBRARIES = {"Movie": ("Activity Films", "movies"), "Series": ("Activity Series", "tvshows")}
 NAMES = ["A Archive", "B Archive", "Z Archive", "Unfavorited Archive"]
 DATES = ["2023-03-01", "2022-01-05", "2024-03-01", "2021-02-01"]
@@ -170,14 +172,15 @@ def assert_receipt(receipt, stock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--ui-only", action="store_true", help="Retry only the affected native UI check.")
+    parser.add_argument("--ui-only", action="store_true", help="Skip the hosted iPhone request contract for a focused UI retry.")
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="stock-iphone-library-activity-sort-") as temp:
+    with TemporaryDirectory(prefix=f"stock-{args.platform}-library-activity-sort-") as temp:
         root = Path(temp)
         command = ["docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096"]
         for name in ("media", "config", "cache"):
@@ -199,10 +202,19 @@ def main():
                 fields = dict(URL=f"http://127.0.0.1:{relay.server_port}", KEY=relay.fixture_key,
                               USER=name, PASSWORD=password, STOCK=json.dumps(stock))
                 env = dict(os.environ, **{"TEST_RUNNER_MOONFIN_LIBRARY_ACTIVITY_SORT_" + key: value for key, value in fields.items()})
-                selectors = (UI,) if args.ui_only else (HOSTED, UI)
+                if args.platform == "tvos":
+                    scheme, selectors = "MoonfinNativeTV", (TV_SEED, TV_UI)
+                    env.update({
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": fields["URL"],
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": name,
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
+                    })
+                else:
+                    scheme, selectors = "MoonfinNative", (IPHONE_UI,) if args.ui_only else (HOSTED, IPHONE_UI)
                 try:
                     subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                                    "-scheme", "MoonfinNative", "-derivedDataPath", str(args.derived_data.resolve()),
+                                    "-scheme", scheme, "-derivedDataPath", str(args.derived_data.resolve()),
                                     "-destination", "id=" + args.device, "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                                     "COMPILER_INDEX_STORE_ENABLE=NO", "-parallel-testing-enabled", "NO",
                                     *["-only-testing:" + selector for selector in selectors],

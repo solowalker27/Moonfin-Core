@@ -14886,6 +14886,256 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(final.wrongViewer, 0)
     }
 
+    @MainActor
+    func testStockJellyfinAppleTVLibraryActivitySortKeepsExactFocus() async throws {
+        struct Stock: Decodable {
+            struct Library: Decodable {
+                let id: String
+                let title: String
+                let ids: [String: String]
+                let orders: [String: [String]]
+            }
+            let libraries: [String: Library]
+            let denied: String
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let parent: String
+                let itemType: String
+                let sort: String
+                let direction: String
+                let favorite: Bool
+                let recursive: Bool
+                let collapses: Bool
+                let ids: [String]
+            }
+            let pages: [Page]
+            let details: [String]
+            let writes: [String]
+            let playback: [String]
+            let wrongViewer: Int
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LIBRARY_ACTIVITY_SORT_"
+        guard let url = env[prefix + "URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run the ordinary stock Jellyfin Apple TV Library activity sort fixture and viewer seed.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let movies = try XCTUnwrap(stock.libraries["Movie"])
+        let shows = try XCTUnwrap(stock.libraries["Series"])
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-mergeOpenServerLibraries", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        func control(_ id: String) -> XCUIElement { element(id, in: app) }
+        func card(_ id: String) -> XCUIElement { control("catalog.item." + id) }
+        func libraryFocused(_ library: Stock.Library) -> Bool {
+            hasTVPlaylistFocus(control("catalog.library." + library.id)) ||
+                hasTVPlaylistFocus(app.cells[library.title].firstMatch)
+        }
+        func requireFocus(_ control: XCUIElement) {
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                self.hasTVPlaylistFocus(control)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [focus], timeout: timeout), .completed, app.debugDescription)
+        }
+
+        let librariesTab = control("Libraries")
+        let homeTab = control("Home")
+        let options = control("catalog.view-options")
+        let genres = control("catalog.genres")
+        let jump = control("catalog.alphabet.jump")
+        let sort = control("Sort By")
+
+        func open(_ library: Stock.Library) throws {
+            let cell = app.cells[library.title].firstMatch
+            if !cell.exists { remote.press(.select) }
+            XCTAssertTrue(cell.waitForExistence(timeout: timeout), app.debugDescription)
+            let peer = library.id == movies.id ? shows : movies
+            for _ in 0..<8 where !libraryFocused(library) {
+                if libraryFocused(peer), app.cells[peer.title].firstMatch.frame.midY > cell.frame.midY {
+                    remote.press(.up)
+                } else {
+                    remote.press(.down)
+                }
+            }
+            XCTAssertTrue(libraryFocused(library), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[library.title].waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(card(try XCTUnwrap(library.ids["A Archive"])).waitForExistence(timeout: timeout), app.debugDescription)
+        }
+
+        func openViewOptions() {
+            for _ in 0..<6 where ![options, genres, jump].contains(where: hasTVPlaylistFocus) { remote.press(.up) }
+            if hasTVPlaylistFocus(jump) { remote.press(.left) }
+            for _ in 0..<2 where !hasTVPlaylistFocus(options) { remote.press(.right) }
+            requireFocus(options)
+            remote.press(.select)
+            XCTAssertTrue(sort.waitForExistence(timeout: timeout), app.debugDescription)
+        }
+
+        func isMenuFocused(_ title: String) -> Bool {
+            guard let snapshot = try? app.snapshot() else { return false }
+            func contains(_ node: any XCUIElementSnapshot) -> Bool {
+                node.label == title || node.identifier == title || node.children.contains(where: contains)
+            }
+            var pending: [(any XCUIElementSnapshot, (any XCUIElementSnapshot)?)] = [(snapshot, nil)]
+            while let (node, parent) = pending.popLast() {
+                let cell = node.elementType == .cell ? node : parent
+                if node.hasFocus && (contains(node) || cell.map(contains) == true) { return true }
+                pending.append(contentsOf: node.children.map { ($0, cell) })
+            }
+            return false
+        }
+
+        func selectMenu(_ title: String) {
+            XCTAssertTrue(control(title).waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<18 where !isMenuFocused(title) { remote.press(.down) }
+            for _ in 0..<18 where !isMenuFocused(title) { remote.press(.up) }
+            XCTAssertTrue(isMenuFocused(title), app.debugDescription)
+            remote.press(.select)
+        }
+
+        func finishMenu(_ labels: [String]) {
+            for label in labels where !control(label).waitForNonExistence(timeout: 1) { remote.press(.menu) }
+            XCTAssertTrue(sort.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+
+        func favorites(_ library: Stock.Library) throws {
+            openViewOptions()
+            selectMenu("Favorites Only")
+            finishMenu(["Favorites Only", "Sort By"])
+            XCTAssertTrue(card(try XCTUnwrap(library.ids["Unfavorited Archive"])).waitForNonExistence(timeout: timeout))
+        }
+
+        func expectOrder(_ ids: [String], in library: Stock.Library) throws {
+            let cards = ids.map(card)
+            for tile in cards { XCTAssertTrue(tile.waitForExistence(timeout: timeout), app.debugDescription) }
+            let order = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                zip(cards, cards.dropFirst()).allSatisfy { left, right in
+                    left.frame.midX < right.frame.midX && abs(left.frame.midY - right.frame.midY) < 20
+                }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [order], timeout: timeout), .completed, app.debugDescription)
+            XCTAssertFalse(card(try XCTUnwrap(library.ids["Unfavorited Archive"])).exists)
+            XCTAssertFalse(card(stock.denied).exists)
+        }
+
+        func verify(_ library: Stock.Library, type: String, key: String, direction: String) async throws {
+            let before = try await receipt()
+            let date = key == "DateLastContentAdded,SortName"
+            let descending = direction == "Descending"
+            let group = date ? "Date Episode Added" : "Play Count"
+            let label = date ? (descending ? "Most Recent First" : "Oldest First") : (descending ? "Highest First" : "Lowest First")
+            openViewOptions()
+            selectMenu("Sort By")
+            XCTAssertEqual(control("Date Episode Added").exists, type == "Series", app.debugDescription)
+            selectMenu(group)
+            selectMenu(label)
+            finishMenu([label, group, "Sort By"])
+            var loaded = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(10)
+            while loaded.pages.count <= before.pages.count && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                loaded = try await receipt()
+            }
+            let reads = loaded.pages.dropFirst(before.pages.count)
+            XCTAssertEqual(reads.count, 1)
+            let page = try XCTUnwrap(reads.first)
+            XCTAssertEqual(page.parent, library.id)
+            XCTAssertEqual(page.itemType, type)
+            XCTAssertEqual(page.sort, key)
+            XCTAssertEqual(page.direction, direction)
+            XCTAssertTrue(page.favorite && page.recursive && !page.collapses)
+            let order = try XCTUnwrap(library.orders[key + ":" + direction])
+            XCTAssertEqual(page.ids, order)
+            try expectOrder(order, in: library)
+        }
+
+        func detailsAndBack(_ library: Stock.Library, order: [String]) async throws {
+            let baseline = try await receipt()
+            let id = try XCTUnwrap(library.ids["B Archive"])
+            let selected = card(id)
+            let cards = order.map(card)
+            for _ in 0..<6 where !cards.contains(where: hasTVPlaylistFocus) { remote.press(.down) }
+            for _ in 0..<4 where !hasTVPlaylistFocus(selected) {
+                let current = cards.first(where: hasTVPlaylistFocus)
+                remote.press((current?.frame.midX ?? 0) > selected.frame.midX ? .left : .right)
+            }
+            requireFocus(selected)
+            remote.press(.select)
+            let details = app.navigationBars["Details"].firstMatch
+            XCTAssertTrue(details.waitForExistence(timeout: timeout), app.debugDescription)
+            let exact = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", "B Archive"
+            )).firstMatch
+            XCTAssertTrue(exact.waitForExistence(timeout: timeout), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(app.navigationBars[library.title].exists, app.debugDescription)
+            requireFocus(selected)
+            remote.press(.left)
+            requireFocus(card(try XCTUnwrap(order.dropLast().last)))
+            remote.press(.right)
+            requireFocus(selected)
+            try expectOrder(order, in: library)
+            let after = try await receipt()
+            XCTAssertEqual(after.pages.count, baseline.pages.count)
+            XCTAssertTrue(after.details.contains(id))
+        }
+
+        XCTAssertTrue(librariesTab.waitForExistence(timeout: timeout), app.debugDescription)
+        for _ in 0..<6 where ![homeTab, librariesTab].contains(where: hasTVPlaylistFocus) { remote.press(.up) }
+        if !hasTVPlaylistFocus(librariesTab) { remote.press(.right) }
+        requireFocus(librariesTab)
+
+        try open(movies)
+        try favorites(movies)
+        try await verify(movies, type: "Movie", key: "PlayCount,SortName", direction: "Ascending")
+        try await verify(movies, type: "Movie", key: "PlayCount,SortName", direction: "Descending")
+        let movieOrder = try XCTUnwrap(movies.orders["PlayCount,SortName:Descending"])
+        try await detailsAndBack(movies, order: movieOrder)
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars[movies.title].waitForNonExistence(timeout: timeout), app.debugDescription)
+
+        try open(shows)
+        let showReceipt = try await receipt()
+        let startingShows = try XCTUnwrap(showReceipt.pages.last)
+        XCTAssertEqual(startingShows.parent, shows.id)
+        XCTAssertEqual(startingShows.sort, "SortName")
+        XCTAssertFalse(startingShows.favorite)
+        try favorites(shows)
+        try await verify(shows, type: "Series", key: "PlayCount,SortName", direction: "Ascending")
+        try await verify(shows, type: "Series", key: "PlayCount,SortName", direction: "Descending")
+        try await verify(shows, type: "Series", key: "DateLastContentAdded,SortName", direction: "Ascending")
+        try await verify(shows, type: "Series", key: "DateLastContentAdded,SortName", direction: "Descending")
+        try await detailsAndBack(shows, order: try XCTUnwrap(shows.orders["DateLastContentAdded,SortName:Descending"]))
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars[shows.title].waitForNonExistence(timeout: timeout), app.debugDescription)
+
+        try open(movies)
+        try expectOrder(movieOrder, in: movies)
+        let last = try await receipt()
+        XCTAssertEqual(last.pages.last?.parent, movies.id)
+        XCTAssertEqual(last.pages.last?.sort, "PlayCount,SortName")
+        XCTAssertEqual(last.pages.last?.direction, "Descending")
+        XCTAssertTrue(last.pages.last?.favorite == true)
+        XCTAssertEqual(last.wrongViewer, 0)
+        XCTAssertTrue(last.writes.isEmpty && last.playback.isEmpty)
+    }
+
     // test/data/viewmodels/library_browse_filters_test.dart clears every criterion in the current scope.
     @MainActor
     func testAppleTVJellyfinClearFiltersRecoversAnEmptyLibraryAndRestoresItsAlphabet() async throws {

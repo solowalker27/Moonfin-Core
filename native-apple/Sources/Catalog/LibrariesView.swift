@@ -869,8 +869,11 @@ struct LibraryItemsView: View {
     }
 
     private var activitySortScope: GenreScope? {
+        #if os(iOS) || os(tvOS)
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, folderProfileRevision != nil else { return nil }
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard folderProfileRevision != nil else { return nil }
         return folderMode?.activitySortScope
         #else
         return nil
