@@ -172,6 +172,14 @@ struct PlaybackServer {
            request.serverKind == .jellyfin, !googleCast, !request.isAudio, !request.isLive {
             selectedTracks = nil
         }
+        #if os(iOS)
+        if preferringNativeJellyfinSubtitle, let selection = selectedTracks, selection.prefersNativeJellyfinMovieSubtitleOff,
+           selection.subtitles == .off, selection.audioIndex == nil, request.serverKind == .jellyfin,
+           request.isMovie, !request.isEpisode, !request.isLive, !request.isAudio, !googleCast, !forceTranscoding,
+           requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame {
+            selectedTracks = nil
+        }
+        #endif
         if let jellyfinBitmapSelection, request.serverKind == .jellyfin, !googleCast, let requestedSource {
             var selection = selectedTracks ?? PlaybackTrackSelection()
             selection.changeSource(to: requestedSource)

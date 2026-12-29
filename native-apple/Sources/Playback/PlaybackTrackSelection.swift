@@ -31,6 +31,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var subtitles = PlaybackSubtitleChoice.automatic
     var prefersNativeJellyfinSeriesSubtitle = false
     var prefersNativeJellyfinExternalPGS = false
+    var prefersNativeJellyfinMovieSubtitleOff = false
     var embeddedJellyfinPGS: EmbeddedJellyfinPGS?
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
 
@@ -49,6 +50,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         subtitles = .automatic
         prefersNativeJellyfinSeriesSubtitle = false
         prefersNativeJellyfinExternalPGS = false
+        prefersNativeJellyfinMovieSubtitleOff = false
         embeddedJellyfinPGS = nil
         jellyfinExternalSubRip = nil
     }

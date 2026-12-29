@@ -3,6 +3,71 @@ import XCTest
 @testable import MoonfinNative
 
 final class PlaybackInformationTests: XCTestCase {
+    #if os(iOS)
+    @MainActor
+    func testStockJellyfinIPhoneMovieOffClearsTheExactNativeLegibleGroup() async throws {
+        struct Movie: Decodable {
+            let title: String
+            let item: String
+            let source: String
+            let startTicks: Int64
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let user = env["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let data = env["MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the canonical stock Jellyfin Movie subtitle fixture.")
+        }
+        let movie = try XCTUnwrap(JSONDecoder().decode([Movie].self, from: data).first)
+        XCTAssertEqual(movie.item, movie.source)
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: user, password: password,
+                                                   deviceID: "fixture-native-movie-subtitles-off")
+        var request = PlaybackRequest(title: movie.title, itemID: movie.item, serverURL: address,
+                                      userID: viewer.userID, authorization: viewer.authorization, accessToken: viewer.token,
+                                      usesJellyfinEDL: true, mediaSourceID: movie.source, deviceID: viewer.deviceID,
+                                      serverKind: .jellyfin, accountID: viewer.accountID, isMovie: true)
+        let english = AVPlayerMediaSelectionCriteria(preferredLanguages: ["en"], preferredMediaCharacteristics: [])
+        let automatic = NativePlayerSession(request: request)
+        defer { automatic.stop() }
+        automatic.player.setMediaSelectionCriteria(english, forMediaCharacteristic: .legible)
+        await automatic.start()
+        automatic.player.pause()
+        let automaticItem = try XCTUnwrap(automatic.player.currentItem)
+        let loadedAutomatic = try await automaticItem.asset.loadMediaSelectionGroup(for: .legible)
+        let automaticGroup = try XCTUnwrap(loadedAutomatic)
+        XCTAssertNotNil(automaticItem.currentMediaSelection.selectedMediaOption(in: automaticGroup))
+        let nativeAudio = try await automaticItem.asset.loadMediaSelectionGroup(for: .audible)
+        let automaticAudio = try XCTUnwrap(automaticItem.currentMediaSelection.selectedMediaOption(in: try XCTUnwrap(nativeAudio)))
+        XCTAssertEqual(automatic.playbackInformation?.methodTitle, "Direct Play")
+        automatic.stop()
+
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: movie.source)
+        selection.subtitles = .off
+        selection.prefersNativeJellyfinMovieSubtitleOff = true
+        request.trackSelection = selection
+        let explicit = NativePlayerSession(request: request)
+        defer { explicit.stop() }
+        explicit.player.setMediaSelectionCriteria(english, forMediaCharacteristic: .legible)
+        await explicit.start()
+        explicit.player.pause()
+        let item = try XCTUnwrap(explicit.player.currentItem)
+        let loadedGroup = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let group = try XCTUnwrap(loadedGroup)
+        XCTAssertTrue(group.allowsEmptySelection)
+        XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: group))
+        let offAudio = try await item.asset.loadMediaSelectionGroup(for: .audible)
+        let audible = try XCTUnwrap(item.currentMediaSelection.selectedMediaOption(in: try XCTUnwrap(offAudio)))
+        XCTAssertEqual(audible.displayName, automaticAudio.displayName, "Explicit subtitle Off keeps the Automatic audio selection.")
+        XCTAssertNil(explicit.selectedExternalSubtitle)
+        XCTAssertEqual(explicit.playbackInformation?.methodTitle, "Direct Play")
+        XCTAssertEqual(explicit.remoteSubtitleTarget?.sourceID, movie.source)
+        XCTAssertEqual(explicit.navigationPosition, Double(movie.startTicks) / 10_000_000, accuracy: 0.7)
+    }
+    #endif
+
     func testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback() throws {
         let data = Data("""
         {

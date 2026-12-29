@@ -1330,6 +1330,14 @@ struct MediaDetailView: View {
                         break
                     }
                 }
+                #if os(iOS)
+                if current.type == "Movie", let scope = nativePGSScope, scope.sourceID == choices.sourceID,
+                   scope.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,
+                   details.container == "MP4", choices.subtitles == .off, choices.audioIndex == nil,
+                   !choices.prefersNativeJellyfinExternalPGS {
+                    choices.prefersNativeJellyfinMovieSubtitleOff = true
+                }
+                #endif
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
             }

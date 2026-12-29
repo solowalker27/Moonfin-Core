@@ -6110,6 +6110,155 @@ final class PlaybackInformationUITests: XCTestCase {
         })
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneMovieDetailsOffKeepsTheExactNativeSource() async throws {
+        struct Movie: Decodable {
+            let title: String
+            let item: String
+            let source: String
+            let startTicks: Int64
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let user = env["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let data = env["MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the canonical stock Jellyfin Movie subtitle fixture.")
+        }
+        let movies = try JSONDecoder().decode([Movie].self, from: data)
+        XCTAssertEqual(movies.count, 2)
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+
+        func tapDetails(_ control: XCUIElement) {
+            for _ in 0..<5 where !control.isHittable { app.swipeUp() }
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
+        }
+
+        let fallbackOnly = env["MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF_FALLBACK"] == "1"
+        for (index, movie) in movies.enumerated() where !fallbackOnly || index == 1 {
+            let direct = index == 0
+            let previous = try await stockSubtitleReports(address: address, key: key).count
+            func reports() async throws -> [SubtitleReport] {
+                Array(try await stockSubtitleReports(address: address, key: key).dropFirst(previous))
+            }
+            func wait(_ message: String, matching: ([SubtitleReport]) -> Bool) async throws -> [SubtitleReport] {
+                let deadline = ContinuousClock.now + .seconds(20)
+                var ledger = try await reports()
+                while !matching(ledger), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(160))
+                    ledger = try await reports()
+                }
+                XCTAssertTrue(matching(ledger), message)
+                return ledger
+            }
+
+            openStockTab("Search", in: app)
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 6))
+            search.tap()
+            if let earlier = search.value as? String, earlier != movie.title {
+                let clear = search.buttons["Clear text"].firstMatch
+                if clear.exists { clear.tap() }
+                else if !earlier.isEmpty, earlier != search.placeholderValue {
+                    search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: earlier.count))
+                }
+                search.typeText(movie.title)
+            }
+            let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+            if keyboardSearch.isHittable { keyboardSearch.tap() }
+            let result = app.buttons["catalog.item.\(movie.item)"].firstMatch
+            XCTAssertTrue(result.waitForExistence(timeout: 10), app.debugDescription)
+            result.tap()
+            let subtitles = app.buttons["detail.subtitles"].firstMatch
+            let audio = app.buttons["detail.audio"].firstMatch
+            tapDetails(subtitles)
+            let sheet = app.navigationBars["Subtitle Track"]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 6))
+            let off = app.buttons["Off"].firstMatch
+            XCTAssertTrue(off.waitForExistence(timeout: 6))
+            off.tap()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 6))
+            XCTAssertEqual(subtitles.value as? String, "Off")
+            XCTAssertEqual(audio.value as? String, "Automatic")
+            let beforePlay = try await reports()
+            XCTAssertTrue(beforePlay.isEmpty)
+
+            let play = app.buttons["detail.play"].firstMatch
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            openPlayback(in: app)
+            let startLedger = try await wait("The chosen canonical Movie must start on its exact original EDL clock.") {
+                $0.contains { $0.event == "start" && $0.item == movie.item && $0.source == movie.source }
+            }
+            let start = try XCTUnwrap(startLedger.first { $0.event == "start" })
+            let session = try XCTUnwrap(start.session)
+            XCTAssertTrue(start.authorized)
+            XCTAssertEqual(start.status, 204)
+            XCTAssertEqual(start.method, direct ? "DirectPlay" : "Transcode")
+            XCTAssertEqual(start.ticks, movie.startTicks)
+            let negotiations = startLedger.filter { $0.event == "negotiate" }
+            XCTAssertTrue(negotiations.allSatisfy {
+                $0.item == movie.item && $0.source == movie.source && $0.authorized && $0.requestedAudioIndex == nil
+            })
+            XCTAssertEqual(negotiations.map(\.allowsDirectPlay), direct ? [true] : [true, false])
+            XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, -1])
+            if !direct {
+                let abandoned = try XCTUnwrap(negotiations.first?.session)
+                let retired = try XCTUnwrap(startLedger.firstIndex {
+                    $0.event == "encoderRelease" && $0.session == abandoned && $0.status == 204
+                })
+                let fallback = try XCTUnwrap(startLedger.firstIndex { $0.event == "negotiate" && $0.allowsDirectPlay == false })
+                XCTAssertLessThan(retired, fallback)
+            }
+
+            let nativePause = nativeTransport(in: app, paused: false).firstMatch
+            let nativePlay = nativeTransport(in: app, paused: true).firstMatch
+            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            let paused = try await wait("Native Pause must hold the original source.") {
+                $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true }
+            }
+            let clock = try XCTUnwrap(paused.last { $0.event == "progress" && $0.session == session && $0.paused == true }?.ticks)
+            XCTAssertGreaterThanOrEqual(clock, movie.startTicks)
+            if direct {
+                let caption = app.buttons["playback.externalSubtitles"].firstMatch
+                if !caption.isHittable { tapPicture(in: app) }
+                XCTAssertTrue(caption.waitForExistence(timeout: 6), app.debugDescription)
+                XCTAssertEqual(caption.value as? String, "Off")
+            }
+
+            await closeNativePlayer(in: app, returningTo: movie.title, checksClosePixels: true, scrollsToReturnedTitle: true)
+            let ended = try await wait("Close must send one accepted Stop for the original Movie.") {
+                $0.contains { $0.event == "stop" && $0.session == session && $0.status == 204 }
+                    && (direct || $0.contains { $0.event == "encoderRelease" && $0.session == session })
+            }
+            XCTAssertEqual(ended.filter { $0.event == "stop" }.map(\.ticks), [clock])
+            XCTAssertEqual(ended.filter { $0.event == "start" }.map(\.session), [session])
+            XCTAssertEqual(ended.filter { $0.event == "edl" }.map(\.source), [movie.source])
+            XCTAssertFalse(ended.contains { $0.event == "subtitle" })
+            func normalizedID(_ value: String) -> String {
+                value.replacingOccurrences(of: "-", with: "").lowercased()
+            }
+            XCTAssertTrue(ended.filter { ["start", "progress", "stop", "stream", "hls"].contains($0.event) }.allSatisfy {
+                let itemMatches = $0.event == "hls" ? normalizedID($0.item) == normalizedID(movie.item) : $0.item == movie.item
+                return itemMatches && $0.source == movie.source && $0.session == session && $0.authorized
+            })
+            if direct {
+                XCTAssertTrue(ended.contains { $0.event == "stream" && [200, 206].contains($0.status) })
+                XCTAssertFalse(ended.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+            } else {
+                XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200 })
+            }
+        }
+    }
+
     // The reference track tiles hold an edition-specific choice until Play, and Cancel leaves it untouched.
     @MainActor
     func testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff() async throws {
