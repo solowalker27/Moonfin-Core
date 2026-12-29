@@ -13,13 +13,17 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Movies Library Group by Parental Rating | Audit the pinned severity order and exact authorized stock OfficialRating values | Verify ordered groups and Unrated, Details and Back focus, saved viewer and library scope, and independent Years and Folder View. |
-| Jellyfin iPhone HLS Audio choice after a manual Episode pick | Audit the exact phone Episodes picker and reuse verified manual ownership | Verify exact selected Episode, reordered authorized audio, unchanged Cancel, and owed Stop and encoder cleanup. |
-| Jellyfin Apple TV HLS Audio with active embedded PGS | Audit exact authenticated streamed SUP and the verified HLS Audio handoff | Verify a retained original bitmap, genuine alternate audio, refused or mismatched safe path, original source time and native controls. |
+| Jellyfin iPhone Movie Search contextual Play and Resume | Audit the Flutter Search context action and native catalog playback routing | Verify an exact local Movie from zero or its bookmark, an inert dismissal, ordinary Details and Back to the same Search. |
+| Jellyfin iPhone HLS Audio with active embedded PGS | Audit the signed Apple TV handoff and the phone’s existing bitmap playback | Verify the exact retained bitmap and alternate audio, source time, native controls and safe refusal on iPhone. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV HLS Audio with active embedded PGS, `d1c13895c`. Five signed stock cases verified one authenticated bitmap read, the original bitmap through held Stop, 880 Hz audio at original EDL second 4, the next exact bitmap after the edit at second 16, and native Play/Pause and Close. Stop refusal, a changed same-index subtitle descriptor, SRT and Off passed. The generic iPhone build passed. Dedicated resources were retired.
+
+- Jellyfin iPhone HLS Audio after a manual Episode pick, `0c1cf109e`. Five signed stock cases verified picker dismissal, exact old Stop and encoder release before successor playback, reordered 960 Hz at the new Episode’s EDL second 9, both refusal paths, Close during a held Stop, and stock default on ambiguity. Automatic Next Up passed. An additional Direct Play external PGS control fetched both exact sidecars and opened the successor, then timed out at XCTest Pause. Its rendered successor bitmap and Close remain to be reconfirmed. Dedicated resources were retired.
 
 - Jellyfin Apple TV Movies Library Group by Decade, `912f09e04`. Eight signed stock checks verified native decade shelves with Unknown last, raw-page continuation, exact bookmark playback and Back, Years, Folder View and viewer and library settings. Stock saved the position at one accepted Stop and signed iPhone passed. Dedicated resources were retired.
 
