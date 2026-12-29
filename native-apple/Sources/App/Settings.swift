@@ -31,6 +31,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
     #if os(iOS)
+    @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
     @AppStorage(IPhonePlayerButtonPreferences.storageKey) private var iPhonePlayerButtonsData = Data()
     #endif
@@ -129,6 +130,7 @@ struct MoonfinSettingsView: View {
         #else
         let platform = SettingsSearchIndex.Scope.Platform.tv
         #endif
+        if offersLibraryCollectionGrouping { verified.insert(.libraryCollectionGrouping) }
         if offersSkipAutoHide { verified.insert(.skipAutoHide) }
         if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
         return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
@@ -313,6 +315,7 @@ struct MoonfinSettingsView: View {
                 familySettings
                 calendarSection
                 appearanceSettings
+                librarySettings()
                 #if os(tvOS)
                 if !demo { topShelfSettings }
                 #endif
@@ -417,6 +420,8 @@ struct MoonfinSettingsView: View {
         switch selection.result.route {
         case .account, .serverPassword, .serverMessages:
             return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
+        case .libraryCollectionGrouping:
+            return AnyView(focusedSettings("Libraries", anchor: nil) { librarySettings(showHeader: false) })
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
         case .playerButtons:
@@ -503,6 +508,35 @@ struct MoonfinSettingsView: View {
                     proxy.scrollTo(anchor, anchor: .center)
                 }
         }
+    }
+
+    private var offersLibraryCollectionGrouping: Bool {
+        isPhone && !demo && !kidsModePolicy.enabled && !accounts.kidsMode.isEnabled &&
+            accounts.active?.kind == .jellyfin && accounts.active?.token.isEmpty == false
+    }
+
+    @ViewBuilder private func librarySettings(showHeader: Bool = true) -> some View {
+        #if os(iOS)
+        if offersLibraryCollectionGrouping, let viewer = accounts.active {
+            let revision = accounts.activeProfileRevision
+            Section {
+                Toggle("Group Items into Collections", isOn: Binding(get: {
+                    LibraryCollectionGroupingDefaults(data: collectionGroupingDefaultData).isEnabled(for: viewer.accountID)
+                }, set: { enabled in
+                    guard offersLibraryCollectionGrouping, accounts.active == viewer,
+                          accounts.activeProfileRevision == revision else { return }
+                    var defaults = LibraryCollectionGroupingDefaults(data: collectionGroupingDefaultData)
+                    defaults.setEnabled(enabled, for: viewer.accountID)
+                    collectionGroupingDefaultData = defaults.data
+                }))
+                .accessibilityIdentifier("settings.library.group-collections")
+            } header: {
+                if showHeader { Text("Libraries") }
+            } footer: {
+                Text("Use View Options to override this default in a movie or TV show library.")
+            }
+        }
+        #endif
     }
 
     @ViewBuilder private var accountSettings: some View {

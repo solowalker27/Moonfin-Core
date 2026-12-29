@@ -3,7 +3,7 @@ import Foundation
 enum SettingsSearchIndex {
     enum Route: String {
         case account, profilePIN, quickConnect, serverPassword, serverMessages, certificate, remoteControl, moonbaseAddress
-        case administration, family, calendar
+        case administration, family, calendar, libraryCollectionGrouping
         case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, screensaver, topShelf
         case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipBack, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
         case secondarySubtitles, subtitleDownloadLanguages, replaceCreditsWithNextUp, skipAutoHide, playerZoomMode, clickpadSeeking, playerButtons
@@ -18,6 +18,7 @@ enum SettingsSearchIndex {
             case .moonbaseAddress: "network"
             case .administration: "server.rack"
             case .family: "person.2.fill"
+            case .libraryCollectionGrouping: "rectangle.stack"
             case .calendar: "calendar"
             case .appearance, .personalRating, .appTheme, .themeStore, .detailStyle: "paintpalette"
             case .homeRows, .mediaBar, .mediaBarSources: "rectangle.grid.1x2"
@@ -42,7 +43,7 @@ enum SettingsSearchIndex {
     struct Scope {
         enum Platform { case mobile, tv }
         enum Feature: Hashable {
-            case administration, serverMessages, certificate, moonbaseAddress, calendar, screensaver
+            case administration, serverMessages, certificate, moonbaseAddress, calendar, screensaver, libraryCollectionGrouping
             case watchParties, syncPlay, nextUp, nextAirDate, replaceCreditsWithNextUp, skipAutoHide
         }
 
@@ -68,6 +69,8 @@ enum SettingsSearchIndex {
             case .moonbaseAddress: return kind == .plex && verified.contains(.moonbaseAddress)
             case .administration: return kind != nil && kind != .plex && verified.contains(.administration)
             case .family: return demo || kind != nil
+            case .libraryCollectionGrouping:
+                return platform == .mobile && kind == .jellyfin && !demo && verified.contains(.libraryCollectionGrouping)
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
             case .topShelf, .playerZoomMode, .clickpadSeeking: return platform == .tv && kind == .jellyfin && !demo
@@ -145,6 +148,8 @@ enum SettingsSearchIndex {
         .init("administration", "Server Administration", .administration, ["Server"], keywords: "admin server dashboard users plugins backups scheduled tasks"),
         .init("kids-mode", "Kids Mode", .family, ["Family"], keywords: "parental controls child restrictions"),
         .init("calendar", "Calendar Settings", .calendar, keywords: "release schedule sonarr radarr reminders"),
+        .init("library-group-collections", "Group Items into Collections", .libraryCollectionGrouping, ["Libraries"],
+              keywords: "movie series box set collapse grouping default"),
         .init("appearance", "Appearance", .appearance, keywords: "dark mode light mode display system colors", anchor: "appearance"),
         .init("app-theme", "App Theme", .appTheme, ["Appearance"], keywords: "built-in themes colors background"),
         .init("theme-store", "Theme Store", .themeStore, ["Appearance"], keywords: "community browser themes import saved install"),

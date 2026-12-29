@@ -48,6 +48,10 @@ TV_LIBRARY_GROUPED_FAVORITE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTes
                                     "testSeedAppleTVJellyfinGroupedFavoritesViewer")
 IPHONE_LIBRARY_COLLECTIONS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                   "testStockIPhoneJellyfinFlatLibraryCollections")
+IPHONE_LIBRARY_COLLECTION_DEFAULT_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                                          "testStockIPhoneJellyfinLibraryCollectionDefaultIsProfileScoped")
+IPHONE_LIBRARY_COLLECTION_DEFAULT_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                                              "testIPhoneCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides")
 TV_LIBRARY_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                "testAppleTVJellyfinFlatLibraryCollections")
 IPHONE_LIBRARY_COLLECTIONS_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
@@ -1084,7 +1088,8 @@ class LibraryCollectionBrowseRelay(TVLibraryDecadeRelay):
         server = self.server
         if route.path.endswith("/Items"):
             parent = query.get("parentid")
-            authorized = self.request_viewer() == server.viewer_id and route.path == f"/Users/{server.viewer_id}/Items"
+            viewer = self.request_viewer()
+            authorized = viewer in server.roles and route.path == f"/Users/{viewer}/Items"
             if parent in server.collection_members or (parent in server.collection_libraries and "collapseboxsetitems" in query):
                 response = json.loads(body) if status == 200 else {}
                 items = response.get("Items", [])
@@ -1094,7 +1099,7 @@ class LibraryCollectionBrowseRelay(TVLibraryDecadeRelay):
                             recursive=query.get("recursive", ""), ids=[item["Id"] for item in items]))
                     else:
                         server.receipt["collectionPages"].append(dict(parent=parent, status=status, authorized=authorized,
-                            collapse=query["collapseboxsetitems"], filters=query.get("filters", ""),
+                            role=server.roles.get(viewer), collapse=query["collapseboxsetitems"], filters=query.get("filters", ""),
                             offset=int(query.get("startindex", "0")), count=len(items), total=response.get("TotalRecordCount"),
                             types=query.get("includeitemtypes", ""), excluded=query.get("excludeitemtypes", ""),
                             recursive=query.get("recursive", ""), boxes=[item["Id"] for item in items if item["Type"] == "BoxSet"]))
@@ -1387,6 +1392,8 @@ def main():
                       help="Exercise opt-in, stock Collection collapsing for local Apple TV Movie and Series Browse.")
     mode.add_argument("--iphone-library-collections", action="store_true",
                       help="Exercise opt-in, stock Collection collapsing for local iPhone Movie and Series Browse.")
+    mode.add_argument("--iphone-library-collection-default", action="store_true",
+                      help="Exercise the scoped iPhone Settings Collection default and independent library overrides.")
     mode.add_argument("--iphone-library-groups", action="store_true", help="Exercise iPhone Movie and Series grouping by all stock metadata.")
     mode.add_argument("--tv-library-series-groups", action="store_true", help="Exercise Apple TV Series grouping by all stock metadata.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
@@ -1403,14 +1410,15 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    library_collections = options.iphone_library_collections or options.tv_library_collections
+    library_collections = (options.iphone_library_collections or options.tv_library_collections or
+                           options.iphone_library_collection_default)
     iphone_genre_library_filter = options.iphone_genre_library_filter or options.iphone_home_genre_library_filter
     tv_genre_library_filter = options.tv_genre_library_filter or options.tv_home_genre_library_filter
     home_genre_library_filter = options.iphone_home_genre_library_filter or options.tv_home_genre_library_filter
     genre_library_filter = iphone_genre_library_filter or tv_genre_library_filter
     genre_groups = options.iphone_library_genre_groups or options.tv_library_genre_groups or genre_library_filter
     iphone_groups = (options.iphone_library_groups or options.iphone_library_genre_groups or
-                     iphone_genre_library_filter or options.iphone_library_collections)
+                     iphone_genre_library_filter or (library_collections and not options.tv_library_collections))
     series_groups = (iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups or
                      tv_genre_library_filter or options.tv_library_collections)
     grouped_favorite = options.tv_library_grouped_favorite_focus
@@ -1455,6 +1463,8 @@ def main():
     elif library_collections:
         if options.tv_library_collections:
             fixture, test = "tv-library-collections", TV_LIBRARY_COLLECTIONS_TEST
+        elif options.iphone_library_collection_default:
+            fixture, test = "iphone-library-collection-default", IPHONE_LIBRARY_COLLECTION_DEFAULT_TEST
         else:
             fixture, test = "iphone-library-collections", IPHONE_LIBRARY_COLLECTIONS_TEST
         handler = LibraryCollectionBrowseRelay
@@ -1787,6 +1797,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_HOME_GENRE_LIBRARY_FILTER":
                         "1" if options.tv_home_genre_library_filter else "",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_COLLECTION_DEFAULT":
+                        "1" if options.iphone_library_collection_default else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_TV_SEARCH_MOVIE_CONTEXT": "1" if options.tv_search_movie_context else "",
@@ -1820,6 +1832,8 @@ def main():
                     if not tv:
                         tests.extend(("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers",
                                       IPHONE_LIBRARY_COLLECTIONS_CONTRACT))
+                        if options.iphone_library_collection_default:
+                            tests.append(IPHONE_LIBRARY_COLLECTION_DEFAULT_CONTRACT)
                 elif genre_groups:
                     if not tv:
                         preferences = "MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
@@ -1874,7 +1888,27 @@ def main():
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
-                    if library_collections:
+                    if options.iphone_library_collection_default:
+                        pages = relay.receipt["collectionPages"]
+                        movie, series = (fixture_values[key] for key in ("OWNED", "SERIES"))
+                        collapsed = [page for page in pages if page["collapse"] == "true"]
+                        assert [page["parent"] for page in collapsed] == [movie, series, movie]
+                        for page in collapsed:
+                            kind = "MOVIE" if page["parent"] == movie else "SERIES"
+                            item_type = "Movie" if kind == "MOVIE" else "Series"
+                            assert (page["role"] == "owner" and page["authorized"] and page["status"] == 200 and
+                                    page["offset"] == 0 and page["count"] == 60 and page["total"] == 61 and
+                                    page["recursive"] == "true" and not page["excluded"] and
+                                    page["types"] == item_type + ",BoxSet" and
+                                    page["boxes"] == [fixture_values[kind + "_COLLECTION"]])
+                        uncollapsed = [page for page in pages if page["parent"] == movie and page["collapse"] == "false"]
+                        assert [(page["role"], page["recursive"], page["types"], page["total"]) for page in uncollapsed] == [
+                            ("owner", "true", "Movie", 62), ("peer", "true", "Movie", 62), ("owner", "true", "Movie", 62),
+                            ("owner", "false", "Folder,CollectionFolder,UserView,PhotoAlbum", 1), ("owner", "false", "", 60)]
+                        assert all(page["status"] == 200 and page["authorized"] and page["offset"] == 0 and
+                                   not page["boxes"] for page in uncollapsed)
+                        assert not relay.receipt["writes"] and not relay.receipt["transport"]
+                    elif library_collections:
                         for key, parent, kind in (("MOVIE", fixture_values["OWNED"], "Movie"),
                                                   ("SERIES", fixture_values["SERIES"], "Series")):
                             collection = fixture_values[f"{key}_COLLECTION"]

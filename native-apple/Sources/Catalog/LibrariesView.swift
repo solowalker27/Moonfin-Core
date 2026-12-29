@@ -371,12 +371,13 @@ struct JellyfinFolderBrowse {
         let directoriesFirst: Bool
         let groupsItemsIntoCollections: Bool
 
-        init(kind: LibraryKind, options: LibraryBrowsingPreferences.Options, allowsCollectionGrouping: Bool = false) {
+        init(kind: LibraryKind, options: LibraryBrowsingPreferences.Options, allowsCollectionGrouping: Bool = false,
+             collectionGroupingDefault: Bool = false) {
             self.kind = kind
             folderView = options.folderView ?? (kind.titleItemType == nil)
             directoriesFirst = folderView && (options.folderOrder.map { $0 == .directoriesFirst } ?? (options.sort == .title))
             groupsItemsIntoCollections = allowsCollectionGrouping && !folderView &&
-                kind.titleItemType != nil && options.groupsItemsIntoCollections
+                kind.titleItemType != nil && (options.collectionGroupingOverride ?? collectionGroupingDefault)
         }
     }
 
@@ -667,6 +668,9 @@ struct LibraryItemsView: View {
     #endif
     @State private var groupedPageRequest: UUID?
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
+    #if os(iOS)
+    @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
+    #endif
 
     @State private var items: [MediaItem] = []
     @State private var loading = false
@@ -720,7 +724,24 @@ struct LibraryItemsView: View {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         #endif
-        return .init(kind: kind, options: options, allowsCollectionGrouping: allowsCollectionGrouping)
+        return .init(kind: kind, options: options, allowsCollectionGrouping: allowsCollectionGrouping,
+                     collectionGroupingDefault: collectionGroupingDefault)
+    }
+
+    private var collectionGroupingDefault: Bool {
+        #if os(iOS)
+        if let viewer = accounts?.active, viewer.kind == .jellyfin, viewer == catalog.server?.session {
+            return LibraryCollectionGroupingDefaults(data: collectionGroupingDefaultData).isEnabled(for: viewer.accountID)
+        }
+        #endif
+        return false
+    }
+
+    private var collectionGroupingSelection: Binding<Bool> {
+        Binding(get: { options.collectionGroupingOverride ?? collectionGroupingDefault }, set: { enabled in
+            guard folderProfileRevision != nil, allowsCollectionGrouping else { return }
+            updateOptions { $0.collectionGroupingOverride = enabled }
+        })
     }
 
     private var allowsCollectionGrouping: Bool {
@@ -1037,9 +1058,18 @@ struct LibraryItemsView: View {
             if folderProfileRevision != nil {
                 Toggle("Folder View", isOn: folderViewSelection)
                 if folderMode?.folderView == false, folderMode?.kind.titleItemType != nil {
-                    Toggle("Group Items into Collections", isOn: option(\.groupsItemsIntoCollections))
+                    Toggle("Group Items into Collections", isOn: collectionGroupingSelection)
                         .disabled(!allowsCollectionGrouping)
                         .accessibilityIdentifier("catalog.library.group-collections")
+                    #if os(iOS)
+                    if options.collectionGroupingOverride != nil, allowsCollectionGrouping {
+                        Button("Use Libraries Default", systemImage: "arrow.uturn.backward") {
+                            guard folderProfileRevision != nil, allowsCollectionGrouping else { return }
+                            updateOptions { $0.collectionGroupingOverride = nil }
+                        }
+                        .accessibilityIdentifier("catalog.library.group-collections-default")
+                    }
+                    #endif
                 }
             }
             LibrarySortMenu(selection: browseSortSelection, supportsCriticRating: supportsCriticRating,

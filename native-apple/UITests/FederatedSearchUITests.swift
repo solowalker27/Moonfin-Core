@@ -4,6 +4,97 @@ import XCTest
 final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
+    func testStockIPhoneJellyfinLibraryCollectionDefaultIsProfileScoped() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard fixture["MOONFIN_IPHONE_LIBRARY_COLLECTION_DEFAULT"] == "1" else {
+            throw XCTSkip("Run the stock iPhone Library Collection default fixture.")
+        }
+        func id(_ key: String) throws -> String { try XCTUnwrap(fixture[prefix + key]) }
+        let owner = try id("USER")
+        let peer = try id("DECADE_PEER_NAME")
+        let movies = try id("OWNED")
+        let series = try id("SERIES")
+        let movieBox = try id("MOVIE_COLLECTION")
+        let seriesBox = try id("SERIES_COLLECTION")
+        let movie = try id("NEWEST")
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let collectionDefault = app.switches["settings.library.group-collections"].firstMatch
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let movieBar = app.navigationBars["Metadata Archive"]
+        let seriesBar = app.navigationBars["Series Archive"]
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func openLibrary(_ id: String, bar: XCUIElement) {
+            tap(libraries)
+            tap(app.buttons["catalog.library." + id].firstMatch)
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func back(_ bar: XCUIElement) { tap(bar.buttons["BackButton"]) }
+        func switchViewer(_ name: String) {
+            tap(settings)
+            let picker = app.buttons["Switch or Add Account"].firstMatch
+            for _ in 0..<6 where !picker.isHittable { app.swipeDown() }
+            tap(picker)
+            tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch)
+        }
+
+        tap(settings)
+        let finder = app.searchFields["Search settings"].firstMatch
+        tap(finder)
+        finder.typeText("Group Items into Collections")
+        tap(app.buttons["settings.search.result.library-group-collections"].firstMatch)
+        let preferencesBar = app.navigationBars["Libraries"]
+        XCTAssertTrue(preferencesBar.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(collectionDefault.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(collectionDefault.value as? String, "0")
+        let control = collectionDefault.switches.firstMatch
+        if control.exists { tap(control) }
+        else { collectionDefault.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+        XCTAssertEqual(collectionDefault.value as? String, "1", app.debugDescription)
+        back(preferencesBar)
+
+        openLibrary(movies, bar: movieBar)
+        XCTAssertTrue(card(movieBox).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(movie).exists || card(seriesBox).exists)
+        tap(options)
+        tap(app.buttons["catalog.library.group-collections"].firstMatch)
+        XCTAssertTrue(card(movie).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(movieBox).exists)
+        back(movieBar)
+
+        openLibrary(series, bar: seriesBar)
+        XCTAssertTrue(card(seriesBox).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(movieBox).exists)
+        back(seriesBar)
+
+        switchViewer(peer)
+        openLibrary(movies, bar: movieBar)
+        XCTAssertTrue(card(movie).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(movieBox).exists)
+        back(movieBar)
+        tap(settings)
+        scrollTo(collectionDefault, in: app)
+        XCTAssertEqual(collectionDefault.value as? String, "0")
+
+        switchViewer(owner)
+        openLibrary(movies, bar: movieBar)
+        XCTAssertTrue(card(movie).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(movieBox).exists)
+        tap(options)
+        tap(app.buttons["catalog.library.group-collections-default"].firstMatch)
+        XCTAssertTrue(card(movieBox).waitForExistence(timeout: 8), app.debugDescription)
+        tap(options)
+        tap(app.buttons["Folder View"].firstMatch)
+        XCTAssertTrue(card(movie).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(movieBox).exists)
+    }
+
+    @MainActor
     func testStockIPhoneJellyfinFlatLibraryCollections() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"

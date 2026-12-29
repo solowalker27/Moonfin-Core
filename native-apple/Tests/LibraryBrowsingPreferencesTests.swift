@@ -3,6 +3,55 @@ import XCTest
 @testable import MoonfinNative
 
 final class LibraryBrowsingPreferencesTests: XCTestCase {
+    func testIPhoneCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides() throws {
+        let movies = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "movies", genreID: nil)
+        let series = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "series", genreID: nil)
+        let peer = LibraryBrowsingPreferences.Scope(accountID: "peer", libraryID: "movies", genreID: nil)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let legacy: [String: [String: Any]] = [try encoder.encode(movies).base64EncodedString(): [
+            "sort": LibrarySort.title.rawValue, "filter": LibraryFilter.all.rawValue,
+            "layout": "List", "groupsByDecade": true, "groupsItemsIntoCollections": true,
+        ], try encoder.encode(series).base64EncodedString(): [
+            "sort": LibrarySort.title.rawValue, "filter": LibraryFilter.all.rawValue, "layout": "Grid",
+        ]]
+        var preferences = LibraryBrowsingPreferences(data: try JSONSerialization.data(withJSONObject: legacy))
+        var defaults = LibraryCollectionGroupingDefaults()
+        func grouped(_ scope: LibraryBrowsingPreferences.Scope, kind: JellyfinFolderBrowse.LibraryKind = .movies,
+                     allowsGrouping: Bool = true) -> Bool {
+            let options = preferences.options(scope: scope, initialFilter: .all)
+            return JellyfinFolderBrowse.LibraryMode(kind: kind, options: options, allowsCollectionGrouping: allowsGrouping,
+                collectionGroupingDefault: defaults.isEnabled(for: scope.accountID)).groupsItemsIntoCollections
+        }
+        XCTAssertTrue(grouped(movies))
+        XCTAssertFalse(grouped(series, kind: .series))
+        XCTAssertFalse(grouped(peer))
+
+        defaults.setEnabled(true, for: "owner")
+        defaults = LibraryCollectionGroupingDefaults(data: defaults.data)
+        XCTAssertTrue(grouped(series, kind: .series))
+        XCTAssertFalse(grouped(peer))
+        XCTAssertFalse(grouped(series, kind: .series, allowsGrouping: false))
+        var choice = preferences.options(scope: movies, initialFilter: .all)
+        XCTAssertEqual(choice.layout, .list)
+        XCTAssertEqual(choice.grouping, .decade)
+        choice.collectionGroupingOverride = false
+        preferences.save(choice, scope: movies)
+        preferences = LibraryBrowsingPreferences(data: preferences.data)
+        XCTAssertFalse(grouped(movies))
+        XCTAssertTrue(grouped(series, kind: .series))
+
+        choice.collectionGroupingOverride = nil
+        preferences.save(choice, scope: movies)
+        preferences = LibraryBrowsingPreferences(data: preferences.data)
+        XCTAssertTrue(grouped(movies))
+        choice.folderView = true
+        preferences.save(choice, scope: movies)
+        XCTAssertFalse(grouped(movies))
+        defaults.setEnabled(false, for: "owner")
+        XCTAssertFalse(grouped(series, kind: .series))
+    }
+
     func testSortFilterAndLayoutPersistIndependentlyAcrossLibrariesAndProfiles() {
         var prefs = LibraryBrowsingPreferences()
         let movies = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "movies", genreID: nil)
@@ -229,14 +278,14 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         let peer = LibraryBrowsingPreferences.Scope(accountID: "peer", libraryID: "movies", genreID: nil)
         var prefs = LibraryBrowsingPreferences()
         var choice = prefs.options(scope: library, initialFilter: .all)
-        XCTAssertFalse(choice.groupsItemsIntoCollections)
-        choice.groupsItemsIntoCollections = true
+        XCTAssertNil(choice.collectionGroupingOverride)
+        choice.collectionGroupingOverride = true
         choice.grouping = .decade
         prefs.save(choice, scope: library)
         let reopened = LibraryBrowsingPreferences(data: prefs.data)
         XCTAssertEqual(reopened.options(scope: library, initialFilter: .all), choice)
-        XCTAssertFalse(reopened.options(scope: series, initialFilter: .all).groupsItemsIntoCollections)
-        XCTAssertFalse(reopened.options(scope: peer, initialFilter: .all).groupsItemsIntoCollections)
+        XCTAssertNil(reopened.options(scope: series, initialFilter: .all).collectionGroupingOverride)
+        XCTAssertNil(reopened.options(scope: peer, initialFilter: .all).collectionGroupingOverride)
 
         let session = ServerSession(baseURL: URL(string: "https://jellyfin.example")!, serverName: "Library",
                                     kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "catalog")
@@ -291,6 +340,9 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
         defaults.set(false, forKey: "mergeOpenServerLibraries")
         defaults.removeObject(forKey: LibraryBrowsingPreferences.storageKey)
+        if fixture["MOONFIN_IPHONE_LIBRARY_COLLECTION_DEFAULT"] == "1" {
+            defaults.removeObject(forKey: LibraryCollectionGroupingDefaults.storageKey)
+        }
         let accounts = Accounts(demo: false, defaults: defaults)
         let peer = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: peerName,
                                                password: peerPassword, deviceID: accounts.deviceID)

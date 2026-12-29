@@ -1,5 +1,23 @@
 import Foundation
 
+struct LibraryCollectionGroupingDefaults {
+    static let storageKey = "libraryCollectionGroupingDefaults"
+
+    private var values: [String: Bool]
+
+    init(data: Data = Data()) {
+        values = (try? JSONDecoder().decode([String: Bool].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(values)) ?? Data() }
+
+    func isEnabled(for accountID: String) -> Bool { values[accountID] == true }
+
+    mutating func setEnabled(_ enabled: Bool, for accountID: String) {
+        values[accountID] = enabled ? true : nil
+    }
+}
+
 struct LibraryBrowsingPreferences {
     static let storageKey = "libraryBrowsingPreferences"
 
@@ -35,7 +53,7 @@ struct LibraryBrowsingPreferences {
         var folderView: Bool?
         var folderOrder: FolderOrder?
         var grouping: Grouping = .none
-        var groupsItemsIntoCollections = false
+        var collectionGroupingOverride: Bool?
 
         var filter: LibraryFilter {
             get { filters.legacy }
@@ -76,7 +94,7 @@ struct LibraryBrowsingPreferences {
                        folderView: saved?.folderView, folderOrder: saved?.folderOrder,
                        grouping: saved?.grouping.flatMap(Grouping.init(rawValue:))
                            ?? (saved?.groupsByDecade == true ? .decade : .none),
-                       groupsItemsIntoCollections: saved?.groupsItemsIntoCollections ?? false)
+                       collectionGroupingOverride: saved?.groupsItemsIntoCollections)
     }
 
     mutating func save(_ options: Options, scope: Scope) {
@@ -88,7 +106,7 @@ struct LibraryBrowsingPreferences {
                                      folderView: options.folderView, folderOrder: options.folderOrder,
                                      groupsByDecade: options.grouping == .decade ? true : nil,
                                      grouping: options.grouping == .none ? nil : options.grouping.rawValue,
-                                     groupsItemsIntoCollections: options.groupsItemsIntoCollections ? true : nil)
+                                     groupsItemsIntoCollections: options.collectionGroupingOverride)
     }
 
     private func key(_ scope: Scope) -> String? {
