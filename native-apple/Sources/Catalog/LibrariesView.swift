@@ -616,13 +616,13 @@ struct LibraryItemsView: View {
     var genreLibraryScopeMenu: GenreLibraryScopeMenu? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(Accounts.self) private var accounts: Accounts?
+    @Environment(\.catalogDetailDestination) private var genreCollectionDestination
+    @State private var genreCollection: (item: MediaItem, scope: LibraryGenreCollectionScope)?
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var selectedLibraryCategory: String?
-    @Environment(\.catalogDetailDestination) private var genreCollectionDestination
-    @State private var genreCollection: (item: MediaItem, scope: LibraryGenreCollectionScope)?
     #else
     @Environment(\.catalogPlayLibraryMovie) private var catalogPlayLibraryMovie
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -864,14 +864,10 @@ struct LibraryItemsView: View {
     }
 
     private var groupsTypedGenreCollections: Bool {
-        #if os(iOS)
-        if genreGroupingProfileRevision != nil, allowsCollectionGrouping, initialFilter == .all {
-            let scope = LibraryBrowsingPreferences.Scope(accountID: preferenceScope.accountID, libraryID: library?.id, genreID: nil)
-            let base = LibraryBrowsingPreferences(data: browsingData).options(scope: scope, initialFilter: .all)
-            return base.collectionGroupingOverride ?? collectionGroupingDefault
-        }
-        #endif
-        return false
+        guard genreGroupingProfileRevision != nil, allowsCollectionGrouping, initialFilter == .all else { return false }
+        let scope = LibraryBrowsingPreferences.Scope(accountID: preferenceScope.accountID, libraryID: library?.id, genreID: nil)
+        let base = LibraryBrowsingPreferences(data: browsingData).options(scope: scope, initialFilter: .all)
+        return base.collectionGroupingOverride ?? collectionGroupingDefault
     }
 
     private var groupsItemsIntoCollections: Bool {
@@ -976,18 +972,21 @@ struct LibraryItemsView: View {
         .navigationTitle(title)
         #if os(iOS)
         .toolbar { browseActions }
-        .navigationDestination(isPresented: Binding(get: { genreCollection != nil }, set: { if !$0 { genreCollection = nil } })) {
+        #endif
+        .navigationDestination(isPresented: Binding(get: { genreCollection != nil }, set: { if !$0 { closeGenreCollection() } })) {
             if let selection = genreCollection, let genreCollectionDestination, groupsTypedGenreCollections,
                selection.scope.libraryID == library?.id, selection.scope.genre.id == genre?.id, selection.scope.type == genreScope,
                selection.scope.permits(active: accounts?.active, revision: accounts?.activeProfileRevision,
                                        restricted: kidsModePolicy.enabled) {
                 genreCollectionDestination(selection.item)
                     .environment(\.libraryGenreCollectionScope, selection.scope)
+                    #if os(tvOS)
+                    .onExitCommand(perform: closeGenreCollection)
+                    #endif
             } else {
                 ContentUnavailableView("Collection Unavailable", systemImage: "rectangle.stack")
             }
         }
-        #endif
         #if os(tvOS)
         .sheet(isPresented: $showsAlphabetPicker, onDismiss: {
             guard let selection = deferredTVLetter else { return }
@@ -1333,7 +1332,6 @@ struct LibraryItemsView: View {
     #endif
 
     private func openFlatBrowseItem(_ item: MediaItem) {
-        #if os(iOS)
         if item.type == "BoxSet", groupsTypedGenreCollections {
             guard loadedQuery == query, visibleItems.contains(where: { $0.id == item.id && $0.type == "BoxSet" }),
                   let viewer = catalog.server?.session, let revision = genreGroupingProfileRevision,
@@ -1342,8 +1340,24 @@ struct LibraryItemsView: View {
                                            genre: genre, type: genreScope, collectionID: item.id))
             return
         }
-        #endif
         open(item)
+    }
+
+    private func closeGenreCollection() {
+        guard let selection = genreCollection else { return }
+        genreCollection = nil
+        #if os(tvOS)
+        let origin = query
+        browseFocus = nil
+        Task { @MainActor in
+            await Task.yield()
+            guard genreCollection == nil, query == origin, groupsTypedGenreCollections,
+                  selection.scope.permits(active: accounts?.active, revision: accounts?.activeProfileRevision,
+                                          restricted: kidsModePolicy.enabled),
+                  visibleItems.contains(where: { $0.id == selection.item.id && $0.type == "BoxSet" }) else { return }
+            browseFocus = .title(selection.item.id)
+        }
+        #endif
     }
 
     @ViewBuilder private func flatResults(_ items: [MediaItem], groupID: String? = nil) -> some View {

@@ -55,8 +55,9 @@ TV_LIBRARY_COLLECTION_DEFAULT_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                       "testAppleTVJellyfinLibraryCollectionDefaultIsProfileScoped")
 IPHONE_GENRE_COLLECTIONS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                  "testStockIPhoneJellyfinTypedGenreCollectionsKeepExactMembersAndBack")
-IPHONE_GENRE_COLLECTIONS_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
-                                     "testJellyfinGenreCollectionRequestsKeepTypedParentAndMemberScope")
+GENRE_COLLECTIONS_CONTRACT = "LibraryBrowsingPreferencesTests/testJellyfinGenreCollectionRequestsKeepTypedParentAndMemberScope"
+TV_GENRE_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                            "testAppleTVJellyfinTypedGenreCollectionsKeepMembersAndSiriBack")
 TV_LIBRARY_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                "testAppleTVJellyfinFlatLibraryCollections")
 IPHONE_LIBRARY_COLLECTIONS_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
@@ -864,7 +865,28 @@ def arrange_library_collections(administrator, viewer, viewer_id, values):
     return result
 
 
-def arrange_genre_collections(root, administrator, viewer, viewer_id, values):
+def outside_genre_series(root, administrator, viewer, viewer_id):
+    name = "Authorized Cross Library Series"
+    folder = root / "media" / "outside-series" / name
+    season = folder / "Season 01"
+    season.mkdir(parents=True)
+    os.link(root / "playback-template.mp4", season / (name + " S01E01.mp4"))
+    (folder / "tvshow.nfo").write_text(f"<tvshow><title>{name}</title><genre>{GROUPING_GENRE}</genre></tvshow>")
+    administrator.add_library("Outside Series Archive", "tvshows", "/media/outside-series")
+    administrator.request("/Library/Refresh", "POST")
+    for _ in range(45):
+        library = next((item for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+                        if item["Name"] == "Outside Series Archive"), None)
+        if library:
+            params = dict(ParentId=library["Id"], Recursive="true", IncludeItemTypes="Series", Fields="Genres")
+            response = viewer.request(f"/Users/{viewer_id}/Items?" + urlencode(params))["Items"]
+            if len(response) == 1 and GROUPING_GENRE in (response[0].get("Genres") or []):
+                return response[0]["Id"]
+        time.sleep(1)
+    raise RuntimeError("The authorized outside Series did not index with the controlled Genre.")
+
+
+def arrange_genre_collections(root, administrator, viewer, viewer_id, values, *, includes_cross_library_members=False):
     for index in range(3):
         name = f"X Showcase Extra {index}"
         movie = root / "media" / "decade" / (name + " (2000)")
@@ -879,6 +901,9 @@ def arrange_genre_collections(root, administrator, viewer, viewer_id, values):
     administrator.request("/Library/Refresh", "POST")
     path = f"/Users/{viewer_id}/Items?"
     specs = [("Outside Collection", [values["DECOY"]])]
+    cross_library = {"MOVIE": [], "SERIES": []}
+    if includes_cross_library_members:
+        cross_library = {"MOVIE": [values["DECOY"]], "SERIES": [outside_genre_series(root, administrator, viewer, viewer_id)]}
     scopes = (("MOVIE", values["OWNED"], "Movie", values["NEWEST"], values["MIDDLE"],
                values["UNKNOWN"], "Y Decade Evening"),
               ("SERIES", values["SERIES"], "Series", values["SERIES_NEWEST"], values["SERIES_LATE"],
@@ -904,8 +929,11 @@ def arrange_genre_collections(root, administrator, viewer, viewer_id, values):
         result.update(COLLECTION_GENRE=genre)
         result[f"{label}_MIXED_MEMBER"] = mixed
         result[f"{label}_NONMATCHING_MEMBER"] = unrelated
+        outside = cross_library[label]
+        if outside:
+            result[f"{label}_OUTSIDE_MEMBER"], = outside
         specs.extend([(f"AA {kind} Genre Collection", [lead, same]),
-                      (f"AB {kind} Mixed Genre Collection", [mixed, unrelated]),
+                      (f"AB {kind} Mixed Genre Collection", [mixed, unrelated, *outside]),
                       (f"AC {kind} Wrong Genre Collection", [unrelated])])
     boxes = seed_exact_collections(administrator, viewer, viewer_id, specs)
     result["OUTSIDE_COLLECTION"] = boxes["Outside Collection"][0]
@@ -922,6 +950,7 @@ def arrange_genre_collections(root, administrator, viewer, viewer_id, values):
         assert [page["TotalRecordCount"] for page in pages] == [63, 63]
         rows = [item for page in pages for item in page["Items"]]
         assert len({item["Id"] for item in rows}) == 63 and [item["Id"] for item in rows if item["Type"] == "BoxSet"] == [genuine, mixed]
+        assert not set(cross_library[label]).intersection(item["Id"] for item in rows)
         result[f"{label}_COLLECTION_TAIL"] = rows[-1]["Id"]
     return result
 
@@ -1464,6 +1493,8 @@ def main():
                       help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
                       help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
+    mode.add_argument("--tv-genre-collections", action="store_true",
+                      help="Exercise the exact Apple TV Movie and Series Genre Collections, scoped members and Siri Back.")
     mode.add_argument("--iphone-genre-collections", action="store_true",
                       help="Exercise scoped stock Movie and Series Collection collapsing inside their exact iPhone Genres.")
     mode.add_argument("--tv-library-collections", action="store_true",
@@ -1490,9 +1521,10 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    tv_library_collections = options.tv_library_collections or options.tv_library_collection_default
+    tv_library_collections = options.tv_library_collections or options.tv_library_collection_default or options.tv_genre_collections
     collection_default = options.iphone_library_collection_default or options.tv_library_collection_default
-    library_collections = options.iphone_library_collections or tv_library_collections or collection_default or options.iphone_genre_collections
+    genre_collections = options.iphone_genre_collections or options.tv_genre_collections
+    library_collections = options.iphone_library_collections or tv_library_collections or collection_default or genre_collections
     iphone_genre_library_filter = options.iphone_genre_library_filter or options.iphone_home_genre_library_filter
     tv_genre_library_filter = options.tv_genre_library_filter or options.tv_home_genre_library_filter
     home_genre_library_filter = options.iphone_home_genre_library_filter or options.tv_home_genre_library_filter
@@ -1542,7 +1574,9 @@ def main():
         test = TV_LIBRARY_GENRE_GROUPS_TEST if options.tv_library_genre_groups else IPHONE_LIBRARY_GENRE_GROUPS_TEST
         handler = TypedLibraryGenreGroupingRelay
     elif library_collections:
-        if options.iphone_genre_collections:
+        if options.tv_genre_collections:
+            fixture, test = "tv-genre-collections", TV_GENRE_COLLECTIONS_TEST
+        elif options.iphone_genre_collections:
             fixture, test = "iphone-genre-collections", IPHONE_GENRE_COLLECTIONS_TEST
         elif options.tv_library_collection_default:
             fixture, test = "tv-library-collection-default", TV_LIBRARY_COLLECTION_DEFAULT_TEST
@@ -1636,12 +1670,13 @@ def main():
                 fixture_values, decade_initial, decade_snapshot = arrange_grouped_movies(
                     root, address, administrator, viewer, viewer_id,
                     parental_ratings=options.tv_library_ratings or metadata_groups, metadata_groups=metadata_groups,
-                    stable_favorite_focus=grouped_favorite, filter_genre=genre_groups or options.iphone_genre_collections)
+                    stable_favorite_focus=grouped_favorite, filter_genre=genre_groups or genre_collections)
                 if series_groups:
                     fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id,
-                                                                 filter_genre=genre_groups or options.iphone_genre_collections))
-                if options.iphone_genre_collections:
-                    fixture_values.update(arrange_genre_collections(root, administrator, viewer, viewer_id, fixture_values))
+                                                                 filter_genre=genre_groups or genre_collections))
+                if genre_collections:
+                    fixture_values.update(arrange_genre_collections(root, administrator, viewer, viewer_id, fixture_values,
+                                          includes_cross_library_members=options.tv_genre_collections))
                 elif library_collections:
                     fixture_values.update(arrange_library_collections(administrator, viewer, viewer_id, fixture_values))
                 if genre_groups:
@@ -1784,7 +1819,7 @@ def main():
                     if library_collections:
                         relay.collection_libraries = {fixture_values["OWNED"], fixture_values["SERIES"]}
                         relay.collection_members = {fixture_values["MOVIE_COLLECTION"], fixture_values["SERIES_COLLECTION"]}
-                        if options.iphone_genre_collections:
+                        if genre_collections:
                             relay.collection_members.update(fixture_values[key] for key in (
                                 "MOVIE_MIXED_COLLECTION", "SERIES_MIXED_COLLECTION"))
                         relay.receipt.update(collectionPages=[], collectionMembers=[])
@@ -1893,6 +1928,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT":
                         "1" if options.tv_library_collection_default else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_GENRE_COLLECTIONS": "1" if options.iphone_genre_collections else "",
+                    "TEST_RUNNER_MOONFIN_TV_GENRE_COLLECTIONS": "1" if options.tv_genre_collections else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_TV_SEARCH_MOVIE_CONTEXT": "1" if options.tv_search_movie_context else "",
@@ -1924,9 +1960,11 @@ def main():
                     tests.append(TV_LIBRARY_GROUPED_FAVORITE_SEED if grouped_favorite else TV_LIBRARY_DECADE_SEED)
                 if library_collections:
                     if not tv:
-                        tests.extend(("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers",
-                                      IPHONE_GENRE_COLLECTIONS_CONTRACT if options.iphone_genre_collections
-                                      else IPHONE_LIBRARY_COLLECTIONS_CONTRACT))
+                        tests.append("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers")
+                        if not genre_collections:
+                            tests.append(IPHONE_LIBRARY_COLLECTIONS_CONTRACT)
+                    if genre_collections:
+                        tests.append(("MoonfinNativeTVTests/" if tv else "MoonfinNativeTests/") + GENRE_COLLECTIONS_CONTRACT)
                     if collection_default:
                         tests.append(("MoonfinNativeTVTests/" if tv else "MoonfinNativeTests/") + LIBRARY_COLLECTION_DEFAULT_CONTRACT)
                 elif genre_groups:
@@ -1983,7 +2021,7 @@ def main():
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
-                    if options.iphone_genre_collections:
+                    if genre_collections:
                         genre = fixture_values["COLLECTION_GENRE"]
                         for label, root_key, kind in (("MOVIE", "OWNED", "Movie"), ("SERIES", "SERIES", "Series")):
                             parent = fixture_values[root_key]
@@ -1998,11 +2036,15 @@ def main():
                             reads = [read for read in relay.receipt["collectionMembers"]
                                      if read["parent"] == fixture_values[f"{label}_MIXED_COLLECTION"] and read["genre"]]
                             member, = reads
+                            expected_members = {fixture_values[f"{label}_MIXED_MEMBER"]}
+                            if options.tv_genre_collections:
+                                expected_members.add(fixture_values[f"{label}_OUTSIDE_MEMBER"])
                             assert (member["authorized"] and member["status"] == 200 and member["genre"] == genre and
                                     member["recursive"] == "false" and member["types"] == kind and
-                                    member["ids"] == [fixture_values[f"{label}_MIXED_MEMBER"]])
+                                    set(member["ids"]) == expected_members)
+                        uncollapsed_role = "owner" if options.tv_genre_collections else "peer"
                         assert any(page["parent"] == fixture_values["OWNED"] and page["genre"] == genre and
-                                   page["role"] == "peer" and page["authorized"] and page["types"] == "Movie" and
+                                   page["role"] == uncollapsed_role and page["authorized"] and page["types"] == "Movie" and
                                    page["collapse"] != "true" and not page["boxes"] for page in relay.receipt["collectionPages"])
                         assert not relay.receipt["writes"] and not relay.receipt["transport"]
                     elif collection_default:

@@ -132,7 +132,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
-        if fixture["MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT"] == "1" {
+        let genreCollections = fixture["MOONFIN_TV_GENRE_COLLECTIONS"] == "1"
+        if fixture["MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT"] == "1" || genreCollections {
             defaults.removeObject(forKey: LibraryBrowsingPreferences.storageKey)
             defaults.removeObject(forKey: LibraryCollectionGroupingDefaults.storageKey)
             defaults.set(false, forKey: "mergeOpenServerLibraries")
@@ -252,10 +253,16 @@ final class LiveTVChannelPickerTests: XCTestCase {
             var options = preferences.options(scope: scope, initialFilter: .all)
             options.showsAlphabet = true
             if let year { options.filters.years = [year] }
+            if genreCollections { options.collectionGroupingOverride = false }
             configure(&options)
             preferences.save(options, scope: scope)
         }
         defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
+        if genreCollections {
+            var profileDefaults = LibraryCollectionGroupingDefaults()
+            profileDefaults.setEnabled(true, for: viewer.accountID)
+            defaults.set(profileDefaults.data, forKey: LibraryCollectionGroupingDefaults.storageKey)
+        }
     }
 
     @MainActor
