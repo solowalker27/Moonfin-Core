@@ -1681,6 +1681,142 @@ final class PlaybackInformationUITests: XCTestCase {
 
     // The pinned Episode Search menu passes a single leaf ID to Add to Playlist.
     @MainActor
+    func testStockJellyfinIPhoneEpisodeDetailsOpensExactSeriesFromStandaloneSeason() async throws {
+        struct Stock: Decodable {
+            struct Item: Decodable { let id: String; let title: String }
+            let series: Item
+            let season: Item
+            let episode: Item
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable, Equatable { let item: String; let phase: String; let status: Int; let authorized: Bool }
+            let parentReads: [Read]
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_EPISODE_SERIES_PARENT_"
+        guard let address = env[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
+              let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run the focused disposable Jellyfin Season-to-Series navigation fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+        let back = app.buttons["BackButton"].firstMatch
+        let episode = app.buttons["catalog.item." + stock.episode.id].firstMatch
+        let season = app.buttons["catalog.item." + stock.season.id].firstMatch
+        let seriesAction = app.buttons["detail.episode.series." + stock.episode.id].firstMatch
+        let playbackAction = app.buttons["detail.episode.play." + stock.episode.id].firstMatch
+
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.waitForExistence(timeout: 8) && element.isHittable, app.debugDescription)
+        }
+        func revealEpisode() {
+            let heading = app.staticTexts["catalog.shelf.heading.Episodes"].firstMatch
+            let frame = app.frame
+            func onScreen() -> Bool {
+                episode.exists && frame.insetBy(dx: 7, dy: 90).contains(CGPoint(x: episode.frame.midX, y: episode.frame.midY))
+            }
+            for _ in 0..<6 where !onScreen() {
+                let railY = heading.exists ? heading.frame.maxY + 60 : -1
+                if (frame.minY + 95..<frame.maxY - 95).contains(railY) {
+                    let y = (railY - frame.minY) / frame.height
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: y))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: y))
+                    start.press(forDuration: 0.05, thenDragTo: end)
+                } else {
+                    app.swipeUp()
+                }
+            }
+            XCTAssertTrue(onScreen() && episode.isHittable, app.debugDescription)
+        }
+        func openMenu(expectsParent: Bool) {
+            revealEpisode()
+            episode.press(forDuration: 0.9)
+            XCTAssertTrue(playbackAction.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(seriesAction.exists, expectsParent, app.debugDescription)
+            if expectsParent { XCTAssertEqual(seriesAction.label, "Go to Series") }
+        }
+        func dismissMenu() {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+            XCTAssertTrue(playbackAction.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        openStockTab("Settings", in: app)
+        let preference = app.descendants(matching: .any).matching(identifier: "settings.detailStyle").firstMatch
+        reveal(preference)
+        preference.tap()
+        let modern = app.buttons["settings.detailStyle.style.modern"].firstMatch
+        reveal(modern)
+        modern.tap()
+        back.tap()
+
+        openStockResultFromSearch(stock.season.title, item: stock.season.id, in: app)
+        openMenu(expectsParent: true)
+        let beforeDismiss = try await control()
+        dismissMenu()
+        let afterDismiss = try await control()
+        XCTAssertEqual(beforeDismiss.parentReads, afterDismiss.parentReads)
+        XCTAssertFalse(season.exists)
+
+        openMenu(expectsParent: true)
+        _ = try await control("deny-parent")
+        seriesAction.tap()
+        let refusal = app.alerts["Media Details"]
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        refusal.buttons["OK"].tap()
+        XCTAssertFalse(season.exists)
+        let refused = try await control()
+        XCTAssertEqual(refused.parentReads.filter { $0.phase == "deny" }.map(\.status), [200, 404])
+
+        openMenu(expectsParent: true)
+        _ = try await control("allow-parent")
+        seriesAction.tap()
+        reveal(season)
+        XCTAssertTrue(app.staticTexts[stock.series.title].firstMatch.exists, app.debugDescription)
+        let opened = try await control()
+        XCTAssertEqual(opened.parentReads.filter { $0.phase == "allow" }.prefix(3).map(\.item),
+                       [stock.episode.id, stock.series.id, stock.season.id])
+        let episodesTab = app.buttons["detail.tabs.episodes"].firstMatch
+        reveal(episodesTab)
+        episodesTab.tap()
+        openMenu(expectsParent: false)
+        dismissMenu()
+        let seasonsTab = app.buttons["detail.tabs.seasons"].firstMatch
+        for _ in 0..<5 where !seasonsTab.isHittable { app.swipeDown() }
+        XCTAssertTrue(seasonsTab.isHittable, app.debugDescription)
+        seasonsTab.tap()
+        reveal(season)
+        season.tap()
+        openMenu(expectsParent: false)
+        dismissMenu()
+        back.tap()
+        XCTAssertTrue(season.waitForExistence(timeout: 8), app.debugDescription)
+        back.tap()
+        revealEpisode()
+        _ = try await control("short-select")
+        episode.tap()
+        XCTAssertTrue(app.staticTexts[stock.episode.title].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        back.tap()
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneEpisodeDetailCardsUseOnlyTheSelectedChildren() async throws {
         struct Stock: Decodable {
             struct Item: Decodable {

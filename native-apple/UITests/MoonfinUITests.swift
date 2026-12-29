@@ -3118,6 +3118,161 @@ final class MoonfinUITests: XCTestCase {
     // test/ui/widgets/focus/context_action_hide_resume_test.dart
     // The pinned Movie Library context action only hides the exact bookmarked activity item.
     @MainActor
+    func testStockJellyfinAppleTVEpisodeDetailsOpensExactSeriesFromStandaloneSeason() async throws {
+        struct Stock: Decodable {
+            struct Item: Decodable { let id: String; let title: String }
+            let series: Item
+            let season: Item
+            let episode: Item
+            let leading: Item
+            let peerSeasons: [String]
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable, Equatable { let item: String; let phase: String; let status: Int; let authorized: Bool }
+            let parentReads: [Read]
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_EPISODE_SERIES_PARENT_"
+        guard let address = env[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run the focused disposable Jellyfin Season-to-Series navigation fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let field = searchAppleTVCatalog(stock.season.title, in: app, remote: remote)
+        defer { app.terminate() }
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        let episode = card(stock.episode.id)
+        let season = card(stock.season.id)
+        let leading = card(stock.leading.id)
+        let seriesActionID = "detail.episode.series." + stock.episode.id
+        let seriesAction = element(seriesActionID, in: app)
+        let playbackAction = element("detail.episode.play." + stock.episode.id, in: app)
+        func focused(_ element: XCUIElement) -> Bool { hasTVPlaylistFocus(element) }
+        func expectFocus(_ element: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(element), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(150)) }
+            XCTAssertTrue(focused(element), app.debugDescription)
+        }
+        func moveToCard(_ target: XCUIElement, onRail cards: [XCUIElement]) async throws {
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !cards.contains(where: focused) { remote.press(.down) }
+            for _ in 0..<6 where !focused(target) {
+                let focusedCard = cards.first(where: focused)
+                remote.press((focusedCard?.frame.midX ?? 0) > target.frame.midX ? .left : .right)
+            }
+            try await expectFocus(target)
+        }
+        func openMenu(expectsParent: Bool) async throws {
+            try await moveToCard(episode, onRail: [leading, episode])
+            remote.press(.select, forDuration: 1)
+            XCTAssertTrue(playbackAction.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(seriesAction.exists, expectsParent, app.debugDescription)
+            if expectsParent { XCTAssertEqual(seriesAction.label, "Go to Series") }
+        }
+        func dismissMenu() async throws {
+            remote.press(.menu)
+            XCTAssertTrue(playbackAction.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await expectFocus(episode)
+        }
+        func chooseParent() {
+            func atTarget() -> Bool {
+                guard let snapshot = try? app.snapshot() else { return false }
+                func matches(_ node: any XCUIElementSnapshot) -> Bool {
+                    node.identifier == seriesActionID || node.label == "Go to Series" || node.children.contains(where: matches)
+                }
+                var pending: [(any XCUIElementSnapshot, (any XCUIElementSnapshot)?)] = [(snapshot, nil)]
+                while let (node, parent) = pending.popLast() {
+                    let row = node.elementType == .cell ? node : parent
+                    if node.hasFocus && (matches(node) || row.map(matches) == true) { return true }
+                    pending.append(contentsOf: node.children.map { ($0, row) })
+                }
+                return false
+            }
+            for _ in 0..<9 where !atTarget() { remote.press(.down) }
+            XCTAssertTrue(atTarget(), app.debugDescription)
+            remote.press(.select)
+        }
+
+        let category = element("catalog.search.category.Seasons", in: app)
+        let all = element("catalog.search.category.All Results", in: app)
+        XCTAssertTrue(season.waitForExistence(timeout: 10), app.debugDescription)
+        if category.exists {
+            for _ in 0..<7 where !focused(all) && !focused(category) { remote.press(.down) }
+            for _ in 0..<5 where !focused(category) { remote.press(.right) }
+            try await expectFocus(category)
+        }
+        try await moveToCard(season, onRail: [season] + stock.peerSeasons.map(card))
+        remote.press(.select)
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+        try await openMenu(expectsParent: true)
+        let beforeDismiss = try await control()
+        try await dismissMenu()
+        let afterDismiss = try await control()
+        XCTAssertEqual(beforeDismiss.parentReads, afterDismiss.parentReads)
+        XCTAssertFalse(season.exists)
+
+        try await openMenu(expectsParent: true)
+        _ = try await control("deny-parent")
+        chooseParent()
+        let refusal = element("The server couldn’t find the requested item or endpoint.", in: app)
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        try await expectFocus(app.alerts["Media Details"].buttons["OK"].firstMatch)
+        remote.press(.select)
+        XCTAssertTrue(refusal.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await expectFocus(episode)
+        let refused = try await control()
+        XCTAssertEqual(refused.parentReads.filter { $0.phase == "deny" }.map(\.status), [200, 404])
+
+        try await openMenu(expectsParent: true)
+        _ = try await control("allow-parent")
+        chooseParent()
+        XCTAssertTrue(season.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[stock.series.title].firstMatch.exists, app.debugDescription)
+        let opened = try await control()
+        XCTAssertEqual(opened.parentReads.filter { $0.phase == "allow" }.prefix(3).map(\.item),
+                       [stock.episode.id, stock.series.id, stock.season.id])
+        try await moveToCard(season, onRail: [season])
+        remote.press(.select)
+        try await openMenu(expectsParent: false)
+        try await dismissMenu()
+        remote.press(.menu)
+        try await expectFocus(season)
+        let episodesTab = app.buttons["detail.tabs.episodes"].firstMatch
+        let seasonsTab = app.buttons["detail.tabs.seasons"].firstMatch
+        XCTAssertTrue(seasonsTab.isSelected, app.debugDescription)
+        for _ in 0..<8 where !focused(seasonsTab) && !focused(episodesTab) { remote.press(.up) }
+        if !focused(episodesTab) { remote.press(.right) }
+        try await expectFocus(episodesTab)
+        remote.press(.select)
+        XCTAssertTrue(episodesTab.isSelected, app.debugDescription)
+        try await openMenu(expectsParent: false)
+        try await dismissMenu()
+        remote.press(.menu)
+        try await expectFocus(episode)
+        XCTAssertFalse(focused(leading))
+        _ = try await control("short-select")
+        remote.press(.select)
+        XCTAssertTrue(app.staticTexts[stock.episode.title].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, stock.season.title)
+    }
+
+    @MainActor
     func testStockJellyfinAppleTVEpisodeDetailCardsUseOnlyTheFocusedChildren() async throws {
         struct Stock: Decodable {
             struct Item: Decodable { let id: String; let title: String; let source: String? }

@@ -156,6 +156,7 @@ struct DetailEpisodeActivityMenu {
         let setWatched: () -> Void
         let setFavorite: () -> Void
         let addToPlaylist: (() -> Void)?
+        let goToSeries: (() -> Void)?
     }
 
     let disabled: Bool
@@ -177,6 +178,9 @@ struct DetailEpisodeActivityMenu {
                    icon: commands.favorite ? "heart.fill" : "heart", id: "favorite", action: commands.setFavorite)
             if let add = commands.addToPlaylist {
                 button("Add to Playlist", icon: "music.note.list", id: "playlist", action: add)
+            }
+            if let goToSeries = commands.goToSeries {
+                button("Go to Series", icon: "tv", id: "series", action: goToSeries)
             }
         }
     }

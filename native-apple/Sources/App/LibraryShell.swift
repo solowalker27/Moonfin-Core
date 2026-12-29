@@ -1611,6 +1611,7 @@ private struct PresentedQuickLook: Identifiable {
 }
 
 private struct CatalogNavigation<Content: View, Detail: View>: View {
+    @Environment(Accounts.self) private var accounts: Accounts?
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(\.quickLookRouter) private var quickLookRouter
     @State private var path: NavigationPath
@@ -1622,6 +1623,10 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     let remoteEnabled: Bool
     let canOpenNotifiedItem: (NotifiedLibraryItem) -> Bool
     let content: (@escaping (MediaItem) -> Void) -> Content
+
+    private struct SeasonOpenedFromSeries: Hashable {
+        let item: MediaItem
+    }
 
     init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil,
          initialPlayback: NativeMediaBarActivation.Intent? = nil, genreCatalog: CatalogModel? = nil,
@@ -1665,7 +1670,10 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
             content(open)
                 .environment(\.remoteCatalogFocus, remoteEnabled && path.isEmpty ? remote : nil)
                 .environment(\.catalogIsAtRoot, path.isEmpty)
-                .navigationDestination(for: MediaItem.self, destination: destination)
+                .navigationDestination(for: MediaItem.self) { destination($0) }
+                .navigationDestination(for: SeasonOpenedFromSeries.self) { season in
+                    destination(season.item, seasonHasSeriesBack: true)
+                }
                 #if os(tvOS)
                 .navigationDestination(for: LinkedJellyfinTVTitle.self) { title in
                     destination(title.item)
@@ -1726,20 +1734,44 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     }
 
     @ViewBuilder
-    private func destination(_ item: MediaItem) -> some View {
+    private func destination(_ item: MediaItem, seasonHasSeriesBack: Bool = false) -> some View {
         if kidsModePolicy.allows(item) {
-            detail(item, open)
+            detail(item, { child in openChild(child, from: item) })
+                .environment(\.permitsEpisodeCardSeriesNavigation,
+                             supportsEpisodeCardSeries && item.type == "Season" && !seasonHasSeriesBack)
         } else {
             ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
         }
     }
 
+    private var supportsEpisodeCardSeries: Bool {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
+        #endif
+        return accounts?.active?.kind == .jellyfin && !kidsModePolicy.enabled
+    }
+
+    private func openChild(_ child: MediaItem, from parent: MediaItem) {
+        guard supportsEpisodeCardSeries, parent.type == "Series", child.type == "Season", child.seriesID == parent.id else {
+            open(child)
+            return
+        }
+        open(child) {
+            guard kidsModePolicy.allows(child) else { return }
+            path.append(SeasonOpenedFromSeries(item: child))
+        }
+    }
+
     private func open(_ item: MediaItem) {
+        open(item) { openPage(item) }
+    }
+
+    private func open(_ item: MediaItem, fullDetails: @escaping () -> Void) {
         guard kidsModePolicy.allows(item) else { return }
         if let quickLookRouter, offersQuickLook(item) {
-            quickLookRouter.present(NativeQuickLookRequest(item: item, openFull: { openPage(item) }, openOther: open))
+            quickLookRouter.present(NativeQuickLookRequest(item: item, openFull: fullDetails, openOther: open))
         } else {
-            openPage(item)
+            fullDetails()
         }
     }
 
@@ -1771,6 +1803,7 @@ extension EnvironmentValues {
     @Entry var catalogScopedDetailDestination: (@MainActor (MediaItem, @escaping (MediaItem) -> Void) -> AnyView)? = nil
     #endif
     @Entry var catalogOpenFullDetails: (@MainActor (MediaItem) -> Void)? = nil
+    @Entry var permitsEpisodeCardSeriesNavigation = false
     @Entry var catalogIsAtRoot: Bool = true
     @Entry var catalogPlayLibraryMovie: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     @Entry var catalogPlayLibrarySeries: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil

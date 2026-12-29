@@ -18,6 +18,8 @@ struct MediaDetailView: View {
     #endif
 
     @Environment(\.libraryGenreCollectionScope) private var libraryGenreCollectionScope
+    @Environment(\.permitsEpisodeCardSeriesNavigation) private var permitsEpisodeCardSeriesNavigation
+    @Environment(\.catalogOpenFullDetails) private var openFullDetails
 
     @State private var fetched: MediaItem?
     @State private var children: [MediaItem] = []
@@ -90,6 +92,7 @@ struct MediaDetailView: View {
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @State private var episodePlaylistReturn: DetailEpisodeCardSelection?
     @State private var episodePlaybackReturn: DetailEpisodeCardSelection?
+    @State private var episodeSeriesReturn: DetailEpisodeCardSelection?
     @State private var episodeShelfReturnFocus: String?
     @FocusState private var spotlightEpisodeFocus: String?
 
@@ -404,9 +407,16 @@ struct MediaDetailView: View {
             #if os(tvOS)
             if episodePlaylistReturn?.scope != detailEpisodeActivityScope { episodePlaylistReturn = nil }
             if episodePlaybackReturn?.scope != detailEpisodeActivityScope { episodePlaybackReturn = nil }
+            if episodeSeriesReturn?.scope != detailEpisodeActivityScope { episodeSeriesReturn = nil }
             episodeShelfReturnFocus = nil
             #endif
         }
+        #if os(tvOS)
+        .onAppear(perform: restoreEpisodeSeriesReturnFocus)
+        .onChange(of: message) { _, currentMessage in
+            if currentMessage == nil { restoreEpisodeSeriesReturnFocus() }
+        }
+        #endif
         #endif
         .sheet(item: $addingToList) { kind in
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server {
@@ -2047,7 +2057,7 @@ struct MediaDetailView: View {
         let actionInProgress = episodeActivityTask != nil || episodePlaylist != nil
         #endif
         return .init(episodeID: episode.id, offersResume: resume, offersNextUp: nextUp, disabled: actionInProgress, hide: { row in
-            performEpisodeDetailAction(episode, scope: scope) { fresh in
+            performEpisodeDetailAction(episode, scope: scope) { fresh, _ in
                 var activity = HomeVisibility(data: hiddenHomeTitles)
                 switch row {
                 case .resume:
@@ -2063,7 +2073,8 @@ struct MediaDetailView: View {
     }
 
     private func performEpisodeDetailAction(_ episode: MediaItem, scope: DetailEpisodeActivityScope,
-                                            action: @escaping @MainActor (MediaItem) async throws -> Void) {
+                                            onFailure: (@MainActor () -> Void)? = nil,
+                                            action: @escaping @MainActor (MediaItem, MediaItem) async throws -> Void) {
         guard episodeActivityTask == nil, detailEpisodeActivityScope == scope,
               let server = catalog.server, server.session == scope.session else { return }
         guard episodePlaylist == nil else { return }
@@ -2091,8 +2102,9 @@ struct MediaDetailView: View {
                         throw MediaServerError.invalidResponse
                     }
                 }
-                try await action(fresh)
+                try await action(fresh, series)
             } catch where !Task.isCancelled && detailEpisodeActivityScope == scope {
+                onFailure?()
                 message = error.localizedDescription
             } catch {}
         }
@@ -2111,7 +2123,7 @@ struct MediaDetailView: View {
         let playAction: (() -> Void)?
         if let playEpisodeFromDetailsMenu {
             playAction = {
-                performEpisodeDetailAction(episode, scope: scope) { fresh in
+                performEpisodeDetailAction(episode, scope: scope) { fresh, _ in
                     let intent = NativeMediaBarActivation.Intent(item: fresh, accountID: scope.session.accountID, source: .searchTVTitle,
                                                                  acceptsItem: scope.permits) {
                         detailEpisodeActivityScope == scope && episodePlaylist == nil
@@ -2133,7 +2145,7 @@ struct MediaDetailView: View {
             playAction = nil
         }
         let playlistAction: (() -> Void)? = kidsModePolicy.allows(.editLibrary) ? {
-            performEpisodeDetailAction(episode, scope: scope) { fresh in
+            performEpisodeDetailAction(episode, scope: scope) { fresh, _ in
                 guard kidsModePolicy.allows(.editLibrary) else { return }
                 let selection = DetailEpisodeCardSelection(episode: fresh, scope: scope)
                 #if os(tvOS)
@@ -2142,21 +2154,42 @@ struct MediaDetailView: View {
                 episodePlaylist = selection
             }
         } : nil
+        let goToSeries: (() -> Void)?
+        if scope.seasonID != nil, scope.style != .spotlight, permitsEpisodeCardSeriesNavigation, let openFullDetails {
+            #if os(tvOS)
+            let retainFocusOnRefusal: (@MainActor () -> Void)? = {
+                episodeSeriesReturn = DetailEpisodeCardSelection(episode: episode, scope: scope)
+            }
+            #else
+            let retainFocusOnRefusal: (@MainActor () -> Void)? = nil
+            #endif
+            goToSeries = {
+                performEpisodeDetailAction(episode, scope: scope, onFailure: retainFocusOnRefusal) { fresh, series in
+                    guard kidsModePolicy.allows(series) else { return }
+                    #if os(tvOS)
+                    episodeSeriesReturn = DetailEpisodeCardSelection(episode: fresh, scope: scope)
+                    #endif
+                    openFullDetails(series)
+                }
+            }
+        } else {
+            goToSeries = nil
+        }
         return .init(play: playAction, playTitle: playbackTitle, watched: watched, favorite: favorite, setWatched: {
-            performEpisodeDetailAction(episode, scope: scope) { fresh in
+            performEpisodeDetailAction(episode, scope: scope) { fresh, _ in
                 try await catalog.updateJellyfinEpisodeWatched(itemID: fresh.id, seriesID: scope.seriesID,
                                                                seasonID: scope.seasonID, enabled: !watched) {
                     detailEpisodeActivityScope == scope
                 }
             }
         }, setFavorite: {
-            performEpisodeDetailAction(episode, scope: scope) { fresh in
+            performEpisodeDetailAction(episode, scope: scope) { fresh, _ in
                 try await catalog.updateJellyfinFavorite(itemID: fresh.id, type: "Episode", seriesID: scope.seriesID,
                                                         seasonID: scope.seasonID, enabled: !favorite) {
                     detailEpisodeActivityScope == scope
                 }
             }
-        }, addToPlaylist: playlistAction)
+        }, addToPlaylist: playlistAction, goToSeries: goToSeries)
     }
 
     private func episodePlaylistBinding(inSpotlight: Bool) -> Binding<DetailEpisodeCardSelection?> {
@@ -2188,6 +2221,12 @@ struct MediaDetailView: View {
     }
 
     #if os(tvOS)
+    private func restoreEpisodeSeriesReturnFocus() {
+        guard let selection = episodeSeriesReturn else { return }
+        episodeSeriesReturn = nil
+        restoreEpisodeCardFocus(selection)
+    }
+
     private func restoreEpisodeCardFocus(_ selection: DetailEpisodeCardSelection) {
         guard detailEpisodeActivityScope == selection.scope, episodePlaylist == nil, !tvPlaybackIsPresented else { return }
         if selection.scope.style == .spotlight {
