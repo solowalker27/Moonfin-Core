@@ -2226,7 +2226,7 @@ final class NativePlayerSession {
             let tracks = if let embedded {
                 #if os(iOS)
                 if case .jellyfinEmbeddedPGS(.some(_)) = embedded.subtitle,
-                   let audio = activeJellyfinHLSAudioForHandoff(requiresEmbeddedPGS: true) {
+                   let audio = activeJellyfinHLSAudioForHandoff(retaining: .embeddedPGS) {
                     PlaybackEpisodeTrackSelection(audio: audio, subtitle: embedded.subtitle)
                 } else {
                     embedded
@@ -2245,7 +2245,15 @@ final class NativePlayerSession {
             let hlsAudio = activeJellyfinHLSAudioForHandoff()
             #endif
             #if os(iOS)
-            let requiresEncoderRelease = embedded != nil || hlsAudio != nil
+            let externalSubRip: (audio: PlaybackEpisodeTrackIdentity, subtitle: PlaybackEpisodeTrackIdentity)? =
+                if UIDevice.current.userInterfaceIdiom == .phone, permitsEpisodeTracks, let stream,
+                   case .externalSubRip(let sidecar) = activeJellyfinHLSAudioSubtitle(in: stream),
+                   externalSubtitleTracks.contains(sidecar), let subtitle = sidecar.episodeIdentity,
+                   recordedEpisodeTracks.subtitle == .track(subtitle),
+                   let audio = activeJellyfinHLSAudioForHandoff(retaining: .externalSubRip) {
+                    (audio, subtitle)
+                } else { nil }
+            let requiresEncoderRelease = embedded != nil || hlsAudio != nil || externalSubRip != nil
             #elseif os(tvOS)
             let requiresEncoderRelease = hlsAudio != nil
             #else
@@ -2253,6 +2261,11 @@ final class NativePlayerSession {
             #endif
             switch await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: requiresEncoderRelease) {
             case .stopped:
+                #if os(iOS)
+                if let externalSubRip {
+                    return .jellyfinHLSAudio(externalSubRip.audio, externalSubRip: externalSubRip.subtitle, fallback: tracks)
+                }
+                #endif
                 #if os(iOS) || os(tvOS)
                 if let hlsAudio { return .jellyfinHLSAudio(hlsAudio, fallback: tracks) }
                 #endif
@@ -2674,6 +2687,12 @@ final class NativePlayerSession {
         #else
         let restoresHLSAudioSubtitleOff = false
         #endif
+        #if os(iOS)
+        let externalSubRip: PlaybackSubtitleCues? = if restoresSeriesPrimarySubtitle, restoresHLSAudioSubtitleOff,
+            let expected = request.trackSelection?.jellyfinExternalSubRip {
+            await loadJellyfinHLSExternalSubRip(expected, from: stream)
+        } else { nil }
+        #endif
         let appliesStartupSubtitle = seriesSubtitle != nil || prepared.jellyfinEmbeddedPGS != nil || restoresHLSAudioSubtitleOff
         guard attempt == generation, !Task.isCancelled else { return }
         pendingPlexEpisodeTracks = nil
@@ -2808,6 +2827,14 @@ final class NativePlayerSession {
         #if os(iOS) || os(tvOS)
         if let off = hlsAudioSubtitleOff {
             if off.apply(to: item) {
+                #if os(iOS)
+                if let externalSubRip, let sidecar = request.trackSelection?.jellyfinExternalSubRip,
+                   let identity = sidecar.episodeIdentity {
+                    selectedExternalSubtitle = sidecar.id
+                    rememberEpisodeSubtitle(.track(identity))
+                    setExternalSubtitle(externalSubRip)
+                }
+                #endif
                 mediaTracks.synchronizeSelection(for: item)
             } else if prepared.jellyfinHLSAudioSubtitleOff != nil {
                 isLoading = false
@@ -2823,6 +2850,25 @@ final class NativePlayerSession {
         loadMarkers(attempt: attempt)
         loadNavigation(for: item.asset, stream: stream, attempt: attempt)
     }
+
+    #if os(iOS)
+    private func loadJellyfinHLSExternalSubRip(_ expected: PlaybackSubtitleTrack, from stream: PlaybackServer.Stream)
+        async -> PlaybackSubtitleCues? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.isEpisode,
+              let selection = request.trackSelection, selection.subtitles == .off,
+              let source = selection.sourceID, let resolvedSource = stream.sourceID,
+              resolvedSource.caseInsensitiveCompare(source) == .orderedSame,
+              request.mediaSourceID == source, !stream.hasEncodedJellyfinSubtitle,
+              let menu = server?.jellyfinHLSAudio(in: stream), selection.audioIndex == nil || menu.selected == selection.audioIndex,
+              expected.isJellyfinExternalSubRip,
+              stream.information?.subtitles.filter({ $0.id == expected.id }).count == 1,
+              stream.externalSubtitles.filter({ $0.id == expected.id }) == [expected],
+              let server, let serverURL = request.serverURL, PlaybackHTTP.sameOrigin(serverURL, server.baseURL) else { return nil }
+        let client = PlaybackSubtitleClient(baseURL: server.baseURL, authorization: request.authorization,
+                                           itemID: request.itemID, mediaSourceID: resolvedSource)
+        return try? await client.loadExactSubRip(trackID: expected.id)
+    }
+    #endif
 
     private func plexEpisodeEmbeddedSelection(_ selection: PlaybackEpisodeTrackSelection.Subtitle?,
                                                stream: PlaybackServer.Stream, asset: AVAsset) async
@@ -3419,8 +3465,10 @@ final class NativePlayerSession {
                 case nil: true
                 #if os(iOS)
                 case .embeddedPGS: true
-                #endif
+                case .externalSubRip: UIDevice.current.userInterfaceIdiom == .phone
+                #else
                 default: false
+                #endif
                 }
                 if request.isEpisode, canCarryAudio, generation == attempt, player.currentItem === prepared.playerItem,
                    let session = replacement.sessionID,
@@ -4453,7 +4501,7 @@ final class NativePlayerSession {
         #if os(iOS)
         if trigger == .playbackEnd || trigger == .creditsNextUp,
            case .jellyfinEmbeddedPGS(.some(_)) = finishedJellyfinEmbeddedTracks?.subtitle,
-           let audio = activeJellyfinHLSAudioForHandoff(requiresEmbeddedPGS: true) {
+           let audio = activeJellyfinHLSAudioForHandoff(retaining: .embeddedPGS) {
             finishedJellyfinEmbeddedTracks?.audio = audio
         }
         #endif
@@ -4497,7 +4545,12 @@ final class NativePlayerSession {
     }
 
     #if os(iOS) || os(tvOS)
-    private func activeJellyfinHLSAudioForHandoff(requiresEmbeddedPGS: Bool = false) -> PlaybackEpisodeTrackIdentity? {
+    private enum JellyfinHLSHandoffSubtitle {
+        case off, embeddedPGS, externalSubRip
+    }
+
+    private func activeJellyfinHLSAudioForHandoff(retaining subtitle: JellyfinHLSHandoffSubtitle = .off)
+        -> PlaybackEpisodeTrackIdentity? {
         guard startedReporting, let chosen = chosenJellyfinHLSAudio, let stream, stream.sessionID == chosen.session,
               let item = player.currentItem, let menu = server?.jellyfinHLSAudio(in: stream),
               let active = menu.tracks.first(where: { $0.id == menu.selected }),
@@ -4505,12 +4558,16 @@ final class NativePlayerSession {
         mediaTracks.synchronizeSelection(for: item)
         guard selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil,
               selectedBurnedSubtitleID == nil else { return nil }
-        if requiresEmbeddedPGS {
-            guard case .embeddedPGS = activeJellyfinHLSAudioSubtitle(in: stream),
-                  JellyfinSeriesAudioChoices.match(chosen.track, in: menu.tracks)?.id == active.id else { return nil }
-        } else {
+        switch subtitle {
+        case .off:
             guard chosen.captionsOff, request.trackSelection?.subtitles == .off,
                   selectedExternalSubtitle == nil else { return nil }
+        case .embeddedPGS, .externalSubRip:
+            guard JellyfinSeriesAudioChoices.match(chosen.track, in: menu.tracks)?.id == active.id else { return nil }
+            switch (subtitle, activeJellyfinHLSAudioSubtitle(in: stream)) {
+            case (.embeddedPGS, .embeddedPGS), (.externalSubRip, .externalSubRip): break
+            default: return nil
+            }
         }
         return chosen.track
     }

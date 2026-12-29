@@ -32,6 +32,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var prefersNativeJellyfinSeriesSubtitle = false
     var prefersNativeJellyfinExternalPGS = false
     var embeddedJellyfinPGS: EmbeddedJellyfinPGS?
+    var jellyfinExternalSubRip: PlaybackSubtitleTrack?
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
 
@@ -49,6 +50,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         prefersNativeJellyfinSeriesSubtitle = false
         prefersNativeJellyfinExternalPGS = false
         embeddedJellyfinPGS = nil
+        jellyfinExternalSubRip = nil
     }
 
     mutating func refreshAudioIndex(for id: String, before: [PlaybackInformation.Track], after: [PlaybackInformation.Track]) {

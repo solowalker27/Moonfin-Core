@@ -138,7 +138,8 @@ struct PlaybackEpisodeStop {
 
     enum Result {
         case ordinary(PlaybackEpisodeTrackSelection)
-        case jellyfinHLSAudio(PlaybackEpisodeTrackIdentity, fallback: PlaybackEpisodeTrackSelection)
+        case jellyfinHLSAudio(PlaybackEpisodeTrackIdentity, externalSubRip: PlaybackEpisodeTrackIdentity? = nil,
+                              fallback: PlaybackEpisodeTrackSelection)
         case capped(bitrate: Int, tracks: PlaybackEpisodeTrackSelection)
         case cappedSplit(bitrate: Int)
         case directOriginal(primarySubtitleOff: Bool)

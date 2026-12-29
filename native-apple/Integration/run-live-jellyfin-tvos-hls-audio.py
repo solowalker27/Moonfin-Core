@@ -31,6 +31,8 @@ EDITION = "01 Verified Audio"
 DECOY = "02 Other Audio"
 CAPTION = "Authorized edition caption"
 DECOY_CAPTION = "Other edition caption"
+NEXT_CAPTION = "Authorized successor sidecar"
+EMBEDDED_SRT_DECOY = "Embedded subtitle must stay hidden"
 EMBEDDED_PGS = "Exact Embedded Audio Switch Bitmap"
 FORCED_PGS = "Forced Audio Switch Bitmap"
 EDL = "0 4 0\n14 16 0\n"
@@ -49,20 +51,23 @@ CHAPTER_SEGMENTS_SHA256 = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d
 
 
 def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *, seconds=96,
-              tracks=(ENGLISH, JAPANESE), bitmaps=(), chapters=None):
+              tracks=(ENGLISH, JAPANESE), bitmaps=(), chapters=None, embedded_srt=None):
     assert len(tones) == len(tracks)
+    subtitles = [(path, title, disposition, "sup", "spa") for path, title, disposition in bitmaps]
+    if embedded_srt:
+        subtitles.append((embedded_srt, "English", "0", "srt", "eng"))
     chapter_input = ["-f", "ffmetadata", "-i", str(chapters)] if chapters else []
-    chapter_map = ["-map_chapters", str(1 + len(tones) + len(bitmaps))] if chapters else []
+    chapter_map = ["-map_chapters", str(1 + len(tones) + len(subtitles))] if chapters else []
     subprocess.run([
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
         "-f", "lavfi", "-i", f"color=c=navy:s=640x360:r=24:d={seconds}",
         *(value for tone in tones for value in ("-f", "lavfi", "-i", f"sine=frequency={tone}:duration={seconds}")),
-        *(value for path, _, _ in bitmaps for value in ("-f", "sup", "-i", str(path))),
+        *(value for path, _, _, codec, _ in subtitles for value in ("-f", codec, "-i", str(path))),
         *chapter_input,
         "-map", "0:v:0",
         *(value for number in range(1, len(tones) + 1) for value in ("-map", f"{number}:a:0")),
-        *(value for index, (_, title, disposition) in enumerate(bitmaps) for value in (
-            "-map", f"{len(tones) + index + 1}:s:0", f"-metadata:s:s:{index}", "language=spa",
+        *(value for index, (_, title, disposition, _, language) in enumerate(subtitles) for value in (
+            "-map", f"{len(tones) + index + 1}:s:0", f"-metadata:s:s:{index}", f"language={language}",
             f"-metadata:s:s:{index}", f"title={title}", f"-disposition:s:{index}", disposition,
         )),
         *(value for index, (language, name, disposition) in enumerate(tracks) for value in (
@@ -74,7 +79,7 @@ def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *
         str(stem.with_suffix(".mkv")),
     ], check=True)
     stem.with_suffix(".nfo").write_text(nfo + "\n")
-    if not bitmaps:
+    if not bitmaps and text is not None:
         stem.with_suffix(".en.srt").write_text(f"1\n00:00:04,000 --> {end}\n{text}\n")
     (stem.parent / "edl" / (stem.name + ".edl")).write_text(edl)
 
@@ -108,7 +113,7 @@ def create_media(root, with_srt=False, *, with_pgs=False):
 
 
 def create_episode_media(root, *, next_episode=False, ambiguous=False, ambiguous_bitmap=False, with_srt=False,
-                         with_pgs=False, early_credits=False):
+                         with_pgs=False, early_credits=False, missing_srt=False):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -137,6 +142,10 @@ END=96000
 title=Epilogue
 """)
     successor_bitmaps = ()
+    embedded_srt = None
+    if with_srt and next_episode:
+        embedded_srt = root / "embedded-successor.srt"
+        embedded_srt.write_text(f"1\n00:00:04,000 --> 00:01:15,000\n{EMBEDDED_SRT_DECOY}\n")
     if with_pgs and next_episode:
         write_bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
         selected = root / "successor-selected.sup"
@@ -159,7 +168,12 @@ title=Epilogue
         if successor:
             tones = (960, 1040, 520) if ambiguous else (960, 520)
             tracks = (JAPANESE, JAPANESE, ENGLISH) if ambiguous else (JAPANESE, ENGLISH)
-            write_cut(stem, tones, nfo, "0 9 0\n", tracks=tracks, bitmaps=successor_bitmaps)
+            text = (None if missing_srt else NEXT_CAPTION) if with_srt else "Caption decoy"
+            end = "00:01:15,000" if with_srt else "00:00:36,000"
+            write_cut(stem, tones, nfo, "0 9 0\n", text, end, tracks=tracks, bitmaps=successor_bitmaps,
+                      embedded_srt=embedded_srt)
+            if with_srt and missing_srt:
+                stem.with_suffix(".fr.srt").write_text("1\n00:00:04,000 --> 00:01:15,000\nOther language sidecar\n")
         else:
             text = (CAPTION if cut == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
             end = "00:00:13,000" if with_srt else "00:00:36,000"
@@ -204,7 +218,7 @@ def exact_episode(viewer, owner, admin):
 
 
 def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_episode=False, ambiguous=False,
-            ambiguous_bitmap=False, early_credits=False):
+            ambiguous_bitmap=False, early_credits=False, missing_srt=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -285,6 +299,25 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
         caption_name = sidecar.get("DisplayTitle") or sidecar.get("Title")
         assert caption_name, "The selected stock SRT must have its advertised menu title."
         caption = {"index": sidecar["Index"], "text": CAPTION, "name": caption_name}
+        if next_episode:
+            next_subtitles = [row for row in next_source["MediaStreams"] if row.get("Type") == "Subtitle"]
+            embedded, = [row for row in next_subtitles if row.get("IsExternal") is False]
+            assert embedded["Codec"] in {"srt", "subrip"} and embedded["Language"] == sidecar["Language"]
+            candidates = [row for row in next_subtitles if row.get("IsExternal") is True]
+            if missing_srt:
+                other, = candidates
+                assert other["Codec"] == sidecar["Codec"] and other["Language"] != sidecar["Language"]
+            else:
+                match, = candidates
+                assert match["Codec"] == sidecar["Codec"] and match["Language"] == sidecar["Language"]
+                assert match.get("Title") == sidecar.get("Title") and match.get("DisplayTitle") == caption_name
+                assert match["Index"] != embedded["Index"] and match["Path"] != sidecar["Path"]
+                contents = viewer.request(
+                    f"/Videos/{successor['Id']}/{next_source['Id']}/Subtitles/{match['Index']}/Stream.js"
+                )
+                cue = contents.decode() if isinstance(contents, bytes) else json.dumps(contents)
+                assert NEXT_CAPTION in cue and EMBEDDED_SRT_DECOY not in cue
+                scope["next"]["sidecar"] = {"index": match["Index"], "text": NEXT_CAPTION, "name": caption_name}
     bitmap = None
     if with_pgs:
         def exact_tracks(edition, title, forced, count=1):
@@ -393,7 +426,7 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
                 if self.server.mode == "release-refused" or (release is not None and not release.wait(timeout=25)):
                     self.observe_response(path, query, body, 409)
                     return 409
-        if (self.server.mode in {"held", "refused", "release-refused", "ambiguous", "ambiguous-bitmap", "close-held"}
+        if (self.server.mode in {"held", "refused", "release-refused", "ambiguous", "ambiguous-bitmap", "missing-srt", "close-held"}
                 and path == "/Sessions/Playing/Stopped"
                 and body and self.authorized(query)):
             report = json.loads(body)
@@ -579,7 +612,7 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous",
-                                           "ambiguous-bitmap", "close-held"), default="held")
+                                           "ambiguous-bitmap", "missing-srt", "close-held"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
     parser.add_argument("--tv-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on Apple TV.")
     parser.add_argument("--iphone-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on iPhone.")
@@ -612,8 +645,12 @@ def main():
         parser.error("--iphone-next-episode requires iphone and subtitles Off in place of --iphone-episode")
     if args.tv_episodes_picker and (args.platform != "tvos" or args.caption_srt or args.tv_episode or args.tv_next_episode):
         parser.error("--tv-episodes-picker requires tvos and subtitles Off in place of other Episode modes")
-    if args.iphone_episodes_picker and (args.platform != "iphone" or args.caption_srt or args.iphone_episode or args.iphone_next_episode):
-        parser.error("--iphone-episodes-picker requires iphone and subtitles Off in place of other Episode modes")
+    if args.iphone_episodes_picker and (args.platform != "iphone" or args.iphone_episode or args.iphone_next_episode):
+        parser.error("--iphone-episodes-picker requires iphone in place of other Episode modes")
+    manual_srt = args.iphone_episodes_picker and args.caption_srt
+    missing_srt = args.mode == "missing-srt"
+    if missing_srt and not manual_srt:
+        parser.error("missing-srt requires the iPhone external SRT Episodes picker fixture")
     episode_picker = args.tv_episodes_picker or args.iphone_episodes_picker
     successor = args.tv_next_episode or args.iphone_next_episode or episode_picker
     if args.mode in {"release-refused", "ambiguous"} and not successor:
@@ -632,7 +669,7 @@ def main():
         if episode:
             create_episode_media(root, next_episode=successor, ambiguous=ambiguous,
                                  ambiguous_bitmap=ambiguous_bitmap, with_srt=args.caption_srt, with_pgs=with_pgs,
-                                 early_credits=early_credits)
+                                 early_credits=early_credits, missing_srt=missing_srt)
         else:
             create_media(root, args.caption_srt, with_pgs=with_pgs)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
@@ -653,12 +690,14 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, args.caption_srt, with_pgs=with_pgs,
                                       episode=episode, next_episode=successor, ambiguous=ambiguous,
-                                      ambiguous_bitmap=ambiguous_bitmap, early_credits=early_credits)
+                                      ambiguous_bitmap=ambiguous_bitmap, early_credits=early_credits, missing_srt=missing_srt)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if early_credits:
                 print("Stock Chapter Segments published the authenticated original Outro.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
+            if manual_srt:
+                print("Stock verified the exact successor external SRT or its absence beside a same-language embedded decoy.", flush=True)
             if with_pgs:
                 print("Stock authorized distinct embedded SUP data on the exact edition and its two decoys.", flush=True)
             with (ThreadingHTTPServer(("127.0.0.1", 0), AudioRelay) as relay,
@@ -666,7 +705,7 @@ def main():
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
                 relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
                 relay.lock, relay.released, relay.released_next = Lock(), Event(), Event()
-                relay.released_next_encoder = Event() if early_credits else None
+                relay.released_next_encoder = Event() if early_credits or manual_srt else None
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None

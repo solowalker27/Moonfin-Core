@@ -345,8 +345,8 @@ struct JellyfinSeriesAudioChoices {
     }
 
     #if os(iOS) || os(tvOS)
-    static func hlsEpisodeSelection(_ identity: PlaybackEpisodeTrackIdentity, episode: MediaItem,
-                                    sourceID: String?) -> PlaybackTrackSelection? {
+    static func hlsEpisodeSelection(_ identity: PlaybackEpisodeTrackIdentity, episode: MediaItem, sourceID: String?,
+                                    externalSubRip: PlaybackEpisodeTrackIdentity? = nil) -> PlaybackTrackSelection? {
         let sources = episode.mediaSources ?? []
         let expectedID = sourceID ?? episode.id
         let matchingSources = sources.filter { $0.id.caseInsensitiveCompare(expectedID) == .orderedSame }
@@ -358,6 +358,18 @@ struct JellyfinSeriesAudioChoices {
         selection.changeSource(to: source.id)
         selection.audioIndex = match(identity, in: information.tracks)?.id
         selection.subtitles = .off
+        #if os(iOS)
+        if let externalSubRip {
+            let candidates = source.subtitleStreams?.tracks.filter {
+                $0.isJellyfinExternalSubRip && $0.episodeIdentity == externalSubRip
+            } ?? []
+            if candidates.count == 1, var sidecar = candidates.first,
+               information.tracks.filter({ $0.kind == .subtitle && $0.id == sidecar.id }).count == 1 {
+                sidecar.supportsSecondary = false
+                selection.jellyfinExternalSubRip = sidecar
+            }
+        }
+        #endif
         return selection
     }
     #endif
