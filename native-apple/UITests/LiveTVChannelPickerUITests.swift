@@ -10617,6 +10617,247 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(finished.playback.isEmpty)
     }
 
+    // The pinned Guide offers the live channel even from an upcoming or ended airing.
+    func testSiriRemoteStockJellyfinStandaloneGuideWatchesTheSelectedAiringsLiveChannel() async throws {
+        struct Fixture: Decodable {
+            let selected: String
+            let neighbor: String
+            let viewer: String
+            let channel: String
+            let current: String
+            let future: String
+            let past: String
+        }
+
+        struct Receipt: Decodable {
+            struct ChannelRead: Decodable {
+                let path: String
+                let viewer: String?
+                let status: Int
+                let authorized: Bool
+            }
+
+            struct Prepare: Decodable {
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+
+            struct Event: Decodable {
+                let phase: String
+                let status: Int
+                let item: String?
+                let session: String?
+                let source: String?
+                let tuner: String?
+                let authorized: Bool
+            }
+
+            struct Window: Decodable, Equatable {
+                let start: String
+                let end: String
+            }
+
+            let reads: [ChannelRead]
+            let prepares: [Prepare]
+            let guide: [Window]
+            let events: [Event]
+            let segments: Int
+            let recordingWrites: Int
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["MOONFIN_STANDALONE_GUIDE_WATCH_URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = env["MOONFIN_STANDALONE_GUIDE_WATCH_KEY"],
+              let raw = env["MOONFIN_STANDALONE_GUIDE_WATCH_AIRINGS"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV standalone Guide Watch Channel fixture.")
+        }
+        let stock = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+        let channelPath = "/LiveTv/Channels/" + stock.selected
+
+        func receipt(_ phase: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let guide = app.scrollViews["liveGuide.standalone.schedule"]
+        let channel = guide.buttons["liveGuide.channel." + stock.selected]
+        let neighbor = guide.buttons["liveGuide.channel." + stock.neighbor]
+        let all = app.buttons["liveGuide.tvFilter.all"]
+        let favorites = app.buttons["liveGuide.tvFilter.favorites"]
+        let calendar = app.buttons["liveGuide.standalone.date"]
+        let earlier = app.buttons["Earlier"]
+        let now = app.buttons["Now"]
+        let windowControls = [earlier, calendar, now, app.buttons["Later"], app.buttons["liveGuide.standalone.recordings"]]
+        let watch = element("liveGuide.standalone.watchChannel", in: app)
+        let close = element("playback-close", in: app)
+
+        func expectFocus(_ target: XCUIElement) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.hasFocus(target) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+
+        func card(_ name: String) -> XCUIElement { guide.buttons[name + ", " + stock.channel].firstMatch }
+
+        func alignChannel() {
+            if hasFocus(channel) { return }
+            if windowControls.contains(where: hasFocus) {
+                remote.press(.up)
+                for _ in 0..<8 where !hasFocus(all) && !hasFocus(favorites) { remote.press(.left) }
+            }
+            focusGuideChannel(channel, in: app, with: remote)
+        }
+
+        func focusCard(_ name: String) {
+            let airing = card(name)
+            if hasFocus(airing) { return }
+            alignChannel()
+            for _ in 0..<8 where !hasFocus(airing) { remote.press(.right) }
+            expectFocus(airing)
+        }
+
+        func shiftWindow(to control: XCUIElement) {
+            for _ in 0..<7 where !hasFocus(channel) { remote.press(.left) }
+            expectFocus(channel)
+            for _ in 0..<5 where !windowControls.contains(where: hasFocus) { remote.press(.up) }
+            let destination = windowControls.firstIndex(of: control) ?? 0
+            for _ in 0..<6 where !hasFocus(control) {
+                let current = windowControls.firstIndex(where: hasFocus) ?? 0
+                remote.press(current > destination ? .left : .right)
+            }
+            expectFocus(control)
+            remote.press(.select)
+        }
+
+        func open(_ name: String, watchLabel: String) -> XCUIElement {
+            focusCard(name)
+            remote.press(.select)
+            let title = app.navigationBars[name].firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.cells[watchLabel].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            return title
+        }
+
+        func back(_ detail: XCUIElement, to name: String) {
+            remote.press(.menu)
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(guide.exists, app.debugDescription)
+            expectFocus(card(name))
+        }
+
+        func focusWatchChannel() {
+            let row = app.cells["Watch Channel Live"].firstMatch
+            func canSelectWatch() -> Bool { hasFocus(watch) || hasFocus(row) }
+            for _ in 0..<6 where !canSelectWatch() { remote.press(.down) }
+            for _ in 0..<6 where !canSelectWatch() { remote.press(.up) }
+            XCTAssertTrue(canSelectWatch(), app.debugDescription)
+        }
+
+        XCTAssertTrue(channel.waitForExistence(timeout: 10) && neighbor.exists, app.debugDescription)
+        let current = open(stock.current, watchLabel: "Watch Live")
+        XCTAssertFalse(app.cells["Watch Channel Live"].firstMatch.exists, app.debugDescription)
+        back(current, to: stock.current)
+
+        shiftWindow(to: earlier)
+        let past = open(stock.past, watchLabel: "Watch Channel Live")
+        XCTAssertFalse(app.cells["Watch Live"].firstMatch.exists, app.debugDescription)
+        back(past, to: stock.past)
+
+        shiftWindow(to: now)
+        alignChannel()
+        selectStandaloneGuideFavorites(from: channel, in: app, with: remote)
+        XCTAssertTrue(channel.exists && !neighbor.exists && favorites.isSelected, app.debugDescription)
+        let date = try XCTUnwrap(calendar.value as? String)
+        let future = open(stock.future, watchLabel: "Watch Channel Live")
+        let initial = try await receipt()
+        XCTAssertTrue(initial.prepares.isEmpty && initial.events.isEmpty && initial.recordingWrites == 0)
+        let window = try XCTUnwrap(initial.guide.last)
+
+        _ = try await receipt("deny-channel", method: "POST")
+        focusWatchChannel()
+        remote.press(.select)
+        let refused = app.alerts["Live TV Channel"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(refused.buttons["OK"].firstMatch)
+        remote.press(.select)
+        XCTAssertTrue(refused.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(future.exists && watch.exists && !close.exists, app.debugDescription)
+        let denied = try await receipt()
+        XCTAssertTrue(denied.prepares.isEmpty && denied.events.isEmpty && denied.segments == 0)
+        XCTAssertTrue(denied.reads.dropFirst(initial.reads.count).contains {
+            $0.path == channelPath && $0.viewer == stock.viewer && $0.status == 403 && $0.authorized
+        })
+
+        _ = try await receipt("allow-channel", method: "POST")
+        focusWatchChannel()
+        remote.press(.select)
+        XCTAssertTrue(close.waitForExistence(timeout: 25), app.debugDescription)
+        var playing = try await receipt()
+        for _ in 0..<75 where playing.segments == 0 || !playing.events.contains(where: { $0.phase == "start" }) {
+            try await Task.sleep(for: .milliseconds(250))
+            playing = try await receipt()
+        }
+        XCTAssertGreaterThan(playing.segments, 0)
+        let start = try XCTUnwrap(playing.events.first { $0.phase == "start" })
+        XCTAssertEqual(start.item, stock.selected)
+        XCTAssertTrue(start.authorized && (200..<300).contains(start.status))
+        XCTAssertNotNil(start.session)
+        XCTAssertNotNil(start.source)
+        XCTAssertNotNil(start.tuner)
+        XCTAssertTrue(playing.reads.dropFirst(denied.reads.count).contains {
+            $0.path == channelPath && $0.viewer == stock.viewer && $0.status == 200 && $0.authorized
+        })
+        XCTAssertTrue(playing.prepares.contains {
+            $0.item.replacingOccurrences(of: "-", with: "").lowercased() == stock.selected
+                && (200..<300).contains($0.status) && $0.authorized
+        })
+
+        remote.press(.menu)
+        XCTAssertTrue(future.waitForExistence(timeout: 12) && watch.exists, app.debugDescription)
+        let returnedWatch = app.cells["Watch Channel Live"].firstMatch
+        XCTAssertTrue(returnedWatch.exists, app.debugDescription)
+        let watchReturn = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.hasFocus(returnedWatch) || self.hasFocus(watch)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [watchReturn], timeout: 8), .completed, app.debugDescription)
+        var finished = try await receipt()
+        for _ in 0..<50 where !finished.events.contains(where: { $0.phase == "close" }) {
+            try await Task.sleep(for: .milliseconds(200))
+            finished = try await receipt()
+        }
+        let lifecycle = finished.events.filter { $0.phase != "progress" }
+        XCTAssertEqual(lifecycle.map(\.phase), ["start", "stop", "close"])
+        let stop = try XCTUnwrap(lifecycle.first { $0.phase == "stop" })
+        let release = try XCTUnwrap(lifecycle.first { $0.phase == "close" })
+        XCTAssertEqual(stop.item, start.item)
+        XCTAssertEqual(stop.session, start.session)
+        XCTAssertEqual(stop.source, start.source)
+        if let tuner = stop.tuner { XCTAssertEqual(tuner, start.tuner) }
+        XCTAssertEqual(release.tuner, start.tuner)
+        XCTAssertTrue(lifecycle.allSatisfy { $0.authorized && (200..<300).contains($0.status) })
+
+        back(future, to: stock.future)
+        XCTAssertTrue(favorites.isSelected && channel.exists && !neighbor.exists, app.debugDescription)
+        XCTAssertEqual(calendar.value as? String, date)
+        let focusedAiring = app.staticTexts["liveGuide.standalone.focus.title"].firstMatch
+        XCTAssertTrue(focusedAiring.wait(for: \.label, toEqual: stock.future, timeout: 8), app.debugDescription)
+        let final = try await receipt()
+        XCTAssertTrue(final.guide.dropFirst(initial.guide.count).allSatisfy { $0 == window })
+        XCTAssertEqual(final.events.filter { $0.phase != "progress" }.map(\.phase), ["start", "stop", "close"])
+        XCTAssertEqual(final.recordingWrites, 0)
+    }
+
     // test/livetv/guide_dialog_test.dart and test/livetv/incomplete_recording_test.dart
     func testSiriRemoteStandaloneGuideRecordsAndRefreshesOnlyTheStockCurrentAiring() async throws {
         struct Airing: Decodable {

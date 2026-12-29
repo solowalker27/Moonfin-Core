@@ -1078,6 +1078,11 @@ struct LiveTVProgramView: View {
     #if os(tvOS)
     @FocusState private var standaloneProgramFocused: Bool
     @State private var recordedStandaloneGuideAiring = false
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
+    @Environment(\.resetFocus) private var resetStandaloneWatchFocus
+    @Namespace private var standaloneWatchFocusScope
+    @FocusState private var standaloneWatchFocused: Bool
+    @State private var restoresStandaloneWatchFocus = false
     #endif
     @State private var scheduled = false
     @State private var scheduledSeries = false
@@ -1134,10 +1139,14 @@ struct LiveTVProgramView: View {
 
     private var airingChannelWatch: LiveTVGuideProgramWatch? {
         if let guideWatch { return guideWatch }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let scope = standaloneRecordingScope, let tuneStandaloneGuideChannel {
-            return LiveTVGuideProgramWatch(channelID: scope.channelID, authorized: scope.authorized,
-                                           tune: tuneStandaloneGuideChannel)
+            return LiveTVGuideProgramWatch(channelID: scope.channelID, authorized: scope.authorized) { channel in
+                #if os(tvOS)
+                restoresStandaloneWatchFocus = closeStandaloneGuide != nil
+                #endif
+                tuneStandaloneGuideChannel(channel)
+            }
         }
         #endif
         return nil
@@ -1165,6 +1174,9 @@ struct LiveTVProgramView: View {
                         }
                         .disabled(watchingGuideChannel || confirmedGuideCancellation != nil)
                         .accessibilityIdentifier(guideWatch == nil ? "liveGuide.standalone.watchChannel" : "playback.guide.watchChannel")
+                        #if os(tvOS)
+                        .focused($standaloneWatchFocused)
+                        #endif
                     }
                 }
             } else if program.isAiring(at: .now) {
@@ -1184,6 +1196,25 @@ struct LiveTVProgramView: View {
         }
         .navigationTitle(program.name)
         #if os(tvOS)
+        .defaultFocus($standaloneWatchFocused, restoresStandaloneWatchFocus && !tvPlaybackIsPresented, priority: .userInitiated)
+        .focusScope(standaloneWatchFocusScope)
+        .onChange(of: tvPlaybackIsPresented) { wasPresented, isPresented in
+            guard wasPresented, !isPresented, restoresStandaloneWatchFocus else { return }
+            Task { @MainActor in
+                await Task.yield()
+                guard !tvPlaybackIsPresented, restoresStandaloneWatchFocus, standaloneRecordingScope?.authorized() == true else {
+                    restoresStandaloneWatchFocus = false
+                    return
+                }
+                if !standaloneWatchFocused {
+                    standaloneWatchFocused = true
+                    resetStandaloneWatchFocus(in: standaloneWatchFocusScope)
+                }
+            }
+        }
+        .onChange(of: standaloneWatchFocused) { wasFocused, isFocused in
+            if wasFocused, !isFocused, !tvPlaybackIsPresented { restoresStandaloneWatchFocus = false }
+        }
         .onExitCommand(perform: closeStandaloneGuide == nil ? nil : closeStandaloneProgram)
         #endif
         #if os(iOS) || os(tvOS)

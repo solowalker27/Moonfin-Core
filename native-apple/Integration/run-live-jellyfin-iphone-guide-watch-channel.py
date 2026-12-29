@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that standalone iPhone Guide airing details tune the exact stock channel."""
+"""Verify that standalone Apple Guide airing details tune the exact stock channel."""
 
 import argparse
 from contextlib import ExitStack
@@ -22,6 +22,8 @@ REWIND = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-live-rewind.
 ACTIVE = REWIND["FIXTURE"]
 TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
         "testStockJellyfinStandaloneGuideDistinguishesAiringsAndWatchesTheirExactLiveChannel")
+TV_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+           "testSiriRemoteStockJellyfinStandaloneGuideWatchesTheSelectedAiringsLiveChannel")
 PAST = "Earlier Guide Watch Airing"
 CURRENT = "Current Guide Watch Airing"
 FUTURE = "Upcoming Guide Watch Airing"
@@ -106,7 +108,8 @@ class GuideWatchRelay(REWIND["RewindRelay"]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -118,6 +121,15 @@ def main():
         viewer, user, password, token = ACTIVE["authorize_viewer"](admin, address)
         ACTIVE["configure_guide"](admin)
         target = ACTIVE["wait_for"](lambda: guide_snapshot(viewer, user), "Stock Jellyfin did not expose all three Guide airings.")
+        if args.platform == "tvos":
+            viewer.request("/UserFavoriteItems/" + target["selected"], "POST")
+
+        def favorites():
+            query = urlencode({"UserId": user})
+            return {name: viewer.request(f"/LiveTv/Channels/{target[name]}?" + query)["UserData"]["IsFavorite"]
+                    for name in ("selected", "neighbor")}
+
+        before_favorites = favorites() if args.platform == "tvos" else None
         version = admin.request("/System/Info/Public")["Version"]
         initial_tuner_opens = ACTIVE["docker"]("logs", tuner).count("Opened tuner channel")
         assert not admin.request("/LiveTv/Timers")["Items"] and initial_tuner_opens == 0
@@ -145,29 +157,42 @@ def main():
             "TEST_RUNNER_MOONFIN_STANDALONE_GUIDE_WATCH_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_STANDALONE_GUIDE_WATCH_AIRINGS": json.dumps(target),
         })
+        scheme, tests = "MoonfinNative", (TEST,)
+        if args.platform == "tvos":
+            scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_TEST)
+            env.update({
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_STANDALONE_GUIDE_WATCH_URL"],
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": user,
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
+            })
         try:
             status = subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                 "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                *("-only-testing:" + test for test in tests),
             ], env=env).returncode
         finally:
             final_tuner_opens = ACTIVE["docker"]("logs", tuner).count("Opened tuner channel")
             after = guide_snapshot(viewer, user)
             remaining_timers = len(admin.request("/LiveTv/Timers")["Items"])
+            after_favorites = favorites() if args.platform == "tvos" else None
             with relay.lock:
                 args.receipt.write_text(json.dumps({
                     "version": version, "target": target, "after": after,
                     "initialTunerOpens": initial_tuner_opens, "finalTunerOpens": final_tuner_opens,
-                    "remainingTimers": remaining_timers, **relay.receipt,
+                    "remainingTimers": remaining_timers, "beforeFavorites": before_favorites,
+                    "afterFavorites": after_favorites, **relay.receipt,
                 }, indent=2) + "\n")
         if status == 0:
             result = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
             ]))
-            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (1, 0, 0)
+            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(tests), 0, 0)
             assert target == after and final_tuner_opens == 1 and remaining_timers == 0
+            if args.platform == "tvos":
+                assert before_favorites == after_favorites == {"selected": True, "neighbor": False}
             assert relay.receipt["segments"] > 0 and relay.receipt["recordingWrites"] == 0
             assert {entry["item"].replace("-", "").lower() for entry in relay.receipt["prepares"]} == {target["selected"]}
             lifecycle = [event["phase"] for event in relay.receipt["events"] if event["phase"] != "progress"]
