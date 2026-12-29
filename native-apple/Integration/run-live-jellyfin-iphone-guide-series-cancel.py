@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact standalone Apple Guide series cancellation against stock Jellyfin."""
+"""Verify exact standalone Apple Guide series editing and cancellation against stock Jellyfin."""
 
 import argparse
 from contextlib import contextmanager
@@ -23,6 +23,8 @@ ACTIVE = GUIDE["ACTIVE"]
 DVR = GUIDE["DVR"]
 UI_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
            "testStockJellyfinStandaloneGuideCancelsTheExactSeriesRuleAndRefreshesItsAirings")
+EDIT_UI_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                "testStockJellyfinStandaloneGuideSeriesSaveRefreshesTheExactAiringAndGuide")
 TV_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
               "testSiriRemoteStandaloneGuideCancelsTheExactStockSeriesRuleAndReturnsToTheAiring")
 AIRINGS = (
@@ -188,22 +190,74 @@ class SeriesCancellationRelay(GUIDE["GuideCancellationRelay"]):
             self.server.receipt["reads"].append(event)
 
 
+class SeriesEditingRelay(SeriesCancellationRelay):
+    def do_POST(self):
+        if self.path not in {"/fixture/deny-program", "/fixture/allow-program"}:
+            return super().do_POST()
+        if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+            return self.reply(404)
+        with self.server.lock:
+            self.server.deny_program = self.path.endswith("deny-program")
+            snapshot = json.dumps(self.server.receipt)
+        return self.reply(200, snapshot.encode())
+
+    def request_rejection(self, path, query, body):
+        if self.command == "GET" and path == self.server.selected_program and self.server.deny_program:
+            self.observe_response(path, query, body, 403)
+            return 403
+        if path == self.server.current_timer and self.command == "POST":
+            draft = json.loads(body)
+            valid = (self.authorized() and draft.get("Id") == self.server.rule
+                     and isinstance(draft.get("RecordNewOnly"), bool)
+                     and draft.get("SkipEpisodesInLibrary") == draft["RecordNewOnly"])
+            if not valid:
+                self.observe_response(path, query, body, 403)
+                return 403
+            return None
+        return super().request_rejection(path, query, body)
+
+    def authorized(self):
+        token = self.headers.get("Authorization", "").split('Token="')[-1].split('"')[0]
+        return token in self.server.tokens
+
+    def observe_response(self, path, query, body, status, mismatched=False):
+        super().observe_response(path, query, body, status, mismatched=mismatched)
+        server = self.server
+        with server.lock:
+            if path == server.current_timer and self.command == "POST":
+                draft = json.loads(body)
+                server.receipt["edits"].append(dict(path=path, status=status, authorized=self.authorized(),
+                                                    newOnly=draft.get("RecordNewOnly")))
+            if self.command == "GET" and path in {server.selected_program, server.current_timer, "/LiveTv/Programs"}:
+                authorized = self.authorized()
+                if path == "/LiveTv/Programs":
+                    authorized = authorized and query.get("userid") == server.viewer_id and server.channel in query.get("channelids", "").split(",")
+                server.receipt["guideReads"].append(dict(path=path, status=status, authorized=authorized,
+                                                         afterEdits=len(server.receipt["edits"])))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--skip-repeat", action="store_true", help="Verify the standalone Guide when the exact rule skips a repeat.")
+    parser.add_argument("--edit-series", action="store_true", help="Verify the iPhone Guide immediately refreshes after each precise edit.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
-    with fixture(options.receipt.resolve().parent, options.skip_repeat) as (address, admin, admin_id):
+    if options.edit_series and options.platform != "iphone":
+        parser.error("--edit-series requires the iPhone Guide selector")
+    skip_repeat = options.skip_repeat or options.edit_series
+    with fixture(options.receipt.resolve().parent, skip_repeat) as (address, admin, admin_id):
         version = admin.request("/System/Info/Public")["Version"]
         viewer, viewer_id, password, token = ACTIVE["authorize_viewer"](admin, address, can_manage=True)
-        stock, target_rule, other_rule = arrange(admin, admin_id, viewer, viewer_id, options.skip_repeat)
+        stock, target_rule, other_rule = arrange(admin, admin_id, viewer, viewer_id, skip_repeat)
+        stock["edits"] = options.edit_series
         before = snapshot(viewer, viewer_id, stock)
         print("Stock Jellyfin " + version, flush=True)
-        with ThreadingHTTPServer(("127.0.0.1", 0), SeriesCancellationRelay) as relay:
+        handler = SeriesEditingRelay if options.edit_series else SeriesCancellationRelay
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
             relay.upstream = urlsplit(address)
             relay.fixture_key = secrets.token_urlsafe(24)
             relay.lock = Lock()
@@ -215,6 +269,13 @@ def main():
             relay.current_timer = "/LiveTv/SeriesTimers/" + stock["rule"]
             relay.allowed_deletes = {relay.current_timer}
             relay.receipt = {key: [] for key in ("reads", "writes", "playback")}
+            if options.edit_series:
+                relay.allowed_deletes = set()
+                relay.selected_program = "/LiveTv/Programs/" + stock["selected"]["program"]
+                relay.channel = stock["selected"]["channelID"]
+                relay.rule = stock["rule"]
+                relay.deny_program = False
+                relay.receipt.update(edits=[], guideReads=[])
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
             env = dict(os.environ, **{
@@ -223,7 +284,7 @@ def main():
                 "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_PASSWORD": password,
                 "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_STOCK": json.dumps(stock),
             })
-            scheme, tests = "MoonfinNative", (UI_TEST,)
+            scheme, tests = "MoonfinNative", (EDIT_UI_TEST if options.edit_series else UI_TEST,)
             if options.platform == "tvos":
                 scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_UI_TEST)
                 env.update({
@@ -245,20 +306,33 @@ def main():
                 after = snapshot(viewer, viewer_id, stock)
                 options.receipt.write_text(json.dumps({
                     "version": version, "stock": stock, "before": before, "after": after,
-                    "targetRuleChannel": target_rule["ChannelId"], **relay.receipt,
+                    "targetRuleChannel": target_rule["ChannelId"],
+                    **({"savedRule": viewer.request(relay.current_timer)} if options.edit_series else {}),
+                    **relay.receipt,
                 }, indent=2) + "\n")
             if status == 0:
                 summary = json.loads(subprocess.check_output([
                     "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(options.result_bundle.resolve()),
                 ]))
                 assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
-                assert after["rules"] == [stock["otherRule"]]
-                for name in ("selected", "sibling"):
-                    assert after["timers"][name] is None or after["timers"][name]["status"] == "Cancelled"
-                for name in ("single", "other"):
-                    assert before["timers"][name] == after["timers"][name]
                 assert viewer.request("/LiveTv/SeriesTimers/" + stock["otherRule"]) == other_rule
-                assert relay.receipt["writes"] == [dict(method="DELETE", path=relay.current_timer, status=204, authorized=True)]
+                if options.edit_series:
+                    assert after == before
+                    assert viewer.request(relay.current_timer) == dict(target_rule, RecordNewOnly=True, SkipEpisodesInLibrary=True)
+                    assert relay.receipt["edits"] == [
+                        dict(path=relay.current_timer, status=204, authorized=True, newOnly=new_only)
+                        for new_only in (False, True)
+                    ]
+                    assert relay.receipt["writes"] == [
+                        dict(method="POST", path=relay.current_timer, status=204, authorized=True) for _ in range(2)
+                    ]
+                else:
+                    assert after["rules"] == [stock["otherRule"]]
+                    for name in ("selected", "sibling"):
+                        assert after["timers"][name] is None or after["timers"][name]["status"] == "Cancelled"
+                    for name in ("single", "other"):
+                        assert before["timers"][name] == after["timers"][name]
+                    assert relay.receipt["writes"] == [dict(method="DELETE", path=relay.current_timer, status=204, authorized=True)]
                 assert not relay.receipt["playback"]
             return status
 

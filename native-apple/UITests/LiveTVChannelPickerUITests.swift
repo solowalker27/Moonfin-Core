@@ -2459,6 +2459,17 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     // test/livetv/guide_dialog_test.dart allows the exact existing rule to be canceled from its airing.
     @MainActor
     func testStockJellyfinStandaloneGuideCancelsTheExactSeriesRuleAndRefreshesItsAirings() async throws {
+        try await runStandaloneGuideSeriesFixture(verifiesEdits: false)
+    }
+
+    // test/livetv/guide_dialog_test.dart opens the selected rule's Series Settings from the Guide.
+    @MainActor
+    func testStockJellyfinStandaloneGuideSeriesSaveRefreshesTheExactAiringAndGuide() async throws {
+        try await runStandaloneGuideSeriesFixture(verifiesEdits: true)
+    }
+
+    @MainActor
+    private func runStandaloneGuideSeriesFixture(verifiesEdits: Bool) async throws {
         struct Stock: Decodable {
             struct Airing: Decodable {
                 let title: String
@@ -2472,6 +2483,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let single: Airing
             let rule: String
             let skipped: Bool?
+            let edits: Bool?
         }
         struct Receipt: Decodable {
             struct Event: Decodable {
@@ -2483,7 +2495,23 @@ final class LiveTVChannelPickerUITests: XCTestCase {
 
             let reads: [Event]
             let writes: [Event]
+            struct Edit: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let newOnly: Bool
+            }
+
+            struct GuideRead: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let afterEdits: Int
+            }
+
             let playback: [Event]
+            let edits: [Edit]?
+            let guideReads: [GuideRead]?
         }
 
         let env = ProcessInfo.processInfo.environment
@@ -2493,6 +2521,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             throw XCTSkip("Run with the stock Jellyfin standalone Guide series-rule cancellation fixture.")
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        guard (stock.edits == true) == verifiesEdits else {
+            throw XCTSkip("Run with the matching standalone Jellyfin Guide series fixture scenario.")
+        }
         let rulePath = "/LiveTv/SeriesTimers/" + stock.rule
         let programPath = "/LiveTv/Programs/" + stock.selected.program
 
@@ -2573,6 +2604,121 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let button = details.buttons["BackButton"].firstMatch
             tap(button.exists ? button : details.buttons.firstMatch)
             XCTAssertTrue(guide.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        if verifiesEdits {
+            let seriesSettings = app.navigationBars["Series Settings"].firstMatch
+            let episodes = app.buttons["dvr.series.episodes"].firstMatch
+            let save = app.buttons["dvr.series.save"].firstMatch
+
+            func changeEpisodes(from original: String, to desired: String) {
+                tap(settings)
+                XCTAssertTrue(seriesSettings.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(episodes.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(episodes.value as? String, original, app.debugDescription)
+                XCTAssertFalse(save.isEnabled, app.debugDescription)
+                tap(episodes)
+                tap(app.buttons[desired].firstMatch)
+                XCTAssertTrue(save.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(save.isEnabled, app.debugDescription)
+            }
+
+            func expectSchedule(_ scheduled: Bool) {
+                if scheduled {
+                    XCTAssertTrue(cancelSingle.waitForExistence(timeout: 10), app.debugDescription)
+                    XCTAssertFalse(skipStatus.exists || record.exists, app.debugDescription)
+                } else {
+                    XCTAssertTrue(skipStatus.waitForExistence(timeout: 10), app.debugDescription)
+                    XCTAssertTrue(record.exists, app.debugDescription)
+                    XCTAssertFalse(cancelSingle.exists, app.debugDescription)
+                }
+                XCTAssertTrue(settings.exists && cancelSeries.exists, app.debugDescription)
+            }
+
+            func expectVerified(_ count: Int, newOnly: Bool) async throws {
+                var state = try await receipt()
+                func sawGuideRefresh(_ receipt: Receipt) -> Bool {
+                    receipt.guideReads?.contains {
+                        $0.path == "/LiveTv/Programs" && $0.afterEdits == count
+                            && $0.authorized && $0.status == 200
+                    } == true
+                }
+                for _ in 0..<30 where !sawGuideRefresh(state) {
+                    try await Task.sleep(for: .milliseconds(200))
+                    state = try await receipt()
+                }
+                XCTAssertTrue(sawGuideRefresh(state))
+                let edits = try XCTUnwrap(state.edits)
+                XCTAssertEqual(edits.count, count)
+                let edit = try XCTUnwrap(edits.last)
+                XCTAssertEqual(edit.path, rulePath)
+                XCTAssertEqual(edit.status, 204)
+                XCTAssertTrue(edit.authorized)
+                XCTAssertEqual(edit.newOnly, newOnly)
+                XCTAssertEqual(state.writes.count, count)
+                XCTAssertTrue(state.playback.isEmpty)
+                let reads = try XCTUnwrap(state.guideReads).filter {
+                    $0.afterEdits == count && $0.authorized && $0.status == 200
+                }
+                XCTAssertTrue(reads.contains { $0.path == rulePath })
+                XCTAssertTrue(reads.contains { $0.path == programPath })
+            }
+
+            let selected = open(stock.selected)
+            expectSchedule(false)
+            changeEpisodes(from: "New Episodes Only", to: "All Episodes")
+            let settingsBack = seriesSettings.buttons["BackButton"].firstMatch
+            tap(settingsBack.exists ? settingsBack : seriesSettings.buttons.firstMatch)
+            XCTAssertTrue(selected.waitForExistence(timeout: 8), app.debugDescription)
+            expectSchedule(false)
+            let abandoned = try await receipt()
+            XCTAssertTrue(abandoned.writes.isEmpty && abandoned.playback.isEmpty)
+
+            changeEpisodes(from: "New Episodes Only", to: "All Episodes")
+            _ = try await receipt("deny-program", method: "POST")
+            tap(save)
+            let refused = app.alerts["Series Recording"]
+            XCTAssertTrue(refused.waitForExistence(timeout: 8), app.debugDescription)
+            tap(refused.buttons["OK"])
+            XCTAssertTrue(seriesSettings.exists && save.isEnabled, app.debugDescription)
+            let denied = try await receipt()
+            XCTAssertTrue(denied.writes.isEmpty && denied.playback.isEmpty)
+            XCTAssertTrue(denied.reads.contains { $0.path == programPath && $0.status == 403 && $0.authorized })
+
+            _ = try await receipt("allow-program", method: "POST")
+            tap(save)
+            XCTAssertTrue(seriesSettings.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(selected.exists, app.debugDescription)
+            expectSchedule(true)
+            back(selected)
+            try await expectVerified(1, newOnly: false)
+
+            let refreshed = open(stock.selected)
+            expectSchedule(true)
+            changeEpisodes(from: "All Episodes", to: "New Episodes Only")
+            tap(save)
+            XCTAssertTrue(seriesSettings.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(refreshed.exists, app.debugDescription)
+            expectSchedule(false)
+            back(refreshed)
+            try await expectVerified(2, newOnly: true)
+
+            let reopened = open(stock.selected)
+            expectSchedule(false)
+            back(reopened)
+            let premiere = open(stock.sibling)
+            expectSchedule(true)
+            back(premiere)
+            let related = open(stock.other)
+            expectSchedule(true)
+            back(related)
+            _ = open(stock.single)
+            XCTAssertTrue(cancelSingle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(cancelSeries.exists || skipStatus.exists, app.debugDescription)
+            let final = try await receipt()
+            XCTAssertEqual(final.writes.count, 2)
+            XCTAssertTrue(final.playback.isEmpty)
+            return
         }
 
         if skipped {

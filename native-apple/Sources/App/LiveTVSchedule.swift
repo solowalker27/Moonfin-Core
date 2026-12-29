@@ -158,12 +158,13 @@ struct LiveTVStandaloneGuideTimer: Hashable {
 
 struct LiveTVStandaloneGuideSeries: Hashable {
     enum Failure: LocalizedError {
-        case changed, notConfirmed
+        case changed, notConfirmed, editNotConfirmed
 
         var errorDescription: String? {
             switch self {
             case .changed: String(localized: "The series recording or its selected airing changed. Reopen the guide to see its latest options.")
             case .notConfirmed: String(localized: "The server didn’t confirm that the series recording was canceled.")
+            case .editNotConfirmed: String(localized: "The server hasn’t confirmed the updated series settings.")
             }
         }
     }
@@ -350,8 +351,11 @@ extension LiveTVClient {
 
     #if os(iOS) || os(tvOS)
     @MainActor
-    func standaloneGuideSeriesAiring(_ target: LiveTVStandaloneGuideSeries, isCurrent: () -> Bool) async throws
-        -> LiveTVProgram {
+    func standaloneGuideSeriesAiring(
+        _ target: LiveTVStandaloneGuideSeries,
+        savedEdit: (original: SeriesRecordingSettings, draft: SeriesRecordingSettings)? = nil,
+        isCurrent: () -> Bool
+    ) async throws -> LiveTVProgram {
         guard session.kind == .jellyfin, isCurrent() else { throw CancellationError() }
         try await requireScheduledRecordingManagement()
         try Task.checkCancellation()
@@ -363,7 +367,7 @@ extension LiveTVClient {
         try Task.checkCancellation()
         let program = try JSONDecoder().decode(LiveTVProgram.self, from: result.data)
         guard isCurrent(), LiveTVStandaloneGuideSeries(program: program, channelID: target.airing.channelID) == target,
-              let rule = try await exactGuideSeriesRule(target.id),
+              let rule = try await exactGuideSeriesRule(target.id, savedEdit: savedEdit),
               rule.recordAnyChannel == true || rule.channelID == target.airing.channelID else {
             throw LiveTVStandaloneGuideSeries.Failure.changed
         }
@@ -373,7 +377,9 @@ extension LiveTVClient {
     }
     #endif
 
-    private func exactGuideSeriesRule(_ id: String) async throws -> LiveTVGuideSeriesRule? {
+    private func exactGuideSeriesRule(
+        _ id: String, savedEdit: (original: SeriesRecordingSettings, draft: SeriesRecordingSettings)? = nil
+    ) async throws -> LiveTVGuideSeriesRule? {
         let request = try seriesRecordingRequest(id)
         let response: (data: Data, status: Int)
         do {
@@ -384,6 +390,12 @@ extension LiveTVClient {
 
         let rule = try JSONDecoder().decode(LiveTVGuideSeriesRule?.self, from: response.data)
         if let rule, rule.id != id { throw LiveTVStandaloneGuideSeries.Failure.changed }
+        if let savedEdit, rule != nil {
+            guard var fields = try JSONSerialization.jsonObject(with: response.data) as? [String: Any],
+                  try !savedEdit.draft.applyingChanges(from: savedEdit.original, to: &fields, provider: session.kind) else {
+                throw LiveTVStandaloneGuideSeries.Failure.editNotConfirmed
+            }
+        }
         return rule
     }
 

@@ -1251,7 +1251,7 @@ struct LiveTVProgramView: View {
             seriesRecordingStatus
             if let timerID = program.seriesTimerID, !timerID.isEmpty {
                 NavigationLink {
-                    LiveTVSeriesRecordingView(client: client, timerID: timerID, name: program.name)
+                    seriesSettings(for: program, timerID: timerID)
                 } label: {
                     Label("Series Settings", systemImage: "calendar.badge.clock")
                 }
@@ -1266,6 +1266,41 @@ struct LiveTVProgramView: View {
             Button("Record Series", systemImage: "calendar.badge.plus") { chooseSeries = true }
                 .disabled(saving)
         }
+    }
+
+    private func seriesSettings(for airing: LiveTVProgram, timerID: String) -> LiveTVSeriesRecordingView {
+        let editor = LiveTVSeriesRecordingView(client: client, timerID: timerID, name: airing.name)
+        #if os(iOS)
+        guard let scope = standaloneRecordingScope else { return editor }
+        var scopedEditor = editor
+        guard let target = LiveTVStandaloneGuideSeries(program: airing, channelID: scope.channelID) else {
+            scopedEditor.beforeSaving = { throw LiveTVStandaloneGuideSeries.Failure.changed }
+            return scopedEditor
+        }
+
+        func isCurrent() -> Bool {
+            scope.authorized() && LiveTVStandaloneGuideSeries(program: updatedGuideProgram ?? program,
+                                                              channelID: scope.channelID) == target
+        }
+
+        scopedEditor.beforeSaving = {
+            _ = try await client.standaloneGuideSeriesAiring(target, isCurrent: isCurrent)
+        }
+        scopedEditor.onSaved = { original, draft in
+            let fresh = try await client.standaloneGuideSeriesAiring(target, savedEdit: (original, draft), isCurrent: isCurrent)
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            updatedGuideProgram = fresh
+            scheduled = false
+            scheduledSeries = false
+            cancelledGuideTimerID = nil
+            confirmedSkippedSeries = fresh.timerID == nil ? target : nil
+            onGuideRecordingChanged?()
+        }
+        return scopedEditor
+        #else
+        return editor
+        #endif
     }
 
     @ViewBuilder
