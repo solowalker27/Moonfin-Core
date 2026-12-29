@@ -27,6 +27,8 @@ EDIT_UI_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
                 "testStockJellyfinStandaloneGuideSeriesSaveRefreshesTheExactAiringAndGuide")
 TV_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
               "testSiriRemoteStandaloneGuideCancelsTheExactStockSeriesRuleAndReturnsToTheAiring")
+TV_EDIT_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                   "testSiriRemoteStandaloneGuideSeriesSaveRefreshesTheExactAiringAndGuide")
 AIRINGS = (
     ("sibling", "Harbor Workshop", "Harbor Opening", 18, 1),
     ("selected", "Harbor Workshop", "Harbor Followup", 43, 2),
@@ -241,13 +243,11 @@ def main():
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--skip-repeat", action="store_true", help="Verify the standalone Guide when the exact rule skips a repeat.")
-    parser.add_argument("--edit-series", action="store_true", help="Verify the iPhone Guide immediately refreshes after each precise edit.")
+    parser.add_argument("--edit-series", action="store_true", help="Verify the standalone Guide immediately refreshes after each precise edit.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
-    if options.edit_series and options.platform != "iphone":
-        parser.error("--edit-series requires the iPhone Guide selector")
     skip_repeat = options.skip_repeat or options.edit_series
     with fixture(options.receipt.resolve().parent, skip_repeat) as (address, admin, admin_id):
         version = admin.request("/System/Info/Public")["Version"]
@@ -286,7 +286,7 @@ def main():
             })
             scheme, tests = "MoonfinNative", (EDIT_UI_TEST if options.edit_series else UI_TEST,)
             if options.platform == "tvos":
-                scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_UI_TEST)
+                scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_EDIT_UI_TEST if options.edit_series else TV_UI_TEST)
                 env.update({
                     "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_URL"],
                     "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": viewer_id,

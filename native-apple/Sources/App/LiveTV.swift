@@ -1270,7 +1270,7 @@ struct LiveTVProgramView: View {
 
     private func seriesSettings(for airing: LiveTVProgram, timerID: String) -> LiveTVSeriesRecordingView {
         let editor = LiveTVSeriesRecordingView(client: client, timerID: timerID, name: airing.name)
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         guard let scope = standaloneRecordingScope else { return editor }
         var scopedEditor = editor
         guard let target = LiveTVStandaloneGuideSeries(program: airing, channelID: scope.channelID) else {

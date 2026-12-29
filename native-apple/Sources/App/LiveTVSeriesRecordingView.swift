@@ -15,6 +15,7 @@ struct LiveTVSeriesRecordingView: View {
     @State private var operationError: String?
     @State private var retry = 0
     @State private var confirmingCancellation = false
+    @State private var choosesEpisodes = false
     @State private var operation: Task<Void, Never>?
 
     var body: some View {
@@ -38,9 +39,7 @@ struct LiveTVSeriesRecordingView: View {
         .navigationTitle("Series Settings")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("Save", action: save)
-                    .disabled(operation != nil || draft == nil || draft == original)
-                    .accessibilityIdentifier("dvr.series.save")
+                if !showsSaveInForm { saveButton }
             }
         }
         .task(id: retry) {
@@ -57,14 +56,24 @@ struct LiveTVSeriesRecordingView: View {
         } message: { Text(operationError ?? "") }
     }
 
+    private var showsSaveInForm: Bool {
+        #if os(tvOS)
+        onSaved != nil
+        #else
+        false
+        #endif
+    }
+
+    private var saveButton: some View {
+        Button("Save", action: save)
+            .disabled(operation != nil || draft == nil || draft == original)
+            .accessibilityIdentifier("dvr.series.save")
+    }
+
     private func form(_ settings: Binding<SeriesRecordingSettings>) -> some View {
         Form {
             Section(name) {
-                Picker("Episodes", selection: settings.episodes) {
-                    ForEach(SeriesRecordingEpisodes.allCases) { mode in Text(mode.title).tag(mode) }
-                }
-                .pickerStyle(.navigationLink)
-                .accessibilityIdentifier("dvr.series.episodes")
+                episodePicker(settings.episodes)
                 if let recordAnyChannel = Binding(settings.recordAnyChannel) {
                     Toggle("Record on Any Channel", isOn: recordAnyChannel)
                         .accessibilityIdentifier("dvr.series.anyChannel")
@@ -72,6 +81,9 @@ struct LiveTVSeriesRecordingView: View {
                         LabeledContent("Assigned Channel", value: channelName)
                     }
                 }
+            }
+            if showsSaveInForm {
+                Section { saveButton }
             }
             if settings.wrappedValue.prePaddingSeconds != nil || settings.wrappedValue.postPaddingSeconds != nil {
                 Section("Recording Padding") {
@@ -103,6 +115,28 @@ struct LiveTVSeriesRecordingView: View {
             if onCancelled != nil {
                 Section { cancellationButton }
             }
+        }
+    }
+
+    @ViewBuilder private func episodePicker(_ selection: Binding<SeriesRecordingEpisodes>) -> some View {
+        if showsSaveInForm {
+            Button {
+                choosesEpisodes = true
+            } label: {
+                LabeledContent("Episodes", value: selection.wrappedValue.title)
+            }
+            .accessibilityIdentifier("dvr.series.episodes")
+            .confirmationDialog("Episodes", isPresented: $choosesEpisodes, titleVisibility: .visible) {
+                ForEach(SeriesRecordingEpisodes.allCases) { mode in
+                    Button(mode.title) { selection.wrappedValue = mode }
+                }
+            }
+        } else {
+            Picker("Episodes", selection: selection) {
+                ForEach(SeriesRecordingEpisodes.allCases) { mode in Text(mode.title).tag(mode) }
+            }
+            .pickerStyle(.navigationLink)
+            .accessibilityIdentifier("dvr.series.episodes")
         }
     }
 
