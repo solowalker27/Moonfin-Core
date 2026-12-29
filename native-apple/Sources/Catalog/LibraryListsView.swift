@@ -51,10 +51,13 @@ struct AddToLibraryListView: View {
     var allowsPrivatePlaylistCreation = false
     var addsSeriesToPrivatePlaylist = false
     var privatePlaylistEpisodeSeasonID: String? = nil
+    var addsRecordedEpisodeToPrivatePlaylist = false
+    @State private var pendingRecordingAddition: LibraryListsClient.RecordedEpisodePlaylistAddition?
     @State private var pendingSeriesAddition: LibraryListsClient.SeriesPlaylistAddition?
 
     private var selectsPrivatePlaylist: Bool { privatePlaylistIsCurrent != nil }
     private var isCurrent: Bool { privatePlaylistIsCurrent?() ?? true }
+    private var awaitsMembershipVerification: Bool { pendingSeriesAddition != nil || pendingRecordingAddition != nil }
 
     @State private var lists: [MediaItem]?
     @State private var newName = ""
@@ -76,6 +79,10 @@ struct AddToLibraryListView: View {
                         }
                         ForEach(lists) { list in
                             Button(list.name, systemImage: kind.icon) {
+                                if addsRecordedEpisodeToPrivatePlaylist {
+                                    addRecording(to: list)
+                                    return
+                                }
                                 if addsSeriesToPrivatePlaylist {
                                     addSeries(to: list)
                                     return
@@ -92,7 +99,7 @@ struct AddToLibraryListView: View {
                                     }
                                 }
                             }
-                            .disabled(saving || privateCreateAccepted || pendingSeriesAddition != nil)
+                            .disabled(saving || privateCreateAccepted || awaitsMembershipVerification)
                             .accessibilityIdentifier("library-list.item.\(list.id)")
                         }
                     } else if error == nil {
@@ -101,6 +108,16 @@ struct AddToLibraryListView: View {
                 } header: {
                     if selectsPrivatePlaylist { Text("Playlists") }
                     else { Text("Existing \(kind.title)") }
+                }
+                if let pendingRecordingAddition, let privatePlaylistIsCurrent {
+                    Button("Verify Playlist", systemImage: "arrow.clockwise") {
+                        save {
+                            try await client.verifyOwnedPrivateRecordedEpisodeAddition(pendingRecordingAddition,
+                                                                                        whileCurrent: privatePlaylistIsCurrent)
+                        }
+                    }
+                    .disabled(saving)
+                    .accessibilityIdentifier("library-list.verify-recording")
                 }
                 if let pendingSeriesAddition, let privatePlaylistIsCurrent {
                     Button("Verify Playlist", systemImage: "arrow.clockwise") {
@@ -143,9 +160,25 @@ struct AddToLibraryListView: View {
                 .accessibilityIdentifier("library-list.name")
             Button(privateCreateAccepted ? "Verify Playlist" : "Create and Add",
                    systemImage: privateCreateAccepted ? "arrow.clockwise" : "plus", action: createPlaylist)
-                .disabled(saving || pendingSeriesAddition != nil
+                .disabled(saving || awaitsMembershipVerification
                           || (privateCreateAccepted ? pendingPrivateCreation == nil : trimmedName.isEmpty))
                 .accessibilityIdentifier("library-list.create")
+        }
+    }
+
+    private func addRecording(to list: MediaItem) {
+        guard !awaitsMembershipVerification, let privatePlaylistIsCurrent else { return }
+        save {
+            let addition = try await client.prepareOwnedPrivateRecordedEpisodeAddition(item, list: list,
+                                                                                       whileCurrent: privatePlaylistIsCurrent)
+            pendingRecordingAddition = addition
+            do {
+                try await client.submitOwnedPrivateRecordedEpisodeAddition(addition, whileCurrent: privatePlaylistIsCurrent)
+            } catch MediaServerError.http(let status) where status == 403 || status == 404 {
+                pendingRecordingAddition = nil
+                throw MediaServerError.http(status)
+            }
+            try await client.verifyOwnedPrivateRecordedEpisodeAddition(addition, whileCurrent: privatePlaylistIsCurrent)
         }
     }
 

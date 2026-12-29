@@ -115,6 +115,7 @@ struct LiveTVRecordingDetails: Decodable {
     let episodeTitle: String?
     let seriesName: String?
     let seriesID: String?
+    let seasonID: String?
     let parentIndexNumber: Int?
     let indexNumber: Int?
     let channelName: String?
@@ -132,7 +133,8 @@ struct LiveTVRecordingDetails: Decodable {
     private enum CodingKeys: String, CodingKey {
         case status = "Status", type = "Type", playAccess = "PlayAccess", mediaSources = "MediaSources"
         case overview = "Overview", episodeTitle = "EpisodeTitle", channelName = "ChannelName", endDate = "EndDate"
-        case seriesName = "SeriesName", seriesID = "SeriesId", parentIndexNumber = "ParentIndexNumber", indexNumber = "IndexNumber"
+        case seriesName = "SeriesName", seriesID = "SeriesId", seasonID = "SeasonId"
+        case parentIndexNumber = "ParentIndexNumber", indexNumber = "IndexNumber"
     }
 
     init(from decoder: Decoder) throws {
@@ -142,6 +144,7 @@ struct LiveTVRecordingDetails: Decodable {
         episodeTitle = try fields.decodeIfPresent(String.self, forKey: .episodeTitle)
         seriesName = try? fields.decodeIfPresent(String.self, forKey: .seriesName)
         seriesID = try? fields.decodeIfPresent(String.self, forKey: .seriesID)
+        seasonID = try? fields.decodeIfPresent(String.self, forKey: .seasonID)
         parentIndexNumber = try? fields.decodeIfPresent(Int.self, forKey: .parentIndexNumber)
         indexNumber = try? fields.decodeIfPresent(Int.self, forKey: .indexNumber)
         channelName = try fields.decodeIfPresent(String.self, forKey: .channelName)
@@ -167,14 +170,21 @@ struct LiveTVRecordingDetails: Decodable {
         return parts.isEmpty ? nil : parts.joined(separator: " • ")
     }
 
-    #if os(iOS) || os(tvOS)
     var completedSeriesID: String? {
         guard type == "Episode", status == nil || status == "Completed", item.timerID?.isEmpty != false,
               let seriesID, !seriesID.isEmpty,
               seriesID.caseInsensitiveCompare(item.id) != .orderedSame else { return nil }
         return seriesID
     }
-    #endif
+
+    var completedPlaylistEpisode: MediaItem? {
+        guard let seriesID = completedSeriesID, let seasonID, !seasonID.isEmpty,
+              seasonID.caseInsensitiveCompare(seriesID) != .orderedSame,
+              seasonID.caseInsensitiveCompare(item.id) != .orderedSame,
+              playAccess == "Full", mediaSourceIDs.count == 1,
+              JellyfinActiveRecording.sameID(mediaSourceIDs[0], item.id) else { return nil }
+        return MediaItem(id: item.id, name: item.name, type: "Episode", seriesID: seriesID, seasonID: seasonID)
+    }
 
     var heroArtwork: LiveTVRecordingArtwork? {
         guard let tag = item.backdropImageTags?.first, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

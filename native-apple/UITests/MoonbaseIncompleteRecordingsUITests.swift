@@ -691,6 +691,178 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
     }
 
+    // Pinned saved recording Details opens Add to Playlist with the selected raw item ID.
+    @MainActor
+    func testStockJellyfinAddsOnlyTheExactCompletedDVRRecordingToAnOwnedPrivatePlaylist() async throws {
+        struct Receipt: Decodable {
+            struct Member: Decodable, Equatable {
+                let id: String
+                let type: String
+                let series: String
+                let season: String
+                let entry: String?
+            }
+
+            struct Event: Decodable {
+                let method: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let viewer: String?
+                let item: String?
+                let ordered: Bool
+                let staleVisibility: Bool
+            }
+
+            let viewer: String
+            let recording: String
+            let title: String
+            let series: String
+            let season: String
+            let playlist: String
+            let publicPlaylist: String
+            let peerPlaylist: String
+            let initial: [Member]
+            let members: [Member]
+            let events: [Event]
+            let playback: [String]
+            let otherWrites: [String]
+            let tunerOpens: Int
+
+            var adds: [Event] { events.filter { $0.method == "POST" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_DVR_PLAYLIST_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_DVR_PLAYLIST_PASSWORD"], let key = env["MOONFIN_DVR_PLAYLIST_KEY"] else {
+            throw XCTSkip("Run with the stock Jellyfin completed DVR playlist fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var value = try await state()
+            while !predicate(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                value = try await state()
+            }
+            XCTAssertTrue(predicate(value), "Expected the exact authorized playlist request.")
+            return value
+        }
+
+        let stock = try await state()
+        let episodePath = "/LiveTv/Recordings/" + stock.recording
+        let choicesPath = "/Playlists/" + stock.playlist
+        let app = openStockRecordingDetails(address: address, password: password, title: stock.title)
+        defer { app.terminate() }
+        let details = app.navigationBars[stock.title]
+        let recordings = app.navigationBars["Recordings"]
+        let add = app.buttons["dvr.recording.playlist"].firstMatch
+        let picker = app.navigationBars["Add to Playlist"]
+        let cancel = picker.buttons["Cancel"]
+        let owned = app.buttons["library-list.item." + stock.playlist]
+        let publicList = app.buttons["library-list.item." + stock.publicPlaylist]
+        let peerList = app.buttons["library-list.item." + stock.peerPlaylist]
+
+        func openPicker() {
+            reveal(add, in: app)
+            tap(add)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(owned.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(publicList.exists || peerList.exists || app.buttons["library-list.create"].exists, app.debugDescription)
+        }
+
+        func dismissPicker() {
+            tap(cancel)
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(details.exists, app.debugDescription)
+        }
+
+        func expectUnchanged(_ receipt: Receipt) {
+            XCTAssertEqual(receipt.members, stock.initial)
+            XCTAssertTrue(receipt.adds.isEmpty && receipt.playback.isEmpty && receipt.otherWrites.isEmpty)
+            XCTAssertEqual(receipt.tunerOpens, stock.tunerOpens)
+        }
+
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["dvr.recording.goToSeries"].exists && app.buttons["dvr.recording.watched"].exists, app.debugDescription)
+        openPicker()
+        dismissPicker()
+        expectUnchanged(try await state())
+
+        openPicker()
+        let beforeRefusal = try await state("deny-recording")
+        tap(owned)
+        let refused = try await observed { receipt in
+            receipt.events.dropFirst(beforeRefusal.events.count).contains {
+                $0.path == episodePath && $0.viewer == stock.viewer && $0.authorized && $0.status == 403
+            }
+        }
+        expectUnchanged(refused)
+        XCTAssertTrue(picker.exists && cancel.wait(for: \.isEnabled, toEqual: true, timeout: 5), app.debugDescription)
+        dismissPicker()
+        _ = try await state("allow")
+
+        openPicker()
+        let beforeVisibilityChange = try await state("stale-private")
+        tap(owned)
+        let stale = try await observed { receipt in
+            receipt.events.dropFirst(beforeVisibilityChange.events.count).contains {
+                $0.path == choicesPath && $0.authorized && $0.staleVisibility
+            }
+        }
+        expectUnchanged(stale)
+        XCTAssertTrue(picker.exists && cancel.wait(for: \.isEnabled, toEqual: true, timeout: 5), app.debugDescription)
+        dismissPicker()
+        _ = try await state("allow")
+
+        openPicker()
+        let beforeAdd = try await state()
+        tap(owned)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(details.exists, app.debugDescription)
+        let after = try await state()
+        let events = Array(after.events.dropFirst(beforeAdd.events.count))
+        XCTAssertEqual(after.adds.count, 1)
+        let mutation = try XCTUnwrap(events.firstIndex { $0.method == "POST" })
+        XCTAssertEqual(events[mutation].item, stock.recording)
+        XCTAssertEqual(events[mutation].path, choicesPath + "/Items")
+        XCTAssertTrue(events[mutation].authorized && (200..<300).contains(events[mutation].status))
+        let viewerItems = "/Users/" + stock.viewer + "/Items/"
+        let requiredReads = [episodePath, viewerItems + stock.recording, viewerItems + stock.series, viewerItems + stock.season]
+        for path in requiredReads {
+            XCTAssertTrue(events.prefix(mutation).contains {
+                $0.path == path && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+            }, "Missing exact authorized seed read for \(path).")
+        }
+        for read in [events.prefix(mutation), events.dropFirst(mutation + 1)] {
+            XCTAssertTrue(read.contains {
+                $0.path == choicesPath + "/Items" && $0.viewer == stock.viewer && $0.ordered && $0.status == 200 && $0.authorized
+            })
+        }
+        XCTAssertEqual(Array(after.members.dropLast()), stock.initial)
+        XCTAssertEqual(after.members.count, stock.initial.count + 1)
+        let appended = try XCTUnwrap(after.members.last)
+        XCTAssertEqual(appended.id, stock.recording)
+        XCTAssertEqual(appended.type, "Episode")
+        XCTAssertEqual(appended.series, stock.series)
+        XCTAssertEqual(appended.season, stock.season)
+        XCTAssertTrue(after.playback.isEmpty && after.otherWrites.isEmpty)
+        XCTAssertEqual(after.tunerOpens, stock.tunerOpens)
+        tap(details.buttons.firstMatch)
+        XCTAssertTrue(recordings.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons[stock.title].firstMatch.exists, app.debugDescription)
+    }
+
     @MainActor
     private func openStockRecordingDetails(address: String, password: String, title: String) -> XCUIApplication {
         let app = XCUIApplication()

@@ -397,6 +397,57 @@ struct LibraryListsClient {
         }
     }
 
+    struct RecordedEpisodePlaylistAddition {
+        fileprivate let item: MediaItem
+        fileprivate let list: MediaItem
+        fileprivate let previousEntries: [PlaylistMembership]
+    }
+
+    @MainActor
+    func prepareOwnedPrivateRecordedEpisodeAddition(_ item: MediaItem, list: MediaItem,
+                                                     whileCurrent: @MainActor () -> Bool) async throws -> RecordedEpisodePlaylistAddition {
+        guard item.type == "Episode", let seasonID = item.seasonID, !seasonID.isEmpty else {
+            throw MediaServerError.invalidResponse
+        }
+        let exact = try await exactPlaylistSeed(item, allowsEpisode: true, seasonID: seasonID, whileCurrent: whileCurrent)
+        guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
+        let previous = try await orderedPlaylistPageItems(path: ["Playlists", list.id, "Items"], whileCurrent: whileCurrent)
+        guard previous.allSatisfy({ !$0.id.isEmpty && !$0.type.isEmpty }) else { throw MediaServerError.invalidResponse }
+        return RecordedEpisodePlaylistAddition(item: exact, list: list, previousEntries: previous.map(PlaylistMembership.init))
+    }
+
+    @MainActor
+    func submitOwnedPrivateRecordedEpisodeAddition(_ addition: RecordedEpisodePlaylistAddition,
+                                                    whileCurrent: @MainActor () -> Bool) async throws {
+        try checkPlaylistScope(whileCurrent)
+        let recording = try await LiveTVClient(session: server.session).recordedItem(id: addition.item.id)
+        try checkPlaylistScope(whileCurrent)
+        guard let saved = recording.completedPlaylistEpisode,
+              saved.id.caseInsensitiveCompare(addition.item.id) == .orderedSame,
+              saved.seriesID == addition.item.seriesID, saved.seasonID == addition.item.seasonID else {
+            throw MediaServerError.invalidResponse
+        }
+        guard try await isOwnedPrivatePlaylist(addition.list) else { throw MediaServerError.http(403) }
+        let mutation = try request(.add(kind: .playlist, listID: addition.list.id, itemID: saved.id))
+        let (bytes, _) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
+        bytes.task.cancel()
+    }
+
+    @MainActor
+    func verifyOwnedPrivateRecordedEpisodeAddition(_ addition: RecordedEpisodePlaylistAddition,
+                                                    whileCurrent: @MainActor () -> Bool) async throws {
+        let entries = try await orderedPlaylistPageItems(path: ["Playlists", addition.list.id, "Items"],
+                                                      whileCurrent: whileCurrent)
+        let previous = addition.previousEntries
+        guard entries.count == previous.count + 1,
+              entries.prefix(previous.count).map(PlaylistMembership.init).elementsEqual(previous),
+              let appended = entries.last, appended.type == "Episode",
+              appended.id.caseInsensitiveCompare(addition.item.id) == .orderedSame,
+              appended.seriesID == addition.item.seriesID, appended.seasonID == addition.item.seasonID else {
+            throw MediaServerError.invalidResponse
+        }
+    }
+
     struct SeriesPlaylistAddition {
         fileprivate let list: MediaItem
         fileprivate let seriesID: String

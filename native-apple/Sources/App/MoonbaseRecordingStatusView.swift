@@ -355,6 +355,13 @@ private struct LiveTVSavedRecordingDetail: View {
         let resumes: Bool
     }
 
+    #if os(iOS)
+    private struct PlaylistSelection: Identifiable {
+        let id = UUID()
+        let episode: MediaItem
+    }
+    #endif
+
     private enum UserDataSelection: Equatable {
         case favorite(Bool)
         case played(Bool)
@@ -397,6 +404,9 @@ private struct LiveTVSavedRecordingDetail: View {
     @State private var userDataRequest: UserDataSelection?
     @State private var recordingPlaybackReturn: LiveTVRecordingPlaybackReturn?
     @State private var actionError: String?
+    #if os(iOS)
+    @State private var playlistSelection: PlaylistSelection?
+    #endif
 
     private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
@@ -412,7 +422,13 @@ private struct LiveTVSavedRecordingDetail: View {
     private var canResume: Bool { resumeEnabled && currentRecording.bookmark != nil }
     private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? currentRecording.heroArtwork : nil }
     private var favorite: Bool? { currentRecording.item.userData?.isFavorite }
-    private var actionPending: Bool { detailActionPending || isReturningFromGrowingPlayback }
+    private var actionPending: Bool {
+        #if os(iOS)
+        detailActionPending || playlistSelection != nil
+        #else
+        detailActionPending || isReturningFromGrowingPlayback
+        #endif
+    }
     private var detailActionPending: Bool {
         #if os(iOS) || os(tvOS)
         playbackRequest != nil || userDataRequest != nil || seriesRequest != nil
@@ -454,6 +470,20 @@ private struct LiveTVSavedRecordingDetail: View {
         false
         #endif
     }
+
+    #if os(iOS)
+    private var playlistEpisode: MediaItem? {
+        guard isCurrent, refreshesIPhoneJellyfinDetails, play != nil, watchInPlayer == nil,
+              kidsModePolicy.allows(.editLibrary) else { return nil }
+        return currentRecording.completedPlaylistEpisode
+    }
+
+    private func authorizesPlaylist(_ selection: PlaylistSelection) -> Bool {
+        guard playlistSelection?.id == selection.id, let episode = playlistEpisode else { return false }
+        return episode.id == selection.episode.id && episode.seriesID == selection.episode.seriesID
+            && episode.seasonID == selection.episode.seasonID
+    }
+    #endif
 
     private var watched: Bool? {
         #if os(tvOS)
@@ -549,9 +579,32 @@ private struct LiveTVSavedRecordingDetail: View {
                     #endif
                 }
                 #endif
+                #if os(iOS)
+                if let episode = playlistEpisode {
+                    Button("Add to Playlist", systemImage: "music.note.list") {
+                        guard !actionPending else { return }
+                        playlistSelection = PlaylistSelection(episode: episode)
+                    }
+                    .accessibilityIdentifier("dvr.recording.playlist")
+                    .disabled(actionPending)
+                }
+                #endif
             }
         }
         .navigationTitle(displayedRecording.item.name)
+        #if os(iOS)
+        .sheet(item: $playlistSelection) { selection in
+            if authorizesPlaylist(selection) {
+                AddToLibraryListView(client: LibraryListsClient(server: MediaServer(session: client.session)),
+                                     kind: .playlist, item: selection.episode,
+                                     privatePlaylistIsCurrent: { authorizesPlaylist(selection) },
+                                     addsRecordedEpisodeToPrivatePlaylist: true)
+            }
+        }
+        .onChange(of: isCurrent) { _, active in
+            if !active { playlistSelection = nil }
+        }
+        #endif
         #if os(iOS) || os(tvOS)
         .task(id: seriesRequest) {
             if let seriesRequest { await openRecordedSeries(seriesRequest) }
