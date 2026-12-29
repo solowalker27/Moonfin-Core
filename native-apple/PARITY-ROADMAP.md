@@ -12,8 +12,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin iPhone Movie and TV Shows recommendation visibility | Catalog workstream. Audit and extend the mixed shelf's library scope to each single-media recommendation setting. | Verify compatible visible parents and source ranking when Movies or TV Shows is selected. |
-| Jellyfin Apple TV synchronized album Group Queue focus | SyncPlay workstream. Audit the post-handoff audio transport and a supported Siri Remote entry into Group Queue. | Verify read-only exact queue access and one Menu back to the same session. |
+| Jellyfin Apple TV Movie and TV Shows recommendation visibility | Catalog workstream. Bring the four signed single-media ranking combinations from iPhone to Siri Remote. | Verify compatible visible parents, late Details and Menu after changes in scope and ranking source. |
+| Jellyfin Apple TV Watch Together Join during album playback | SyncPlay workstream. Audit the native Watch Together group directory and the approved exact queue transfer. | Verify preserved local playback on refusal and exact host occurrence adoption after one accepted Stop. |
 | Jellyfin iPhone Episode audio and Primary Off on manual Previous and Next | Playback workstream. Carry an exact explicit Direct Play audio choice and Primary Off across the signed chapter-first episode action. | Verify successor track identity, actual audio, the forced caption remaining off, and safe ambiguity or refusal. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,9 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin Apple TV Group Queue focus during synchronized album playback, `71dceb7df`. Two focused signed stock checks verified the real Siri route, exact initial focus on a duplicate track's current occurrence, browsing the adjacent entry, and one Menu back to Group Queue. The same guest session responded to the companion. Browsing sent no playback or queue commands. Dedicated resources were retired.
+
+- Jellyfin iPhone recommendation visibility for Movies-only and TV Shows-only, `7b2230a60`. Two focused signed stock tests covered all four combinations of media scope and ranking source. Each used visible typed seed parents and returned to the exact late card. Moonfin ranked visible candidates, while Media Server preserved the authorized Jellyfin order. The test caused no playback or provider writes. Dedicated resources were retired.
 - Jellyfin Apple TV Watch Together Create during album playback, `67af2baf8`. Two focused signed stock checks verified native Siri access, Cancel and Menu return, and no stop after server refusal. A refused queue write left only the newly created group. A successful handoff used the exact three-song order, current song and position, with one accepted original Stop before synchronized Start. Siri recovered Watch Together through adjacent controls after refusal. Dedicated resources were retired.
 - Jellyfin Apple TV library visibility in both mixed recommendation modes, `1dde738fa`. Two focused signed stock checks verified one native Siri Remote transition between Moonfin and Media Server. Both used exact visible seed parents. Moonfin used only scoped candidates, and Media Server preserved Jellyfin's native response order. Late Details and exact Siri focus return passed in both modes, with no playback or provider writes. Dedicated resources were retired.
 - Jellyfin Apple TV chapter-first Previous and Next for eligible Series playback, `de035550c`. Two focused signed stock checks verified native Playback Options, exact chapters and adjacent Episodes on their own EDL clocks, and no successor request before exact old Stop and release. A refused Stop kept the original Episode. Siri Remote Play/Pause worked on return, and Back restored Play focus in the exact Episode Details. Dedicated resources were retired.
