@@ -57,6 +57,7 @@ struct NativePlayerView: View {
     @State private var showsPlaybackInformation = false
     #if os(iOS)
     @State private var phoneCastPresentation: PhoneCastPresentation?
+    @State private var presentedPrimaryTextAppearance: IPhonePrimaryTextAppearanceTarget?
     @State private var pausedForPhoneCastPerson = false
     @State private var resolvedPhoneCastCredits: [MediaItem.Person] = []
     #endif
@@ -263,7 +264,7 @@ struct NativePlayerView: View {
         return UIDevice.current.userInterfaceIdiom == .phone && request.serverKind == .jellyfin
             && request.localURL == nil && !request.isLive && request.cinemaPreroll == nil
             && nativeVideoReady && !session.isLoading && !session.isFinished && session.prompt == nil
-            && !showsPlaybackInformation && !showsNavigation && !showsSubtitleDelay && !isPresentingNextUp
+            && !showsPlaybackInformation && !showsNavigation && !showsSubtitleAdjustmentPanel && !isPresentingNextUp
             && phoneCastPresentation == nil
             && castReceiver == nil && !session.player.isExternalPlaybackActive
     }
@@ -280,7 +281,7 @@ struct NativePlayerView: View {
             && !(controlsLock.ownsTransport && showsPlayerActions)
             && session.liveRecoveryAttempt == nil && channelSwitch == nil
             && session.subtitleError == nil && session.audioTrackError == nil
-            && session.streamingQualityError == nil && !showsSubtitleDelay
+            && session.streamingQualityError == nil && !showsSubtitleAdjustmentPanel
             && !VideoPlaybackTimePreferences(data: videoTimelineData).layout(for: session.request.accountID).isEnabled
         #else
         false
@@ -411,8 +412,7 @@ struct NativePlayerView: View {
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
-        let profiles = CaptionProfiles(standard: captionAppearanceData, alternate: hdrCaptionAppearanceData,
-                                       separateHDR: separatesHDRCaptionAppearance)
+        let profiles = legacyCaptionProfiles
         let isHDR = session.playbackInformation?.usesHDRCaptionProfile == true
         #if os(tvOS)
         return JellyfinTVCaptionPreferences(data: jellyfinTVCaptionPreferences).appearance(from: profiles, isHDR: isHDR,
@@ -424,6 +424,11 @@ struct NativePlayerView: View {
         }
         return profiles.appearance(isHDR: isHDR)
         #endif
+    }
+
+    private var legacyCaptionProfiles: CaptionProfiles {
+        CaptionProfiles(standard: captionAppearanceData, alternate: hdrCaptionAppearanceData,
+                        separateHDR: separatesHDRCaptionAppearance)
     }
 
     private var iPhoneJellyfinHLSAudio: JellyfinHLSAudioMenu? {
@@ -479,6 +484,31 @@ struct NativePlayerView: View {
         return active.accountID
     }
 
+    private struct IPhonePrimaryTextAppearanceTarget: Equatable {
+        let caption: NativePlayerSession.IPhonePrimaryTextCaptionTarget
+        let accountID: String
+        let revision: UUID
+        let isHDR: Bool
+        let separatesHDR: Bool
+    }
+
+    private var iPhonePrimaryTextAppearanceTarget: IPhonePrimaryTextAppearanceTarget? {
+        guard !synchronized, !hasCompatibilityPlayback, castReceiver == nil, !session.player.isExternalPlaybackActive,
+              let accounts, let accountID = jellyfinIPhoneCaptionAccountID,
+              let caption = session.iPhonePrimaryTextCaptionTarget, let information = session.playbackInformation else { return nil }
+        let profiles = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+        return IPhonePrimaryTextAppearanceTarget(caption: caption, accountID: accountID, revision: accounts.activeProfileRevision,
+            isHDR: information.usesHDRCaptionProfile, separatesHDR: profiles.separatesHDR(for: accountID, legacy: legacyCaptionProfiles))
+    }
+
+    private func editIPhonePrimaryTextAppearance(_ edit: JellyfinIPhoneCaptionProfiles.LiveEdit,
+                                                 target: IPhonePrimaryTextAppearanceTarget) {
+        guard iPhonePrimaryTextAppearanceTarget == target else { return }
+        var profiles = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+        profiles.applyLiveEdit(edit, for: target.accountID, isHDR: target.isHDR, legacy: legacyCaptionProfiles)
+        jellyfinIPhoneCaptionProfiles = profiles.data
+    }
+
     private var iPhoneSecondaryCaptionColor: JellyfinSecondaryCaptionColors.Choice? {
         guard let accountID = jellyfinIPhoneCaptionAccountID else { return nil }
         // An unedited viewer keeps the renderer's legacy foreground until choosing a named fill.
@@ -497,6 +527,19 @@ struct NativePlayerView: View {
         )
     }
     #endif
+
+    private var iPhonePrimaryTextAppearanceAction: (() -> Void)? {
+        #if os(iOS)
+        guard let target = iPhonePrimaryTextAppearanceTarget else { return nil }
+        return {
+            guard iPhonePrimaryTextAppearanceTarget == target else { return }
+            activeSubtitleDelayTrack = nil
+            presentedPrimaryTextAppearance = target
+        }
+        #else
+        nil
+        #endif
+    }
 
     private var iPhoneSecondaryCaptionColorBinding: Binding<JellyfinSecondaryCaptionColors.Choice>? {
         #if os(iOS)
@@ -565,7 +608,20 @@ struct NativePlayerView: View {
         #endif
     }
 
-    private var showsSubtitleDelay: Bool { activeSubtitleDelayTrack != nil }
+    private var showsSubtitleAdjustmentPanel: Bool {
+        #if os(iOS)
+        activeSubtitleDelayTrack != nil || presentedPrimaryTextAppearance != nil
+        #else
+        activeSubtitleDelayTrack != nil
+        #endif
+    }
+
+    private func closeSubtitleAdjustmentPanel() {
+        activeSubtitleDelayTrack = nil
+        #if os(iOS)
+        presentedPrimaryTextAppearance = nil
+        #endif
+    }
 
     private func subtitleDelayPanel(for track: SubtitleDelayPanel.Track) -> some View {
         let target = secondarySubtitleTimingTarget
@@ -627,6 +683,9 @@ struct NativePlayerView: View {
                 resolvedPhoneCastCredits = []
             }
             .onChange(of: session.player.currentItem.map(ObjectIdentifier.init)) { phoneCastPresentation = nil }
+            .onChange(of: iPhonePrimaryTextAppearanceTarget) { _, current in
+                if presentedPrimaryTextAppearance != current { presentedPrimaryTextAppearance = nil }
+            }
         #else
         observedPlayer
         #endif
@@ -882,6 +941,7 @@ struct NativePlayerView: View {
                         session: session, secondaryTracks: session.offersDownloadedSubtitleOff ? [] : offeredSecondarySubtitles,
                         download: canDownloadSubtitles ? { subtitleDownload = subtitleSource } : nil,
                         adjustPrimaryDelay: { activeSubtitleDelayTrack = .primary },
+                        adjustPrimaryAppearance: iPhonePrimaryTextAppearanceAction,
                         adjustSecondaryDelay: secondarySubtitleTimingTarget != nil ? { activeSubtitleDelayTrack = .secondary } : nil,
                         secondaryColor: iPhoneSecondaryCaptionColorBinding,
                         secondarySize: iPhoneSecondaryCaptionSizeBinding,
@@ -941,14 +1001,14 @@ struct NativePlayerView: View {
                 #endif
             }
             #if os(iOS)
-            .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsSubtitleDelay,
+            .modifier(NativePlayerActionVisibility(visible: showsPlayerActions && !showsSubtitleAdjustmentPanel,
                                                    usesCompatibilityPlayback: hasCompatibilityPlayback))
             .simultaneousGesture(TapGesture().onEnded { actionChrome.reveal() },
                                  including: usesPictureInPictureSurface ? .all : .none)
             #else
-            .opacity(showsSubtitleDelay ? 0 : 1)
-            .allowsHitTesting(!showsSubtitleDelay)
-            .accessibilityHidden(showsSubtitleDelay)
+            .opacity(showsSubtitleAdjustmentPanel ? 0 : 1)
+            .allowsHitTesting(!showsSubtitleAdjustmentPanel)
+            .accessibilityHidden(showsSubtitleAdjustmentPanel)
             #endif
 
             let trailingActions = HStack {
@@ -962,7 +1022,7 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.queue")
                 }
                 #if os(iOS)
-                if !synchronized, !showsSubtitleDelay, session.offersVideoPlaybackSpeed, showsIPhonePlayerButton(.speed) {
+                if !synchronized, !showsSubtitleAdjustmentPanel, session.offersVideoPlaybackSpeed, showsIPhonePlayerButton(.speed) {
                     PlaybackVideoSpeedMenu(options: session.videoPlaybackSpeedOptions, speed: session.videoPlaybackSpeed,
                                            onSelect: { speed in
                         revealPlayerActions()
@@ -975,7 +1035,7 @@ struct NativePlayerView: View {
                     videoFitMenu
                 }
                 if canLockPlaybackLandscape, landscapeLock.isAvailable, nativeVideoReady,
-                   !session.isLoading, !session.isFinished, !showsSubtitleDelay, session.prompt == nil {
+                   !session.isLoading, !session.isFinished, !showsSubtitleAdjustmentPanel, session.prompt == nil {
                     landscapeLockButton
                 }
                 phoneTitleFavoriteButton
@@ -1102,7 +1162,7 @@ struct NativePlayerView: View {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }
             #if os(iOS)
-            if showsPlayerActions, !session.isLoading, !session.isFinished, session.prompt == nil, !showsSubtitleDelay {
+            if showsPlayerActions, !session.isLoading, !session.isFinished, session.prompt == nil, !showsSubtitleAdjustmentPanel {
                 if controlsLock.ownsTransport {
                     supplementalTransport(isPaused: transportStatus == .paused, actionID: "playback.controlsLock.transport")
                 } else if usesPausedDescriptionTransport {
@@ -1139,6 +1199,18 @@ struct NativePlayerView: View {
                     .padding(.horizontal)
                     .padding(.top, usesPictureInPictureSurface ? 48 : 4)
             }
+            #if os(iOS)
+            if let target = presentedPrimaryTextAppearance, iPhonePrimaryTextAppearanceTarget == target {
+                IPhonePrimarySubtitleAppearancePanel(appearance: primaryCaptionAppearance, edit: {
+                    editIPhonePrimaryTextAppearance($0, target: target)
+                }, dismiss: {
+                    presentedPrimaryTextAppearance = nil
+                    revealPlayerActions()
+                })
+                .padding(.horizontal)
+                .padding(.top, usesPictureInPictureSurface ? 48 : 4)
+            }
+            #endif
         }
         .preferredColorScheme(.dark)
         #if os(iOS)
@@ -1244,7 +1316,7 @@ struct NativePlayerView: View {
         }.onExitCommand {
             if showsAudiobookSleepReplacement { cancelTVAudiobookSleepReplacement() }
             else if showsTVLiveTimeShift { showsTVLiveTimeShift = false }
-            else if showsSubtitleDelay { activeSubtitleDelayTrack = nil }
+            else if showsSubtitleAdjustmentPanel { closeSubtitleAdjustmentPanel() }
             else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
             else if let marker = visibleTVMarker { dismissTVMarker(marker) }
             else if onDismissPlaybackPrompt?() != true { close() }
@@ -2395,7 +2467,7 @@ struct NativePlayerView: View {
               !currentPhoneCastCredits.isEmpty else { return false }
         return scope.isCurrent() && !synchronized && !kidsModePolicy.enabled && !hasCompatibilityPlayback
             && usesPictureInPictureSurface && nativeVideoReady && !session.isLoading && !session.isFinished
-            && !isPresentingNextUp && session.prompt == nil && !showsSubtitleDelay && castReceiver == nil
+            && !isPresentingNextUp && session.prompt == nil && !showsSubtitleAdjustmentPanel && castReceiver == nil
             && !session.player.isExternalPlaybackActive
     }
 
@@ -2408,7 +2480,7 @@ struct NativePlayerView: View {
     @ViewBuilder private var phoneTitleFavoriteButton: some View {
         if let titleFavorite, iPhonePlayerButtonsViewer != nil, !synchronized, !hasCompatibilityPlayback,
            usesPictureInPictureSurface, nativeVideoReady, !session.isLoading, !session.isFinished,
-           !isPresentingNextUp, session.prompt == nil, !showsSubtitleDelay, castReceiver == nil,
+           !isPresentingNextUp, session.prompt == nil, !showsSubtitleAdjustmentPanel, castReceiver == nil,
            !session.player.isExternalPlaybackActive {
             let isFavorite = titleFavorite.state.isFavorite
             let label = isFavorite ? LocalizedStringKey("Remove from Favorites") : LocalizedStringKey("Add to Favorites")
@@ -2464,7 +2536,7 @@ struct NativePlayerView: View {
         (!usesPictureInPictureSurface && !hasCompatibilityPlayback) || voiceOverEnabled || session.isLoading || session.isFinished
             || session.prompt != nil || session.subtitleError != nil || session.audioTrackError != nil
             || session.liveRecoveryAttempt != nil
-            || showsNavigation || showsPlaybackInformation || showsSubtitleDelay || showsLiveChannels
+            || showsNavigation || showsPlaybackInformation || showsSubtitleAdjustmentPanel || showsLiveChannels
             || phoneCastPresentation != nil
             || showsLiveGuide || subtitleDownload != nil || channelSwitch != nil || channelError != nil
             || isPresentingNextUp || session.request.cinemaPreroll != nil
@@ -2518,7 +2590,7 @@ struct NativePlayerView: View {
     private var showsVideoTimeline: Bool {
         (usesPictureInPictureSurface || hasCompatibilityPlayback) && !session.request.isLive && !session.isLoading && !session.isFinished
             && session.prompt == nil && session.request.cinemaPreroll == nil
-            && showsPlayerActions && !showsSubtitleDelay
+            && showsPlayerActions && !showsSubtitleAdjustmentPanel
     }
 
     private func videoTimelineSample() -> VideoPlaybackTimelineSample? {
@@ -2717,7 +2789,7 @@ struct NativePlayerView: View {
 
         switch action {
         case .close:
-            if showsSubtitleDelay { activeSubtitleDelayTrack = nil }
+            if showsSubtitleAdjustmentPanel { closeSubtitleAdjustmentPanel() }
             else { dismissPlaybackPromptOrClose() }
         case .information:
             guard session.playbackInformation != nil else { return .ignored }
@@ -2891,7 +2963,7 @@ struct NativePlayerView: View {
         guard allowsCreditsNextUp, !dismissedNextUpPreview, !synchronized,
               let item = session.creditsNextUpPlayerItem else { return nil }
         #if os(iOS)
-        guard !controlsLock.isLocked, !showsSubtitleDelay, !showsNavigation,
+        guard !controlsLock.isLocked, !showsSubtitleAdjustmentPanel, !showsNavigation,
               !showsPlaybackInformation, castReceiver == nil else { return nil }
         let marker = session.marker
         #else
@@ -2920,7 +2992,7 @@ struct NativePlayerView: View {
     private var ordinaryTVMarkerTransportAvailable: Bool {
         isStandaloneJellyfinVideo && !session.isLoading && !session.isFinished && session.prompt == nil && !isPresentingNextUp
             && !showsNavigation && !showsPlaybackInformation && !isTVExternalSubtitlesFocused && !isTVCastFocused
-            && !showsTVStreamingQuality && !showsSubtitleDelay
+            && !showsTVStreamingQuality && !showsSubtitleAdjustmentPanel
     }
 
     private var tvMarkerTransportCommand: (() -> Void)? {

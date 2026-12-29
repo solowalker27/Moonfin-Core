@@ -3253,6 +3253,172 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinIPhoneCaptionProfiles(.size)
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneLivePrimaryAppearanceUsesThePausedOriginal() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_IPHONE_LIVE_PRIMARY_CAPTIONS"] == "1",
+              let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"],
+              let tracks = environment["MOONFIN_TV_PRIMARY_TEXT_TRACKS"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock Jellyfin live iPhone primary text appearance fixture.")
+        }
+        struct TextTracks: Decodable {
+            let primary: Int
+            let primaryName: String
+            let secondary: Int
+            let secondaryName: String
+        }
+        let expected = try JSONDecoder().decode(TextTracks.self, from: tracks)
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        let title = "Playback Diagnostics Fixture"
+        openStockResultFromSearch(title, item: item, in: app)
+
+        func tap(_ control: XCUIElement) {
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            control.tap()
+        }
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<5 where !version.isHittable { app.swipeUp() }
+        tap(version)
+        tap(app.buttons[edition].firstMatch)
+        let editionSelected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition), object: version
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [editionSelected], timeout: 6), .completed)
+        for _ in 0..<5 where !app.buttons["detail.play"].firstMatch.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+
+        func reports() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func wait(_ message: String, after count: Int = 0, matching condition: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(15)
+            repeat {
+                if let report = try await reports().dropFirst(count).first(where: condition) { return report }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, message)
+        }
+        let start = try await wait("Start on the selected edition's original EDL clock.") {
+            $0.event == "start" && $0.item == item && $0.source == source
+        }
+        XCTAssertTrue(start.authorized)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertEqual(start.ticks, 80_000_000)
+        let playSession = try XCTUnwrap(start.session)
+
+        let captions = app.buttons["playback.externalSubtitles"].firstMatch
+        let appearance = app.buttons["playback.primarySubtitleAppearance.open"].firstMatch
+        func openCaptions() {
+            if !captions.isHittable { tapPicture(in: app) }
+            tap(captions)
+        }
+        openCaptions()
+        XCTAssertFalse(appearance.exists, "Off has no primary text appearance.")
+        tap(app.buttons[expected.primaryName].firstMatch)
+        openCaptions()
+        tap(app.buttons["playback.secondarySubtitle"].firstMatch)
+        tap(app.buttons[expected.secondaryName].firstMatch)
+
+        let primary = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondary = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        XCTAssertTrue(primary.waitForExistence(timeout: 18), app.debugDescription)
+        XCTAssertTrue(secondary.waitForExistence(timeout: 8))
+        XCTAssertEqual(primary.label, "SIZE SAMPLE")
+        XCTAssertEqual(secondary.label, "Independent secondary cue")
+        let beforePause = try await reports().count
+        tapIPhonePGSNativeTransport(in: app)
+        let paused = try await wait("Pause the exact original picture before appearance edits.", after: beforePause) {
+            $0.event == "progress" && $0.session == playSession && $0.paused == true && ($0.ticks ?? 0) >= 155_000_000
+        }
+        XCTAssertTrue(paused.authorized)
+        XCTAssertEqual(paused.source, source)
+        let before = try measureIPhoneCaptionFill(primary, in: app, as: .white, background: nil)
+        let spacing = primary.frame.minY - secondary.frame.maxY
+        XCTAssertGreaterThan(before.matching, 100)
+        XCTAssertGreaterThan(spacing, 0)
+
+        openCaptions()
+        tap(appearance)
+        let size = app.staticTexts["playback.primarySubtitleAppearance.size.value"].firstMatch
+        let offset = app.staticTexts["playback.primarySubtitleAppearance.offset.value"].firstMatch
+        let increaseSize = app.buttons["playback.primarySubtitleAppearance.size.increase"].firstMatch
+        let raiseOffset = app.buttons["playback.primarySubtitleAppearance.offset.increase"].firstMatch
+        XCTAssertTrue(size.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(size.label, "20")
+        XCTAssertEqual(offset.label, "4%")
+        for _ in 0..<6 { tap(increaseSize) }
+        XCTAssertEqual(size.label, "32")
+        let enlarged = try measureIPhoneCaptionFill(primary, in: app, as: .white, background: nil)
+        let matchingSecondary = try measureIPhoneCaptionFill(secondary, in: app, as: .white, background: nil)
+        XCTAssertGreaterThan(enlarged.glyphHeight, before.glyphHeight * 1.28)
+        XCTAssertEqual(primary.frame.minY - secondary.frame.maxY, spacing, accuracy: 2)
+
+        tap(raiseOffset)
+        XCTAssertEqual(offset.label, "6%")
+        for _ in 0..<5 { tap(raiseOffset) }
+        XCTAssertEqual(offset.label, "16%")
+        XCTAssertEqual(size.label, "32")
+        let raised = try measureIPhoneCaptionFill(primary, in: app, as: .white, background: nil)
+        let secondaryAfter = try measureIPhoneCaptionFill(secondary, in: app, as: .white, background: nil)
+        XCTAssertEqual(raised.glyphHeight, enlarged.glyphHeight, accuracy: 1.1)
+        XCTAssertEqual(enlarged.glyphCenterY - raised.glyphCenterY, app.frame.width * 9 / 16 * 0.12, accuracy: 2.5)
+        XCTAssertEqual(secondaryAfter.glyphHeight, matchingSecondary.glyphHeight, accuracy: 1.1)
+        XCTAssertEqual(primary.frame.minY - secondary.frame.maxY, spacing, accuracy: 2)
+        XCTAssertEqual(secondary.label, "Independent secondary cue")
+        attach(XCUIScreen.main.screenshot(), named: "Live primary Size 32 and Vertical Offset 16 percent on the paused original")
+
+        tap(app.buttons["playback.primarySubtitleAppearance.done"].firstMatch)
+        XCTAssertTrue(size.waitForNonExistence(timeout: 8))
+        let during = try await reports()
+        XCTAssertEqual(during.filter { $0.event == "progress" }.last?.ticks, paused.ticks)
+        XCTAssertTrue(during.filter { $0.event == "progress" }.last?.paused == true)
+        XCTAssertFalse(during.contains { $0.event == "stop" || $0.event == "hls" })
+        await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
+        let stop = try await wait("One accepted Stop on the exact original paused clock.") {
+            $0.event == "stop" && $0.session == playSession && $0.status == 204
+        }
+        XCTAssertEqual(stop.ticks, paused.ticks)
+        XCTAssertEqual(stop.source, source)
+        let final = try await reports()
+        for name in ["negotiate", "edl", "start", "stop"] {
+            XCTAssertEqual(final.filter { $0.event == name }.count, 1)
+        }
+        let reads = final.filter { $0.event == "subtitle" }
+        XCTAssertEqual(reads.compactMap(\.subtitleIndex), [expected.primary, expected.secondary])
+        XCTAssertTrue(reads.allSatisfy { $0.source == source && $0.status == 200 && $0.authorized })
+        XCTAssertTrue(final.allSatisfy { $0.authorized && ($0.source == nil || $0.source == source) })
+        XCTAssertFalse(final.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+
+        openStockTab("Settings", in: app)
+        let searchResult = app.buttons["settings.search.result.subtitles"].firstMatch
+        if !searchResult.isHittable {
+            let search = app.searchFields.firstMatch
+            tap(search)
+            search.typeText("Subtitle Appearance")
+        }
+        tap(searchResult)
+        XCTAssertTrue(app.navigationBars["Subtitle Appearance"].waitForExistence(timeout: 8))
+        let savedSize = app.descendants(matching: .any)["settings.captions.textSize"].firstMatch
+        let savedOffset = app.descendants(matching: .any)["settings.captions.verticalOffset"].firstMatch
+        XCTAssertTrue(savedSize.waitForExistence(timeout: 8))
+        XCTAssertTrue(savedSize.label.hasSuffix("32") || savedSize.value as? String == "32", app.debugDescription)
+        for _ in 0..<4 where !savedOffset.exists { app.swipeUp() }
+        XCTAssertTrue(savedOffset.label.hasSuffix("16%") || savedOffset.value as? String == "16%", app.debugDescription)
+    }
+
     private enum IPhoneCaptionProfileCheck: String { case fill, background, position, size }
 
     // The reference saves subtitle appearance and position for each viewer and output.

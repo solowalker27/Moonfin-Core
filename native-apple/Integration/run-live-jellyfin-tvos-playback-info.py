@@ -69,6 +69,10 @@ IPHONE_SECONDARY_SPACING_TEST = ("MoonfinNativeUITests/PlaybackInformationUITest
                                  "testStockJellyfinIPhoneSecondarySpacingMovesOnlyTheAuthorizedFrenchCue")
 IPHONE_SECONDARY_SIZE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                               "testStockJellyfinIPhoneSecondarySizeScalesOnlyTheAuthorizedFrenchCue")
+IPHONE_LIVE_PRIMARY_CAPTION_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                                    "testStockJellyfinIPhoneLivePrimaryAppearanceUsesThePausedOriginal")
+IPHONE_LIVE_PRIMARY_CAPTION_PROFILE_TEST = ("MoonfinNativeTests/CaptionAppearanceTests/"
+                                            "testIPhoneLivePrimaryAppearanceEditsOnlyTheResolvedViewerProfile")
 IPHONE_CAPTION_SIZE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                             "testStockJellyfinIPhonePrimarySubtitleSizeScalesTheOriginalCue")
 IPHONE_CAPTION_POSITION_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -866,6 +870,8 @@ def main():
                           help="Verify the native secondary Vertical Offset and its rendered iPhone spacing.")
     scenario.add_argument("--iphone-secondary-size", action="store_true",
                           help="Verify native relative secondary text size and viewer isolation in the iPhone player.")
+    scenario.add_argument("--iphone-live-primary-captions", action="store_true",
+                          help="Verify live primary text size and vertical offset on the exact paused stock iPhone edition.")
     scenario.add_argument("--iphone-caption-size", action="store_true",
                           help="Measure the real viewport-scaled glyphs from the stock iPhone SRT size controls.")
     scenario.add_argument("--iphone-caption-position", action="store_true",
@@ -952,7 +958,8 @@ def main():
     iphone_secondary_appearance = any((arguments.iphone_secondary_fill, arguments.iphone_secondary_size,
                                        arguments.iphone_secondary_spacing))
     iphone_caption = (arguments.iphone_caption_fill or arguments.iphone_caption_background
-                      or arguments.iphone_caption_position or arguments.iphone_caption_size or iphone_secondary_appearance)
+                      or arguments.iphone_caption_position or arguments.iphone_caption_size
+                      or arguments.iphone_live_primary_captions or iphone_secondary_appearance)
     caption_peer = primary_colors or secondary_appearance or iphone_caption
     iphone_player_speed = bool(arguments.iphone_player_speed)
     iphone_player_info = bool(arguments.iphone_player_info)
@@ -1017,7 +1024,8 @@ def main():
                       framing=framing or bool(arguments.iphone_landscape_lock), secondary_timing=secondary_timing,
                       standalone_steps=standalone_steps, solid_clickpad=bool(arguments.tv_clickpad_policy),
                       portrait_caption_background=arguments.iphone_caption_background,
-                      size_sample=arguments.iphone_caption_size, secondary_size_sample=iphone_secondary_appearance,
+                      size_sample=arguments.iphone_caption_size or arguments.iphone_live_primary_captions,
+                      secondary_size_sample=iphone_secondary_appearance,
                       player_cast=has_player_cast, orientation_bars=bool(arguments.iphone_landscape_lock),
                       favorite_alternate=bool(arguments.iphone_player_favorite))
         if arguments.iphone_player_favorite:
@@ -1172,6 +1180,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_FILL": "1" if arguments.iphone_secondary_fill else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_SPACING": "1" if arguments.iphone_secondary_spacing else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_SIZE": "1" if arguments.iphone_secondary_size else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_LIVE_PRIMARY_CAPTIONS": "1" if arguments.iphone_live_primary_captions else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_SIZE": "1" if arguments.iphone_caption_size else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_POSITION": "1" if arguments.iphone_caption_position else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_CAPTION_BACKGROUND": "1" if arguments.iphone_caption_background else "",
@@ -1225,6 +1234,8 @@ def main():
                     tests = [IPHONE_SECONDARY_SPACING_TEST]
                 elif arguments.iphone_secondary_size:
                     tests = [IPHONE_SECONDARY_SIZE_TEST]
+                elif arguments.iphone_live_primary_captions:
+                    tests = [IPHONE_LIVE_PRIMARY_CAPTION_PROFILE_TEST, IPHONE_LIVE_PRIMARY_CAPTION_TEST]
                 elif arguments.iphone_caption_size:
                     tests = [IPHONE_CAPTION_SIZE_TEST]
                 elif arguments.iphone_caption_position:

@@ -196,6 +196,11 @@ struct JellyfinIPhoneCaptionProfiles {
     static let defaultBackground = CaptionPaletteColor.transparent
     static let defaultVerticalOffset = 0.04
 
+    enum LiveEdit {
+        case size(Double)
+        case verticalOffset(Double)
+    }
+
     static func textSizeChoices(including current: Double) -> [Double] {
         let minimum = Int(CaptionAppearance.minimumTextSize)
         let maximum = Int(CaptionAppearance.maximumTextSize)
@@ -239,6 +244,19 @@ struct JellyfinIPhoneCaptionProfiles {
         let hasLegacyOffset = usesHDR ? legacy.hasSavedHDROffset : legacy.savedVerticalOffset(isHDR: false) != nil
         if !hasLegacyOffset { appearance.verticalOffset = Self.defaultVerticalOffset }
         return appearance
+    }
+
+    mutating func applyLiveEdit(_ edit: LiveEdit, for accountID: String, isHDR: Bool, legacy: CaptionProfiles) {
+        var updated = appearance(for: accountID, isHDR: isHDR, legacy: legacy)
+        switch edit {
+        case .size(let size):
+            guard size.isFinite else { return }
+            updated.textSize = min(CaptionAppearance.maximumTextSize, max(CaptionAppearance.minimumTextSize, size))
+        case .verticalOffset(let offset):
+            guard offset.isFinite else { return }
+            updated.verticalOffset = min(CaptionAppearance.maximumVerticalOffset, max(0, offset))
+        }
+        save(updated, for: accountID, isHDR: isHDR && separatesHDR(for: accountID, legacy: legacy))
     }
 
     mutating func setSeparatesHDR(_ enabled: Bool, for accountID: String) {

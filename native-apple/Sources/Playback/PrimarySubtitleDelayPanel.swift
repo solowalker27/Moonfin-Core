@@ -140,3 +140,70 @@ private struct SubtitleCueRuler: View {
         Duration.seconds(value).formatted(.time(pattern: .minuteSecond))
     }
 }
+
+
+#if os(iOS)
+struct IPhonePrimarySubtitleAppearancePanel: View {
+    let appearance: CaptionAppearance
+    let edit: (JellyfinIPhoneCaptionProfiles.LiveEdit) -> Void
+    let dismiss: () -> Void
+
+    private let identifier = "playback.primarySubtitleAppearance"
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("Subtitle Appearance").font(.headline)
+                Spacer()
+                Button(action: dismiss) {
+                    Label("Done", systemImage: "xmark")
+                        .labelStyle(.iconOnly)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .accessibilityIdentifier("\(identifier).done")
+            }
+
+            let size = appearance.renderedTextSize
+            row("Subtitle Size", value: Text(size, format: .number.precision(.fractionLength(0...1))),
+                id: "size", current: size, range: CaptionAppearance.minimumTextSize...CaptionAppearance.maximumTextSize,
+                step: 2) { edit(.size($0)) }
+
+            let offset = appearance.renderedOffset
+            row("Vertical Offset", value: Text(offset, format: .percent.precision(.fractionLength(0))),
+                id: "offset", current: offset, range: 0...CaptionAppearance.maximumVerticalOffset,
+                step: 0.02) { edit(.verticalOffset(($0 * 100).rounded() / 100)) }
+        }
+        .buttonStyle(.bordered)
+        .padding()
+        .frame(maxWidth: 520)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func row(_ title: LocalizedStringKey, value: Text, id: String, current: Double,
+                     range: ClosedRange<Double>, step: Double, adjust: @escaping (Double) -> Void) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                value.monospacedDigit()
+                    .accessibilityIdentifier("\(identifier).\(id).value")
+            }
+            Spacer()
+            Button { adjust(max(range.lowerBound, current - step)) } label: {
+                Label("Decrease", systemImage: "minus")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(current <= range.lowerBound)
+            .accessibilityIdentifier("\(identifier).\(id).decrease")
+            Button { adjust(min(range.upperBound, current + step)) } label: {
+                Label("Increase", systemImage: "plus")
+                    .labelStyle(.iconOnly)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+            .disabled(current >= range.upperBound)
+            .accessibilityIdentifier("\(identifier).\(id).increase")
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+#endif

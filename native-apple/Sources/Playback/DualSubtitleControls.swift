@@ -72,6 +72,7 @@ struct NativeSubtitleMenu: View {
     let secondaryTracks: [PlaybackSubtitleTrack]
     var download: (() -> Void)? = nil
     var adjustPrimaryDelay: (() -> Void)? = nil
+    var adjustPrimaryAppearance: (() -> Void)? = nil
     var adjustSecondaryDelay: (() -> Void)? = nil
     var secondaryColor: Binding<JellyfinSecondaryCaptionColors.Choice>? = nil
     var secondarySize: Binding<Double>? = nil
@@ -103,6 +104,10 @@ struct NativeSubtitleMenu: View {
             if session.offersPrimarySubtitleDelay, let adjustPrimaryDelay {
                 Button("Subtitle Delay", systemImage: "timer", action: adjustPrimaryDelay)
                     .accessibilityIdentifier("playback.primarySubtitleDelay.open")
+            }
+            if let adjustPrimaryAppearance {
+                Button("Subtitle Appearance", systemImage: "textformat.size", action: adjustPrimaryAppearance)
+                    .accessibilityIdentifier("playback.primarySubtitleAppearance.open")
             }
             if let download {
                 Button("Download Subtitles", systemImage: "arrow.down.circle", action: download)

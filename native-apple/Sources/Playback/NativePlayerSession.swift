@@ -1528,6 +1528,31 @@ final class NativePlayerSession {
         selectedExternalSubtitle != nil && !request.isAudio && !isLoading && !isFinished && prompt == nil
     }
 
+    #if os(iOS)
+    struct IPhonePrimaryTextCaptionTarget: Equatable {
+        let item: ObjectIdentifier
+        let sourceID: String
+        let track: PlaybackSubtitleTrack
+        let generation: Int
+    }
+
+    var iPhonePrimaryTextCaptionTarget: IPhonePrimaryTextCaptionTarget? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
+              request.localURL == nil, request.cinemaPreroll == nil, !startsPaused, !request.isLive, !request.isAudio,
+              !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
+              offersPrimarySubtitleDelay, !isChangingStreamingQuality, subtitleCues != nil, bitmapSubtitleCues == nil,
+              selectedBurnedSubtitleID == nil, let item = player.currentItem, let stream, !stream.hasEncodedJellyfinSubtitle,
+              let sourceID = stream.sourceID, !sourceID.isEmpty, let trackID = selectedExternalSubtitle,
+              let server, let origin = request.serverURL, PlaybackHTTP.sameOrigin(origin, server.baseURL),
+              PlaybackHTTP.sameOrigin(server.baseURL, stream.url) else { return nil }
+        let matches = stream.externalSubtitles.filter { $0.id == trackID }
+        guard let track = matches.first, matches.count == 1, primarySubtitleTrack(trackID) == track,
+              track.savedFormat == .text, track.localFile == nil, track.serverPath?.isEmpty == false,
+              track.secondaryRestoreMetadata?.isExternal == true else { return nil }
+        return IPhonePrimaryTextCaptionTarget(item: ObjectIdentifier(item), sourceID: sourceID, track: track, generation: generation)
+    }
+    #endif
+
     func setPrimarySubtitleDelay(_ milliseconds: Int) {
         guard offersPrimarySubtitleDelay else { return }
         primarySubtitleDelayMilliseconds = milliseconds

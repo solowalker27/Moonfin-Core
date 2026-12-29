@@ -22,6 +22,40 @@ final class CaptionAppearanceTests: XCTestCase {
         XCTAssertEqual(CaptionAppearance(data: Data("invalid".utf8)), CaptionAppearance())
     }
 
+    func testIPhoneLivePrimaryAppearanceEditsOnlyTheResolvedViewerProfile() {
+        let legacy = CaptionProfiles()
+        var profiles = JellyfinIPhoneCaptionProfiles(data: Data())
+        var ownerStandard = CaptionAppearance()
+        ownerStandard.paletteForeground = .yellow
+        var ownerHDR = CaptionAppearance()
+        ownerHDR.paletteForeground = .cyan
+        var peer = CaptionAppearance()
+        peer.textSize = 26
+        peer.verticalOffset = 0.08
+        profiles.save(ownerStandard, for: "owner", isHDR: false)
+        profiles.save(ownerHDR, for: "owner", isHDR: true)
+        profiles.save(peer, for: "peer", isHDR: false)
+        profiles.setSeparatesHDR(false, for: "owner")
+
+        profiles.applyLiveEdit(.size(32), for: "owner", isHDR: true, legacy: legacy)
+        profiles.applyLiveEdit(.verticalOffset(0.14), for: "owner", isHDR: true, legacy: legacy)
+        ownerStandard.textSize = 32
+        ownerStandard.verticalOffset = 0.14
+        XCTAssertEqual(profiles.appearance(for: "owner", isHDR: false, legacy: legacy), ownerStandard)
+
+        profiles.setSeparatesHDR(true, for: "owner")
+        XCTAssertEqual(profiles.appearance(for: "owner", isHDR: true, legacy: legacy), ownerHDR)
+        profiles.applyLiveEdit(.size(36), for: "owner", isHDR: true, legacy: legacy)
+        profiles.applyLiveEdit(.verticalOffset(0.16), for: "owner", isHDR: true, legacy: legacy)
+        ownerHDR.textSize = 36
+        ownerHDR.verticalOffset = 0.16
+
+        let saved = JellyfinIPhoneCaptionProfiles(data: profiles.data)
+        XCTAssertEqual(saved.appearance(for: "owner", isHDR: true, legacy: legacy), ownerHDR)
+        XCTAssertEqual(saved.appearance(for: "owner", isHDR: false, legacy: legacy), ownerStandard)
+        XCTAssertEqual(saved.appearance(for: "peer", isHDR: false, legacy: legacy), peer)
+    }
+
     func testJellyfinPhoneProfilesKeepLegacyChoicesAndApplyThePinnedHDRDefault() {
         let legacy = CaptionProfiles(
             standard: Data(#"{"textSize":26,"foreground":"cyan","emphasis":true,"backgroundOpacity":0.5}"#.utf8),
