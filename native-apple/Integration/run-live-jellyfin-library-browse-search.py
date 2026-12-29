@@ -50,6 +50,8 @@ IPHONE_LIBRARY_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                               "testStockIPhoneJellyfinGroupsMoviesAndSeriesAndReturnsToTheExactCategory")
 IPHONE_LIBRARY_GENRE_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                     "testStockIPhoneJellyfinGroupsMoviesAndSeriesInsideTheirLibraryGenres")
+TV_LIBRARY_GENRE_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                "testAppleTVJellyfinGroupsMoviesAndSeriesInsideTheirLibraryGenres")
 GROUPING_GENRE = "Showcase"
 TV_LIBRARY_SERIES_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                  "testAppleTVJellyfinSeriesLibraryGroupsAndPreservesTheExactOccurrence")
@@ -986,7 +988,7 @@ class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
                 self.server.receipt["writes"].append(self.command)
 
 
-class IPhoneLibraryGenreGroupingRelay(TVLibraryDecadeRelay):
+class TypedLibraryGenreGroupingRelay(TVLibraryDecadeRelay):
     def catalog_rejection(self, path, query):
         genre = query.get("genreids")
         if path.endswith("/Items") and genre:
@@ -1186,6 +1188,8 @@ def main():
     mode.add_argument("--tv-library-grouped-favorite-focus", action="store_true",
                       help="Hold a grouped Movie Favorite removal while changing Apple TV focus and grouping.")
     mode.add_argument("--tv-library-metadata-groups", action="store_true", help="Exercise Apple TV Movie grouping by stock genres and studios.")
+    mode.add_argument("--tv-library-genre-groups", action="store_true",
+                      help="Exercise native Apple TV grouping rails inside typed Jellyfin library genres.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
                       help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
     mode.add_argument("--iphone-library-groups", action="store_true", help="Exercise iPhone Movie and Series grouping by all stock metadata.")
@@ -1204,9 +1208,9 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    genre_groups = options.iphone_library_genre_groups
-    iphone_groups = options.iphone_library_groups or genre_groups
-    series_groups = iphone_groups or options.tv_library_series_groups
+    genre_groups = options.iphone_library_genre_groups or options.tv_library_genre_groups
+    iphone_groups = options.iphone_library_groups or options.iphone_library_genre_groups
+    series_groups = iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups
     grouped_favorite = options.tv_library_grouped_favorite_focus
     grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
                       or grouped_favorite or series_groups)
@@ -1233,7 +1237,9 @@ def main():
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
     elif genre_groups:
-        fixture, test, handler = "iphone-library-genre-groups", IPHONE_LIBRARY_GENRE_GROUPS_TEST, IPhoneLibraryGenreGroupingRelay
+        fixture = "tv-library-genre-groups" if options.tv_library_genre_groups else "iphone-library-genre-groups"
+        test = TV_LIBRARY_GENRE_GROUPS_TEST if options.tv_library_genre_groups else IPHONE_LIBRARY_GENRE_GROUPS_TEST
+        handler = TypedLibraryGenreGroupingRelay
     elif options.iphone_library_groups:
         fixture, test, handler = "iphone-library-groups", IPHONE_LIBRARY_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_library_series_groups:
@@ -1576,11 +1582,12 @@ def main():
                 if grouped_movies and not iphone_groups:
                     tests.append(TV_LIBRARY_GROUPED_FAVORITE_SEED if grouped_favorite else TV_LIBRARY_DECADE_SEED)
                 if genre_groups:
-                    preferences = "MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
-                    tests.extend(preferences + case for case in (
-                        "testSeedStockIPhoneLibraryGroupingViewers",
-                        "testGenreGroupingAddsStudiosOnlyToExactTypedJellyfinLibraryRequests",
-                    ))
+                    if not tv:
+                        preferences = "MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                        tests.extend(preferences + case for case in (
+                            "testSeedStockIPhoneLibraryGroupingViewers",
+                            "testGenreGroupingAddsStudiosOnlyToExactTypedJellyfinLibraryRequests",
+                        ))
                 elif series_groups:
                     preferences = ("MoonfinNativeTVTests/" if tv else "MoonfinNativeTests/") + "LibraryBrowsingPreferencesTests/"
                     tests.extend(preferences + case for case in (

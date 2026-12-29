@@ -767,14 +767,13 @@ struct LibraryItemsView: View {
 
     private var typedLibraryGenreScope: GenreScope? {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, !kidsModePolicy.enabled,
-              let session = catalog.server?.session, session.kind == .jellyfin, accounts?.active == session,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard !kidsModePolicy.enabled, let session = catalog.server?.session,
+              session.kind == .jellyfin, accounts?.active == session,
               let library, library.type == "CollectionFolder", !library.id.isEmpty, studio == nil,
               let scope = GenreScope.library(library.collectionType), scope == .movies || scope == .shows else { return nil }
         return scope
-        #else
-        return nil
-        #endif
     }
 
     private var genreGroupingProfileRevision: UUID? {
@@ -848,17 +847,15 @@ struct LibraryItemsView: View {
     }
 
     @ViewBuilder var body: some View {
-        #if os(iOS)
         if searchScope != nil {
             browseContent
+                #if os(iOS)
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always))
+                #endif
                 .navigationDestination(for: TypedLibraryGenreRoute.self, destination: typedGenreDestination)
         } else {
             browseContent
         }
-        #else
-        browseContent
-        #endif
     }
 
     private var browseContent: some View {
@@ -1203,7 +1200,7 @@ struct LibraryItemsView: View {
                                        identifier: identifier, media: { $0 }) { item, _, _ in
                         let hasMultipleOccurrences = activeGrouping == .genres || activeGrouping == .studio
                         browseTile(item, groupID: hasMultipleOccurrences ? group.id : nil) { _ in
-                            MediaTile(catalog: catalog, item: item,
+                            MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: usesTypedGenreGrouping,
                                       accessibilityID: hasMultipleOccurrences ? "\(identifier).item.\(item.id)" : nil, open: open)
                         }
                     }
