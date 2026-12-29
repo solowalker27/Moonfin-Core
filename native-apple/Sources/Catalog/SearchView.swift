@@ -16,6 +16,7 @@ struct SearchView: View {
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
+    @State private var moviePlaylist: MoviePlaylistSelection?
     @State private var voiceSearch = NativeVoiceSearch.make()
     #endif
     #if os(tvOS)
@@ -180,6 +181,16 @@ struct SearchView: View {
     }
 
     var body: some View {
+        searchContent
+        #if os(iOS)
+            .onChange(of: searchQuery) { moviePlaylist = nil }
+            .onChange(of: categorySelection) { moviePlaylist = nil }
+            .onChange(of: accounts.activeProfileRevision) { moviePlaylist = nil }
+            .sheet(item: $moviePlaylist, content: moviePlaylistPicker)
+        #endif
+    }
+
+    private var searchContent: some View {
         let supplemented = smartAnswer?.result(for: smartQuery)
         let relevant = kidsModePolicy.visibleItems(supplemented?.items ?? [])
         let relevantIDs = Set(relevant.map(\.id))
@@ -215,7 +226,7 @@ struct SearchView: View {
         let loading = loadedQuery != searchQuery || !pending.isEmpty || checkingSeerr || searchingSeerr || searchingGames
         let noResults = relevant.isEmpty && groups.isEmpty && ordinary.isEmpty && suggested.isEmpty && games.isEmpty
         let unavailable = (current[.titles]?.failedServerCount ?? 0) > 0
-        Group {
+        return Group {
             if term.isEmpty {
                 if history.isEmpty {
                     ContentUnavailableView("Search Your Libraries", systemImage: "magnifyingglass", description: Text("Find movies, shows, artists, and more."))
@@ -685,14 +696,53 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.movie.favorite.\(item.id)")
         .disabled(movieMutationTask != nil)
+        #if os(iOS)
+        if kidsModePolicy.allows(.editLibrary) {
+            Button("Add to Playlist", systemImage: "music.note.list") {
+                guard moviePlaylist == nil, movieMutationTask == nil, kidsModePolicy.allows(.editLibrary),
+                      isCurrentMovieResult(match, request: request, category: category, revision: revision) else { return }
+                moviePlaylist = MoviePlaylistSelection(match: match, query: request, category: category, revision: revision)
+            }
+            .accessibilityIdentifier("catalog.search.movie.playlist.\(item.id)")
+            .disabled(movieMutationTask != nil || moviePlaylist != nil)
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private struct MoviePlaylistSelection: Identifiable {
+        let id = UUID()
+        let match: NativeSearchSections.Match
+        let query: SearchQuery
+        let category: ResultCategory?
+        let revision: UUID
+    }
+
+    @ViewBuilder private func moviePlaylistPicker(_ selection: MoviePlaylistSelection) -> some View {
+        if let server = catalog.server, authorizesMoviePlaylist(selection) {
+            AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.match.item,
+                                 privatePlaylistIsCurrent: { authorizesMoviePlaylist(selection) },
+                                 verifiesPrivatePlaylistMembership: true)
+        }
+    }
+
+    private func authorizesMoviePlaylist(_ selection: MoviePlaylistSelection) -> Bool {
+        moviePlaylist?.id == selection.id && kidsModePolicy.allows(.editLibrary)
+            && isCurrentMovieResult(selection.match, request: selection.query, category: selection.category, revision: selection.revision)
+    }
+    #endif
+
+    private func isCurrentMovieResult(_ match: NativeSearchSections.Match, request: SearchQuery,
+                                      category: ResultCategory?, revision: UUID) -> Bool {
+        accounts.activeProfileRevision == revision && offersMovieMutations(for: match)
+            && searchQuery == request && loadedQuery == request && categorySelection == category
+            && responses[.titles]?.matches.contains(where: { $0.id == match.id && $0.item.type == "Movie" }) == true
     }
 
     private func updateMovie(_ mutation: MovieMutation, match: NativeSearchSections.Match, request: SearchQuery,
                              category: ResultCategory?, revision: UUID) {
         func isCurrent() -> Bool {
-            accounts.activeProfileRevision == revision && offersMovieMutations(for: match)
-                && searchQuery == request && loadedQuery == request && categorySelection == category
-                && responses[.titles]?.matches.contains(where: { $0.id == match.id && $0.item.type == "Movie" }) == true
+            isCurrentMovieResult(match, request: request, category: category, revision: revision)
         }
         guard movieMutationTask == nil, isCurrent() else { return }
         movieMutationTask = Task {

@@ -47,6 +47,7 @@ struct AddToLibraryListView: View {
     let kind: LibraryListKind
     let item: MediaItem
     var privatePlaylistIsCurrent: (@MainActor () -> Bool)? = nil
+    var verifiesPrivatePlaylistMembership = false
 
     private var selectsPrivatePlaylist: Bool { privatePlaylistIsCurrent != nil }
     private var isCurrent: Bool { privatePlaylistIsCurrent?() ?? true }
@@ -80,7 +81,10 @@ struct AddToLibraryListView: View {
                             Button(list.name, systemImage: kind.icon) {
                                 save {
                                     if let privatePlaylistIsCurrent {
-                                        try await client.addMovieToOwnedPrivatePlaylist(item, list: list, whileCurrent: privatePlaylistIsCurrent)
+                                        try await client.addMovieToOwnedPrivatePlaylist(
+                                            item, list: list, verifiesMembership: verifiesPrivatePlaylistMembership,
+                                            whileCurrent: privatePlaylistIsCurrent
+                                        )
                                     } else {
                                         try await client.add(item, to: list, kind: kind)
                                     }

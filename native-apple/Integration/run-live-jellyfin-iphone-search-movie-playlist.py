@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Run iPhone Movie Search's existing-playlist picker against disposable Jellyfin."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
+from urllib.parse import urlsplit
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
+DVR = BROWSE["DVR"]
+TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+        "testStockJellyfinIPhoneSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
+
+
+def prepare(root, address):
+    admin = DVR["Jellyfin"](address)
+    DVR["initialize_server"](admin, secrets.token_urlsafe(18))
+    configuration = admin.request("/System/Configuration")
+    configuration["MinResumeDurationSeconds"] = 0
+    admin.request("/System/Configuration", "POST", configuration)
+
+    username = "movie-playlist-viewer-" + secrets.token_hex(4)
+    password = secrets.token_urlsafe(18)
+    admin.request("/Users/New", "POST", {"Name": username, "Password": password})
+    viewer = DVR["Jellyfin"](address)
+    viewer.authorization = viewer.authorization.replace('DeviceId="moonfin-fixture"', 'DeviceId="stock-search-playlist-viewer"')
+    login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": username, "Pw": password})
+    assert not login["User"]["Policy"]["IsAdministrator"]
+    viewer.authorization += ', Token="' + login["AccessToken"] + '"'
+    viewer_id = login["User"]["Id"]
+
+    movies = BROWSE["arrange_library_card_play"](root, admin, viewer, viewer_id)
+    lists, initial, snapshot = BROWSE["arrange_library_card_playlists"](address, admin, viewer, viewer_id, movies)
+    changing = "/Playlists/" + lists["OTHER_PLAYLIST"]
+
+    def set_visibility(open_access):
+        owners = viewer.request(changing + "/Users")
+        viewer.request(changing, "POST", {
+            "Name": "Afternoon Features", "Ids": initial["other"], "Users": owners,
+            "OpenAccess": open_access, "IsPublic": open_access,
+        })
+        updated = viewer.request(changing)
+        assert updated.get("OpenAccess", updated.get("IsPublic")) is open_access
+        assert snapshot()["other"] == initial["other"]
+
+    # Verify the fixture can revoke private eligibility on stock before the application opens the picker.
+    set_visibility(True)
+    set_visibility(False)
+    return admin, (viewer_id, username, password), movies, lists, initial, snapshot, set_visibility
+
+
+class SearchPlaylistRelay(BROWSE["SearchMoviePlaybackRelay"], BROWSE["TVLibraryCardPlaylistRelay"]):
+    def do_POST(self):
+        if self.path != "/fixture/change-playlist":
+            return self.exchange()
+        server = self.server
+        if self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+            return self.reply(404)
+        with server.lock:
+            if server.receipt["changedStock"]:
+                return self.reply(409)
+            server.set_visibility(True)
+            server.receipt["changedStock"] = True
+            body = json.dumps(server.receipt).encode()
+        return self.reply(200, body)
+
+
+def verify(receipt, movies, lists):
+    assert receipt["changedStock"] and not receipt["transport"] and receipt["wrongViewer"] == 0
+    initial = receipt["initialMembership"]
+    expected = {**initial, "selected": [*initial["selected"], movies["RESUME"]]}
+    assert receipt["finalMembership"] == expected
+    (write,) = receipt["writes"]
+    path = "/Playlists/" + lists["PLAYLIST"] + "/Items"
+    assert write["method"] == "POST" and write["path"] == path
+    assert write["item"] == movies["RESUME"] and write["authorized"] and 200 <= write["status"] < 300
+    assert write["readback"] == expected
+    assert [read["authorized"] and read["status"] == 200
+            for read in receipt["playlistReads"] if read["path"] == path] == [True, True]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--derived-data", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
+    args = parser.parse_args()
+    if args.result_bundle.exists():
+        parser.error("Use a fresh result bundle.")
+    with TemporaryDirectory(prefix="moonfin-live-iphone-search-movie-playlist-", dir=args.receipt.resolve().parent) as temporary:
+        root = Path(temporary)
+        for name in ("media", "config", "cache"):
+            (root / name).mkdir()
+        container = subprocess.check_output([
+            "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+            "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+            "--mount", f"type=bind,source={root / 'config'},target=/config",
+            "--mount", f"type=bind,source={root / 'cache'},target=/cache", "ghcr.io/jellyfin/jellyfin:12.4",
+        ], text=True).strip()
+        try:
+            address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            admin, (owner, user, password), movies, lists, initial, snapshot, set_visibility = prepare(root, address)
+            print("Stock Jellyfin " + admin.request("/System/Info/Public")["Version"], flush=True)
+            with ThreadingHTTPServer(("127.0.0.1", 0), SearchPlaylistRelay) as relay:
+                relay.upstream = urlsplit(address)
+                relay.fixture_key = secrets.token_urlsafe(24)
+                relay.viewer_id = owner
+                relay.owned, relay.other = movies["OWNED"], movies["OTHER"]
+                relay.lock = Lock()
+                relay.released = Event()
+                relay.released.set()
+                relay.tokens = set()
+                relay.movie_ids = {movies[key] for key in ("FRESH", "RESUME", "DECOY")}
+                relay.playlist_readback = snapshot
+                relay.set_visibility = set_visibility
+                relay.receipt = dict(initialMembership=initial, pages=[], heldPages=0, outsidePages=0, serverSearches=0,
+                                     wrongViewer=0, details=[], lists=[], playlistReads=[], writes=[], transport=[],
+                                     changedStock=False)
+                thread = Thread(target=relay.serve_forever, daemon=True)
+                thread.start()
+                prefix = "TEST_RUNNER_MOONFIN_SEARCH_MOVIE_PLAYLIST_"
+                values = {"URL": f"http://127.0.0.1:{relay.server_port}", "KEY": relay.fixture_key, "USER": user,
+                          "PASSWORD": password, "TARGET": movies["RESUME"], "ADJACENT": movies["FRESH"], **lists}
+                env = dict(os.environ, **{prefix + key: value for key, value in values.items()})
+                try:
+                    subprocess.run([
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
+                        "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
+                        "-only-testing:" + TEST, "-resultBundlePath", str(args.result_bundle.resolve()),
+                    ], check=True, env=env)
+                    summary = json.loads(subprocess.check_output([
+                        "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
+                    ]))
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+                finally:
+                    relay.shutdown()
+                    thread.join()
+                    relay.receipt["finalMembership"] = snapshot()
+                    args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
+                verify(relay.receipt, movies, lists)
+        finally:
+            subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()
