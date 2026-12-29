@@ -13,7 +13,7 @@ struct SearchView: View {
     @State private var contextPlaybackTask: Task<Void, Never>?
     @State private var titleActionTask: Task<Void, Never>?
     @State private var titleActionFailure: (title: LocalizedStringKey, message: String)?
-    @State private var moviePlaylist: MoviePlaylistSelection?
+    @State private var searchPlaylist: SearchPlaylistSelection?
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
@@ -29,7 +29,7 @@ struct SearchView: View {
     @Namespace private var jellyfinCategoryFocus
     @State private var jellyfinReturnFocus: JellyfinReturnFocus?
     @State private var jellyfinPlaybackReturnFocus: JellyfinReturnFocus?
-    @State private var moviePlaylistReturnFocus: MoviePlaylistSelection?
+    @State private var searchPlaylistReturnFocus: SearchPlaylistSelection?
     @State private var typedSuggestions: (request: JellyfinSuggestionRequest, names: [String])?
     #endif
     @State private var query = ""
@@ -191,14 +191,14 @@ struct SearchView: View {
             } message: { failure in
                 Text(failure.message)
             }
-            .onChange(of: searchQuery) { moviePlaylist = nil }
-            .onChange(of: categorySelection) { moviePlaylist = nil }
-            .onChange(of: accounts.activeProfileRevision) { moviePlaylist = nil }
+            .onChange(of: searchQuery) { searchPlaylist = nil }
+            .onChange(of: categorySelection) { searchPlaylist = nil }
+            .onChange(of: accounts.activeProfileRevision) { searchPlaylist = nil }
         #if os(tvOS)
-            .onChange(of: contextPlaybackIsAtSearchRoot) { if !contextPlaybackIsAtSearchRoot { moviePlaylist = nil } }
-            .sheet(item: $moviePlaylist, onDismiss: restoreMoviePlaylistFocus, content: moviePlaylistPicker)
+            .onChange(of: contextPlaybackIsAtSearchRoot) { if !contextPlaybackIsAtSearchRoot { searchPlaylist = nil } }
+            .sheet(item: $searchPlaylist, onDismiss: restoreSearchPlaylistFocus, content: searchPlaylistPicker)
         #else
-            .sheet(item: $moviePlaylist, content: moviePlaylistPicker)
+            .sheet(item: $searchPlaylist, content: searchPlaylistPicker)
         #endif
     }
 
@@ -712,21 +712,26 @@ struct SearchView: View {
         .accessibilityIdentifier("catalog.search.movie.favorite.\(item.id)")
         .disabled(titleActionTask != nil)
         if kidsModePolicy.allows(.editLibrary) {
-            Button("Add to Playlist", systemImage: "music.note.list") {
-                guard moviePlaylist == nil, titleActionTask == nil, kidsModePolicy.allows(.editLibrary),
-                      isCurrentMovieResult(match, request: request, category: category, revision: revision) else { return }
-                let selection = MoviePlaylistSelection(match: match, query: request, category: category, revision: revision)
-                #if os(tvOS)
-                moviePlaylistReturnFocus = selection
-                #endif
-                moviePlaylist = selection
-            }
-            .accessibilityIdentifier("catalog.search.movie.playlist.\(item.id)")
-            .disabled(titleActionTask != nil || moviePlaylist != nil)
+            playlistAction(for: match, request: request, category: category, revision: revision)
         }
     }
 
-    private struct MoviePlaylistSelection: Identifiable {
+    private func playlistAction(for match: NativeSearchSections.Match, request: SearchQuery,
+                                category: ResultCategory?, revision: UUID) -> some View {
+        Button("Add to Playlist", systemImage: "music.note.list") {
+            let selection = SearchPlaylistSelection(match: match, query: request, category: category, revision: revision)
+            guard searchPlaylist == nil, titleActionTask == nil, kidsModePolicy.allows(.editLibrary),
+                  isCurrentPlaylistResult(selection) else { return }
+            #if os(tvOS)
+            searchPlaylistReturnFocus = selection
+            #endif
+            searchPlaylist = selection
+        }
+        .accessibilityIdentifier("catalog.search.\(match.item.type.lowercased()).playlist.\(match.item.id)")
+        .disabled(titleActionTask != nil || searchPlaylist != nil)
+    }
+
+    private struct SearchPlaylistSelection: Identifiable {
         let id = UUID()
         let match: NativeSearchSections.Match
         let query: SearchQuery
@@ -734,25 +739,34 @@ struct SearchView: View {
         let revision: UUID
     }
 
-    @ViewBuilder private func moviePlaylistPicker(_ selection: MoviePlaylistSelection) -> some View {
-        if let server = catalog.server, authorizesMoviePlaylist(selection) {
+    @ViewBuilder private func searchPlaylistPicker(_ selection: SearchPlaylistSelection) -> some View {
+        if let server = catalog.server, authorizesSearchPlaylist(selection) {
             AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.match.item,
-                                 privatePlaylistIsCurrent: { authorizesMoviePlaylist(selection) },
+                                 privatePlaylistIsCurrent: { authorizesSearchPlaylist(selection) },
                                  verifiesPrivatePlaylistMembership: true)
         }
     }
 
-    private func authorizesMoviePlaylist(_ selection: MoviePlaylistSelection) -> Bool {
-        moviePlaylist?.id == selection.id && kidsModePolicy.allows(.editLibrary)
-            && isCurrentMovieResult(selection.match, request: selection.query, category: selection.category, revision: selection.revision)
+    private func authorizesSearchPlaylist(_ selection: SearchPlaylistSelection) -> Bool {
+        searchPlaylist?.id == selection.id && kidsModePolicy.allows(.editLibrary) && isCurrentPlaylistResult(selection)
+    }
+
+    private func isCurrentPlaylistResult(_ selection: SearchPlaylistSelection) -> Bool {
+        #if os(iOS)
+        if let seriesID = selection.match.item.seriesID, selection.match.item.type == "Episode" {
+            return isCurrentEpisodeResult(selection.match, seriesID: seriesID, request: selection.query,
+                                          category: selection.category, revision: selection.revision)
+        }
+        #endif
+        return isCurrentMovieResult(selection.match, request: selection.query, category: selection.category, revision: selection.revision)
     }
 
     #if os(tvOS)
-    private func restoreMoviePlaylistFocus() {
-        guard let selection = moviePlaylistReturnFocus else { return }
-        moviePlaylistReturnFocus = nil
+    private func restoreSearchPlaylistFocus() {
+        guard let selection = searchPlaylistReturnFocus else { return }
+        searchPlaylistReturnFocus = nil
         func canRestore() -> Bool {
-            moviePlaylist == nil && isCurrentMovieResult(selection.match, request: selection.query,
+            searchPlaylist == nil && isCurrentMovieResult(selection.match, request: selection.query,
                                                          category: selection.category, revision: selection.revision)
         }
         guard canRestore() else { return }
@@ -809,6 +823,16 @@ struct SearchView: View {
         return seriesID
     }
 
+    private func isCurrentEpisodeResult(_ match: NativeSearchSections.Match, seriesID: String, request: SearchQuery,
+                                        category: ResultCategory?, revision: UUID) -> Bool {
+        contextPlaybackTask == nil && accounts.activeProfileRevision == revision
+            && localEpisodeSeriesID(for: match) == seriesID
+            && searchQuery == request && loadedQuery == request && categorySelection == category
+            && responses[.titles]?.matches.contains(where: {
+                $0.id == match.id && $0.item.type == "Episode" && $0.item.seriesID == seriesID
+            }) == true
+    }
+
     @ViewBuilder private func episodeActions(for match: NativeSearchSections.Match, seriesID: String) -> some View {
         let item = catalog.resolved(match.item)
         let watched = item.userData?.played == true
@@ -817,12 +841,7 @@ struct SearchView: View {
         let category = categorySelection
         let revision = accounts.activeProfileRevision
         let isCurrent: @MainActor () -> Bool = {
-            contextPlaybackTask == nil && accounts.activeProfileRevision == revision
-                && localEpisodeSeriesID(for: match) == seriesID
-                && searchQuery == request && loadedQuery == request && categorySelection == category
-                && responses[.titles]?.matches.contains(where: {
-                    $0.id == match.id && $0.item.type == "Episode" && $0.item.seriesID == seriesID
-                }) == true
+            isCurrentEpisodeResult(match, seriesID: seriesID, request: request, category: category, revision: revision)
         }
 
         Button(watched ? "Mark Unwatched" : "Mark Watched", systemImage: watched ? "eye.slash" : "eye") {
@@ -866,6 +885,11 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.episode.series.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+        #if os(iOS)
+        if kidsModePolicy.allows(.editLibrary) {
+            playlistAction(for: match, request: request, category: category, revision: revision)
+        }
+        #endif
     }
 
     private func offersSeriesActions(for match: NativeSearchSections.Match) -> Bool {

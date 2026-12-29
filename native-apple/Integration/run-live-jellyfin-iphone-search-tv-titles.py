@@ -53,16 +53,7 @@ def sign_in(address, administrator, name, device):
     return client, reply["User"]["Id"], password
 
 
-def prepare(root, address, *, episode_actions, series_actions=False):
-    administrator = DVR["Jellyfin"](address)
-    DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
-    current = administrator.request("/System/Configuration")
-    current["MinResumeDurationSeconds"] = 0
-    administrator.request("/System/Configuration", "POST", current)
-    username = "cobalt-viewer-" + secrets.token_hex(4)
-    owner, owner_id, password = sign_in(address, administrator, username, "moonfin-search-tv-title-stock-owner")
-    peer, peer_id, _ = sign_in(address, administrator, "cobalt-peer-" + secrets.token_hex(4), "moonfin-search-tv-title-stock-peer")
-    assert owner_id != peer_id
+def create_series_library(root, administrator):
     asset = BROWSE["create_playback_template"](root)
     for title, episode_titles in SERIES.values():
         show = root / "media" / "series" / title
@@ -76,6 +67,19 @@ def prepare(root, address, *, episode_actions, series_actions=False):
                 f"<episodedetails><title>{episode_title}</title><season>1</season><episode>{number}</episode></episodedetails>\n")
     administrator.add_library("Search TV Titles", "tvshows", "/media/series")
     administrator.request("/Library/Refresh", "POST")
+
+
+def prepare(root, address, *, episode_actions, series_actions=False):
+    administrator = DVR["Jellyfin"](address)
+    DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+    current = administrator.request("/System/Configuration")
+    current["MinResumeDurationSeconds"] = 0
+    administrator.request("/System/Configuration", "POST", current)
+    username = "cobalt-viewer-" + secrets.token_hex(4)
+    owner, owner_id, password = sign_in(address, administrator, username, "moonfin-search-tv-title-stock-owner")
+    peer, peer_id, _ = sign_in(address, administrator, "cobalt-peer-" + secrets.token_hex(4), "moonfin-search-tv-title-stock-peer")
+    assert owner_id != peer_id
+    create_series_library(root, administrator)
 
     def listed(kind, *, search=None):
         query = {"Recursive": "true", "IncludeItemTypes": kind,

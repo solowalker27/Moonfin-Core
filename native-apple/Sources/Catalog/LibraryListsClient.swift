@@ -304,39 +304,62 @@ struct LibraryListsClient {
     }
 
     @MainActor
-    func addMovieToOwnedPrivatePlaylist(_ item: MediaItem, list: MediaItem, verifiesMembership: Bool = false,
-                                       whileCurrent: @MainActor () -> Bool) async throws {
+    func addToOwnedPrivatePlaylist(_ item: MediaItem, list: MediaItem, verifiesMembership: Bool = false,
+                                  whileCurrent: @MainActor () -> Bool) async throws {
         guard whileCurrent() else { throw CancellationError() }
-        let movie = try await server.item(item.id)
-        guard movie.type == "Movie", movie.id.caseInsensitiveCompare(item.id) == .orderedSame else {
+        let expectedSeriesID: String?
+        switch item.type {
+        case "Movie":
+            expectedSeriesID = nil
+        case "Episode":
+            guard verifiesMembership, let seriesID = item.seriesID, !seriesID.isEmpty,
+                  seriesID.caseInsensitiveCompare(item.id) != .orderedSame else { throw MediaServerError.invalidResponse }
+            expectedSeriesID = seriesID
+        default:
+            throw MediaServerError.invalidResponse
+        }
+
+        let exact = try await server.item(item.id)
+        guard exact.type == item.type, exact.id.caseInsensitiveCompare(item.id) == .orderedSame else {
             throw MediaServerError.invalidResponse
         }
         try Task.checkCancellation()
         guard whileCurrent() else { throw CancellationError() }
+        if let expectedSeriesID {
+            guard exact.seriesID == expectedSeriesID, EpisodeQueuePlanner.isEligible(exact), !exact.isTrailer else {
+                throw MediaServerError.invalidResponse
+            }
+            let parent = try await server.item(expectedSeriesID)
+            try Task.checkCancellation()
+            guard whileCurrent() else { throw CancellationError() }
+            guard parent.type == "Series", parent.id.caseInsensitiveCompare(expectedSeriesID) == .orderedSame else {
+                throw MediaServerError.invalidResponse
+            }
+        }
         guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
         try Task.checkCancellation()
         guard whileCurrent() else { throw CancellationError() }
         if verifiesMembership {
-            guard !movie.isTrailer else { throw MediaServerError.invalidResponse }
-            try await addAndVerifyMovie(movie, in: list, whileCurrent: whileCurrent)
+            guard !exact.isTrailer else { throw MediaServerError.invalidResponse }
+            try await addAndVerifyPlaylistItem(exact, in: list, whileCurrent: whileCurrent)
         } else {
             try await add(item, to: list, kind: .playlist)
         }
     }
 
     @MainActor
-    private func addAndVerifyMovie(_ movie: MediaItem, in list: MediaItem,
+    private func addAndVerifyPlaylistItem(_ item: MediaItem, in list: MediaItem,
                                    whileCurrent: @MainActor () -> Bool) async throws {
         func numberOfCopies() async throws -> Int {
             try await entries(in: list, kind: .playlist).filter {
-                $0.id.caseInsensitiveCompare(movie.id) == .orderedSame
+                $0.id.caseInsensitiveCompare(item.id) == .orderedSame && (item.type == "Movie" || $0.type == item.type)
             }.count
         }
         let previousCount = try await numberOfCopies()
         try Task.checkCancellation()
         guard whileCurrent() else { throw CancellationError() }
         guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
-        var mutation = try request(.add(kind: .playlist, listID: list.id, itemID: movie.id))
+        var mutation = try request(.add(kind: .playlist, listID: list.id, itemID: item.id))
         guard let url = mutation.url, PlaybackHTTP.sameOrigin(url, server.session.baseURL) else {
             throw MediaServerError.invalidURL
         }

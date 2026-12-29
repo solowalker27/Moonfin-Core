@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the iPhone or Apple TV Search Movie playlist picker against disposable Jellyfin."""
+"""Run local Movie or iPhone Episode Search playlist checks against disposable Jellyfin."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -11,7 +11,8 @@ import secrets
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
-from urllib.parse import urlsplit
+import time
+from urllib.parse import urlencode, urlsplit
 
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -19,13 +20,36 @@ BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-brow
 DVR = BROWSE["DVR"]
 TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
         "testStockJellyfinIPhoneSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
+EPISODE_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+              "testStockJellyfinIPhoneSearchEpisodeAddsOnlyTheSelectedLeafToThePrivatePlaylist")
 TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
          "testStockJellyfinAppleTVSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
 TV_SEED = ("MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/"
            "testSeedStockJellyfinSearchCategoriesViewer")
 
 
-def prepare(root, address, *, search_person):
+def arrange_episode_choices(root, administrator, viewer, viewer_id):
+    episode_fixture = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-search-tv-titles.py"))
+    episode_fixture["create_series_library"](root, administrator)
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Episode"})
+    titles = ("Cobalt Playhead", "Cobalt Cold", "Sibling Clock")
+    for _ in range(50):
+        items = viewer.request(f"/Users/{viewer_id}/Items?{query}")["Items"]
+        episodes = {item["Name"]: item for item in items}
+        if all(title in episodes for title in titles):
+            target, sibling, outside = (episodes[title] for title in titles)
+            parent_id = target["SeriesId"]
+            parent = viewer.request(f"/Users/{viewer_id}/Items/{parent_id}")
+            assert parent["Id"] == parent_id and parent["Type"] == "Series"
+            assert all(item["Type"] == "Episode" and item["SeriesId"] == parent_id for item in (target, sibling, outside))
+            viewer.request(f"/UserItems/{target['Id']}/UserData", "POST", {"PlaybackPositionTicks": 180_000_000})
+            return dict(RESUME=target["Id"], FRESH=sibling["Id"], DECOY=outside["Id"], OWNED="", OTHER="",
+                        EPISODE_PARENT=parent_id)
+        time.sleep(1)
+    raise RuntimeError("Stock Jellyfin did not index the exact searchable playlist Episodes.")
+
+
+def prepare(root, address, *, search_person, episode):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     configuration = admin.request("/System/Configuration")
@@ -42,7 +66,8 @@ def prepare(root, address, *, search_person):
     viewer.authorization += ', Token="' + login["AccessToken"] + '"'
     viewer_id = login["User"]["Id"]
 
-    movies = BROWSE["arrange_library_card_play"](root, admin, viewer, viewer_id, search_person=search_person)
+    movies = (arrange_episode_choices(root, admin, viewer, viewer_id) if episode
+              else BROWSE["arrange_library_card_play"](root, admin, viewer, viewer_id, search_person=search_person))
     lists, initial, snapshot = BROWSE["arrange_library_card_playlists"](address, admin, viewer, viewer_id, movies)
     changing = "/Playlists/" + lists["OTHER_PLAYLIST"]
 
@@ -96,13 +121,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
+    parser.add_argument("--episode", action="store_true", help="Only verify the iPhone Episode playlist workflow.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-movie-playlist-",
+    if args.episode and args.platform != "iphone":
+        parser.error("The Episode playlist scenario currently uses iPhone.")
+    title_type = "episode" if args.episode else "movie"
+    with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-{title_type}-playlist-",
                             dir=args.receipt.resolve().parent) as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
@@ -116,7 +145,7 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             admin, (owner, user, password), movies, lists, initial, snapshot, set_visibility = prepare(
-                root, address, search_person=args.platform == "tvos")
+                root, address, search_person=args.platform == "tvos", episode=args.episode)
             print("Stock Jellyfin " + admin.request("/System/Info/Public")["Version"], flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), SearchPlaylistRelay) as relay:
                 relay.upstream = urlsplit(address)
@@ -128,6 +157,8 @@ def main():
                 relay.released.set()
                 relay.tokens = set()
                 relay.movie_ids = {movies[key] for key in ("FRESH", "RESUME", "DECOY")}
+                if args.episode:
+                    relay.movie_ids.add(movies["EPISODE_PARENT"])
                 relay.playlist_readback = snapshot
                 relay.set_visibility = set_visibility
                 relay.receipt = dict(initialMembership=initial, pages=[], heldPages=0, outsidePages=0, serverSearches=0,
@@ -139,6 +170,9 @@ def main():
                 values = {"URL": f"http://127.0.0.1:{relay.server_port}", "KEY": relay.fixture_key, "USER": user,
                           "PASSWORD": password, "TARGET": movies["RESUME"], "ADJACENT": movies["FRESH"], **lists}
                 env = dict(os.environ, **{prefix + key: value for key, value in values.items()})
+                if args.episode:
+                    env.update({prefix + "MODE": "episode",
+                                "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_EPISODE_PARENT": movies["EPISODE_PARENT"]})
                 if args.platform == "tvos":
                     scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_UI)
                     env.update({
@@ -149,7 +183,7 @@ def main():
                         "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": owner,
                     })
                 else:
-                    scheme, tests = "MoonfinNative", (TEST,)
+                    scheme, tests = "MoonfinNative", (EPISODE_UI if args.episode else TEST,)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,

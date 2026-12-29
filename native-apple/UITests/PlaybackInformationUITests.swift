@@ -1016,6 +1016,178 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(final.transport.isEmpty)
     }
 
+    // The pinned Episode Search menu passes a single leaf ID to Add to Playlist.
+    @MainActor
+    func testStockJellyfinIPhoneSearchEpisodeAddsOnlyTheSelectedLeafToThePrivatePlaylist() async throws {
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+            }
+
+            struct Write: Decodable {
+                let method: String
+                let path: String
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+
+            let details: [SearchPlaybackReceipt.Detail]
+            let writes: [Write]
+            let playlistReads: [Read]
+            let changedStock: Bool
+            let wrongViewer: Int
+            let transport: [TransportReport]
+        }
+
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_MODE"] == "episode",
+              let address = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_KEY"], let username = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_USER"],
+              let password = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_PASSWORD"], let target = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_TARGET"],
+              let adjacent = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_ADJACENT"], let parent = fixture["MOONFIN_SEARCH_PLAYLIST_EPISODE_PARENT"],
+              let destination = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_PLAYLIST"], let stale = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_OTHER_PLAYLIST"],
+              let publicID = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_PUBLIC_PLAYLIST"],
+              let peer = fixture["MOONFIN_SEARCH_MOVIE_PLAYLIST_PEER_PLAYLIST"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Search Episode playlist fixture.")
+        }
+
+        func control(_ path: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Search", in: app)
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6), app.debugDescription)
+        let query = "Cobalt"
+        search.tap()
+        search.typeText(query)
+        let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        let category = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        XCTAssertTrue(category.waitForExistence(timeout: 8), app.debugDescription)
+        category.tap()
+        XCTAssertTrue(app.buttons["Episodes"].firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+        app.buttons["Episodes"].firstMatch.tap()
+
+        let episode = app.buttons["catalog.item." + target].firstMatch
+        let sibling = app.buttons["catalog.item." + adjacent].firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(sibling.exists)
+        let menuAction = app.buttons["catalog.search.episode.playlist." + target].firstMatch
+        let openSeries = app.buttons["catalog.search.episode.series." + target].firstMatch
+        let picker = app.navigationBars["Add to Playlist"]
+        let selectedList = app.buttons["library-list.item." + destination].firstMatch
+        let staleList = app.buttons["library-list.item." + stale].firstMatch
+        let details = app.navigationBars["Details"]
+
+        func expectSearch() {
+            XCTAssertTrue(episode.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(search.value as? String, query)
+            XCTAssertEqual(category.value as? String, "Episodes")
+        }
+
+        func openMenu() {
+            XCTAssertTrue(episode.isHittable, app.debugDescription)
+            episode.press(forDuration: 0.9)
+            XCTAssertTrue(menuAction.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(menuAction.label, "Add to Playlist")
+            XCTAssertEqual(app.buttons["catalog.search.tv-title.play." + target].firstMatch.label, "Resume")
+            XCTAssertEqual(openSeries.label, "Go to Series")
+            XCTAssertFalse(app.buttons["catalog.search.episode.playlist." + adjacent].exists)
+        }
+
+        func openPicker() {
+            openMenu()
+            menuAction.tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(selectedList.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(staleList.exists)
+            XCTAssertFalse(app.buttons["library-list.item." + publicID].exists)
+            XCTAssertFalse(app.buttons["library-list.item." + peer].exists)
+            XCTAssertFalse(app.buttons["Create and Add"].exists)
+        }
+
+        openMenu()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+        XCTAssertTrue(menuAction.waitForNonExistence(timeout: 5), app.debugDescription)
+        let menuCancelled = try await control("state")
+        XCTAssertTrue(menuCancelled.writes.isEmpty && menuCancelled.playlistReads.isEmpty)
+
+        openPicker()
+        picker.buttons["Cancel"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 6), app.debugDescription)
+        expectSearch()
+        let pickerCancelled = try await control("state")
+        XCTAssertTrue(pickerCancelled.writes.isEmpty)
+
+        openPicker()
+        let changed = try await control("change-playlist", method: "POST")
+        XCTAssertTrue(changed.changedStock)
+        staleList.tap()
+        XCTAssertTrue(app.staticTexts["This account doesn’t have permission for that action."].waitForExistence(timeout: 8),
+                      app.debugDescription)
+        let denied = try await control("state")
+        XCTAssertTrue(denied.writes.isEmpty)
+        XCTAssertTrue(picker.exists)
+        XCTAssertTrue(denied.playlistReads.dropFirst(changed.playlistReads.count).contains {
+            $0.path == "/Playlists/" + stale && $0.authorized && $0.status == 200
+        })
+
+        attach(app.screenshot(), named: "Episode Search playlist picker refused a newly public destination")
+        selectedList.tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10), app.debugDescription)
+        expectSearch()
+        let saved = try await control("state")
+        XCTAssertEqual(saved.writes.count, 1)
+        let write = try XCTUnwrap(saved.writes.first)
+        XCTAssertEqual(write.path, "/Playlists/" + destination + "/Items")
+        XCTAssertEqual(write.item, target)
+        XCTAssertEqual(write.method, "POST")
+        XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+        XCTAssertEqual(saved.playlistReads.dropFirst(denied.playlistReads.count).filter {
+            $0.path == write.path && $0.authorized && $0.status == 200
+        }.count, 2)
+        let checkedTitles = saved.details.dropFirst(denied.details.count)
+        XCTAssertEqual(checkedTitles.map(\.item), [target, parent])
+        XCTAssertTrue(checkedTitles.allSatisfy { $0.authorized && $0.status == 200 })
+        XCTAssertTrue(saved.transport.isEmpty)
+        XCTAssertEqual(saved.wrongViewer, 0)
+
+        openMenu()
+        openSeries.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Distant Watch"].exists)
+        app.buttons["BackButton"].firstMatch.tap()
+        expectSearch()
+
+        episode.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Cobalt Playhead"].exists)
+        app.buttons["BackButton"].firstMatch.tap()
+        expectSearch()
+        let final = try await control("state")
+        XCTAssertEqual(final.writes.count, 1)
+        XCTAssertTrue(final.transport.isEmpty)
+    }
+
     @MainActor
     func testHardwareKeyboardOpensPlaybackInformationAndReturnsToTheTitle() {
         continueAfterFailure = false

@@ -81,7 +81,7 @@ struct AddToLibraryListView: View {
                             Button(list.name, systemImage: kind.icon) {
                                 save {
                                     if let privatePlaylistIsCurrent {
-                                        try await client.addMovieToOwnedPrivatePlaylist(
+                                        try await client.addToOwnedPrivatePlaylist(
                                             item, list: list, verifiesMembership: verifiesPrivatePlaylistMembership,
                                             whileCurrent: privatePlaylistIsCurrent
                                         )
