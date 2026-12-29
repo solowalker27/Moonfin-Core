@@ -300,6 +300,208 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneRewatchUsesVisibleMovieAndShowLibraries() async throws {
+        struct Stock: Decodable {
+            struct Title: Decodable {
+                let library: String
+                let item: String
+                let title: String
+                let firstEpisode: String?
+                let firstTitle: String?
+                let episodeIDs: [String]?
+            }
+
+            let movie: Title
+            let hiddenMovie: Title
+            let show: Title
+            let toggleShow: Title
+            let deniedMovie: Title
+            let deniedShow: Title
+            let deniedStatuses: [String: Int]
+            let hiddenStatus: Int
+        }
+        struct Receipt: Decodable {
+            struct History: Decodable, Hashable {
+                let parent: String?
+                let type: String
+                let authorized: Bool
+                let status: Int
+                let phase: Int
+            }
+
+            struct Read: Decodable {
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let phase: Int
+            }
+
+            struct Settings: Decodable {
+                let sent: [String]
+                let hidden: [String]
+                let sameViewer: Bool
+                let otherFieldsPreserved: Bool
+                let status: Int
+            }
+
+            let watched: [History]
+            let series: [Read]
+            let details: [Read]
+            let settings: [Settings]
+            let playback: [String]
+            let unexpectedWrites: [String]
+        }
+
+        let prefix = "MOONFIN_IPHONE_REWATCH_VISIBILITY_"
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run with the ordinary stock iPhone Rewatch library visibility fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let first = try XCTUnwrap(stock.show.firstEpisode)
+        let toggled = try XCTUnwrap(stock.toggleShow.firstEpisode)
+        let denied = try XCTUnwrap(stock.deniedShow.firstEpisode)
+        XCTAssertEqual(stock.hiddenStatus, 200)
+        XCTAssertEqual(stock.deniedStatuses.values.sorted(), [404, 404])
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: origin, username: username, password: password)
+
+        let heading = app.staticTexts["catalog.shelf.heading.builtin:rewatch"].firstMatch
+        func rail() -> XCUIElement? {
+            guard heading.exists else { return nil }
+            let bottom = heading.frame.maxY
+            return app.scrollViews.allElementsBoundByIndex.first { scroll in
+                scroll.frame.minY >= bottom - 1 && scroll.frame.minY < bottom + 65
+                    && scroll.frame.intersection(app.frame).height > 100
+            }
+        }
+        func openRewatch() throws -> XCUIElement {
+            let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.27))
+            let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.72))
+            for _ in 0..<15 {
+                if let visible = rail() { return visible }
+                if heading.exists && heading.frame.midY < app.frame.minY + 100 {
+                    upper.press(forDuration: 0.06, thenDragTo: lower)
+                } else {
+                    lower.press(forDuration: 0.06, thenDragTo: upper)
+                }
+            }
+            return try XCTUnwrap(rail(), app.debugDescription)
+        }
+        func card(_ item: String, in rail: XCUIElement) -> XCUIElement {
+            rail.buttons["catalog.item." + item].firstMatch
+        }
+        func expectShelf(showsToggledSeries: Bool) throws {
+            let visible = try openRewatch()
+            XCTAssertTrue(card(stock.movie.item, in: visible).waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(card(first, in: visible).exists, app.debugDescription)
+            if showsToggledSeries {
+                XCTAssertTrue(card(toggled, in: visible).waitForExistence(timeout: 8), app.debugDescription)
+            } else {
+                XCTAssertTrue(card(toggled, in: visible).waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+            for item in [stock.hiddenMovie.item, stock.deniedMovie.item, denied, stock.show.item, stock.toggleShow.item]
+                + (try XCTUnwrap(stock.show.episodeIDs).filter { $0 != first })
+                + (try XCTUnwrap(stock.toggleShow.episodeIDs).filter { $0 != toggled }) {
+                XCTAssertFalse(card(item, in: visible).exists)
+            }
+        }
+        func expectPhase(_ phase: Int, showsToggledSeries: Bool) async throws {
+            let result = try await receipt()
+            let watched = result.watched.filter { $0.phase == phase }
+            var expected: Set<Receipt.History> = [
+                .init(parent: stock.movie.library, type: "Movie", authorized: true, status: 200, phase: phase),
+                .init(parent: stock.show.library, type: "Episode", authorized: true, status: 200, phase: phase)
+            ]
+            if showsToggledSeries {
+                expected.insert(.init(parent: stock.toggleShow.library, type: "Episode", authorized: true, status: 200, phase: phase))
+            }
+            XCTAssertEqual(Set(watched), expected)
+            let seriesReads = Set(result.series.filter { $0.phase == phase && $0.authorized && $0.status == 200 }.map(\.item))
+            let expectedSeries = showsToggledSeries ? [stock.show.item, stock.toggleShow.item] : [stock.show.item]
+            XCTAssertTrue(Set(expectedSeries).isSubset(of: seriesReads))
+            if !showsToggledSeries { XCTAssertFalse(seriesReads.contains(stock.toggleShow.item)) }
+        }
+        func openAndReturn(_ item: String, title: String) throws {
+            let visible = try openRewatch()
+            let selection = card(item, in: visible)
+            let label = selection.staticTexts[title].firstMatch
+            XCTAssertTrue(label.isHittable, app.debugDescription)
+            // Art can extend beyond this mixed row's visible tile. Tap its own title region.
+            let frame = label.frame
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY
+            )).tap()
+            let navigation = app.navigationBars["Details"].firstMatch
+            XCTAssertTrue(navigation.waitForExistence(timeout: 10), app.debugDescription)
+            let header = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", title
+            )).firstMatch
+            XCTAssertTrue(header.waitForExistence(timeout: 8), app.debugDescription)
+            navigation.buttons["BackButton"].tap()
+            XCTAssertTrue(navigation.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func changeShowInNavigation(to visible: Bool) {
+            openStockTab("Libraries", in: app)
+            let settings = app.buttons["catalog.libraries.navigation-settings"].firstMatch
+            XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
+            settings.tap()
+            let toggle = app.switches["library.navigation." + stock.toggleShow.library].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(toggle.value as? String, visible ? "0" : "1")
+            XCTAssertFalse(app.switches["library.navigation." + stock.deniedShow.library].exists)
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+            let saved = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@ AND enabled == YES", visible ? "1" : "0"), object: toggle
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 12), .completed, app.debugDescription)
+            app.navigationBars["Library Navigation"].buttons.firstMatch.tap()
+            let library = app.buttons["catalog.library." + stock.toggleShow.library].firstMatch
+            let changeApplied = visible ? library.waitForExistence(timeout: 10) : library.waitForNonExistence(timeout: 10)
+            XCTAssertTrue(changeApplied, app.debugDescription)
+            openStockTab("Home", in: app)
+        }
+
+        try expectShelf(showsToggledSeries: true)
+        try await expectPhase(0, showsToggledSeries: true)
+        try openAndReturn(stock.movie.item, title: stock.movie.title)
+        changeShowInNavigation(to: false)
+        try expectShelf(showsToggledSeries: false)
+        try await expectPhase(1, showsToggledSeries: false)
+        changeShowInNavigation(to: true)
+        try expectShelf(showsToggledSeries: true)
+        try await expectPhase(2, showsToggledSeries: true)
+        try openAndReturn(toggled, title: try XCTUnwrap(stock.toggleShow.firstTitle))
+
+        let result = try await receipt()
+        XCTAssertEqual(result.settings.count, 2)
+        XCTAssertTrue(result.settings.allSatisfy { $0.sameViewer && $0.otherFieldsPreserved && $0.status == 204 })
+        XCTAssertEqual(Set(result.settings[0].sent), Set([stock.hiddenMovie.library, stock.toggleShow.library]))
+        XCTAssertEqual(result.settings[0].sent, result.settings[0].hidden)
+        XCTAssertEqual(result.settings[1].sent, [stock.hiddenMovie.library])
+        XCTAssertEqual(result.settings[1].hidden, [stock.hiddenMovie.library])
+        XCTAssertTrue(result.details.contains { $0.item == stock.movie.item && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(result.details.contains { $0.item == toggled && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(result.playback.isEmpty && result.unexpectedWrites.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneOpensOnlyExactCurrentTitleDisplayLinks() async throws {
         struct Stock: Decodable {
             struct Title: Decodable { let id: String; let title: String }

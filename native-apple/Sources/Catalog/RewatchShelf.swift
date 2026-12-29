@@ -14,6 +14,22 @@ struct RewatchOptions: Codable, Hashable, Sendable {
 }
 
 enum RewatchSelection {
+    static func historyParents(in libraries: [MediaItem], for scope: HomeRecommendationOptions.Scope) -> [String?] {
+        let types: Set<String>
+        switch scope {
+        case .movies: types = ["movies"]
+        case .shows: types = ["tvshows"]
+        case .both: types = ["movies", "tvshows"]
+        }
+        var seen = Set<String>()
+        let ids = libraries.compactMap { library -> String? in
+            let type = library.collectionType?.lowercased() ?? ""
+            guard !library.id.isEmpty, type.isEmpty || types.contains(type), seen.insert(library.id).inserted else { return nil }
+            return library.id
+        }
+        return ids.isEmpty ? [nil] : ids.map(Optional.some)
+    }
+
     struct Entry: Sendable {
         let item: MediaItem
         let date: Date?
@@ -64,9 +80,10 @@ enum RewatchSelection {
 struct RewatchClient: Sendable {
     let server: MediaServer
 
-    func items(_ options: RewatchOptions) async -> [MediaItem] {
-        async let movies = options.movies ? watched(.movies) : []
-        async let shows = options.shows ? showEntries() : []
+    func items(_ options: RewatchOptions, honorsLibraryVisibility: Bool = false) async -> [MediaItem] {
+        let libraries = honorsLibraryVisibility && (options.movies || options.shows) ? await visibleLibraries() : []
+        async let movies = options.movies ? watched(.movies, in: libraries) : []
+        async let shows = options.shows ? showEntries(in: libraries) : []
         async let collections = options.collections ? collectionEntries() : []
         let movieEntries = await movies.filter { $0.type == "Movie" && $0.userData?.played == true }.map {
             RewatchSelection.Entry(item: $0, date: $0.userData?.lastPlayed)
@@ -75,14 +92,23 @@ struct RewatchClient: Sendable {
         return RewatchSelection.items(entries, sort: options.sort)
     }
 
-    private func watched(_ scope: HomeRecommendationOptions.Scope) async -> [MediaItem] {
-        var options = HomeRecommendationOptions()
-        options.scope = scope
-        return (try? await server.page(.recommendationSeeds(options)).items) ?? []
+    private func visibleLibraries() async -> [MediaItem] {
+        guard server.session.kind == .jellyfin,
+              let configuration = try? await LibraryProfileConfigurationClient(server: server).load(),
+              configuration.hiddenViews?.isEmpty == false else { return [] }
+        return (try? await server.navigationLibraries(configuration: configuration)) ?? []
     }
 
-    private func showEntries() async -> [RewatchSelection.Entry] {
-        let episodes = await watched(.shows).filter { $0.type == "Episode" && $0.seriesID?.isEmpty == false }
+    private func watched(_ scope: HomeRecommendationOptions.Scope, in libraries: [MediaItem]) async -> [MediaItem] {
+        let options = HomeRecommendationOptions(scope: scope)
+        let pages = await resolve(RewatchSelection.historyParents(in: libraries, for: scope)) { parent in
+            try? await server.page(.recommendationSeeds(options, parentID: parent)).items
+        }
+        return pages.flatMap { $0 }
+    }
+
+    private func showEntries(in libraries: [MediaItem]) async -> [RewatchSelection.Entry] {
+        let episodes = await watched(.shows, in: libraries).filter { $0.type == "Episode" && $0.seriesID?.isEmpty == false }
         let groups = Dictionary(grouping: episodes) { $0.seriesID ?? "" }
         return await resolve(Array(groups.keys)) { id in
             guard let episodes = try? await server.page(.episodes(seriesID: id, seasonID: nil)).items,
@@ -101,15 +127,16 @@ struct RewatchClient: Sendable {
         }
     }
 
-    private func resolve<Item: Sendable>(_ items: [Item],
-                                        body: @escaping @Sendable (Item) async -> RewatchSelection.Entry?) async -> [RewatchSelection.Entry] {
-        var result: [RewatchSelection.Entry] = []
+    private func resolve<Item: Sendable, Result: Sendable>(_ items: [Item],
+        body: @escaping @Sendable (Item) async -> Result?
+    ) async -> [Result] {
+        var result: [Result] = []
         for offset in stride(from: 0, to: items.count, by: 5) {
             guard !Task.isCancelled else { break }
             let batch = items.dropFirst(offset).prefix(5)
-            let resolved = await withTaskGroup(of: RewatchSelection.Entry?.self) { group in
+            let resolved = await withTaskGroup(of: Result?.self) { group in
                 for item in batch { group.addTask { await body(item) } }
-                var entries: [RewatchSelection.Entry] = []
+                var entries: [Result] = []
                 for await entry in group { if let entry { entries.append(entry) } }
                 return entries
             }

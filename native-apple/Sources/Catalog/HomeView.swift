@@ -21,6 +21,7 @@ struct HomeView: View {
         let options: RewatchOptions
         let revision: Int
         let enabled: Bool
+        let honorsLibraryVisibility: Bool
     }
 
     private struct CustomLoad: Equatable {
@@ -1176,9 +1177,17 @@ struct HomeView: View {
     #endif
 
     private var rewatchLoad: RewatchLoad {
-        RewatchLoad(options: layout.rewatch(accountID: accountID), revision: catalog.homeRevision,
-                    enabled: !kidsModePolicy.enabled && catalog.homeRevision > 0 &&
-                        layout.isEnabled(row: HomeLayout.rewatch, accountID: accountID))
+        #if os(iOS)
+        let owner = catalog.server?.session
+        let honorsLibraryVisibility = UIDevice.current.userInterfaceIdiom == .phone &&
+            owner?.kind == .jellyfin && owner == accounts.active
+        #else
+        let honorsLibraryVisibility = false
+        #endif
+        return RewatchLoad(options: layout.rewatch(accountID: accountID), revision: catalog.homeRevision,
+                           enabled: !kidsModePolicy.enabled && catalog.homeRevision > 0 &&
+                               layout.isEnabled(row: HomeLayout.rewatch, accountID: accountID),
+                           honorsLibraryVisibility: honorsLibraryVisibility)
     }
 
     private var availableRows: [HomeLayoutEditor.Row] {
@@ -1789,7 +1798,8 @@ struct HomeView: View {
             let load = rewatchLoad
             rewatchItems = []
             guard load.enabled, let server = catalog.server else { return }
-            let items = await RewatchClient(server: server).items(load.options)
+            let items = await RewatchClient(server: server).items(load.options,
+                                                                  honorsLibraryVisibility: load.honorsLibraryVisibility)
             if !Task.isCancelled, load == rewatchLoad { rewatchItems = items }
         }
         .task(id: recommendationLoad) {

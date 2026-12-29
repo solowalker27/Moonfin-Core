@@ -233,7 +233,7 @@ enum PlexCatalog {
             return try route(metadata(seasonID ?? seriesID, suffix: seasonID == nil ? "/allLeaves" : "/children"))
         case .similar(let id, let limit, _):
             return try paged(route(metadata(id, suffix: "/similar")), limit: limit)
-        case .recommendationSeeds(let options):
+        case .recommendationSeeds(let options, _):
             let types = recommendationTypes(options.scope, episodes: options.seed == .recent)
             return paged(route("/library/all", ("type", types), ("unwatched", "0"),
                                ("userRating", options.seed == .favorites ? "10" : nil),

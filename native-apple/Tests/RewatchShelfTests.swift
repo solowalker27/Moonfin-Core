@@ -39,6 +39,44 @@ final class RewatchShelfTests: XCTestCase {
                        (11...25).reversed().map(String.init))
     }
 
+    // LibraryScopeService only fans out when a compatible visible library remains.
+    func testRewatchScopedHistoryUsesCompatibleParentsAndPreservesTheOrdinarySweep() throws {
+        func library(_ id: String, type: String?) -> MediaItem {
+            var item = MediaItem(id: id, name: id, type: "CollectionFolder")
+            item.collectionType = type
+            return item
+        }
+        let movie = library("movie", type: "movies")
+        let series = library("series", type: "TVShows")
+        let untyped = library("untyped", type: nil)
+        let unrelated = library("home", type: "homevideos")
+        let parents = [movie, series, untyped, unrelated, movie]
+        XCTAssertEqual(RewatchSelection.historyParents(in: parents, for: .movies), ["movie", "untyped"])
+        XCTAssertEqual(RewatchSelection.historyParents(in: parents, for: .shows), ["series", "untyped"])
+        XCTAssertEqual(RewatchSelection.historyParents(in: [series], for: .movies), [nil])
+        XCTAssertEqual(RewatchSelection.historyParents(in: [], for: .shows), [nil])
+
+        let server = MediaServer(session: ServerSession(baseURL: URL(string: "https://example.test/server")!,
+            serverName: "Home", kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture-token", deviceID: "phone"))
+        var options = HomeRecommendationOptions()
+        options.scope = .shows
+        let scoped = try server.request(for: .recommendationSeeds(options, parentID: "series"))
+        let ordinary = try server.request(for: .recommendationSeeds(options))
+        func values(_ request: URLRequest) throws -> [String: String] {
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/server/Users/viewer/Items")
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: items.compactMap { item in item.value.map { (item.name, $0) } })
+        }
+        var scopedValues = try values(scoped)
+        XCTAssertEqual(scopedValues.removeValue(forKey: "ParentId"), "series")
+        XCTAssertEqual(scopedValues, try values(ordinary))
+        XCTAssertEqual(scopedValues["IncludeItemTypes"], "Episode")
+        XCTAssertEqual(scopedValues["Filters"], "IsPlayed")
+        XCTAssertEqual(scopedValues["SortBy"], "DatePlayed")
+        XCTAssertEqual(scopedValues["Limit"], "30")
+    }
+
     func testRewatchTypesAndOrderingBelongToTheCurrentProfile() {
         var layout = HomeLayout()
         var options = RewatchOptions()

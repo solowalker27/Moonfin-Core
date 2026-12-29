@@ -155,7 +155,7 @@ struct MediaServer: Sendable {
         case seasons(String)
         case episodes(seriesID: String, seasonID: String?)
         case similar(String, limit: Int = 12, bypassPlugin: Bool = false)
-        case recommendationSeeds(HomeRecommendationOptions)
+        case recommendationSeeds(HomeRecommendationOptions, parentID: String? = nil)
         case recommendationCandidates(HomeRecommendationOptions.Scope, genres: [String])
         case specialFeatures(String)
         case localTrailers(String)
@@ -458,9 +458,9 @@ struct MediaServer: Sendable {
             return try get(["Items", id, "Similar"], ("UserId", session.userID), ("Limit", String(limit)),
                            ("bypass", bypassPlugin ? "moonfin" : nil),
                            ("Fields", limit > 12 ? "Overview,Genres,Tags,People,Studios" : cardFields))
-        case .recommendationSeeds(let options):
+        case .recommendationSeeds(let options, let parentID):
             return try get(items, ("IncludeItemTypes", options.scope.itemTypes(episodes: options.seed == .recent).joined(separator: ",")),
-                           ("Recursive", "true"), ("Filters", "IsPlayed"), ("IsFavorite", options.seed == .favorites ? "true" : nil),
+                           ("ParentId", parentID), ("Recursive", "true"), ("Filters", "IsPlayed"), ("IsFavorite", options.seed == .favorites ? "true" : nil),
                            ("SortBy", options.seed == .random ? "Random" : "DatePlayed"), ("SortOrder", "Descending"),
                            ("Limit", "30"), ("Fields", "Overview,Genres,Tags,People,Studios,SeriesId"))
         case .recommendationCandidates(let scope, let genres):
