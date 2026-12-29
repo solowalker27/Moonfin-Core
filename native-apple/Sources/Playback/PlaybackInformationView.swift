@@ -37,7 +37,9 @@ struct PlaybackInformationView: View {
         if isTVContentTab {
             if let information = session.playbackInformation {
                 Form { informationSections(information) }
+                #if os(tvOS)
                     .focusSection()
+                #endif
             }
         } else {
             NavigationStack {
