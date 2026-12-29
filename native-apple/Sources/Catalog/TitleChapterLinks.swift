@@ -80,7 +80,7 @@ struct TitleChapterLinks: View {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private struct VerifiedEditionChapterArtwork: View {
         let request: URLRequest?
         @State private var loaded: (request: URLRequest, image: CGImage)?
@@ -114,7 +114,7 @@ struct TitleChapterLinks: View {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear.aspectRatio(16.0 / 9, contentMode: .fit)
                     .overlay {
-                        #if os(iOS)
+                        #if os(iOS) || os(tvOS)
                         if chapter.verifiedArtworkItemID != nil {
                             VerifiedEditionChapterArtwork(request: chapter.verifiedEditionArtworkRequest(server: server))
                         } else {

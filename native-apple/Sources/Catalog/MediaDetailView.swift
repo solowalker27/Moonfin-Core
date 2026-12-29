@@ -59,7 +59,7 @@ struct MediaDetailView: View {
     @State private var explicitSeriesAudioScope: PreplaySubtitleScope?
     @State private var explicitMovieAudioScope: PreplaySubtitleScope?
     @State private var explicitPrimarySubtitleScope: PreplaySubtitleScope?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var alternateJellyfinChapters: AlternateJellyfinChapters?
 
     private struct AlternateJellyfinChapters {
@@ -99,6 +99,7 @@ struct MediaDetailView: View {
     }
     @FocusState private var tvPlaybackActionFocus: TVPlaybackAction?
     @State private var tvHomePlaybackPresented = false
+    @State private var tvAlternateChapterPlayback: PreplaySubtitleScope?
     @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
     @State private var collectionOffersResume = false
     @State private var showsCollectionPlaylist = false
@@ -175,7 +176,7 @@ struct MediaDetailView: View {
     private var titleChapters: [TitleChapter] {
         guard !kidsModePolicy.enabled, kidsModePolicy.allows(.play), catalog.server != nil,
               playFromChapter != nil, current.id == item.id, current.type != "TvChannel", current.isPlayable else { return [] }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if usesExactAlternateJellyfinChapters {
             guard let scope = alternateJellyfinChapterScope, alternateJellyfinChapters?.scope == scope else { return [] }
             return alternateJellyfinChapters?.chapters ?? []
@@ -187,10 +188,13 @@ struct MediaDetailView: View {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var usesExactAlternateJellyfinChapters: Bool {
-        guard UIDevice.current.userInterfaceIdiom == .phone, detailStyle == .nouveau,
-              current.type == "Movie", catalog.server?.session.kind == .jellyfin, let mediaSourceID else { return false }
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
+        #endif
+        guard detailStyle == .nouveau, current.type == "Movie", catalog.server?.session.kind == .jellyfin,
+              let mediaSourceID else { return false }
         return mediaSourceID.caseInsensitiveCompare(current.id) != .orderedSame
     }
 
@@ -293,6 +297,13 @@ struct MediaDetailView: View {
                 restoreEpisodeCardFocus(selection)
                 return
             }
+            if let chapterScope = tvAlternateChapterPlayback {
+                if !tvPlaybackIsPresented { tvAlternateChapterPlayback = nil }
+                if alternateJellyfinChapterScope == chapterScope {
+                    tvPlaybackActionFocus = nil
+                    return
+                }
+            }
             let restoresJellyfinHomeDetailsFocus = homePlaybackIntent?.restoresHomeDetailsFocus == true
                 && catalog.server?.session.kind == .jellyfin
             if restoresJellyfinHomeDetailsFocus, tvPlaybackIsPresented {
@@ -335,7 +346,7 @@ struct MediaDetailView: View {
                   !Task.isCancelled, preplaySubtitleScope == scope else { return }
             approvedPreplaySubtitleSearch = .init(scope: scope, primaryLanguage: approval.primarySubtitleLanguage)
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .task(id: alternateJellyfinChapterScope) { await loadAlternateJellyfinChapters(alternateJellyfinChapterScope) }
         #endif
         .task(id: item.id) { await load() }
@@ -1277,16 +1288,27 @@ struct MediaDetailView: View {
 
     @ViewBuilder private func chapterLinks(showsHeading: Bool = false, usesGrid: Bool = false,
                                            play: @escaping (TitleChapter) -> Void) -> some View {
-        if let server = catalog.server, !titleChapters.isEmpty {
-            TitleChapterLinks(chapters: titleChapters, itemID: current.id, server: server, showsHeading: showsHeading,
-                              usesGrid: usesGrid,
-                              restoresPlaybackFocus: !usesGrid && current.isAudiobook && server.session.kind == .jellyfin,
-                              play: play)
+        let chapters = titleChapters
+        if let server = catalog.server, !chapters.isEmpty {
+            let restoresAudiobookFocus = current.isAudiobook && server.session.kind == .jellyfin
+            #if os(tvOS)
+            let restoresChapterFocus = restoresAudiobookFocus
+                || (chapters.first?.verifiedArtworkItemID != nil && syncPlay?.group == nil)
+            #else
+            let restoresChapterFocus = restoresAudiobookFocus
+            #endif
+            TitleChapterLinks(chapters: chapters, itemID: current.id, server: server, showsHeading: showsHeading,
+                              usesGrid: usesGrid, restoresPlaybackFocus: !usesGrid && restoresChapterFocus, play: play)
         }
     }
 
     private func playChapter(_ chapter: TitleChapter) {
         guard titleChapters.contains(chapter) else { return }
+        #if os(tvOS)
+        if chapter.verifiedArtworkItemID != nil, syncPlay?.group == nil {
+            tvAlternateChapterPlayback = alternateJellyfinChapterScope
+        }
+        #endif
         playFromChapter?(chapter.playbackItem(itemForPlayback), chapter.startTicks)
     }
 

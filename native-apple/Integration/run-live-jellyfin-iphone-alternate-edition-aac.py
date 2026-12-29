@@ -67,6 +67,10 @@ CHAPTER_TESTS = (
     "MoonfinNativeTests/TitleChapterTests/testVerifiedJellyfinEditionChaptersKeepTheExactOwnerAndOrdinal",
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneNouveauPlaysAnExactAlternateChapter",
 )
+TV_CHAPTER_TESTS = (
+    TV_TESTS[0],
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVNouveauPlaysAnExactAlternateChapter",
+)
 EDITION_CHAPTERS = {
     "A Primary": ((0, "Primary Opening", "blue"), (12, "Primary Turning Point", "red"), (27, "Primary Ending", "yellow")),
     "M Compatible Alternate": ((0, "Alternate Opening", "green"), (17, "Alternate Turning Point", "lime"), (29, "Alternate Ending", "cyan")),
@@ -498,13 +502,14 @@ def main():
     parser.add_argument("--captions", action="store_true", help="Include version-specific authored embedded and external captions.")
     parser.add_argument("--automatic-audio", action="store_true", help="Leave audio Automatic for the exact caption choices.")
     parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS, *CAPTION_TESTS, *TV_CAPTION_TESTS,
-                                                   *AUTOMATIC_AUDIO_CAPTION_TESTS, *TV_AUTOMATIC_AUDIO_CAPTION_TESTS, *CHAPTER_TESTS),
+                                                   *AUTOMATIC_AUDIO_CAPTION_TESTS, *TV_AUTOMATIC_AUDIO_CAPTION_TESTS,
+                                                   *CHAPTER_TESTS, *TV_CHAPTER_TESTS),
                         action="append")
     args = parser.parse_args()
     if args.chapters:
-        if args.captions or args.automatic_audio or args.apple_tv:
-            parser.error("--chapters has its own iPhone chapter fixture.")
-        expected = CHAPTER_TESTS
+        if args.captions or args.automatic_audio:
+            parser.error("--chapters has its own chapter fixture.")
+        expected = TV_CHAPTER_TESTS if args.apple_tv else CHAPTER_TESTS
     elif args.automatic_audio:
         args.captions = True
         expected = TV_AUTOMATIC_AUDIO_CAPTION_TESTS if args.apple_tv else AUTOMATIC_AUDIO_CAPTION_TESTS

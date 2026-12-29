@@ -88,7 +88,7 @@ struct TitleChapter: Identifiable, Equatable {
                     sourceID: exact.id, verifiedArtworkItemID: edition.id)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     static func loadJellyfinChapterEdition(sourceID: String, server: MediaServer) async throws -> MediaItem {
         guard server.session.kind == .jellyfin, !server.session.userID.isEmpty, !server.session.token.isEmpty else {
             throw MediaServerError.invalidResponse

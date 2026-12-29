@@ -10908,6 +10908,8 @@ final class PlaybackInformationUITests: XCTestCase {
         let hlsSubtitleIndex: Int?
         let hlsSubtitleMethod: String?
         let hlsAudioIndex: Int?
+        let ordinal: Int?
+        let tag: String?
     }
 
     // The pinned TV OSD can hide its optional Zoom action while the saved framing still applies.
@@ -12236,6 +12238,180 @@ final class PlaybackInformationUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(350))
         }
         XCTFail("The tagged \(title) artwork must occupy a readable 160×80 pixels in its own visible card.")
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVNouveauPlaysAnExactAlternateChapter() async throws {
+        struct Stock: Decodable {
+            struct Edition: Decodable {
+                struct Chapter: Decodable {
+                    let Name: String
+                    let StartPositionTicks: Int64
+                    let ImageTag: String
+                }
+                let edition: String
+                let source: String
+                let chapters: [Chapter]
+            }
+            let title: String
+            let root: String
+            let library: String
+            let editions: [Edition]
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let data = environment["MOONFIN_TV_ALTERNATE_CHAPTERS"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the stock Apple TV grouped Movie chapter fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        continueAfterFailure = false
+        XCTAssertEqual(stock.editions.count, 2)
+        let primary = stock.editions[0]
+        let alternate = stock.editions[1]
+        XCTAssertEqual(primary.chapters.count, 3)
+        XCTAssertEqual(alternate.chapters.count, 3)
+        let primaryMiddle = primary.chapters[1]
+        let alternateMiddle = alternate.chapters[1]
+        XCTAssertEqual(primary.source, stock.root)
+        XCTAssertNotEqual(alternate.source, stock.root)
+        XCTAssertNotEqual(primaryMiddle.ImageTag, alternateMiddle.ImageTag)
+        XCTAssertEqual(alternateMiddle.StartPositionTicks, 170_000_000)
+
+        func events() async throws -> [Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func wait(_ message: String, matching condition: (Event) -> Bool) async throws -> Event {
+            let deadline = ContinuousClock.now + .seconds(18)
+            repeat {
+                if let report = try await events().first(where: condition) { return report }
+                try await Task.sleep(for: .milliseconds(160))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Event?, message)
+        }
+        func provesArtwork(_ event: Event, edition: Stock.Edition, chapter: Stock.Edition.Chapter) -> Bool {
+            event.event == "chapterArtwork" && event.item == edition.source && event.ordinal == 1
+                && event.tag == chapter.ImageTag && event.authorized && event.status == 200
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ item: XCUIElement, moving directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(item, in: app, remote: remote, moving: directions)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let library = element("catalog.library.\(stock.library)")
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(library, moving: [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(stock.root)"), moving: [.down, .right, .down, .down])
+        XCTAssertTrue(app.staticTexts[stock.title].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+
+        func focusMiddleChapter(_ edition: Stock.Edition) -> XCUIElement {
+            let chapter = app.buttons[edition.chapters[1].Name].firstMatch
+            let cards = edition.chapters.map { app.buttons[$0.Name].firstMatch }
+            XCTAssertTrue(chapter.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<9 where !cards.contains(where: \.hasFocus) { remote.press(.down) }
+            if cards[0].hasFocus { remote.press(.right) }
+            if cards[2].hasFocus { remote.press(.left) }
+            XCTAssertTrue(chapter.hasFocus, app.debugDescription)
+            return chapter
+        }
+        func captureArtwork(_ card: XCUIElement, channel: Int, name: String) async throws {
+            try await assertReadableChapterPreview(card, color: channel, title: name, in: app)
+            let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            photo.name = name
+            photo.lifetime = .keepAlways
+            add(photo)
+        }
+
+        let canonical = focusMiddleChapter(primary)
+        XCTAssertEqual(canonical.value as? String, "0:12")
+        try await captureArtwork(canonical, channel: 0, name: "Exact TV primary chapter artwork")
+        _ = try await wait("Load the authorized tagged primary chapter.") {
+            provesArtwork($0, edition: primary, chapter: primaryMiddle)
+        }
+        let version = app.buttons["detail.version"].firstMatch
+        XCTAssertTrue(version.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<10 where !version.hasFocus {
+            if let focused = app.buttons.allElementsBoundByIndex.first(where: \.hasFocus),
+               abs(focused.frame.midY - version.frame.midY) < 24 {
+                remote.press(focused.frame.midX < version.frame.midX ? .right : .left)
+            } else {
+                remote.press(.up)
+            }
+        }
+        XCTAssertTrue(version.hasFocus, app.debugDescription)
+        remote.press(.select)
+        let alternateChoice = app.buttons[alternate.edition].firstMatch
+        select(alternateChoice, moving: Array(repeating: .down, count: 8))
+        XCTAssertTrue(alternateChoice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, alternate.edition)
+
+        let chosen = focusMiddleChapter(alternate)
+        XCTAssertFalse(canonical.exists, "Selecting an alternate must remove its sibling's chapter cards.")
+        XCTAssertEqual(chosen.value as? String, "0:17")
+        try await captureArtwork(chosen, channel: 1, name: "Exact TV alternate chapter artwork")
+        _ = try await wait("Approve the selected alternate's own chapter metadata.") {
+            $0.event == "editionChapters" && $0.item == alternate.source && $0.authorized && $0.status == 200
+        }
+        _ = try await wait("Load the authorized tagged alternate artwork.") {
+            provesArtwork($0, edition: alternate, chapter: alternateMiddle)
+        }
+        let pending = try await events()
+        XCTAssertFalse(pending.contains { $0.event == "negotiate" || $0.event == "start" })
+        XCTAssertFalse(pending.contains { $0.event == "chapterArtwork" && $0.item == stock.root && $0.tag == alternateMiddle.ImageTag })
+
+        remote.press(.select)
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 14), app.debugDescription)
+        let start = try await wait("Play From Chapter starts the exact alternate original through its own EDL.") {
+            $0.event == "start" && $0.item == stock.root && $0.source == alternate.source
+        }
+        let session = try XCTUnwrap(start.session)
+        XCTAssertTrue(start.authorized)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.ticks, 220_000_000)
+        remote.press(.menu)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        let stop = try await wait("Siri Menu stops the same exact chapter session once.") {
+            $0.event == "stop" && $0.session == session && $0.status == 204
+        }
+        XCTAssertTrue(stop.authorized)
+        XCTAssertEqual(stop.item, stock.root)
+        XCTAssertEqual(stop.source, alternate.source)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(stop.ticks), 220_000_000)
+        XCTAssertTrue(chosen.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(chosen.wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, alternate.edition)
+        try await captureArtwork(chosen, channel: 1, name: "Siri Menu refocuses the exact TV alternate chapter")
+
+        let finished = try await events()
+        for event in ["negotiate", "edl", "start", "stop"] {
+            XCTAssertEqual(finished.filter { $0.event == event }.count, 1)
+        }
+        let edl = try XCTUnwrap(finished.first { $0.event == "edl" })
+        XCTAssertEqual(edl.item, stock.root)
+        XCTAssertEqual(edl.source, alternate.source)
+        XCTAssertTrue(edl.status == 200 && edl.authorized)
+        XCTAssertTrue(finished.contains { $0.event == "stream" && $0.source == alternate.source && [200, 206].contains($0.status) })
+        XCTAssertFalse(finished.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+        XCTAssertFalse(finished.contains { $0.event == "chapterArtwork" && $0.item == stock.root && $0.tag == alternateMiddle.ImageTag })
     }
 
     @MainActor
