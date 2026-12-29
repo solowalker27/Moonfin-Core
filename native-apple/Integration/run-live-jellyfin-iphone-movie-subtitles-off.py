@@ -26,6 +26,10 @@ MOVIES = (
 )
 AVKIT = "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneMovieOffClearsTheExactNativeLegibleGroup"
 UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieDetailsOffKeepsTheExactNativeSource"
+TV_SEED = DIAGNOSTICS["LIBRARY"]["TV_LIBRARY_CARD_PLAY_SEED"]
+TV_AVKIT = "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVMovieOffClearsTheExactNativeLegibleGroup"
+TV_DIRECT = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsOffKeepsTheExactNativeSource"
+TV_FALLBACK = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsOffKeepsTheExactServerFallback"
 
 
 class NativeMovieRelay(DIAGNOSTICS["DiagnosticRelay"]):
@@ -44,7 +48,7 @@ class NativeMovieRelay(DIAGNOSTICS["DiagnosticRelay"]):
         super().reply(status, body, content_type, headers)
 
 
-def write_movies(root):
+def write_movies(root, forced):
     media = root / "media"
     for movie in MOVIES:
         folder = media / f"{movie['title']} (2025)"
@@ -58,7 +62,7 @@ def write_movies(root):
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(plain), "-i", str(captions),
             "-map", "0", "-map", "1:0", "-c", "copy", "-c:s", "mov_text",
             "-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "handler_name=Movie English",
-            "-disposition:s:0", "default", "-movflags", "+faststart", str(folder / f"{stem}.mp4"),
+            "-disposition:s:0", "default+forced" if forced else "default", "-movflags", "+faststart", str(folder / f"{stem}.mp4"),
         ], check=True)
         plain.unlink()
         captions.unlink()
@@ -67,7 +71,7 @@ def write_movies(root):
         (folder / "edl" / f"{stem}.edl").write_text(f"0 {movie['start']} 0\n")
 
 
-def prepare(address):
+def prepare(address, forced):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -98,12 +102,16 @@ def prepare(address):
         assert source["Id"].casefold() == item["Id"].casefold()
         assert source["Container"] == "mp4"
         assert any(track["Codec"] == movie["codec"] and track["Type"] == "Video" for track in source["MediaStreams"])
-        assert any(track["Codec"] == "mov_text" and not track["IsExternal"] for track in source["MediaStreams"])
+        embedded, = [track for track in source["MediaStreams"] if track["Codec"] == "mov_text" and not track["IsExternal"]]
+        if forced:
+            assert embedded["Language"] in ("eng", "en") and embedded["IsForced"]
         assert any(track["Codec"] in {"srt", "subrip"} and track["IsExternal"] for track in source["MediaStreams"])
         assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().strip() == f"0 {movie['start']} 0"
         candidates.append(dict(title=movie["title"], item=item["Id"], source=source["Id"], startTicks=movie["start"] * 10_000_000))
-    print("Verified canonical stock MP4 sources, actual embedded MOV_TEXT and external SRT, and distinct real EDLs.", flush=True)
-    return user_id, password, candidates
+    library, = [row["Id"] for row in viewer.request(f"/Users/{user_id}/Views")["Items"] if row["Name"] == LIBRARY]
+    caption = "embedded English forced MOV_TEXT" if forced else "embedded MOV_TEXT"
+    print(f"Verified canonical stock MP4 sources, actual {caption} and external SRT, and distinct real EDLs.", flush=True)
+    return user_id, password, library, candidates
 
 
 def main():
@@ -112,6 +120,7 @@ def main():
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--apple-tv", action="store_true", help="Use the signed Apple TV selectors and an embedded forced cue.")
     parser.add_argument("--fallback-only", action="store_true",
                         help="Check only the incompatible Movie’s exact server fallback.")
     args = parser.parse_args()
@@ -119,7 +128,7 @@ def main():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
         root = Path(temp)
-        write_movies(root)
+        write_movies(root, forced=args.apple_tv)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -131,7 +140,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            viewer, password, candidates = prepare(address)
+            viewer, password, library, candidates = prepare(address, forced=args.apple_tv)
             with ThreadingHTTPServer(("127.0.0.1", 0), NativeMovieRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.viewer_id = viewer
@@ -153,11 +162,16 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF": json.dumps(candidates),
                     "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF_FALLBACK": "1" if args.fallback_only else "",
                 })
-                tests = (UI,) if args.fallback_only else (AVKIT, UI)
+                if args.apple_tv:
+                    env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED"] = library
+                    env["TEST_RUNNER_MOONFIN_TV_MOVIE_SUBTITLES_OFF"] = json.dumps(candidates)
+                    tests = (TV_SEED, TV_FALLBACK) if args.fallback_only else (TV_SEED, TV_AVKIT, TV_DIRECT, TV_FALLBACK)
+                else:
+                    tests = (UI,) if args.fallback_only else (AVKIT, UI)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                        "-scheme", "MoonfinNative", "-destination", f"id={args.device}",
+                        "-scheme", "MoonfinNativeTV" if args.apple_tv else "MoonfinNative", "-destination", f"id={args.device}",
                         "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", *(f"-only-testing:{test}" for test in tests),

@@ -2418,7 +2418,7 @@ final class NativePlayerSession {
            let selection = request.trackSelection, let bitmap = selection.embeddedJellyfinPGS {
             return try await prepareJellyfinEmbeddedPGS(bitmap, selection: selection, using: server, attempt: attempt)
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let selection = request.trackSelection, selection.prefersNativeJellyfinMovieSubtitleOff {
             return try await prepareJellyfinNativeMovieSubtitleOff(selection, using: server, attempt: attempt)
         }
@@ -2444,11 +2444,14 @@ final class NativePlayerSession {
         return (stream, item)
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func prepareJellyfinNativeMovieSubtitleOff(
         _ selection: PlaybackTrackSelection, using server: PlaybackServer, attempt: Int
     ) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
-        guard UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard request.serverKind == .jellyfin,
               request.isMovie, !request.isEpisode, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,

@@ -172,7 +172,7 @@ struct PlaybackServer {
            request.serverKind == .jellyfin, !googleCast, !request.isAudio, !request.isLive {
             selectedTracks = nil
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if preferringNativeJellyfinSubtitle, let selection = selectedTracks, selection.prefersNativeJellyfinMovieSubtitleOff,
            selection.subtitles == .off, selection.audioIndex == nil, request.serverKind == .jellyfin,
            request.isMovie, !request.isEpisode, !request.isLive, !request.isAudio, !googleCast, !forceTranscoding,
