@@ -86,7 +86,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
 
     @MainActor
     func testSeedAppleTVJellyfinSecondaryHLSViewer() async throws {
-        guard ProcessInfo.processInfo.environment["MOONFIN_TV_SECONDARY_EPISODE_CHOICE"] != nil else {
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_TV_SECONDARY_EPISODE_CHOICE"] != nil || fixture["MOONFIN_SECONDARY_MOVIE_CHOICE"] != nil else {
             throw XCTSkip("Seed only the disposable Apple TV Jellyfin secondary HLS fixture.")
         }
         try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED")

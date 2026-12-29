@@ -337,7 +337,7 @@ struct NativePlayerView: View {
         onFinish: @escaping (PlaybackFinishReport?) -> Void = { _ in },
         onNextUpPreview: ((PlaybackNextUpPreview) -> Void)? = nil,
         canCarryJellyfinNextUpTracks: @escaping () -> Bool = { false },
-        authorizesJellyfinSecondaryEpisodeChoice: @escaping () -> Bool = { false },
+        authorizesJellyfinSecondaryChoice: @escaping () -> Bool = { false },
         isPresentingNextUp: Bool = false,
         allowsCreditsNextUp: Bool = false,
         dismissedNextUpPreview: Bool = false,
@@ -378,7 +378,8 @@ struct NativePlayerView: View {
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
         #elseif os(iOS)
         let secondarySubtitleDefaults: UserDefaults? = UIDevice.current.userInterfaceIdiom == .phone
-            && request.serverKind == .jellyfin && request.isEpisode && syncPlay == nil && watchParty == nil ? .standard : nil
+            && request.serverKind == .jellyfin && (request.isEpisode || request.isMovie)
+            && syncPlay == nil && watchParty == nil ? .standard : nil
         #else
         let secondarySubtitleDefaults: UserDefaults? = nil
         #endif
@@ -388,7 +389,7 @@ struct NativePlayerView: View {
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
             canCarryJellyfinNextUpTracks: canCarryJellyfinNextUpTracks,
             episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults,
-            authorizesJellyfinSecondaryEpisodeChoice: authorizesJellyfinSecondaryEpisodeChoice
+            authorizesJellyfinSecondaryChoice: authorizesJellyfinSecondaryChoice
         ))
         self.onFinish = onFinish
         self.onNextUpPreview = onNextUpPreview

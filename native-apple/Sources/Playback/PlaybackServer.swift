@@ -437,7 +437,8 @@ struct PlaybackServer {
             jellyfinBitmapSelection: selectedBitmap
         )
         #if os(iOS) || os(tvOS)
-        if !googleCast, request.isEpisode, request.episodeContext != nil,
+        let supportsCanonicalSecondarySubRip = request.isMovie || (request.isEpisode && request.episodeContext != nil)
+        if !googleCast, supportsCanonicalSecondarySubRip,
            source.id.caseInsensitiveCompare(request.itemID) == .orderedSame,
            info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count == 1,
            let hlsQuery = jellyfinHLSQuery(in: resolved) {

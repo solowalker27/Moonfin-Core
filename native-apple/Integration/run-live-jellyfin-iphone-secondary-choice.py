@@ -14,13 +14,18 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import sleep
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 NATIVE = Path(__file__).resolve().parents[1]
 DIAGNOSTICS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-playback-info.py"))
 Jellyfin = DIAGNOSTICS["DVR"]["Jellyfin"]
 SERIES = "Secondary Choice Series"
 LIBRARY = "Secondary Choice Episodes"
+MOVIE_LIBRARY = "Secondary Choice Movies"
+MOVIES = (
+    ("North Dialogue Feature", "mp4", 5, {"fra": "FRENCH NORTH DIALOGUE", "spa": "SPANISH NORTH DIALOGUE"}),
+    ("Harbor Dialogue Feature", "mkv", 11, {"fra": "FRENCH HARBOR DIALOGUE", "spa": "SPANISH HARBOR DIALOGUE"}),
+)
 VIEWER = "Secondary Choice Viewer"
 EPISODES = (
     ("First Conversation", 6, {"eng": "ENGLISH FIRST LINE", "fra": "FRENCH FIRST LINE"}),
@@ -31,6 +36,8 @@ TESTS = {
     "settings": "testStockJellyfinIPhoneSecondarySettingsRankWithoutSelectingAndPreserveChoice",
     "hls-settings": "testStockJellyfinIPhoneSecondaryHLSSettingsAndExactEpisodeChoice",
     "tv-hls-settings": "testStockAppleTVSecondaryHLSEpisodeRestoresOnlyItsOwnChoice",
+    "iphone-movie": "testStockIPhoneCanonicalMoviesRestoreTheirOwnSecondarySubtitle",
+    "tv-movie": "testStockAppleTVCanonicalMovieHLSRestoresItsOwnSecondarySubtitle",
 }
 
 
@@ -69,11 +76,11 @@ def write_episodes(root, episodes=EPISODES):
             multiplexed.replace(original)
 
 
-def prepare(address, authored_episodes=EPISODES):
+def prepare_viewer(address, library, content_type):
     admin = Jellyfin(address)
     DIAGNOSTICS["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
-    admin.add_library(LIBRARY, "tvshows", "/media")
+    admin.add_library(library, content_type, "/media")
     password = secrets.token_urlsafe(18)
     admin.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
     viewer = Jellyfin(address)
@@ -86,6 +93,11 @@ def prepare(address, authored_episodes=EPISODES):
     defaults["AudioLanguagePreference"] = "eng"
     viewer.request("/Users/Configuration", "POST", defaults)
     admin.request("/Library/Refresh", "POST")
+    return viewer, user, password
+
+
+def prepare(address, authored_episodes=EPISODES):
+    viewer, user, password = prepare_viewer(address, LIBRARY, "tvshows")
     search = urlencode({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": SERIES})
     for _ in range(50):
         series = viewer.request(f"/Users/{user}/Items?{search}")["Items"]
@@ -129,6 +141,107 @@ def prepare(address, authored_episodes=EPISODES):
     return stock, user, password
 
 
+def write_movies(root):
+    for title, container, cut, captions in MOVIES:
+        folder = root / "media" / title
+        (folder / "edl").mkdir(parents=True)
+        stem = folder / title
+        DIAGNOSTICS["write_movie"](stem.with_suffix(f".{container}"), "libx264", "640x360", duration=80,
+                                   color="navy", dual_audio=True)
+        stem.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+        (folder / "edl" / f"{title}.edl").write_text(f"0 {cut} 0\n")
+        for language, cue in captions.items():
+            Path(f"{stem}.{language}.srt").write_text(f"1\n00:00:{cut - 1:02d},000 --> 00:01:10,000\n{cue}\n")
+
+
+def verify_hls_movie(viewer, user, movie, index, primary):
+    profile = {
+        "Name": "Moonfin Movie secondary fixture", "MaxStreamingBitrate": 120_000_000,
+        "DirectPlayProfiles": [{"Container": "mp4,mov,m4v", "Type": "Video", "VideoCodec": "h264,hevc", "AudioCodec": "aac"}],
+        "TranscodingProfiles": [{"Container": "ts", "Protocol": "hls", "Type": "Video", "Context": "Streaming",
+                                 "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "2",
+                                 "MinSegments": 1, "SegmentLength": 3, "BreakOnNonKeyFrames": True}],
+        "SubtitleProfiles": [{"Format": codec, "Method": "Encode" if primary else "External"}
+                             for codec in ("srt", "subrip", "webvtt", "vtt")],
+    }
+    body = {
+        "UserId": user, "MediaSourceId": movie["source"], "SubtitleStreamIndex": index,
+        "EnableDirectPlay": False, "EnableDirectStream": False, "EnableTranscoding": True,
+        "AutoOpenLiveStream": False, "DeviceProfile": profile,
+    }
+    if primary:
+        body["AlwaysBurnInSubtitleWhenTranscoding"] = True
+    item = movie["item"]
+    response = viewer.request(f"/Items/{item}/PlaybackInfo?userId={user}", "POST", body)
+    source, = response["MediaSources"]
+    session = response["PlaySessionId"]
+    manifest = urlsplit(source["TranscodingUrl"])
+    fields = manifest.path.lower().split("/")
+    assert fields[:2] == ["", "videos"] and len(fields) == 4 and fields[2].replace("-", "") == item.lower()
+    assert fields[3] in {"master.m3u8", "main.m3u8"} and not manifest.netloc
+    query = {key.lower(): values for key, values in parse_qs(manifest.query).items()}
+    assert source["Id"] == movie["source"] and query["mediasourceid"] == [movie["source"]]
+    assert query["playsessionid"] == [session]
+    returned_index = query.get("subtitlestreamindex", [])
+    endpoint = source["TranscodingUrl"]
+    if primary:
+        assert returned_index == [str(index)]
+        assert [value.lower() for value in query["subtitlemethod"]] == ["encode"]
+    else:
+        assert returned_index in ([], ["-1"])
+        if not returned_index:
+            # PlaybackServer supplies the exact explicit Off index when stock omits it.
+            endpoint += "&SubtitleStreamIndex=-1"
+    assert viewer.request(endpoint).startswith(b"#EXTM3U")
+    assert viewer.request("/Videos/ActiveEncodings?" + urlencode({
+        "deviceId": "moonfin-fixture", "playSessionId": session,
+    }), "DELETE") == b""
+    return {"item": item, "source": source["Id"], "session": session, "root": manifest.path,
+            "subtitleIndex": index, "returnedSubtitleIndex": returned_index,
+            "subtitleMethod": query.get("subtitlemethod", []), "encoderReleased": True}
+
+
+def prepare_movies(address):
+    viewer, user, password = prepare_viewer(address, MOVIE_LIBRARY, "movies")
+    names = {title for title, *_ in MOVIES}
+    lookup = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
+    for _ in range(50):
+        indexed = viewer.request(f"/Users/{user}/Items?{lookup}")["Items"]
+        movies = {item["Name"]: item for item in indexed if item["Name"] in names}
+        if set(movies) == names and all(
+                item.get("MediaSources") and sum(track["Type"] == "Subtitle"
+                for track in item["MediaSources"][0]["MediaStreams"]) == 2 for item in movies.values()):
+            break
+        sleep(1)
+    else:
+        raise RuntimeError("Stock Jellyfin did not index both canonical Movies and their sidecars.")
+    library, = [row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == MOVIE_LIBRARY]
+    stock = {"library": library, "movies": []}
+    for title, container, cut, captions in MOVIES:
+        item = movies[title]["Id"]
+        source, = movies[title]["MediaSources"]
+        assert source["Id"] == item and source["Container"] == container
+        media = source["MediaStreams"]
+        english, = [track["Index"] for track in media if track["Type"] == "Audio" and track["Language"] == "eng"]
+        tracks = {}
+        for language, cue in captions.items():
+            track, = [track for track in media if track["Type"] == "Subtitle" and track["Language"] == language]
+            assert track["IsExternal"] is True and track["Codec"] in {"srt", "subrip"}
+            subtitle = viewer.request(f"/Videos/{item}/{source['Id']}/Subtitles/{track['Index']}/Stream.js")
+            assert cue in (subtitle.decode() if isinstance(subtitle, bytes) else json.dumps(subtitle))
+            tracks[language] = {"id": track["Index"], "name": track["DisplayTitle"], "cue": cue}
+        edl = viewer.request(f"/Plugins/Edl/ByItem/{item}?mediaSourceId={source['Id']}")
+        assert edl.decode().strip() == f"0 {cut} 0"
+        stock["movies"].append({"item": item, "source": source["Id"], "title": title, "startTicks": cut * 10_000_000,
+                                "tracks": tracks, "primaryAudio": english})
+    hls = stock["movies"][1]
+    stock["canonicalHLSProbe"] = [
+        verify_hls_movie(viewer, user, hls, -1, False),
+        verify_hls_movie(viewer, user, hls, hls["tracks"]["fra"]["id"], True),
+    ]
+    return stock, user, password
+
+
 class SecondaryChoiceRelay(DIAGNOSTICS["DiagnosticRelay"]):
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
@@ -149,19 +262,26 @@ class SecondaryChoiceRelay(DIAGNOSTICS["DiagnosticRelay"]):
 
 
 def run_suite(args, address, stock, user, password):
-    is_tv = args.scenario == "tv-hls-settings"
+    is_tv = args.scenario in {"tv-hls-settings", "tv-movie"}
     scheme = "MoonfinNativeTV" if is_tv else "MoonfinNative"
     target = "MoonfinNativeTVUITests" if is_tv else "MoonfinNativeUITests"
     selectors = [f"{target}/PlaybackInformationUITests/{TESTS[args.scenario]}"]
     if is_tv:
         selectors.insert(0, "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinSecondaryHLSViewer")
+    movie_case = args.scenario in {"iphone-movie", "tv-movie"}
+    fixture_variable = "MOONFIN_TV_SECONDARY_EPISODE_CHOICE" if is_tv else "MOONFIN_IPHONE_SECONDARY_EPISODE_CHOICE"
+    if movie_case:
+        fixture_variable = "MOONFIN_SECONDARY_MOVIE_CHOICE"
+        for movie in stock["movies"]:
+            assert movie["tracks"]["fra"]["id"] < movie["tracks"]["spa"]["id"]
+
     if args.scenario in {"settings", "hls-settings", "tv-hls-settings"}:
         tracks = stock["episodes"][1]["tracks"]
         assert tracks["fra"]["id"] < tracks["spa"]["id"], "The stock source must list the nonpreferred track first."
     with ThreadingHTTPServer(("127.0.0.1", 0), SecondaryChoiceRelay) as relay:
         relay.upstream = urlsplit(address)
         relay.viewer_id = user
-        relay.fixture_item = stock["episodes"][0]["item"]
+        relay.fixture_item = stock["movies" if movie_case else "episodes"][0]["item"]
         relay.fixture_key = secrets.token_urlsafe(24)
         relay.recognizes_subtitle_reads = True
         relay.quality_stop = relay.inline_capture = relay.inline_scrub = None
@@ -175,8 +295,7 @@ def run_suite(args, address, stock, user, password):
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
-            ("TEST_RUNNER_MOONFIN_TV_SECONDARY_EPISODE_CHOICE" if is_tv else
-             "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_EPISODE_CHOICE"): json.dumps(stock),
+            "TEST_RUNNER_" + fixture_variable: json.dumps(stock),
         })
         try:
             subprocess.run([
@@ -212,7 +331,11 @@ def main():
         if args.scenario in {"hls-settings", "tv-hls-settings"}:
             title, cut, captions = EPISODES[0]
             authored_episodes = ((title, cut, dict(captions, spa="UNSELECTED SPANISH FIRST EPISODE")), EPISODES[1])
-        write_episodes(root, authored_episodes)
+        movie_case = args.scenario in {"iphone-movie", "tv-movie"}
+        if movie_case:
+            write_movies(root)
+        else:
+            write_episodes(root, authored_episodes)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -223,7 +346,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, user, password = prepare(address, authored_episodes)
+            stock, user, password = prepare_movies(address) if movie_case else prepare(address, authored_episodes)
             print(json.dumps({"stockSecondaryChoice": stock}, sort_keys=True), flush=True)
             if args.device:
                 run_suite(args, address, stock, user, password)
