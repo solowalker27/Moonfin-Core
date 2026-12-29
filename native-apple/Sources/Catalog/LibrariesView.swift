@@ -883,7 +883,7 @@ struct LibraryItemsView: View {
     }
 
     private var supportsRandomSort: Bool {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         activitySortScope != nil
         #else
         false

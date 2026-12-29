@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact ordinary iPhone Jellyfin Random Library browsing against stock paging."""
+"""Verify exact ordinary iPhone and Apple TV Jellyfin Random browsing against stock paging."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -18,7 +18,9 @@ NATIVE = Path(__file__).resolve().parents[1]
 ACTIVITY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-library-activity-sort.py"))
 FIXTURE, BROWSE, DVR = ACTIVITY["FIXTURE"], ACTIVITY["BROWSE"], ACTIVITY["DVR"]
 HOSTED = "MoonfinNativeTests/LibraryAlphabetTests/testJellyfinLibraryRandomKeepsRawCursorAndExactTypedScope"
-UI = "MoonfinNativeUITests/FederatedSearchUITests/testStockJellyfinIPhoneLibraryRandomUsesRawPagesAndRestoresExactTitle"
+IPHONE_UI = "MoonfinNativeUITests/FederatedSearchUITests/testStockJellyfinIPhoneLibraryRandomUsesRawPagesAndRestoresExactTitle"
+TV_UI = "MoonfinNativeTVUITests/MoonfinUITests/testStockJellyfinAppleTVLibraryRandomKeepsRawPagingAndSiriFocus"
+TV_SEED = "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinLetterIndexViewer"
 
 
 def prepare(root, origin):
@@ -107,14 +109,15 @@ def assert_receipt(receipt, stock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--ui-only", action="store_true", help="Retry the signed native UI without the hosted cursor contract.")
+    parser.add_argument("--ui-only", action="store_true", help="Skip the hosted iPhone cursor contract for a focused UI retry.")
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="stock-iphone-library-random-") as temp:
+    with TemporaryDirectory(prefix=f"stock-{args.platform}-library-random-") as temp:
         root = Path(temp)
         command = ["docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096"]
         for name in ("media", "config", "cache"):
@@ -137,10 +140,19 @@ def main():
                 fields = dict(URL=f"http://127.0.0.1:{relay.server_port}", KEY=relay.fixture_key,
                               USER=name, PASSWORD=password, STOCK=json.dumps(stock))
                 env = dict(os.environ, **{"TEST_RUNNER_MOONFIN_LIBRARY_RANDOM_" + key: value for key, value in fields.items()})
-                selectors = (UI,) if args.ui_only else (HOSTED, UI)
+                if args.platform == "tvos":
+                    scheme, selectors = "MoonfinNativeTV", (TV_SEED, TV_UI)
+                    env.update({
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": fields["URL"],
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": name,
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["movie"],
+                    })
+                else:
+                    scheme, selectors = "MoonfinNative", (IPHONE_UI,) if args.ui_only else (HOSTED, IPHONE_UI)
                 try:
                     subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                                    "-scheme", "MoonfinNative", "-derivedDataPath", str(args.derived_data.resolve()),
+                                    "-scheme", scheme, "-derivedDataPath", str(args.derived_data.resolve()),
                                     "-destination", "id=" + args.device, "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                                     "COMPILER_INDEX_STORE_ENABLE=NO", "-parallel-testing-enabled", "NO",
                                     *["-only-testing:" + selector for selector in selectors],
