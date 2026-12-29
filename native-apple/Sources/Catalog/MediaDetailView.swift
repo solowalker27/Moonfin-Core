@@ -2105,7 +2105,7 @@ struct MediaDetailView: View {
         if let server = catalog.server, isCurrent() {
             AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.episode,
                                  privatePlaylistIsCurrent: isCurrent, verifiesPrivatePlaylistMembership: true,
-                                 privatePlaylistEpisodeSeasonID: selection.scope.seasonID)
+                                 allowsPrivatePlaylistCreation: true, privatePlaylistEpisodeSeasonID: selection.scope.seasonID)
         }
     }
 

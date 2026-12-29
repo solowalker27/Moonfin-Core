@@ -1773,7 +1773,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(staleList.exists)
             XCTAssertFalse(app.buttons["library-list.item." + publicID].exists)
             XCTAssertFalse(app.buttons["library-list.item." + peer].exists)
-            XCTAssertFalse(app.buttons["library-list.create"].exists)
+            let create = app.buttons["library-list.create"].firstMatch
+            XCTAssertTrue(create.exists)
+            XCTAssertFalse(create.isEnabled)
         }
         func play(_ item: Stock.Item, label: String, ticks: Int64, expectedReads: [String]) async throws -> String {
             let before = try await control()
@@ -2633,6 +2635,199 @@ final class PlaybackInformationUITests: XCTestCase {
         expectHome(resumeVisible: true, nextVisible: true, siblingVisible: true)
         let final = try await receipt()
         XCTAssertTrue(final.writes.isEmpty && final.otherWrites.isEmpty && final.transport.isEmpty)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneLibraryAndEpisodeDetailCardsCreateExactPrivatePlaylists() async throws {
+        struct Stock: Decodable {
+            struct Item: Decodable { let id: String; let title: String }
+            let movieLibrary: Item
+            let showLibrary: Item
+            let movie: Item
+            let series: Item
+            let season: Item
+            let episode: Item
+        }
+        struct Receipt: Decodable {
+            struct Created: Decodable {
+                let id: String
+                let name: String
+                let owned: Bool
+                let isPrivate: Bool
+                let peerDenied: Bool
+                let items: [String]
+                let types: [String]
+                let series: [String?]
+                let seasons: [String?]
+            }
+            struct Write: Decodable {
+                let method: String
+                let path: String
+                let name: String
+                let items: [String]
+                let authorized: Bool
+                let status: Int
+                let created: Created
+            }
+            struct Read: Decodable { let path: String; let authorized: Bool; let status: Int }
+            let details: [SearchPlaybackReceipt.Detail]
+            let writes: [Write]
+            let playlistReads: [Read]
+            let wrongViewer: Int
+            let staleSeasonReads: Int
+            let withheldVerification: Int
+            let transport: [TransportReport]
+        }
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_SEARCH_MOVIE_PLAYLIST_"
+        guard fixture[prefix + "MODE"] == "card-create",
+              let address = fixture[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture[prefix + "KEY"], let user = fixture[prefix + "USER"],
+              let password = fixture[prefix + "PASSWORD"], let raw = fixture[prefix + "STOCK"],
+              let existing = fixture[prefix + "PLAYLIST"] else {
+            throw XCTSkip("Run the disposable stock iPhone Movie Library and Episode Details private creation fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            if action != "state" { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+
+        let picker = app.navigationBars["Add to Playlist"]
+        let nameField = app.textFields["library-list.name"].firstMatch
+        let button = app.buttons["library-list.create"].firstMatch
+        let back = app.buttons["BackButton"].firstMatch
+        func card(_ item: Stock.Item) -> XCUIElement { app.buttons["catalog.item." + item.id].firstMatch }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.waitForExistence(timeout: 8) && element.isHittable, app.debugDescription)
+        }
+        func openLibrary(_ library: Stock.Item) {
+            openStockTab("Libraries", in: app)
+            let link = app.buttons["catalog.library." + library.id].firstMatch
+            reveal(link)
+            link.tap()
+            XCTAssertTrue(app.navigationBars[library.title].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openPicker(_ item: Stock.Item, menuPrefix: String) {
+            reveal(card(item))
+            card(item).press(forDuration: 0.9)
+            let add = app.buttons[menuPrefix + item.id].firstMatch
+            XCTAssertTrue(add.waitForExistence(timeout: 6), app.debugDescription)
+            add.tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 8) && nameField.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(app.staticTexts["library-list.seed-title"].firstMatch.label, item.title)
+            XCTAssertTrue(app.buttons["library-list.item." + existing].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(button.isEnabled)
+        }
+        func enterName(_ name: String) {
+            nameField.tap()
+            nameField.typeText(name)
+            XCTAssertTrue(button.isEnabled, app.debugDescription)
+        }
+        func expectReturn(to item: Stock.Item) {
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(item).waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func expectCreate(_ write: Receipt.Write, item: Stock.Item, type: String, name: String) {
+            XCTAssertEqual(write.path, "/Playlists")
+            XCTAssertEqual(write.method, "POST")
+            XCTAssertEqual(write.name, name)
+            XCTAssertEqual(write.items, [item.id])
+            XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+            XCTAssertEqual(write.created.name, name)
+            XCTAssertEqual(write.created.items, [item.id])
+            XCTAssertEqual(write.created.types, [type])
+            XCTAssertTrue(write.created.isPrivate && write.created.owned && write.created.peerDenied)
+        }
+
+        openLibrary(stock.movieLibrary)
+        let movieMenu = "catalog.library.movie.playlist."
+        openPicker(stock.movie, menuPrefix: movieMenu)
+        enterName("Discard Movie Queue")
+        picker.buttons["Cancel"].tap()
+        expectReturn(to: stock.movie)
+        let dismissed = try await control()
+        XCTAssertTrue(dismissed.writes.isEmpty)
+        openPicker(stock.movie, menuPrefix: movieMenu)
+        enterName(" One Movie Queue ")
+        let beforeMovie = try await control()
+        button.tap()
+        expectReturn(to: stock.movie)
+        XCTAssertTrue(app.navigationBars[stock.movieLibrary.title].exists)
+        let movie = try await control()
+        XCTAssertEqual(movie.writes.count, 1)
+        let movieWrite = try XCTUnwrap(movie.writes.first)
+        expectCreate(movieWrite, item: stock.movie, type: "Movie", name: "One Movie Queue")
+        XCTAssertEqual(movie.details.dropFirst(beforeMovie.details.count).map(\.item), [stock.movie.id, movieWrite.created.id])
+        back.tap()
+
+        openLibrary(stock.showLibrary)
+        reveal(card(stock.series))
+        card(stock.series).tap()
+        reveal(card(stock.season))
+        card(stock.season).tap()
+        let episodeMenu = "detail.episode.playlist."
+        openPicker(stock.episode, menuPrefix: episodeMenu)
+        enterName("Discard Episode Queue")
+        picker.buttons["Cancel"].tap()
+        expectReturn(to: stock.episode)
+        let episodeDismissed = try await control()
+        XCTAssertEqual(episodeDismissed.writes.count, 1)
+
+        openPicker(stock.episode, menuPrefix: episodeMenu)
+        enterName(" One Episode Queue ")
+        _ = try await control("deny-season")
+        button.tap()
+        XCTAssertTrue(app.staticTexts["The server couldn’t find the requested item or endpoint."].waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await control()
+        XCTAssertEqual(refused.staleSeasonReads, 1)
+        XCTAssertEqual(refused.writes.count, 1)
+        XCTAssertTrue(picker.exists)
+        _ = try await control("allow-season")
+        let beforeEpisode = try await control("pause-verification")
+        button.tap()
+        XCTAssertTrue(app.staticTexts["The server returned HTTP 503."].waitForExistence(timeout: 8), app.debugDescription)
+        let pending = try await control()
+        XCTAssertEqual(pending.withheldVerification, 1)
+        XCTAssertEqual(pending.writes.count, 2)
+        let episodeWrite = try XCTUnwrap(pending.writes.last)
+        expectCreate(episodeWrite, item: stock.episode, type: "Episode", name: "One Episode Queue")
+        XCTAssertEqual(episodeWrite.created.series, [stock.series.id])
+        XCTAssertEqual(episodeWrite.created.seasons, [stock.season.id])
+        let creationReads = pending.details.dropFirst(beforeEpisode.details.count)
+        XCTAssertEqual(creationReads.map(\.item), [stock.episode.id, stock.series.id, stock.season.id, episodeWrite.created.id])
+        XCTAssertTrue(creationReads.allSatisfy { $0.authorized && $0.status == 200 })
+        XCTAssertEqual(button.label, "Verify Playlist")
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertFalse(nameField.isEnabled)
+        XCTAssertFalse(app.buttons["library-list.item." + existing].firstMatch.isEnabled)
+
+        _ = try await control("allow-verification")
+        button.tap()
+        expectReturn(to: stock.episode)
+        XCTAssertTrue(app.staticTexts[stock.season.title].firstMatch.exists)
+        let final = try await control()
+        XCTAssertEqual(final.writes.count, 2)
+        XCTAssertEqual(final.details.dropFirst(pending.details.count).map(\.item), [episodeWrite.created.id])
+        XCTAssertTrue(final.playlistReads.dropFirst(pending.playlistReads.count).contains {
+            $0.path == "/Playlists/" + episodeWrite.created.id + "/Items" && $0.authorized && $0.status == 200
+        })
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.transport.isEmpty)
     }
 
     @MainActor

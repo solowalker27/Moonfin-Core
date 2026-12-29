@@ -645,7 +645,7 @@ struct LibraryItemsView: View {
     @FocusState private var browseFocus: BrowseFocus?
     @State private var moviePlaybackReturn: TitleCardSelection?
     @State private var seriesPlaybackReturn: (card: TitleCardSelection, grouping: LibraryBrowsingPreferences.Grouping)?
-    @State private var moviePlaylistReturn: TitleCardSelection?
+    @State private var moviePlaylistReturn: MoviePlaylistSelection?
     @State private var seriesPlaylistReturn: SeriesPlaylistSelection?
     @State private var deferredTVLetter: (letter: String, query: Query)?
     #endif
@@ -671,6 +671,7 @@ struct LibraryItemsView: View {
     private struct MoviePlaylistSelection: Identifiable {
         let movie: MediaItem
         let card: TitleCardSelection
+        let grouping: LibraryBrowsingPreferences.Grouping
 
         #if os(iOS)
         let id = UUID()
@@ -1065,11 +1066,10 @@ struct LibraryItemsView: View {
         }
         #if os(tvOS)
         .sheet(item: $moviePlaylist, onDismiss: restoreMoviePlaylistFocus) { selection in
-            if let server = catalog.server, authorizesMovieCard(selection.card) {
+            if let server = catalog.server, authorizesTVMoviePlaylist(selection) {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.movie,
-                                     privatePlaylistIsCurrent: {
-                    moviePlaylist?.card == selection.card && authorizesMovieCard(selection.card)
-                })
+                                     privatePlaylistIsCurrent: { authorizesTVMoviePlaylist(selection) },
+                                     allowsPrivatePlaylistCreation: true)
             }
         }
         .sheet(item: $seriesPlaylist, onDismiss: restoreSeriesPlaylistFocus, content: seriesPlaylistPicker)
@@ -1097,7 +1097,7 @@ struct LibraryItemsView: View {
             if let server = catalog.server, authorizesPhoneMoviePlaylist(selection) {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.movie,
                                      privatePlaylistIsCurrent: { authorizesPhoneMoviePlaylist(selection) },
-                                     verifiesPrivatePlaylistMembership: true)
+                                     verifiesPrivatePlaylistMembership: true, allowsPrivatePlaylistCreation: true)
             }
         }
         .sheet(item: $seriesPlaylist, content: seriesPlaylistPicker)
@@ -1476,13 +1476,25 @@ struct LibraryItemsView: View {
         #if os(iOS)
         return authorizesPhoneMovieCard(selection)
         #elseif os(tvOS)
-        guard authorizesMovieCard(selection) else { return false }
+        return authorizesTVMovieOccurrence(selection, grouping: grouping)
+        #endif
+    }
+
+    #if os(tvOS)
+    private func authorizesTVMovieOccurrence(_ selection: TitleCardSelection,
+                                             grouping: LibraryBrowsingPreferences.Grouping) -> Bool {
+        guard authorizesMovieCard(selection), activeGrouping == grouping else { return false }
         guard let groupID = selection.groupID else { return true }
         return LibraryTitleGroup.sections(for: visibleItems, grouping: grouping).contains { group in
             group.id == groupID && group.items.contains { $0.id == selection.itemID }
         }
-        #endif
     }
+
+    private func authorizesTVMoviePlaylist(_ selection: MoviePlaylistSelection) -> Bool {
+        moviePlaylist?.card == selection.card && kidsModePolicy.allows(.editLibrary)
+            && authorizesTVMovieOccurrence(selection.card, grouping: selection.grouping)
+    }
+    #endif
 
     private var movieActivityActionInProgress: Bool {
         let handlingAction = cardPlaybackTask != nil || cardMutationTask != nil || moviePlaylist != nil
@@ -1699,18 +1711,20 @@ struct LibraryItemsView: View {
         let selection = TitleCardSelection(itemID: item.id, scope: scope, search: activeSearch, groupID: groupID)
         guard authorizesMovieCard(selection), kidsModePolicy.allows(.editLibrary),
               moviePlaylist == nil, cardMutationTask == nil, !tvPlaybackIsPresented else { return }
-        moviePlaylistReturn = selection
-        moviePlaylist = MoviePlaylistSelection(movie: item, card: selection)
+        let playlist = MoviePlaylistSelection(movie: item, card: selection, grouping: activeGrouping)
+        moviePlaylistReturn = playlist
+        moviePlaylist = playlist
     }
 
     private func restoreMoviePlaylistFocus() {
         guard let selection = moviePlaylistReturn else { return }
         moviePlaylistReturn = nil
-        guard authorizesMovieCard(selection) else { return }
+        guard authorizesTVMovieOccurrence(selection.card, grouping: selection.grouping) else { return }
         browseFocus = nil
         Task {
             await Task.yield()
-            if authorizesMovieCard(selection) { browseFocus = selection.focus }
+            guard moviePlaylist == nil, authorizesTVMovieOccurrence(selection.card, grouping: selection.grouping) else { return }
+            browseFocus = selection.card.focus
         }
     }
 
@@ -1840,7 +1854,7 @@ struct LibraryItemsView: View {
         if kidsModePolicy.allows(.editLibrary) {
             Button("Add to Playlist", systemImage: "music.note.list") {
                 guard !phoneMovieActionInProgress, authorizesPhoneMovieCard(selection) else { return }
-                moviePlaylist = MoviePlaylistSelection(movie: movie, card: selection)
+                moviePlaylist = MoviePlaylistSelection(movie: movie, card: selection, grouping: activeGrouping)
             }
             .accessibilityIdentifier(identifier + "playlist." + movie.id)
             .disabled(phoneMovieActionInProgress)

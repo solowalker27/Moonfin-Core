@@ -308,10 +308,13 @@ struct LibraryListsClient {
         fileprivate let name: String
         fileprivate let seedID: String
         fileprivate let seedType: String
+        fileprivate let seedSeriesID: String?
+        fileprivate let seedSeasonID: String?
     }
 
     @MainActor
-    func createOwnedPrivatePlaylist(name: String, item: MediaItem, whileCurrent: @MainActor () -> Bool,
+    func createOwnedPrivatePlaylist(name: String, item: MediaItem, episodeSeasonID: String? = nil,
+                                   whileCurrent: @MainActor () -> Bool,
                                    didAccept: @MainActor () -> Void) async throws -> PrivatePlaylistCreation {
         struct Reply: Decodable {
             let id: String
@@ -319,7 +322,8 @@ struct LibraryListsClient {
         }
         guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         let name = try validatedName(name)
-        let exact = try await exactPlaylistSeed(item, allowsEpisode: true, whileCurrent: whileCurrent)
+        let exact = try await exactPlaylistSeed(item, allowsEpisode: true, seasonID: episodeSeasonID,
+                                                whileCurrent: whileCurrent)
         guard !exact.isTrailer else { throw MediaServerError.invalidResponse }
         let mutation = try request(.createPlaylist(name: name, item: exact))
         let (bytes, response) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
@@ -328,7 +332,8 @@ struct LibraryListsClient {
                                                         limit: 32 * 1024, oversizedError: MediaServerError.invalidResponse)
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard !reply.id.isEmpty else { throw MediaServerError.invalidResponse }
-        return PrivatePlaylistCreation(id: reply.id, name: name, seedID: exact.id, seedType: exact.type)
+        return PrivatePlaylistCreation(id: reply.id, name: name, seedID: exact.id, seedType: exact.type,
+                                       seedSeriesID: exact.seriesID, seedSeasonID: episodeSeasonID)
     }
 
     @MainActor
@@ -350,6 +355,11 @@ struct LibraryListsClient {
         guard page.items.count == 1, page.total == nil || page.total == 1,
               let seed = page.items.first, seed.type == creation.seedType,
               seed.id.caseInsensitiveCompare(creation.seedID) == .orderedSame else { throw MediaServerError.invalidResponse }
+        if let seasonID = creation.seedSeasonID {
+            guard seed.seasonID == seasonID, seed.seriesID == creation.seedSeriesID else {
+                throw MediaServerError.invalidResponse
+            }
+        }
     }
 
     @MainActor

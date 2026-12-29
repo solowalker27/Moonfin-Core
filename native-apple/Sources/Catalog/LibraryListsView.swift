@@ -176,6 +176,7 @@ struct AddToLibraryListView: View {
                 } else {
                     guard !privateCreateAccepted else { throw MediaServerError.invalidResponse }
                     creation = try await client.createOwnedPrivatePlaylist(name: name, item: item,
+                                                                           episodeSeasonID: privatePlaylistEpisodeSeasonID,
                                                                            whileCurrent: privatePlaylistIsCurrent) {
                         privateCreateAccepted = true
                     }

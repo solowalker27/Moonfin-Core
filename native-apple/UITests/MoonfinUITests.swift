@@ -3134,7 +3134,9 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(staleList.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertFalse(element("library-list.item." + publicID, in: app).exists)
             XCTAssertFalse(element("library-list.item." + peer, in: app).exists)
-            XCTAssertFalse(element("library-list.create", in: app).exists)
+            let create = element("library-list.create", in: app)
+            XCTAssertTrue(create.exists)
+            XCTAssertFalse(create.isEnabled)
         }
         func choosePlaylist(_ id: String) {
             let target = element("library-list.item." + id, in: app)
@@ -3968,6 +3970,248 @@ final class MoonfinUITests: XCTestCase {
     }
 
     // The pinned playlist dialog can create a private playlist with the one selected title.
+    @MainActor
+    func testStockJellyfinAppleTVLibraryAndEpisodeDetailCardsCreateExactPrivatePlaylists() async throws {
+        struct Stock: Decodable {
+            struct Item: Decodable { let id: String; let title: String }
+            let movieLibrary: Item
+            let showLibrary: Item
+            let movie: Item
+            let series: Item
+            let season: Item
+            let episode: Item
+            let leadingEpisode: Item
+        }
+        struct Receipt: Decodable {
+            struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
+            struct Created: Decodable {
+                let id: String
+                let name: String
+                let owned: Bool
+                let isPrivate: Bool
+                let peerDenied: Bool
+                let items: [String]
+                let types: [String]
+                let series: [String?]
+                let seasons: [String?]
+            }
+            struct Write: Decodable {
+                let method: String
+                let path: String
+                let name: String
+                let items: [String]
+                let authorized: Bool
+                let status: Int
+                let created: Created
+            }
+            struct Read: Decodable { let path: String; let authorized: Bool; let status: Int }
+            struct Playback: Decodable { let event: String }
+            let details: [Detail]
+            let writes: [Write]
+            let playlistReads: [Read]
+            let wrongViewer: Int
+            let staleSeasonReads: Int
+            let withheldVerification: Int
+            let transport: [Playback]
+        }
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_SEARCH_MOVIE_PLAYLIST_"
+        guard fixture[prefix + "MODE"] == "card-create",
+              let address = fixture[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture[prefix + "KEY"], let raw = fixture[prefix + "STOCK"],
+              let existing = fixture[prefix + "PLAYLIST"] else {
+            throw XCTSkip("Run the disposable stock Apple TV Movie Library and Episode Details private creation fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            if action != "state" { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let picker = app.navigationBars["Add to Playlist"]
+        let nameField = app.textFields["library-list.name"].firstMatch
+        let create = element("library-list.create", in: app)
+        func card(_ item: Stock.Item) -> XCUIElement { app.buttons["catalog.item." + item.id].firstMatch }
+        func focused(_ item: XCUIElement) -> Bool { hasTVPlaylistFocus(item) }
+        func expectFocus(_ item: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(item), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(150)) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusRow(_ control: XCUIElement, _ row: XCUIElement) {
+            func hasFocus() -> Bool { focused(control) || focused(row) }
+            for _ in 0..<7 where !hasFocus() { remote.press(.down) }
+            for _ in 0..<7 where !hasFocus() { remote.press(.up) }
+            XCTAssertTrue(hasFocus(), app.debugDescription)
+        }
+        func openLibrary(_ item: Stock.Item) async throws {
+            XCTAssertTrue(libraries.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !focused(home) && !focused(libraries) { remote.press(.up) }
+            if !focused(libraries) { remote.press(.right) }
+            try await expectFocus(libraries)
+            let row = app.cells[item.title].firstMatch
+            let link = element("catalog.library." + item.id, in: app)
+            if !row.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            focusRow(link, row)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[item.title].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func focusLibraryCard(_ item: Stock.Item) async throws {
+            let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.item."))
+            let target = card(item)
+            for _ in 0..<8 where !cards.allElementsBoundByAccessibilityElement.contains(where: focused) { remote.press(.down) }
+            for _ in 0..<8 where !focused(target) {
+                let neighbor = cards.allElementsBoundByAccessibilityElement.first(where: focused)
+                remote.press((neighbor?.frame.midX ?? 0) > target.frame.midX ? .left : .right)
+            }
+            try await expectFocus(target)
+        }
+        func openPicker(_ item: Stock.Item, menuID: String?) async throws {
+            try await expectFocus(card(item))
+            remote.press(.select, forDuration: 1)
+            let add = element(menuID ?? "Add to Playlist", in: app)
+            XCTAssertTrue(add.waitForExistence(timeout: 8), app.debugDescription)
+            focusRow(add, app.cells.containing(.other, identifier: "Add to Playlist").firstMatch)
+            remote.press(.select)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8) && nameField.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(element("library-list.seed-title", in: app).label, item.title)
+            XCTAssertTrue(element("library-list.item." + existing, in: app).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(create.exists)
+            XCTAssertFalse(create.isEnabled)
+        }
+        func enterName(_ name: String) {
+            focusRow(nameField, app.cells.containing(.textField, identifier: "library-list.name").firstMatch)
+            remote.press(.select)
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 8), app.debugDescription)
+            nameField.typeText(name)
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(picker.exists)
+            XCTAssertTrue(create.isEnabled)
+        }
+        func submit() {
+            focusRow(create, app.cells.containing(.button, identifier: "library-list.create").firstMatch)
+            remote.press(.select)
+        }
+        func expectReturn(to item: Stock.Item) async throws {
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+            try await expectFocus(card(item))
+        }
+        func expectCreate(_ write: Receipt.Write, item: Stock.Item, type: String, name: String) {
+            XCTAssertEqual(write.path, "/Playlists")
+            XCTAssertEqual(write.method, "POST")
+            XCTAssertEqual(write.name, name)
+            XCTAssertEqual(write.items, [item.id])
+            XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+            XCTAssertEqual(write.created.name, name)
+            XCTAssertEqual(write.created.items, [item.id])
+            XCTAssertEqual(write.created.types, [type])
+            XCTAssertTrue(write.created.isPrivate && write.created.owned && write.created.peerDenied)
+        }
+
+        try await openLibrary(stock.movieLibrary)
+        try await focusLibraryCard(stock.movie)
+        try await openPicker(stock.movie, menuID: nil)
+        enterName("Discard Movie Queue")
+        remote.press(.menu)
+        try await expectReturn(to: stock.movie)
+        let dismissed = try await control()
+        XCTAssertTrue(dismissed.writes.isEmpty)
+
+        try await openPicker(stock.movie, menuID: nil)
+        enterName(" One Movie Queue ")
+        let beforeMovie = try await control()
+        submit()
+        try await expectReturn(to: stock.movie)
+        XCTAssertTrue(app.navigationBars[stock.movieLibrary.title].exists)
+        let movie = try await control()
+        XCTAssertEqual(movie.writes.count, 1)
+        let movieWrite = try XCTUnwrap(movie.writes.first)
+        expectCreate(movieWrite, item: stock.movie, type: "Movie", name: "One Movie Queue")
+        XCTAssertEqual(movie.details.dropFirst(beforeMovie.details.count).map(\.item), [stock.movie.id, movieWrite.created.id])
+        remote.press(.menu)
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+
+        try await openLibrary(stock.showLibrary)
+        try await focusLibraryCard(stock.series)
+        remote.press(.select)
+        let seasonCard = card(stock.season)
+        XCTAssertTrue(seasonCard.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<10 where !focused(seasonCard) { remote.press(.down) }
+        try await expectFocus(seasonCard)
+        remote.press(.select)
+        let first = card(stock.leadingEpisode)
+        XCTAssertTrue(first.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<8 where !focused(first) { remote.press(.down) }
+        try await expectFocus(first)
+        for _ in 0..<4 where !focused(card(stock.episode)) { remote.press(.right) }
+        try await expectFocus(card(stock.episode))
+        let episodeMenu = "detail.episode.playlist." + stock.episode.id
+
+        try await openPicker(stock.episode, menuID: episodeMenu)
+        enterName("Discard Episode Queue")
+        remote.press(.menu)
+        try await expectReturn(to: stock.episode)
+        let episodeDismissed = try await control()
+        XCTAssertEqual(episodeDismissed.writes.count, 1)
+
+        try await openPicker(stock.episode, menuID: episodeMenu)
+        enterName(" One Episode Queue ")
+        _ = try await control("deny-season")
+        submit()
+        XCTAssertTrue(element("The server couldn’t find the requested item or endpoint.", in: app)
+            .waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await control()
+        XCTAssertEqual(refused.staleSeasonReads, 1)
+        XCTAssertEqual(refused.writes.count, 1)
+        XCTAssertTrue(picker.exists)
+        _ = try await control("allow-season")
+        let beforeEpisode = try await control("pause-verification")
+        submit()
+        XCTAssertTrue(element("The server returned HTTP 503.", in: app).waitForExistence(timeout: 8), app.debugDescription)
+        let pending = try await control()
+        XCTAssertEqual(pending.withheldVerification, 1)
+        XCTAssertEqual(pending.writes.count, 2)
+        let episodeWrite = try XCTUnwrap(pending.writes.last)
+        expectCreate(episodeWrite, item: stock.episode, type: "Episode", name: "One Episode Queue")
+        XCTAssertEqual(episodeWrite.created.series, [stock.series.id])
+        XCTAssertEqual(episodeWrite.created.seasons, [stock.season.id])
+        let creationReads = pending.details.dropFirst(beforeEpisode.details.count)
+        XCTAssertEqual(creationReads.map(\.item), [stock.episode.id, stock.series.id, stock.season.id, episodeWrite.created.id])
+        XCTAssertTrue(creationReads.allSatisfy { $0.authorized && $0.status == 200 })
+        XCTAssertEqual(create.label, "Verify Playlist")
+        XCTAssertTrue(create.isEnabled)
+        XCTAssertFalse(nameField.isEnabled)
+        XCTAssertFalse(element("library-list.item." + existing, in: app).isEnabled)
+
+        _ = try await control("allow-verification")
+        submit()
+        try await expectReturn(to: stock.episode)
+        XCTAssertTrue(app.staticTexts[stock.season.title].firstMatch.exists)
+        XCTAssertFalse(focused(first))
+        let final = try await control()
+        XCTAssertEqual(final.writes.count, 2)
+        XCTAssertEqual(final.details.dropFirst(pending.details.count).map(\.item), [episodeWrite.created.id])
+        XCTAssertTrue(final.playlistReads.dropFirst(pending.playlistReads.count).contains {
+            $0.path == "/Playlists/" + episodeWrite.created.id + "/Items" && $0.authorized && $0.status == 200
+        })
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.transport.isEmpty)
+    }
+
     @MainActor
     func testStockJellyfinAppleTVSearchCreatesPrivatePlaylistsWithExactlyOneMovieOrEpisode() async throws {
         struct Receipt: Decodable {
