@@ -1535,7 +1535,20 @@ final class NativePlayerSession {
     }
 
     var primarySubtitlePreview: PrimarySubtitleCuePreview? {
-        subtitleCues?.preview(at: currentMediaTime, delayMilliseconds: primarySubtitleDelayMilliseconds)
+        if adjustsOnlineJellyfinBitmapTiming {
+            return bitmapSubtitleCues?.preview(at: currentMediaTime, delayMilliseconds: primarySubtitleDelayMilliseconds)
+        }
+        return subtitleCues?.preview(at: currentMediaTime, delayMilliseconds: primarySubtitleDelayMilliseconds)
+    }
+
+    private var adjustsOnlineJellyfinBitmapTiming: Bool {
+        #if os(iOS)
+        // Online bitmap timelines are installed only after an authenticated Jellyfin PGS read.
+        UIDevice.current.userInterfaceIdiom == .phone && request.serverKind == .jellyfin
+            && request.localURL == nil && selectedExternalSubtitle != nil && bitmapSubtitleCues != nil
+        #else
+        false
+        #endif
     }
 
     var secondarySubtitleDelayMilliseconds: Int { Int((secondarySubtitleDelay * 1_000).rounded()) }
@@ -1850,7 +1863,8 @@ final class NativePlayerSession {
             if !position.isFinished, position.playerTime <= playerTime {
                 let adjustedTextTime = position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000
                 primary = subtitleCues?.text(at: adjustedTextTime)
-                let bitmapTime = request.localURL == nil ? position.mediaTime : adjustedTextTime
+                let adjustsBitmapTiming = request.localURL != nil || adjustsOnlineJellyfinBitmapTiming
+                let bitmapTime = adjustsBitmapTiming ? adjustedTextTime : position.mediaTime
                 frameIndex = bitmapSubtitleCues?.frameIndex(at: bitmapTime)
                 secondary = secondarySubtitleCues?.text(
                     at: SecondarySubtitleRules.cueTime(mediaTime: position.mediaTime, delay: secondarySubtitleDelay)

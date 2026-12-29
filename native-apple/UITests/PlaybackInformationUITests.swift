@@ -6868,6 +6868,16 @@ final class PlaybackInformationUITests: XCTestCase {
     // Translates external_pgs_subtitles_test.dart using the real PGS colors and selected playing edition.
     @MainActor
     func testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource() async throws {
+        try await verifyStockJellyfinIPhoneExternalPGS(adjustsDelay: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneAdjustsPrimaryExternalPGSDelayOnTheActiveSource() async throws {
+        try await verifyStockJellyfinIPhoneExternalPGS(adjustsDelay: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneExternalPGS(adjustsDelay: Bool) async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let supplied = fixture["MOONFIN_IPHONE_EXTERNAL_PGS"], !supplied.isEmpty,
               let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -6883,6 +6893,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let bitmapName: String
             let secondary: Int
             let secondaryName: String
+            let firstCue: Double?
         }
         let tracks = try JSONDecoder().decode(StockTracks.self, from: Data(supplied.utf8))
 
@@ -6927,8 +6938,16 @@ final class PlaybackInformationUITests: XCTestCase {
 
         let nativePause = nativeTransport(in: app, paused: false).firstMatch
         let nativePlay = nativeTransport(in: app, paused: true).firstMatch
-        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
-        XCTAssertTrue(nativePlay.isHittable, app.debugDescription)
+        func changeNativeTransport(toPaused paused: Bool) {
+            if adjustsDelay {
+                tapIPhonePGSNativeTransport(in: app)
+            } else {
+                PlaybackChromeUITests.tapNativeTransport(paused ? nativePause : nativePlay,
+                                                          until: paused ? nativePlay : nativePause, in: app)
+            }
+        }
+        changeNativeTransport(toPaused: true)
+        if !adjustsDelay { XCTAssertTrue(nativePlay.isHittable, app.debugDescription) }
         let start = try await waitForReport { $0.event == "start" }
         XCTAssertFalse(app.buttons["playback.castAndCrew.open"].exists, "A Movie with no stock cast must omit the Cast action.")
         let session = try XCTUnwrap(start.session)
@@ -6972,11 +6991,15 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(secondary.waitForExistence(timeout: 6), app.debugDescription)
         XCTAssertEqual(secondary.label, "Independent secondary cue")
         try await assertExternalPGSPixels(.yellow, in: app)
+        if adjustsDelay {
+            try await assertIPhonePGSDelay(in: app, menu: menu, firstCue: try XCTUnwrap(tracks.firstCue),
+                                           pausedTicks: firstTicks, secondary: secondary)
+        }
         let pausedReports = try await reports()
         XCTAssertEqual(pausedReports.filter { $0.event == "progress" }.last?.ticks, firstTicks)
         XCTAssertEqual(pausedReports.filter { $0.event == "progress" }.last?.paused, true)
 
-        PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+        changeNativeTransport(toPaused: false)
         _ = try await waitForReport(after: pausedReports.count) {
             $0.event == "progress" && $0.paused == false && isCurrent($0)
         }
@@ -6987,8 +7010,8 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(movingAfterCut.method, "DirectPlay")
         XCTAssertEqual(secondary.label, "Independent secondary cue")
 
-        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
-        XCTAssertTrue(nativePlay.isHittable, app.debugDescription)
+        changeNativeTransport(toPaused: true)
+        if !adjustsDelay { XCTAssertTrue(nativePlay.isHittable, app.debugDescription) }
         let secondPause = try await waitForReport(after: pausedReports.count) {
             $0.event == "progress" && $0.paused == true && isCurrent($0)
         }
@@ -8660,6 +8683,16 @@ final class PlaybackInformationUITests: XCTestCase {
     // The pinned track picker exposes the current edition's bitmap and an explicit Off choice.
     @MainActor
     func testStockJellyfinIPhoneSelectsEmbeddedPGSOnItsActiveSource() async throws {
+        try await verifyStockJellyfinIPhoneEmbeddedPGS(adjustsDelay: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneAdjustsPrimaryEmbeddedPGSDelayOnTheActiveSource() async throws {
+        try await verifyStockJellyfinIPhoneEmbeddedPGS(adjustsDelay: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneEmbeddedPGS(adjustsDelay: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let username = environment["MOONFIN_BROWSE_SEARCH_USER"], let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
@@ -8678,6 +8711,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let decoyName: String
             let audio: Int
             let audioName: String
+            let firstCue: Double?
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
         func reports() async throws -> [SubtitleReport] {
@@ -8720,6 +8754,14 @@ final class PlaybackInformationUITests: XCTestCase {
         openPlayback(in: app)
         let nativePause = nativeTransport(in: app, paused: false).firstMatch
         let nativePlay = nativeTransport(in: app, paused: true).firstMatch
+        func changeNativeTransport(toPaused paused: Bool) {
+            if adjustsDelay {
+                tapIPhonePGSNativeTransport(in: app)
+            } else {
+                PlaybackChromeUITests.tapNativeTransport(paused ? nativePause : nativePlay,
+                                                          until: paused ? nativePlay : nativePause, in: app)
+            }
+        }
         let start = try await wait("The selected exact MKV and audio must start at original EDL second eight.") {
             $0.event == "start" && $0.item == stock.item && $0.source == stock.source && $0.ticks == 80_000_000
         }
@@ -8727,7 +8769,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let firstSession = try XCTUnwrap(start.session)
         let beforePause = try await reports()
         XCTAssertEqual(beforePause.filter { $0.event == "negotiate" }.map(\.requestedAudioIndex), [stock.audio])
-        PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+        changeNativeTransport(toPaused: true)
         let paused = try await wait("Pause before the second EDL cut.", after: beforePause.count) {
             $0.event == "progress" && $0.session == firstSession && $0.paused == true
         }
@@ -8778,17 +8820,22 @@ final class PlaybackInformationUITests: XCTestCase {
             try await assertExternalPGSPixels(.yellow, in: app)
         }
 
+        if adjustsDelay {
+            XCTAssertEqual(expectedStatus, 200)
+            try await assertIPhonePGSDelay(in: app, menu: menu, firstCue: try XCTUnwrap(stock.firstCue),
+                                           pausedTicks: try XCTUnwrap(paused.ticks))
+        }
         let selected = try await reports()
         if expectedStatus != 404 {
             XCTAssertEqual(selected.filter { $0.event == "negotiate" }.count, 1)
             XCTAssertEqual(selected.last { $0.event == "progress" && $0.session == firstSession }?.ticks, paused.ticks)
             XCTAssertFalse(selected.contains { $0.event == "stop" || $0.event == "encoderRelease" })
-            PlaybackChromeUITests.tapNativeTransport(nativePlay, until: nativePause, in: app)
+            changeNativeTransport(toPaused: false)
             _ = try await wait("The same native item should move to the second original cue across the EDL cut.", after: selected.count) {
                 $0.event == "progress" && $0.session == firstSession && $0.paused == false && ($0.ticks ?? 0) >= 260_000_000
             }
             if expectedStatus == 200 { try await assertExternalPGSPixels(.green, in: app) }
-            PlaybackChromeUITests.tapNativeTransport(nativePause, until: nativePlay, in: app)
+            changeNativeTransport(toPaused: true)
             _ = try await wait("Pause the same exact source on its second cue before Off.", after: selected.count) {
                 $0.event == "progress" && $0.session == firstSession && $0.paused == true && ($0.ticks ?? 0) >= 260_000_000
             }
@@ -9490,6 +9537,67 @@ final class PlaybackInformationUITests: XCTestCase {
 
     private enum IPhoneBitmapCueColor: String {
         case yellow, green
+    }
+
+    @MainActor
+    private func tapIPhonePGSNativeTransport(in app: XCUIApplication) {
+        // A visible AVKit transport can temporarily have an identifier without a label.
+        let control = app.buttons["Play/Pause"].firstMatch
+        if !control.exists { tapPicture(in: app) }
+        XCTAssertTrue(control.waitForExistence(timeout: 6), app.debugDescription)
+        let frame = control.frame
+        let viewport = app.frame
+        XCTAssertTrue(!frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY)))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY)).tap()
+    }
+
+    @MainActor
+    private func assertIPhonePGSDelay(in app: XCUIApplication, menu: XCUIElement, firstCue: Double,
+                                      pausedTicks: Int64, secondary: XCUIElement? = nil) async throws {
+        let bitmap = app.images["playback.subtitleBitmap"].firstMatch
+        let authoredFrame = bitmap.frame
+        if !menu.isHittable { tapPicture(in: app) }
+        XCTAssertTrue(menu.isHittable)
+        menu.tap()
+        let delay = app.buttons["playback.primarySubtitleDelay.open"].firstMatch
+        XCTAssertTrue(delay.waitForExistence(timeout: 6), app.debugDescription)
+        delay.tap()
+        let value = app.staticTexts["playback.primarySubtitleDelay.value"]
+        let ruler = app.descendants(matching: .any)["playback.primarySubtitleDelay.timeline"].firstMatch
+        XCTAssertTrue(ruler.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(value.label, "0 ms")
+        XCTAssertEqual(ruler.value as? String, "Bitmap Subtitle")
+
+        let later = app.buttons["playback.primarySubtitleDelay.later"]
+        let earlier = app.buttons["playback.primarySubtitleDelay.earlier"]
+        let reset = app.buttons["playback.primarySubtitleDelay.reset"]
+        XCTAssertTrue(later.isHittable && earlier.isHittable && reset.isHittable)
+        earlier.tap()
+        XCTAssertEqual(value.label, "-100 ms")
+        XCTAssertEqual(ruler.value as? String, "Bitmap Subtitle")
+        try await assertExternalPGSPixels(.yellow, in: app, stage: "Earlier: exact bitmap on the paused original frame")
+        reset.tap()
+        XCTAssertEqual(value.label, "0 ms")
+
+        let margin = Double(pausedTicks) / 10_000_000 - firstCue
+        XCTAssertGreaterThanOrEqual(margin, 0)
+        let steps = Int(ceil(margin * 10)) + 2
+        XCTAssertLessThan(steps, 65, "The test paused too far past the authored first cue.")
+        for _ in 0..<steps { later.tap() }
+        XCTAssertEqual(value.label, "+\(steps * 100) ms")
+        XCTAssertTrue((ruler.value as? String ?? "").isEmpty)
+        try await assertExternalPGSPixels(nil, in: app, stage: "Later: no bitmap pixels while the original frame is paused")
+        if let secondary { XCTAssertEqual(secondary.label, "Independent secondary cue") }
+
+        reset.tap()
+        XCTAssertEqual(value.label, "0 ms")
+        XCTAssertEqual(ruler.value as? String, "Bitmap Subtitle")
+        try await assertExternalPGSPixels(.yellow, in: app, stage: "Reset: exact bitmap pixels restored without a seek")
+        XCTAssertEqual(bitmap.frame, authoredFrame)
+        if let secondary { XCTAssertEqual(secondary.label, "Independent secondary cue") }
+        app.buttons["playback.primarySubtitleDelay.done"].tap()
+        XCTAssertTrue(value.waitForNonExistence(timeout: 6))
     }
 
     @MainActor

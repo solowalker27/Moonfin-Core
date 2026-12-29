@@ -48,6 +48,7 @@ PLAYER_SHEET_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStock
 PREPLAY_PGS_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PREPLAY_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneDetailsStartsExactExternalPGSWithNativeAudioAndOff"
 IPHONE_PGS_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSelectsExternalPGSOnTheDirectPlaySource"
+IPHONE_PGS_DELAY_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAdjustsPrimaryExternalPGSDelayOnTheActiveSource"
 IPHONE_FAVORITE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                        "testStockJellyfinIPhoneFavoritesOnlyTheActiveMovie")
 IPHONE_MOVIE_CAST_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -933,7 +934,10 @@ def main():
     parser.add_argument("--plugin-build", type=Path, required=True, help="Output of the local Jellyfin EDL plugin build")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--iphone-pgs-delay", action="store_true", help="Check paused primary bitmap timing on iPhone.")
     arguments = parser.parse_args()
+    if arguments.iphone_pgs_delay and not arguments.iphone_external_pgs:
+        parser.error("--iphone-pgs-delay requires --iphone-external-pgs")
     if arguments.tv_player_quality == "restored" or arguments.iphone_player_quality:
         arguments.quality_stop = "held"
     quality_fixture = arguments.quality_stop or ("held" if arguments.tv_player_quality else None)
@@ -1162,7 +1166,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_ID": second_viewer_id if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_PEER_PASSWORD": second_password if framing_relaunch else "",
                     "TEST_RUNNER_MOONFIN_TV_PRIMARY_TEXT_TRACKS": json.dumps(delay_tracks),
-                    "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps(delay_tracks) if arguments.iphone_external_pgs else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_EXTERNAL_PGS": json.dumps({**delay_tracks, "firstCue": 15.5}) if arguments.iphone_external_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_PREPLAY_PGS": json.dumps(delay_tracks) if iphone_preplay_pgs else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_TIMING": json.dumps(delay_tracks) if arguments.iphone_secondary_timing else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_FILL": "1" if arguments.iphone_secondary_fill else "",
@@ -1249,7 +1253,7 @@ def main():
                 elif iphone_preplay_pgs:
                     tests = [IPHONE_PREPLAY_PGS_TEST]
                 elif iphone_pgs:
-                    tests = [IPHONE_PGS_TEST]
+                    tests = [IPHONE_PGS_DELAY_TEST if arguments.iphone_pgs_delay else IPHONE_PGS_TEST]
                 elif arguments.tv_player_sheet:
                     tests = [LIBRARY["TV_LIBRARY_CARD_PLAY_SEED"], PLAYER_SHEET_TEST]
                 elif arguments.tv_player_cast:

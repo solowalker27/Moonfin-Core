@@ -102,6 +102,35 @@ struct PGSSubtitleTimeline: Sendable {
 
     func frameIndex(at seconds: Double) -> Int? {
         guard seconds.isFinite, seconds >= 0 else { return nil }
+        let index = insertionIndex(after: seconds) - 1
+        guard index >= 0, !frames[index].layers.isEmpty else { return nil }
+        return index
+    }
+
+    func preview(at position: Double, delayMilliseconds: Int) -> PrimarySubtitleCuePreview {
+        let duration = PrimarySubtitleCuePreview.duration
+        let sourcePosition = position.isFinite ? max(0, position) : 0
+        let start = max(0, sourcePosition - duration / 2)
+        let end = start + duration
+        let delay = Double(delayMilliseconds) / 1_000
+        let first = max(0, insertionIndex(after: start - delay) - 1)
+        var bars: [PrimarySubtitleCuePreview.Bar] = []
+        for index in first..<frames.count {
+            let frame = frames[index]
+            let from = frame.time + delay
+            if from >= end { break }
+            if frame.layers.isEmpty { continue }
+            let to = index + 1 < frames.count ? frames[index + 1].time + delay : .infinity
+            guard to > start else { continue }
+            let left = (max(start, from) - start) / duration
+            let width = (min(end, to) - start) / duration - left
+            bars.append(.init(left: left, width: max(0.004, width), text: String(localized: "Bitmap Subtitle"),
+                              active: from <= sourcePosition && sourcePosition < to))
+        }
+        return PrimarySubtitleCuePreview(start: start, playhead: (sourcePosition - start) / duration, bars: bars)
+    }
+
+    private func insertionIndex(after seconds: Double) -> Int {
         var low = 0
         var high = frames.count
         while low < high {
@@ -109,8 +138,7 @@ struct PGSSubtitleTimeline: Sendable {
             if frames[middle].time <= seconds { low = middle + 1 }
             else { high = middle }
         }
-        guard low > 0, !frames[low - 1].layers.isEmpty else { return nil }
-        return low - 1
+        return low
     }
 
     func renderFrame(_ index: Int) -> PGSSubtitleFrame? {

@@ -175,11 +175,14 @@ def main():
     parser.add_argument("--forbid-extraction", action="store_true", help="Return 403 for the one exact selected iPhone SUP extraction")
     parser.add_argument("--refuse-startup-release", action="store_true", help="Refuse release of the iPhone Details plan after its exact 404 extract")
     parser.add_argument("--probe-only", action="store_true", help="Check authenticated stock extraction without running Xcode")
+    parser.add_argument("--iphone-pgs-delay", action="store_true", help="Check paused primary bitmap timing on iPhone.")
     arguments = parser.parse_args()
     if not arguments.probe_only and not all((arguments.device, arguments.derived_data, arguments.result_bundle)):
         parser.error("Provide a simulator, DerivedData and result bundle, or use --probe-only.")
     iphone = arguments.platform == "iphone"
     iphone_details = iphone and arguments.entry == "details"
+    if arguments.iphone_pgs_delay and (not iphone or iphone_details or arguments.deny_extraction or arguments.forbid_extraction):
+        parser.error("--iphone-pgs-delay requires the authorized iPhone in-player extraction.")
     if not iphone and arguments.deny_extraction and arguments.entry != "details":
         parser.error("Apple TV uses --deny-extraction with its Details workflow.")
     if arguments.forbid_extraction and (not iphone or arguments.deny_extraction):
@@ -241,13 +244,15 @@ def main():
                         "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
                         "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                         "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_KEY": relay.fixture_key,
-                        "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_STOCK": json.dumps(stock),
+                        "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_STOCK": json.dumps({**stock, "firstCue": 7.8}),
                         "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_STATUS": str(status or 200),
                         "TEST_RUNNER_MOONFIN_IPHONE_EMBEDDED_PGS_RELEASE_STATUS": str(409 if arguments.refuse_startup_release else 204),
                     })
                     scheme = "MoonfinNative"
                     test = ("testStockJellyfinIPhoneDetailsStartsExactEmbeddedPGSAndAudio" if iphone_details
                             else "testStockJellyfinIPhoneSelectsEmbeddedPGSOnItsActiveSource")
+                    if arguments.iphone_pgs_delay:
+                        test = "testStockJellyfinIPhoneAdjustsPrimaryEmbeddedPGSDelayOnTheActiveSource"
                     tests = ["MoonfinNativeUITests/PlaybackInformationUITests/" + test]
                 else:
                     scheme = "MoonfinNativeTV"

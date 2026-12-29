@@ -104,6 +104,29 @@ final class PGSSubtitleTests: XCTestCase {
         XCTAssertEqual(cues.frameIndex(at: 1.1), first, "Seeking back resolves the original display set by its PTS.")
     }
 
+    func testBitmapTimingPreviewUsesShiftedOriginalDisplayAndClearTimes() throws {
+        let time = 90_000
+        let display = presentation(at: time, references: rectangle()) + palette(at: time)
+            + segment(at: time, kind: 0x15, payload: objectHeader(width: 3, height: 2, length: bitmap.count, sequence: 0xC0) + bitmap)
+            + end(at: time)
+        let clear = presentation(at: time * 2, references: [], epoch: false) + end(at: time * 2)
+        let later = presentation(at: time * 3, references: rectangle(x: 4, y: 2), epoch: false) + end(at: time * 3)
+        let timeline = try PGSSubtitleTimeline(data: Data(display + clear + later))
+
+        let normal = timeline.preview(at: 1.05, delayMilliseconds: 0)
+        XCTAssertEqual(normal.playhead, 0.105, accuracy: 0.0001)
+        XCTAssertEqual(normal.bars.map(\.active), [true, false])
+        let delayed = timeline.preview(at: 1.05, delayMilliseconds: 100)
+        XCTAssertEqual(delayed.playhead, normal.playhead)
+        XCTAssertEqual(delayed.bars.map(\.active), [false, false])
+        XCTAssertEqual(try XCTUnwrap(delayed.bars.first).left, 0.11, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(delayed.bars.first).width, 0.10, accuracy: 0.0001)
+        XCTAssertEqual(timeline.preview(at: 2.05, delayMilliseconds: 0).bars.map(\.active), [false, false])
+        XCTAssertEqual(timeline.preview(at: 2.05, delayMilliseconds: 100).bars.map(\.active), [true, false])
+        XCTAssertEqual(timeline.preview(at: 2.95, delayMilliseconds: -100).bars.map(\.active), [false, true])
+        XCTAssertEqual(timeline.preview(at: 55, delayMilliseconds: 0).bars.map(\.active), [true])
+    }
+
     func testCompositionCropAndWindowKeepTheAuthoredPixelPositions() throws {
         let time = 90_000
         let cropped: [UInt8] = [0, 0, 0, 0x80, 0, 2, 0, 3, 0, 1, 0, 0, 0, 2, 0, 1]
