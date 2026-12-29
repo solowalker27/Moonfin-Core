@@ -485,7 +485,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleLoad: Task<Void, Never>?
     @ObservationIgnored private var subtitleObserver: Any?
     private var subtitleCues: PlaybackSubtitleCues?
-    @ObservationIgnored private var holdsJellyfinHLSAudioSubtitle = false
+    @ObservationIgnored private var holdsJellyfinHLSReplacementSubtitle = false
     private var bitmapSubtitleCues: PGSSubtitleTimeline?
     @ObservationIgnored private let bitmapRenderer = PGSSubtitleRenderer()
     private(set) var subtitleBitmap: PGSSubtitleFrame?
@@ -1406,7 +1406,7 @@ final class NativePlayerSession {
     }
 
     private func selectExternalSubtitle(_ trackID: Int?, mode: ExternalSubtitleSelection, onSelected: (() -> Void)? = nil) {
-        guard !holdsJellyfinHLSAudioSubtitle else { return }
+        guard !holdsJellyfinHLSReplacementSubtitle else { return }
         if trackID != nil, selectedBurnedSubtitleID != nil { return }
         subtitleLoad?.cancel()
         subtitleLoad = nil
@@ -1896,7 +1896,7 @@ final class NativePlayerSession {
     }
 
     private func resetExternalSubtitles() {
-        holdsJellyfinHLSAudioSubtitle = false
+        holdsJellyfinHLSReplacementSubtitle = false
         selectExternalSubtitle(nil)
         selectSecondaryExternalSubtitle(nil)
         primarySubtitleDelayMilliseconds = 0
@@ -2026,7 +2026,7 @@ final class NativePlayerSession {
     }
 
     private func updateSubtitleText() {
-        if holdsJellyfinHLSAudioSubtitle, seeking { return }
+        if holdsJellyfinHLSReplacementSubtitle, seeking { return }
         var primary: String?
         var secondary: String?
         var frameIndex: Int?
@@ -2589,7 +2589,7 @@ final class NativePlayerSession {
         var jellyfinNativeMovieEmbeddedText: NativeMediaTracks.EpisodeTrackMatch?
         var jellyfinNativeMovieAudio: NativeMediaTracks.EpisodeTrackMatch?
         #if os(iOS) || os(tvOS)
-        var jellyfinHLSAudioSubtitleOff: PreparedNativeSubtitleOff?
+        var jellyfinHLSReplacementSubtitleOff: PreparedNativeSubtitleOff?
         var jellyfinNativeMovieSubtitleOff: PreparedNativeSubtitleOff?
         var jellyfinNativeMovieSubRip: (trackID: Int, cues: PlaybackSubtitleCues)?
         #endif
@@ -3014,7 +3014,7 @@ final class NativePlayerSession {
         }
         #if os(iOS) || os(tvOS)
         let hlsAudioSubtitleOff: PreparedNativeSubtitleOff?
-        if let preparedOff = prepared.jellyfinHLSAudioSubtitleOff {
+        if let preparedOff = prepared.jellyfinHLSReplacementSubtitleOff {
             hlsAudioSubtitleOff = preparedOff
         } else if request.trackSelection?.subtitles == .off,
                   server?.jellyfinHLSAudio(in: stream) != nil {
@@ -3203,7 +3203,7 @@ final class NativePlayerSession {
                     setExternalSubtitle(externalSubRip)
                 }
                 mediaTracks.synchronizeSelection(for: item)
-            } else if prepared.jellyfinHLSAudioSubtitleOff != nil || prepared.jellyfinNativeMovieSubtitleOff != nil {
+            } else if prepared.jellyfinHLSReplacementSubtitleOff != nil || prepared.jellyfinNativeMovieSubtitleOff != nil {
                 isLoading = false
                 prompt = .playback(String(localized: "The selected subtitle is unavailable."), canTranscode: false)
                 return
@@ -3763,13 +3763,13 @@ final class NativePlayerSession {
               !isChangingStreamingQuality, !isSwitchingBurnedSubtitle,
               player.currentItem?.status == .readyToPlay, mediaTracks.hasLoadedTracks, audioTracks.count <= 1,
               selectedEmbeddedSubtitle == nil,
-              selectedSecondaryExternalSubtitle == nil || activeJellyfinHLSAudioSecondarySubtitle != nil,
+              selectedSecondaryExternalSubtitle == nil || activeJellyfinHLSSecondarySubtitle != nil,
               selectedBurnedSubtitleID == nil, let server, let stream,
               selectedExternalSubtitle == nil || activeJellyfinHLSAudioSubtitle(in: stream) != nil else { return nil }
         return server.jellyfinHLSAudio(in: stream)
     }
 
-    private var activeJellyfinHLSAudioSecondarySubtitle: PlaybackSubtitleTrack? {
+    private var activeJellyfinHLSSecondarySubtitle: PlaybackSubtitleTrack? {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         #endif
@@ -3827,7 +3827,7 @@ final class NativePlayerSession {
               choices.tracks.contains(where: { $0.id == id }), let previous = stream, let server else { return }
         let attempt = generation
         let subtitle = activeJellyfinHLSAudioSubtitle(in: previous)
-        let secondary = activeJellyfinHLSAudioSecondarySubtitle
+        let secondary = activeJellyfinHLSSecondarySubtitle
         isLoading = true
         audioTrackError = nil
         defer { if generation == attempt { isLoading = false } }
@@ -3849,17 +3849,17 @@ final class NativePlayerSession {
                       off.apply(to: prepared.playerItem) else {
                     throw PlaybackFailure(String(localized: "Jellyfin could not open playback with the selected audio track."))
                 }
-                prepared.jellyfinHLSAudioSubtitleOff = off
+                prepared.jellyfinHLSReplacementSubtitleOff = off
                 guard generation == attempt, player.currentItem === item, !isFinished, !Task.isCancelled,
                       startedReporting, !seeking, prompt == nil,
                       selectedEmbeddedSubtitle == nil, selectedExternalSubtitle == subtitle?.id,
                       activeJellyfinHLSAudioSubtitle(in: previous) == subtitle,
                       selectedSecondaryExternalSubtitle == secondary?.id,
-                      activeJellyfinHLSAudioSecondarySubtitle == secondary, selectedBurnedSubtitleID == nil else {
+                      activeJellyfinHLSSecondarySubtitle == secondary, selectedBurnedSubtitleID == nil else {
                     throw CancellationError()
                 }
-                try await adoptJellyfinHLSAudio(replacement, replacing: previous, using: server, prepared: prepared,
-                                                 item: item, attempt: attempt, retainsSubtitle: subtitle != nil || secondary != nil)
+                try await adoptJellyfinHLSRendition(replacement, replacing: previous, using: server, prepared: prepared,
+                                                     item: item, attempt: attempt, retainsSubtitle: subtitle != nil || secondary != nil)
                 #if os(iOS) || os(tvOS)
                 let canCarryAudio = switch subtitle {
                 case nil, .embeddedPGS: true
@@ -3884,20 +3884,21 @@ final class NativePlayerSession {
         }
     }
 
-    private func adoptJellyfinHLSAudio(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
-                                        using server: PlaybackServer, prepared: PreparedItem,
-                                        item: AVPlayerItem, attempt: Int, retainsSubtitle: Bool) async throws {
+    private func adoptJellyfinHLSRendition(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
+                                         using server: PlaybackServer, prepared: PreparedItem,
+                                         item: AVPlayerItem, attempt: Int, retainsSubtitle: Bool,
+                                         quality: StreamingQuality? = nil) async throws {
         let position = currentMediaTime
         let policy = timeline.policy
         let autoplay = !isPaused
         let rate = player.rate > 0 ? player.rate : player.defaultRate
         if retainsSubtitle {
             updateSubtitleText()
-            holdsJellyfinHLSAudioSubtitle = true
+            holdsJellyfinHLSReplacementSubtitle = true
         }
         defer {
             if retainsSubtitle, generation == attempt {
-                holdsJellyfinHLSAudioSubtitle = false
+                holdsJellyfinHLSReplacementSubtitle = false
                 updateSubtitleText()
             }
         }
@@ -3941,6 +3942,11 @@ final class NativePlayerSession {
         if retainsSubtitle { nativeSubtitleSelection = nil }
         canReportPosition = false
         stream = replacement
+        if let quality {
+            streamingQuality = quality
+            qualityOverride = quality
+            forceTranscoding = quality != .automatic
+        }
         lastObservedPlaybackTime = nil
         await install(stream: replacement, policy: policy, initialTime: position, attempt: attempt,
                       preparedItem: prepared, autoplay: autoplay)
@@ -3959,6 +3965,14 @@ final class NativePlayerSession {
         streamingQualityError = nil
         defer { if generation == attempt { isChangingStreamingQuality = false } }
 
+        #if os(iOS)
+        if let secondary = activeJellyfinHLSSecondarySubtitle,
+           selectedEmbeddedSubtitle == nil, selectedBurnedSubtitleID == nil {
+            try await changeJellyfinHLSQuality(choice, retaining: secondary, previous: previous,
+                                               previousItem: previousItem, server: server, attempt: attempt)
+            return
+        }
+        #endif
         let replacement = try await server.resolveQuality(choice, replacing: previous, position: currentMediaTime)
         let prepared: PreparedItem
         do {
@@ -4024,6 +4038,39 @@ final class NativePlayerSession {
         if let primary, externalSubtitleTracks.contains(where: { $0.id == primary }) { selectExternalSubtitle(primary) }
         if let secondary, secondarySubtitleTracks.contains(where: { $0.id == secondary }) { selectSecondaryExternalSubtitle(secondary) }
     }
+
+    #if os(iOS)
+    private func changeJellyfinHLSQuality(_ choice: StreamingQuality, retaining secondary: PlaybackSubtitleTrack,
+                                          previous: PlaybackServer.Stream, previousItem: AVPlayerItem,
+                                          server: PlaybackServer, attempt: Int) async throws {
+        guard startedReporting, !seeking else {
+            throw PlaybackFailure("Wait for the current seek to finish before changing quality.")
+        }
+        let replacement = try await server.replacingJellyfinHLSQuality(choice, in: previous, retaining: secondary,
+                                                                      position: currentMediaTime)
+        do {
+            var prepared = try await prepareItem(for: replacement)
+            guard try await prepared.playerItem.asset.load(.isPlayable),
+                  let off = await PreparedNativeSubtitleOff(asset: prepared.playerItem.asset),
+                  off.apply(to: prepared.playerItem) else {
+                throw PlaybackFailure("The server could not open playback at the selected bitrate.")
+            }
+            guard generation == attempt, player.currentItem === previousItem, !isFinished, !Task.isCancelled,
+                  startedReporting, !seeking, prompt == nil, selectedEmbeddedSubtitle == nil,
+                  selectedBurnedSubtitleID == nil, activeJellyfinHLSSecondarySubtitle == secondary else {
+                throw CancellationError()
+            }
+            prepared.jellyfinHLSReplacementSubtitleOff = off
+            isLoading = true
+            defer { if generation == attempt { isLoading = false } }
+            try await adoptJellyfinHLSRendition(replacement, replacing: previous, using: server, prepared: prepared,
+                                               item: previousItem, attempt: attempt, retainsSubtitle: true, quality: choice)
+        } catch {
+            await server.release(replacement)
+            throw error
+        }
+    }
+    #endif
 
     private var stagesJellyfinLiveStreamingQuality: Bool {
         guard request.serverKind == .jellyfin else { return false }

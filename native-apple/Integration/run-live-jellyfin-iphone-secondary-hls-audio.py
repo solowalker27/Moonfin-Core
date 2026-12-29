@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify stock iPhone or Apple TV HLS audio switching with a selected secondary SubRip."""
+"""Verify stock HLS audio switching or iPhone Quality with a selected secondary SubRip."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +21,8 @@ NATIVE = Path(__file__).resolve().parents[1]
 SECONDARY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-secondary-choice.py"))
 AUDIO = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-hls-audio.py"))
 IPHONE_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneHLSAudioRetainsExactSecondarySubtitle"
+QUALITY_SELECTOR = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                    "testStockIPhoneHLSQualityRetainsExactSecondarySubtitleAndDelay")
 TV_SELECTORS = [
     "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinSecondaryHLSViewer",
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVHLSAudioRetainsExactSecondarySubtitle",
@@ -161,8 +163,63 @@ class SecondaryAudioRelay(AUDIO["AudioRelay"]):
         return None
 
 
+
+class SecondaryQualityRelay(AUDIO["AudioRelay"]):
+    def request_rejection(self, path, query, body):
+        rejection = super().request_rejection(path, query, body)
+        if rejection is not None or not self.authorized(query):
+            return rejection
+        server = self.server
+        if self.command == "POST" and path == f"/Items/{server.fixture_item}/PlaybackInfo":
+            payload = json.loads(body)
+            if payload.get("MaxStreamingBitrate") == 2_000_000:
+                with server.lock:
+                    server.candidate_count += 1
+                    self.mismatches_caption = server.candidate_count == 1
+        if self.command == "POST" and path == "/Sessions/Playing/Stopped":
+            report = json.loads(body)
+            with server.lock:
+                original = next((row for row in server.receipt["events"] if row["event"] == "start"), None)
+                held = (server.candidate_count == 2 and original and report["PlaySessionId"] == original["session"]
+                        and report["ItemId"] == original["item"] and report["MediaSourceId"] == original["source"])
+                if held:
+                    server.receipt["events"].append(dict(original, event="stopPending", ticks=report["PositionTicks"]))
+            if held and not server.released.wait(timeout=25):
+                self.observe_response(path, query, body, 409)
+                return 409
+        if self.command == "DELETE" and path == "/Videos/ActiveEncodings":
+            with server.lock:
+                original = next((row for row in server.receipt["events"] if row["event"] == "start"), None)
+                held = server.candidate_count == 2 and original and query.get("playsessionid") == original["session"]
+                if held:
+                    server.receipt["events"].append(dict(original, event="encoderPending"))
+            if held and not server.released_next_encoder.wait(timeout=25):
+                self.observe_response(path, query, body, 409)
+                return 409
+        return None
+
+
+def write_quality_caption(root):
+    name = SECONDARY["SERIES"]
+    path = root / "media" / name / "Season 01" / f"{name} S01E02.spa.srt"
+
+    def timestamp(milliseconds):
+        seconds, fractions = divmod(milliseconds, 1_000)
+        minutes, seconds = divmod(seconds, 60)
+        return f"00:{minutes:02d}:{seconds:02d},{fractions:03d}"
+
+    cue = SECONDARY["EPISODES"][1][2]["spa"]
+    start = (SECONDARY["EPISODES"][1][1] - 1) * 1_000
+    path.write_text("\n".join(
+        f"{number + 1}\n{timestamp(ticks)} --> {timestamp(ticks + 250)}\n{cue} {number:03d}\n"
+        for number, ticks in enumerate(range(start, 75_000, 250))
+    ))
+
+
+
 def verify(args, address, stock, password):
-    with (ThreadingHTTPServer(("127.0.0.1", 0), SecondaryAudioRelay) as relay,
+    handler = SecondaryQualityRelay if args.iphone_quality else SecondaryAudioRelay
+    with (ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay,
           ThreadPoolExecutor(max_workers=3) as samples):
         relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
         relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
@@ -181,8 +238,10 @@ def verify(args, address, stock, password):
         thread.start()
         fixture = {key: stock[key] for key in ("item", "source", "series", "season", "title", "startTicks", "audio", "caption")}
         scheme = "MoonfinNativeTV" if args.apple_tv else "MoonfinNative"
-        selectors = TV_SELECTORS if args.apple_tv else [IPHONE_SELECTOR]
+        selectors = TV_SELECTORS if args.apple_tv else [QUALITY_SELECTOR if args.iphone_quality else IPHONE_SELECTOR]
         fixture_variable = "MOONFIN_TV_SECONDARY_HLS_AUDIO" if args.apple_tv else "MOONFIN_IPHONE_SECONDARY_HLS_AUDIO"
+        if args.iphone_quality:
+            fixture_variable = "MOONFIN_IPHONE_SECONDARY_HLS_QUALITY"
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": SECONDARY["VIEWER"],
@@ -215,7 +274,9 @@ def verify(args, address, stock, password):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
-    parser.add_argument("--apple-tv", action="store_true")
+    platform = parser.add_mutually_exclusive_group()
+    platform.add_argument("--apple-tv", action="store_true")
+    platform.add_argument("--iphone-quality", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
@@ -225,6 +286,8 @@ def main():
     with TemporaryDirectory(prefix="moonfin-stock-secondary-hls-audio-") as temporary:
         root = Path(temporary)
         SECONDARY["write_episodes"](root)
+        if args.iphone_quality:
+            write_quality_caption(root)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
