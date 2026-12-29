@@ -94,7 +94,7 @@ struct LibraryBrowsingPreferences {
     }
 }
 
-struct LibraryMovieGroup: Identifiable {
+struct LibraryTitleGroup: Identifiable {
     let id: String
     let title: String
     let items: [MediaItem]
@@ -163,7 +163,7 @@ private struct ParentalRatingOrder: Comparable {
 
     init(label: String) {
         self.label = label
-        sortsLast = LibraryMovieGroup.catchAllLabels.contains(label)
+        sortsLast = LibraryTitleGroup.catchAllLabels.contains(label)
         let unrated = ["UNRATED", "NOT RATED", "NR", "UR", "UNKNOWN", "OTHER"].contains(label.uppercased())
         severity = ParentalRatingSeverity.rankedValue(for: label) ?? (unrated ? 999 : 500)
     }

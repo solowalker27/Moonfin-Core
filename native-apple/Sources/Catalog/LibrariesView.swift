@@ -300,13 +300,23 @@ struct JellyfinFolderBrowse {
         case mixed
         case homeVideos
         case movies
+        case series
 
         init?(collectionType: String?) {
             switch collectionType?.lowercased() ?? "" {
             case "", "mixed": self = .mixed
             case "homevideos": self = .homeVideos
             case "movies": self = .movies
+            case "tvshows": self = .series
             default: return nil
+            }
+        }
+
+        var titleItemType: String? {
+            switch self {
+            case .movies: "Movie"
+            case .series: "Series"
+            case .mixed, .homeVideos: nil
             }
         }
     }
@@ -318,7 +328,7 @@ struct JellyfinFolderBrowse {
 
         init(kind: LibraryKind, options: LibraryBrowsingPreferences.Options) {
             self.kind = kind
-            folderView = options.folderView ?? (kind != .movies)
+            folderView = options.folderView ?? (kind.titleItemType == nil)
             directoriesFirst = folderView && (options.folderOrder.map { $0 == .directoriesFirst } ?? (options.sort == .title))
         }
     }
@@ -363,11 +373,10 @@ struct JellyfinFolderBrowse {
         let sortBy = sortKey.contains("SortName") ? sortKey : sortKey + ",SortName"
         let cardFields = sort.browseCardFields
         var fields = cardFields.contains("SortName") ? cardFields : cardFields + ",SortName"
-        #if os(tvOS)
-        if case .media = group, library?.mode.folderView == false, library?.mode.kind == .movies {
+        let flatTitleType = library.flatMap { $0.mode.folderView ? nil : $0.mode.kind.titleItemType }
+        if case .media = group, flatTitleType != nil {
             fields += ",Studios"
         }
-        #endif
         var parameters = [
             ("ParentId", folderID), ("Recursive", library?.mode.folderView == false ? "true" : "false"),
             ("SortBy", sortBy), ("SortOrder", sort.mediaSortOrder), ("Fields", fields),
@@ -384,8 +393,8 @@ struct JellyfinFolderBrowse {
         case .media(let offset):
             parameters += [("EnableTotalRecordCount", "true"), ("StartIndex", String(offset)),
                            ("Limit", String(MediaServer.pageSize))]
-            if library?.mode.folderView == false, library?.mode.kind == .movies {
-                parameters += [("IncludeItemTypes", "Movie"), ("ExcludeItemTypes", "BoxSet")]
+            if let flatTitleType {
+                parameters += [("IncludeItemTypes", flatTitleType), ("ExcludeItemTypes", "BoxSet")]
             } else if library?.mode.folderView != true || library?.mode.directoriesFirst == true {
                 parameters.append(("ExcludeItemTypes", directoryTypes))
             }
@@ -534,6 +543,7 @@ struct LibraryItemsView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @State private var selectedLibraryCategory: String?
     #else
     @Environment(\.catalogPlayLibraryMovie) private var catalogPlayLibraryMovie
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -593,8 +603,8 @@ struct LibraryItemsView: View {
     @State private var moviePlaylistReturn: MovieCardSelection?
     @State private var movieCardError: (title: LocalizedStringKey, message: String)?
     @State private var deferredTVLetter: (letter: String, query: Query)?
-    @State private var groupedPageRequest: UUID?
     #endif
+    @State private var groupedPageRequest: UUID?
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
 
     @State private var items: [MediaItem] = []
@@ -647,6 +657,8 @@ struct LibraryItemsView: View {
               let kind = JellyfinFolderBrowse.LibraryKind(collectionType: library.collectionType) else { return nil }
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #else
+        guard kind != .series else { return nil }
         #endif
         return .init(kind: kind, options: options)
     }
@@ -720,15 +732,12 @@ struct LibraryItemsView: View {
         folderMode?.directoriesFirst != true && LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope)
     }
     private var showsAlphabet: Bool {
-        #if os(tvOS)
         if showsGroupedResults { return false }
-        #endif
         return alphabetApplies && options.showsAlphabet && activeSearch == nil
     }
 
-    #if os(tvOS)
     private var canGroupLibrary: Bool {
-        folderProfileRevision != nil && folderMode?.kind == .movies && folderMode?.folderView == false
+        folderProfileRevision != nil && folderMode?.kind.titleItemType != nil && folderMode?.folderView == false
     }
 
     private var activeGrouping: LibraryBrowsingPreferences.Grouping { canGroupLibrary ? options.grouping : .none }
@@ -739,7 +748,6 @@ struct LibraryItemsView: View {
               !refreshingFirstPage, jumpRequestID == nil, error == nil else { return nil }
         return searchScope
     }
-    #endif
 
     private var searchScope: LibraryBrowseTextQuery.Scope? {
         guard let accounts, let session = catalog.server?.session, session.kind == .jellyfin,
@@ -800,6 +808,15 @@ struct LibraryItemsView: View {
     private var browseContent: some View {
         ScrollViewReader { proxy in
             catalogScroll
+                #if os(iOS)
+                .onChange(of: selectedLibraryCategory) { _, _ in
+                    if showsGroupedResults { proxy.scrollTo("catalog.library.grouped-top", anchor: .top) }
+                }
+                .onChange(of: activeGrouping) { _, _ in
+                    selectedLibraryCategory = nil
+                    if showsGroupedResults { proxy.scrollTo("catalog.library.grouped-top", anchor: .top) }
+                }
+                #endif
                 .task(id: scrollTarget) {
                     guard let target = scrollTarget else { return }
                     await Task.yield()
@@ -824,19 +841,20 @@ struct LibraryItemsView: View {
         #endif
         .task(id: facetSources) { await facetOptions.load(sources: facetSources) }
         .task(id: pendingSearch) { await fillSearch(pendingSearch) }
-        #if os(tvOS)
         .task(id: groupedFillScope) { await fillGroupedResults(groupedFillScope) }
         .onChange(of: showsGroupedResults) { _, grouped in
             if !grouped, groupedPageRequest != nil { cancelBrowseWork() }
         }
-        #endif
         .onChange(of: activeSearch?.scope) { _, _ in
             if loadingSearchPage { cancelBrowseWork() }
-            #if os(tvOS)
             if groupedPageRequest != nil { cancelBrowseWork() }
+        }
+        .onChange(of: accounts?.activeProfileRevision) { _, _ in
+            searchText = ""
+            #if os(iOS)
+            selectedLibraryCategory = nil
             #endif
         }
-        .onChange(of: accounts?.activeProfileRevision) { _, _ in searchText = "" }
         .task(id: query) {
             guard loadedQuery != query else { return }
             cancelBrowseWork()
@@ -909,6 +927,9 @@ struct LibraryItemsView: View {
         Menu {
             #if os(tvOS)
             if !showsGroupedResults { libraryLayoutPicker }
+            #else
+            libraryLayoutPicker
+            #endif
             if canGroupLibrary {
                 Menu {
                     Picker("Group By", selection: option(\.grouping)) {
@@ -924,9 +945,6 @@ struct LibraryItemsView: View {
                 }
                 .accessibilityIdentifier("catalog.library.group")
             }
-            #else
-            libraryLayoutPicker
-            #endif
             if folderProfileRevision != nil {
                 Toggle("Folder View", isOn: folderViewSelection)
             }
@@ -999,7 +1017,18 @@ struct LibraryItemsView: View {
 
     private var catalogScroll: some View {
         let visible = visibleItems
+        #if os(iOS)
+        let groups = showsGroupedResults ? LibraryTitleGroup.sections(for: visible, grouping: activeGrouping) : []
+        let currentGroup = groups.first { $0.id == selectedLibraryCategory } ?? groups.first
+        #else
+        let currentGroup: LibraryTitleGroup? = nil
+        #endif
         return ScrollView {
+            #if os(iOS)
+            if showsGroupedResults {
+                Color.clear.frame(height: 0).accessibilityHidden(true).id("catalog.library.grouped-top")
+            }
+            #endif
             if let error, items.isEmpty {
                 ContentUnavailableView {
                     Label("Library Unavailable", systemImage: "wifi.exclamationmark")
@@ -1010,11 +1039,11 @@ struct LibraryItemsView: View {
                 }
             } else if activeSearch != nil {
                 #if os(tvOS)
-                results(visible)
+                results(visible, selectedGroup: currentGroup)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .focusSection()
                 #else
-                results(visible)
+                results(visible, selectedGroup: currentGroup)
                 #endif
                 if let error {
                     Text(error).font(.footnote).foregroundStyle(.secondary)
@@ -1030,7 +1059,7 @@ struct LibraryItemsView: View {
                     ContentUnavailableView("No Titles", systemImage: "rectangle.stack", description: Text("Try another filter or add media to this library."))
                 }
             } else {
-                results(visible)
+                results(visible, selectedGroup: currentGroup)
                 if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             }
             if canLoadMore, loadedQuery == query, pendingSearch == nil {
@@ -1058,6 +1087,11 @@ struct LibraryItemsView: View {
             .focusSection()
         }
         #else
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let currentGroup {
+                phoneCategoryMenu(currentGroup, groups: groups)
+            }
+        }
         .safeAreaInset(edge: .trailing, spacing: 0) {
             if canJump, horizontalSizeClass == .compact, !dynamicTypeSize.isAccessibilitySize, !voiceOverEnabled {
                 LibraryAlphabetRail(jump: jump)
@@ -1067,7 +1101,7 @@ struct LibraryItemsView: View {
         #endif
     }
 
-    @ViewBuilder private func results(_ items: [MediaItem]) -> some View {
+    @ViewBuilder private func results(_ items: [MediaItem], selectedGroup: LibraryTitleGroup? = nil) -> some View {
         #if os(tvOS)
         if showsGroupedResults {
             groupedResults(items)
@@ -1075,14 +1109,37 @@ struct LibraryItemsView: View {
             flatResults(items)
         }
         #else
-        flatResults(items)
+        if let selectedGroup {
+            flatResults(selectedGroup.items, groupID: selectedGroup.id)
+        } else {
+            flatResults(items)
+        }
         #endif
     }
+
+    #if os(iOS)
+    private func phoneCategoryMenu(_ current: LibraryTitleGroup, groups: [LibraryTitleGroup]) -> some View {
+        Menu {
+            Picker("Category", selection: Binding(get: { current.id }, set: { selectedLibraryCategory = $0 })) {
+                ForEach(groups) { group in Text(group.title).tag(group.id) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label(current.title, systemImage: "chevron.down")
+        }
+        .accessibilityLabel(current.title)
+        .accessibilityIdentifier("catalog.library.category")
+        .padding(.horizontal, CatalogLayout.inset)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.bar)
+    }
+    #endif
 
     #if os(tvOS)
     private func groupedResults(_ items: [MediaItem]) -> some View {
         LazyVStack(alignment: .leading, spacing: CatalogLayout.spacing) {
-            ForEach(LibraryMovieGroup.sections(for: items, grouping: activeGrouping)) { group in
+            ForEach(LibraryTitleGroup.sections(for: items, grouping: activeGrouping)) { group in
                 let identifier = "catalog.library.\(group.id)"
                 VStack(alignment: .leading, spacing: 8) {
                     Text(group.title)
@@ -1105,19 +1162,22 @@ struct LibraryItemsView: View {
     }
     #endif
 
-    @ViewBuilder private func flatResults(_ items: [MediaItem]) -> some View {
+    @ViewBuilder private func flatResults(_ items: [MediaItem], groupID: String? = nil) -> some View {
         switch options.layout {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
                 ForEach(items) { item in
-                    browseTile(item) { _ in MediaTile(catalog: catalog, item: item, open: open) }
+                    browseTile(item, groupID: groupID) { _ in
+                        MediaTile(catalog: catalog, item: item,
+                                  accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" }, open: open)
+                    }
                 }
             }
         case .list:
             LazyVStack(spacing: 8) {
                 ForEach(items) { item in
                     let current = catalog.resolved(item)
-                    browseTile(current) { showsFavorite in
+                    browseTile(current, groupID: groupID) { showsFavorite in
                         Button {
                             open(current)
                         } label: {
@@ -1148,7 +1208,7 @@ struct LibraryItemsView: View {
                         #else
                         .buttonStyle(.plain)
                         #endif
-                        .accessibilityIdentifier("catalog.item.\(current.id)")
+                        .accessibilityIdentifier(groupID.map { "catalog.library.\($0).item.\(current.id)" } ?? "catalog.item.\(current.id)")
                     }
                 }
             }
@@ -1172,7 +1232,7 @@ struct LibraryItemsView: View {
 
     private func movieCards(in groupID: String?) -> [MediaItem] {
         guard let groupID else { return visibleItems }
-        return LibraryMovieGroup.sections(for: visibleItems, grouping: activeGrouping).first { $0.id == groupID }?.items ?? []
+        return LibraryTitleGroup.sections(for: visibleItems, grouping: activeGrouping).first { $0.id == groupID }?.items ?? []
     }
 
     private func startMoviePlayback(_ item: MediaItem, scope: LibraryBrowseTextQuery.Scope, groupID: String?) {
@@ -1311,7 +1371,7 @@ struct LibraryItemsView: View {
             }
             .id(groupID.map { "catalog.library.\($0).item.\(item.id)" } ?? item.id)
         #else
-        content(false).id(item.id)
+        content(false).id(groupID.map { "catalog.library.\($0).item.\(item.id)" } ?? item.id)
         #endif
     }
 
@@ -1339,9 +1399,7 @@ struct LibraryItemsView: View {
 
     private func cancelBrowseWork() {
         queryTask?.cancel()
-        #if os(tvOS)
         groupedPageRequest = nil
-        #endif
         jumpRequestID = nil
         scrollTarget = nil
         loading = false
@@ -1361,9 +1419,7 @@ struct LibraryItemsView: View {
 
     private func loadMore(search: LibraryBrowseTextQuery? = nil) {
         guard loadedQuery == query, !loading, !loadingSearchPage, jumpRequestID == nil else { return }
-        #if os(tvOS)
         guard groupedPageRequest == nil else { return }
-        #endif
         let current = query
         let offset = nextOffset
         loadingSearchPage = search != nil
@@ -1384,7 +1440,6 @@ struct LibraryItemsView: View {
         }
     }
 
-    #if os(tvOS)
     private func fillGroupedResults(_ scope: LibraryBrowseTextQuery.Scope?) async {
         guard let scope, scope == groupedFillScope, !loading, !Task.isCancelled else { return }
         let request = UUID()
@@ -1406,7 +1461,6 @@ struct LibraryItemsView: View {
                   nextOffset > offset, items.count > count else { return }
         }
     }
-    #endif
 
     private func jump(_ letter: String) {
         guard canJump else { return }

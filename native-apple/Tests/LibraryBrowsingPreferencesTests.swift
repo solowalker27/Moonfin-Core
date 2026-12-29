@@ -63,7 +63,7 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         let movies = ratings.enumerated().map { index, rating in
             MediaItem(id: String(index), name: "Movie \(index)", type: "Movie", officialRating: rating)
         }
-        let sections = LibraryMovieGroup.sections(for: movies, grouping: .parentalRating)
+        let sections = LibraryTitleGroup.sections(for: movies, grouping: .parentalRating)
         XCTAssertEqual(sections.map(\.title), ["TV-G", "TV-Y7-FV", "GB-12", "PG-13", "R", "Regional TV-MA",
                                                "NC-17", "GB-18", "Generic label", "NR", "Other", "Unknown", "Unrated"])
         XCTAssertEqual(sections.first { $0.title == "R" }?.items.map(\.id), ["1", "5"])
@@ -76,7 +76,7 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
             MediaItem(id: "b", name: "Movie B", type: "Movie", genres: ["Comedy"]),
             MediaItem(id: "c", name: "Movie C", type: "Movie"),
         ]
-        let groups = LibraryMovieGroup.sections(for: movies, grouping: .genres)
+        let groups = LibraryTitleGroup.sections(for: movies, grouping: .genres)
         XCTAssertEqual(groups.map(\.title), ["Comedy", "Western", "Other"])
         XCTAssertEqual(groups.map { $0.items.map(\.id) }, [["a", "b"], ["a"], ["c"]])
     }
@@ -89,7 +89,7 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
             MediaItem(id: "c", name: "Movie C", type: "Movie", studios: []),
             MediaItem(id: "d", name: "Movie D", type: "Movie", studios: [.init(name: "")]),
         ]
-        let groups = LibraryMovieGroup.sections(for: movies, grouping: .studio)
+        let groups = LibraryTitleGroup.sections(for: movies, grouping: .studio)
         XCTAssertEqual(groups.map(\.title), ["A24", "Warner Bros.", "Unknown"])
         XCTAssertEqual(groups.map { $0.items.map(\.id) }, [["a"], ["a", "b"], ["c"]])
     }
@@ -133,6 +133,89 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         XCTAssertFalse(try fields(kind: .movies, folderView: true, group: .media(offset: 0)).contains("Studios"))
         XCTAssertFalse(try fields(kind: .movies, folderView: true, group: .directories).contains("Studios"))
         XCTAssertFalse(try fields(kind: .mixed, folderView: false, group: .media(offset: 0)).contains("Studios"))
+    }
+    #endif
+
+    #if os(iOS)
+    func testPhoneTitleGroupingRequestsOnlyScopedFlatMovieAndSeriesMetadata() throws {
+        let session = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://jellyfin.example")), serverName: "Fixture",
+                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "phone")
+        let browser = JellyfinFolderBrowse(server: .init(session: session))
+        let filter = LibraryBrowseFilters(years: [1994])
+        func query(_ kind: JellyfinFolderBrowse.LibraryKind, folders: Bool? = nil,
+                   group: JellyfinFolderBrowse.Group) throws -> [String: String] {
+            let options = LibraryBrowsingPreferences.Options(sort: .title, filters: filter, layout: .grid, folderView: folders)
+            let mode = JellyfinFolderBrowse.LibraryMode(kind: kind, options: options)
+            let request = try browser.request(folderID: "controlled", group: group,
+                                              library: .init(mode: mode, sort: options.sort, filters: options.filters))
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/Users/viewer/Items")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("fixture") == true)
+            let queryItems = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: queryItems.map { ($0.name, $0.value ?? "") })
+        }
+        for (kind, type) in [(JellyfinFolderBrowse.LibraryKind.movies, "Movie"), (.series, "Series")] {
+            let flat = try query(kind, group: .media(offset: 60))
+            XCTAssertEqual(flat["ParentId"], "controlled")
+            XCTAssertEqual(flat["IncludeItemTypes"], type)
+            XCTAssertEqual(flat["ExcludeItemTypes"], "BoxSet")
+            XCTAssertEqual(flat["Recursive"], "true")
+            XCTAssertEqual(flat["Years"], "1994")
+            XCTAssertEqual(flat["StartIndex"], "60")
+            XCTAssertTrue(Set(flat["Fields"]?.split(separator: ",") ?? []).isSuperset(of: ["Genres", "Studios"]))
+            let folder = try query(kind, folders: true, group: .directories)
+            XCTAssertEqual(folder["Recursive"], "false")
+            XCTAssertFalse(folder["Fields"]?.contains("Studios") ?? true)
+            XCTAssertFalse(try query(kind, folders: true, group: .media(offset: 0))["Fields"]?.contains("Studios") ?? true)
+        }
+        XCTAssertFalse(try query(.mixed, folders: false, group: .media(offset: 0))["Fields"]?.contains("Studios") ?? true)
+    }
+
+    func testSeriesGroupingReusesStableIDsAndTrimsRatings() {
+        let series = [
+            MediaItem(id: "series", name: "Series", type: "Series", productionYear: 2017, officialRating: "  TV-G \n",
+                      genres: ["Comedy", "Action"], studios: [.init(name: "A24"), .init(name: "Warner Bros.")]),
+            MediaItem(id: "other", name: "Other Series", type: "Series", officialRating: " \n "),
+        ]
+        for (choice, ids) in [(LibraryBrowsingPreferences.Grouping.genres, ["genre.Action", "genre.Comedy", "genre.Other"]),
+                              (.studio, ["studio.A24", "studio.Warner Bros.", "studio.Unknown"]),
+                              (.parentalRating, ["rating.TV-G", "rating.Unrated"]),
+                              (.decade, ["decade.2010", "decade.unknown"])] {
+            let groups = LibraryTitleGroup.sections(for: series, grouping: choice)
+            XCTAssertEqual(groups.map(\.id), ids)
+            XCTAssertEqual(groups.first?.items.map(\.id), ["series"])
+            XCTAssertEqual(groups.last?.items.map(\.id), ["other"])
+        }
+    }
+    #endif
+
+    #if os(iOS) && targetEnvironment(simulator)
+    @MainActor
+    func testSeedStockIPhoneLibraryGroupingViewers() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard let address = fixture[prefix + "URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let username = fixture[prefix + "USER"], let password = fixture[prefix + "PASSWORD"],
+              let peerName = fixture[prefix + "DECADE_PEER_NAME"], let peerPassword = fixture[prefix + "DECADE_PEER_PASSWORD"],
+              fixture[prefix + "SERIES"] != nil else {
+            throw XCTSkip("Run with the disposable stock iPhone Jellyfin library grouping fixture.")
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        defaults.removeObject(forKey: LibraryBrowsingPreferences.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let peer = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: peerName,
+                                               password: peerPassword, deviceID: accounts.deviceID)
+        let viewer = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: username,
+                                                 password: password, deviceID: accounts.deviceID)
+        XCTAssertEqual(peer.userID, fixture[prefix + "DECADE_PEER_ID"])
+        XCTAssertNotEqual(peer.userID, viewer.userID)
+        try accounts.add(peer)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
     }
     #endif
 }

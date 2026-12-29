@@ -2,6 +2,202 @@ import XCTest
 
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
+    // library_browse_group_by_test.dart covers scoped preferences, duplicate memberships, and all Movie/Series categories.
+    @MainActor
+    func testStockIPhoneJellyfinGroupsMoviesAndSeriesAndReturnsToTheExactCategory() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard let address = fixture[prefix + "URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = fixture[prefix + "KEY"], let movieID = fixture[prefix + "OWNED"],
+              let seriesID = fixture[prefix + "SERIES"], let peer = fixture[prefix + "DECADE_PEER_NAME"],
+              let viewer = fixture[prefix + "USER"] else {
+            throw XCTSkip("Run the disposable stock iPhone Jellyfin library grouping fixture and hosted seed.")
+        }
+        continueAfterFailure = false
+        func id(_ name: String) throws -> String { try XCTUnwrap(fixture[prefix + name]) }
+        struct Receipt: Decodable {
+            struct Page: Decodable, Equatable {
+                let parent: String
+                let role: String?
+                let authorized: Bool
+                let offset: Int
+                let recursive: String
+                let types: String
+                let fields: String
+            }
+            struct Transport: Decodable {}
+            let pages: [Page]
+            let transport: [Transport]
+            let writes: [String]
+            let serverSearches: Int
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func loadedSecondPage(in parent: String) async throws -> Receipt {
+            var state = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(10)
+            while !state.pages.contains(where: { $0.parent == parent && $0.offset == 60 }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            XCTAssertTrue(state.pages.contains { $0.parent == parent && $0.offset == 60 })
+            return state
+        }
+        let app = XCUIApplication()
+        app.launch()
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let group = app.buttons["catalog.library.group"].firstMatch
+        let category = app.buttons["catalog.library.category"].firstMatch
+        let details = app.navigationBars["Details"]
+        func openTab(_ title: String) {
+            let button = app.tabBars.buttons[title].firstMatch
+            for _ in 0..<4 where !button.isHittable { app.swipeDown() }
+            tap(button)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 10), app.debugDescription)
+        }
+        func openLibrary(_ id: String, named title: String) -> XCUIElement {
+            tap(app.buttons["catalog.library.\(id)"].firstMatch)
+            let bar = app.navigationBars[title]
+            XCTAssertTrue(bar.waitForExistence(timeout: 10), app.debugDescription)
+            return bar
+        }
+        func chooseGrouping(_ title: String) {
+            tap(options)
+            XCTAssertTrue(group.waitForExistence(timeout: 8), "View Options must expose Group By for this flat library.")
+            tap(group)
+            tap(app.buttons[title].firstMatch)
+        }
+        func chooseCategory(_ title: String) {
+            tap(category)
+            tap(app.buttons[title].firstMatch)
+            XCTAssertEqual(category.label, title)
+        }
+        func plainCard(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func groupedCard(_ category: String, _ item: String) -> XCUIElement {
+            app.buttons["catalog.library.\(category).item.\(item)"].firstMatch
+        }
+        func openFromSecondCategory(_ item: String, title: String, library: XCUIElement) async throws {
+            let first = groupedCard("genre.Action", item)
+            let second = groupedCard("genre.Comedy", item)
+            XCTAssertTrue(first.waitForExistence(timeout: 8), app.debugDescription)
+            chooseCategory("Comedy")
+            XCTAssertTrue(second.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(first.exists)
+            let before = try await receipt()
+            tap(second)
+            XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(app.staticTexts[title].exists)
+            tap(details.buttons["BackButton"])
+            XCTAssertTrue(library.waitForExistence(timeout: 8))
+            XCTAssertEqual(category.label, "Comedy")
+            XCTAssertTrue(second.isHittable, app.debugDescription)
+            XCTAssertFalse(first.exists)
+            let after = try await receipt()
+            XCTAssertEqual(after.pages, before.pages, "Returning to the selected occurrence should reuse the authorized pages.")
+        }
+        func switchViewer(_ name: String) {
+            openTab("Settings")
+            let accountPicker = app.buttons["Switch or Add Account"]
+            for _ in 0..<6 where !accountPicker.isHittable { app.swipeUp() }
+            tap(accountPicker)
+            let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+            tap(button)
+            openTab("Libraries")
+        }
+        openTab("Libraries")
+        let movieBar = openLibrary(movieID, named: "Metadata Archive")
+        let movie = try id("NEWEST")
+        let missingMovie = try id("UNKNOWN")
+        XCTAssertTrue(plainCard(movie).waitForExistence(timeout: 8))
+        XCTAssertFalse(category.exists)
+        chooseGrouping("Genres")
+        let moviePages = try await loadedSecondPage(in: "owned")
+        XCTAssertEqual(moviePages.pages.filter { $0.parent == "owned" }.map(\.offset), [0, 60])
+        try await openFromSecondCategory(movie, title: "AA New Tide", library: movieBar)
+        XCTAssertTrue(groupedCard("genre.Comedy", try id("RESUME")).exists)
+        chooseCategory("Other")
+        XCTAssertTrue(groupedCard("genre.Other", missingMovie).waitForExistence(timeout: 8))
+        chooseGrouping("Parental Rating")
+        XCTAssertTrue(groupedCard("rating.G", movie).waitForExistence(timeout: 8))
+        chooseCategory("Unrated")
+        XCTAssertTrue(groupedCard("rating.Unrated", missingMovie).waitForExistence(timeout: 8))
+        chooseGrouping("Decade (Year)")
+        XCTAssertTrue(groupedCard("decade.2010", movie).waitForExistence(timeout: 8))
+        chooseCategory("1990s")
+        XCTAssertTrue(groupedCard("decade.1990", try id("RESUME")).waitForExistence(timeout: 8))
+        chooseGrouping("Studio")
+        XCTAssertTrue(groupedCard("studio.A24", movie).waitForExistence(timeout: 8))
+        chooseCategory("Warner Bros.")
+        XCTAssertTrue(groupedCard("studio.Warner Bros.", movie).waitForExistence(timeout: 8))
+        tap(options)
+        tap(app.buttons["Folder View"].firstMatch)
+        XCTAssertTrue(plainCard(try id("FOLDER")).waitForExistence(timeout: 8))
+        XCTAssertFalse(category.exists)
+        tap(options)
+        XCTAssertFalse(group.exists)
+        tap(app.buttons["Folder View"].firstMatch)
+        XCTAssertTrue(groupedCard("studio.A24", movie).waitForExistence(timeout: 8))
+        tap(movieBar.buttons["BackButton"])
+
+        let showsBar = openLibrary(seriesID, named: "Series Archive")
+        let show = try id("SERIES_NEWEST")
+        let missingShow = try id("SERIES_UNKNOWN")
+        XCTAssertTrue(plainCard(show).waitForExistence(timeout: 8))
+        XCTAssertFalse(category.exists)
+        chooseGrouping("Genres")
+        let seriesPages = try await loadedSecondPage(in: "series")
+        XCTAssertEqual(seriesPages.pages.filter { $0.parent == "series" }.map(\.offset), [0, 60])
+        try await openFromSecondCategory(show, title: "AA Group Series", library: showsBar)
+        XCTAssertTrue(groupedCard("genre.Comedy", try id("SERIES_LATE")).exists)
+        chooseGrouping("Parental Rating")
+        XCTAssertTrue(groupedCard("rating.TV-G", show).waitForExistence(timeout: 8))
+        chooseCategory("Unrated")
+        XCTAssertTrue(groupedCard("rating.Unrated", missingShow).waitForExistence(timeout: 8))
+        chooseGrouping("Studio")
+        XCTAssertTrue(groupedCard("studio.A24", show).waitForExistence(timeout: 8))
+        chooseCategory("Warner Bros.")
+        XCTAssertTrue(groupedCard("studio.Warner Bros.", show).waitForExistence(timeout: 8))
+        chooseGrouping("Decade (Year)")
+        XCTAssertTrue(groupedCard("decade.2010", show).waitForExistence(timeout: 8))
+        tap(showsBar.buttons["BackButton"])
+        let originalMovieBar = openLibrary(movieID, named: "Metadata Archive")
+        XCTAssertTrue(groupedCard("studio.A24", movie).waitForExistence(timeout: 8))
+        tap(originalMovieBar.buttons["BackButton"])
+        app.terminate()
+        app.launch()
+        openTab("Libraries")
+        let reopenedShows = openLibrary(seriesID, named: "Series Archive")
+        XCTAssertTrue(groupedCard("decade.2010", show).waitForExistence(timeout: 8))
+        tap(reopenedShows.buttons["BackButton"])
+        switchViewer(peer)
+        let peerMovies = openLibrary(movieID, named: "Metadata Archive")
+        XCTAssertTrue(plainCard(movie).waitForExistence(timeout: 8))
+        XCTAssertFalse(category.exists)
+        tap(peerMovies.buttons["BackButton"])
+        switchViewer(viewer)
+        _ = openLibrary(movieID, named: "Metadata Archive")
+        XCTAssertTrue(groupedCard("studio.A24", movie).waitForExistence(timeout: 8))
+        chooseGrouping("None")
+        XCTAssertTrue(plainCard(movie).waitForExistence(timeout: 8))
+        XCTAssertFalse(category.exists)
+
+        let final = try await receipt()
+        XCTAssertTrue(final.pages.allSatisfy { $0.authorized && ["owned", "series"].contains($0.parent) })
+        XCTAssertEqual(final.pages.filter { $0.role == "peer" }.map(\.offset), [0])
+        for page in final.pages where page.recursive == "true" {
+            XCTAssertEqual(page.types, page.parent == "owned" ? "Movie" : "Series")
+            XCTAssertTrue(Set(page.fields.split(separator: ",")).isSuperset(of: ["Genres", "Studios"]))
+        }
+        XCTAssertTrue(final.pages.filter { $0.recursive == "false" }.allSatisfy { !$0.fields.contains("Studios") })
+        XCTAssertTrue(final.transport.isEmpty)
+        XCTAssertTrue(final.writes.isEmpty && final.serverSearches == 0)
+    }
+
     // test/data/viewmodels/library_browse_search_test.dart
     @MainActor
     func testStockJellyfinBrowseSearchKeepsTheExactLibraryPagesAndQueryOnBack() async throws {
