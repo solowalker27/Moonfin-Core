@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV Series Add to Playlist | Audit Jellyfin's stock ordered episode expansion for exact private destinations | Verify full authorized membership, duplicates and already-present episodes, and native Siri return. |
 | Jellyfin iPhone standalone Guide Record the current airing | Audit Record Now and the existing Complete Showing choices | Verify the exact active recording and fresh Guide status after one accepted request. |
-| Jellyfin Movie Direct Play with explicit AAC and text captions | Audit exact embedded MOV_TEXT and authorized external SRT selection on iPhone and Apple TV | Verify selected audio and text cue at original EDL, with safe exact fallback. |
+| Jellyfin iPhone Direct Play with explicit AAC on an alternate Movie edition | Audit exact authorized original, edition scope and versioned EDL | Verify selected source, audible track, and safe fallback with unchanged sibling editions. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone and Apple TV Direct Play with explicit AAC and text captions, `2fbb10bd6`. Signed stock verified the selected audio and exact embedded MOV_TEXT or authorized external SRT at original EDL on both platforms. Ambiguous and incompatible sources kept both selected indices and released encoders after accepted Stops. Only the affected iPhone SRT selector repeated after correcting a native control assertion. Both simulators were retired.
 
 - Jellyfin Apple TV Series Library context actions, `7624839fb`. Two signed stock checks verified exact next-episode Resume and fresh Play, one accepted Stop each, four Series-only Favorite and watched writes, and stable Siri reopening and Back to the exact grouped card. The focused fixture was adjusted for Siri action accessibility. Dedicated resources were retired.
 
