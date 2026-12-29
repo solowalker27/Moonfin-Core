@@ -618,13 +618,14 @@ struct LibraryItemsView: View {
     @Environment(Accounts.self) private var accounts: Accounts?
     @Environment(\.catalogDetailDestination) private var genreCollectionDestination
     @State private var genreCollection: (item: MediaItem, scope: LibraryGenreCollectionScope)?
+    @Environment(\.catalogPlayLibraryMovie) private var catalogPlayLibraryMovie
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var selectedLibraryCategory: String?
-    #else
-    @Environment(\.catalogPlayLibraryMovie) private var catalogPlayLibraryMovie
+    @AppStorage("resumePlayback") private var resumePlayback = true
+    #elseif os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     private enum BrowseFocus: Hashable {
         case alphabet
@@ -634,20 +635,32 @@ struct LibraryItemsView: View {
         case title(String, groupID: String? = nil)
     }
 
+    @FocusState private var browseFocus: BrowseFocus?
+    @State private var moviePlaybackReturn: MovieCardSelection?
+    @State private var moviePlaylistReturn: MovieCardSelection?
+    @State private var deferredTVLetter: (letter: String, query: Query)?
+    #endif
+
     private struct MovieCardSelection: Equatable {
         let itemID: String
         let scope: LibraryBrowseTextQuery.Scope
         let search: LibraryBrowseTextQuery?
         let groupID: String?
 
+        #if os(tvOS)
         var focus: BrowseFocus { .title(itemID, groupID: groupID) }
+        #endif
     }
 
     private struct MoviePlaylistSelection: Identifiable {
         let movie: MediaItem
         let card: MovieCardSelection
 
+        #if os(iOS)
+        let id = UUID()
+        #else
         var id: String { movie.id }
+        #endif
     }
 
     private enum MovieCardMutation {
@@ -676,15 +689,10 @@ struct LibraryItemsView: View {
         }
     }
 
-    @FocusState private var browseFocus: BrowseFocus?
     @State private var moviePlaybackTask: Task<Void, Never>?
-    @State private var moviePlaybackReturn: MovieCardSelection?
     @State private var movieCardTask: Task<Void, Never>?
     @State private var moviePlaylist: MoviePlaylistSelection?
-    @State private var moviePlaylistReturn: MovieCardSelection?
     @State private var movieCardError: (title: LocalizedStringKey, message: String)?
-    @State private var deferredTVLetter: (letter: String, query: Query)?
-    #endif
     @State private var groupedPageRequest: UUID?
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
     @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
@@ -1031,7 +1039,6 @@ struct LibraryItemsView: View {
             showsAlphabetPicker = false
             scrollTarget = nil
         }
-        #if os(tvOS)
         .alert(movieCardError?.title ?? "Could Not Update Movie", isPresented: Binding(
             get: { movieCardError != nil },
             set: { if !$0 { movieCardError = nil } }
@@ -1040,6 +1047,7 @@ struct LibraryItemsView: View {
         } message: { error in
             Text(error.message)
         }
+        #if os(tvOS)
         .sheet(item: $moviePlaylist, onDismiss: restoreMoviePlaylistFocus) { selection in
             if let server = catalog.server, authorizesMovieCard(selection.card) {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.movie,
@@ -1058,11 +1066,20 @@ struct LibraryItemsView: View {
             moviePlaybackReturn = nil
             if authorizesMovieCard(selection) { browseFocus = selection.focus }
         }
+        #elseif os(iOS)
+        .sheet(item: $moviePlaylist) { selection in
+            if let server = catalog.server, authorizesPhoneMoviePlaylist(selection) {
+                AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.movie,
+                                     privatePlaylistIsCurrent: { authorizesPhoneMoviePlaylist(selection) },
+                                     verifiesPrivatePlaylistMembership: true)
+            }
+        }
         #endif
         .onDisappear {
             cancelBrowseWork()
-            #if os(tvOS)
             moviePlaybackTask?.cancel()
+            #if os(iOS)
+            movieCardTask?.cancel()
             #endif
         }
     }
@@ -1361,7 +1378,11 @@ struct LibraryItemsView: View {
     }
 
     @ViewBuilder private func flatResults(_ items: [MediaItem], groupID: String? = nil) -> some View {
+        #if os(iOS)
+        let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections || phoneMovieActionScope != nil
+        #else
         let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
+        #endif
         switch options.layout {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
@@ -1415,6 +1436,11 @@ struct LibraryItemsView: View {
         }
     }
 
+    private func authorizesMovieCard(_ selection: MovieCardSelection) -> Bool {
+        searchScope == selection.scope && activeSearch == selection.search &&
+            visibleItems.contains { $0.id == selection.itemID && $0.type == "Movie" }
+    }
+
     #if os(tvOS)
     private var returnsToTVAlphabet: Bool {
         canJump && catalog.server?.session.kind == .jellyfin && library?.type == "CollectionFolder"
@@ -1423,11 +1449,6 @@ struct LibraryItemsView: View {
 
     private func focusTVAlphabet() {
         browseFocus = .alphabet
-    }
-
-    private func authorizesMovieCard(_ selection: MovieCardSelection) -> Bool {
-        searchScope == selection.scope && activeSearch == selection.search &&
-            visibleItems.contains { $0.id == selection.itemID && $0.type == "Movie" }
     }
 
     private func startMoviePlayback(_ item: MediaItem, scope: LibraryBrowseTextQuery.Scope, groupID: String?) {
@@ -1533,7 +1554,94 @@ struct LibraryItemsView: View {
     }
     #endif
 
-    private func browseTile<Content: View>(_ item: MediaItem, groupID: String? = nil,
+    #if os(iOS)
+    private var phoneMovieActionScope: LibraryBrowseTextQuery.Scope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, library?.collectionType?.lowercased() == "movies",
+              accounts?.kidsMode.isEnabled != true, folderMode?.folderView != true else { return nil }
+        return searchScope
+    }
+
+    private func authorizesPhoneMovieCard(_ selection: MovieCardSelection) -> Bool {
+        guard phoneMovieActionScope == selection.scope, authorizesMovieCard(selection) else { return false }
+        if !showsGroupedResults { return selection.groupID == nil }
+        let categories = LibraryTitleGroup.sections(for: visibleItems, grouping: activeGrouping)
+        let category = categories.first { $0.id == selectedLibraryCategory } ?? categories.first
+        return category?.id == selection.groupID && category?.items.contains { $0.id == selection.itemID } == true
+    }
+
+    private func authorizesPhoneMoviePlaylist(_ selection: MoviePlaylistSelection) -> Bool {
+        moviePlaylist?.id == selection.id && kidsModePolicy.allows(.editLibrary) && authorizesPhoneMovieCard(selection.card)
+    }
+
+    private var phoneMovieActionInProgress: Bool {
+        moviePlaybackTask != nil || movieCardTask != nil || moviePlaylist != nil
+    }
+
+    @ViewBuilder private func phoneMovieContextActions(_ movie: MediaItem, selection: MovieCardSelection) -> some View {
+        let watched = movie.userData?.played == true
+        let favorite = movie.userData?.isFavorite == true
+        let hasProgress = (movie.userData?.positionTicks ?? 0) > 0 && !watched
+        let identifier = "catalog.library.movie."
+        if let catalogPlayLibraryMovie, let viewer = selection.scope.query.session {
+            Button(resumePlayback && hasProgress ? "Resume" : "Play", systemImage: "play.fill") {
+                guard !phoneMovieActionInProgress else { return }
+                let intent = NativeMediaBarActivation.Intent(item: movie, accountID: viewer.accountID, source: .libraryMovie) {
+                    authorizesPhoneMovieCard(selection)
+                }
+                guard intent.eligible(policy: kidsModePolicy) else { return }
+                moviePlaybackTask = Task {
+                    defer { moviePlaybackTask = nil }
+                    _ = await catalogPlayLibraryMovie(intent)
+                }
+            }
+            .accessibilityIdentifier(identifier + "play." + movie.id)
+            .disabled(phoneMovieActionInProgress)
+        }
+        Button(watched ? "Mark Unwatched" : "Mark Watched", systemImage: watched ? "eye.slash" : "eye") {
+            updatePhoneMovieCard(.watched(!watched), selection: selection)
+        }
+        .accessibilityIdentifier(identifier + "watched." + movie.id)
+        .disabled(phoneMovieActionInProgress)
+        Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "heart.fill" : "heart") {
+            updatePhoneMovieCard(.favorite(!favorite), selection: selection)
+        }
+        .accessibilityIdentifier(identifier + "favorite." + movie.id)
+        .disabled(phoneMovieActionInProgress)
+        if kidsModePolicy.allows(.editLibrary) {
+            Button("Add to Playlist", systemImage: "music.note.list") {
+                guard !phoneMovieActionInProgress, authorizesPhoneMovieCard(selection) else { return }
+                moviePlaylist = MoviePlaylistSelection(movie: movie, card: selection)
+            }
+            .accessibilityIdentifier(identifier + "playlist." + movie.id)
+            .disabled(phoneMovieActionInProgress)
+        }
+    }
+
+    private func updatePhoneMovieCard(_ mutation: MovieCardMutation, selection: MovieCardSelection) {
+        func isCurrent() -> Bool { authorizesPhoneMovieCard(selection) }
+        guard !phoneMovieActionInProgress, isCurrent() else { return }
+        movieCardTask = Task {
+            defer { movieCardTask = nil }
+            do {
+                switch mutation {
+                case .watched(let watched):
+                    try await catalog.updateJellyfinMovieWatched(itemID: selection.itemID, enabled: watched, isCurrent: isCurrent)
+                case .favorite(let favorite):
+                    try await catalog.updateJellyfinFavorite(itemID: selection.itemID, type: "Movie", enabled: favorite, isCurrent: isCurrent)
+                }
+                guard !Task.isCancelled, isCurrent(), mutation.removesMovie(from: selection.scope.query.filters) else { return }
+                cancelBrowseWork()
+                items.removeAll { $0.id == selection.itemID }
+                // Every following result shifts one server position when the Movie leaves the current filter.
+                nextOffset = max(0, nextOffset - 1)
+            } catch where !Task.isCancelled && isCurrent() {
+                movieCardError = (mutation.errorTitle, error.localizedDescription)
+            } catch {}
+        }
+    }
+    #endif
+
+    @ViewBuilder private func browseTile<Content: View>(_ item: MediaItem, groupID: String? = nil,
                                            @ViewBuilder content: (Bool) -> Content) -> some View {
         #if os(tvOS)
         let scope = searchScope
@@ -1595,8 +1703,17 @@ struct LibraryItemsView: View {
                 }
             }
             .id(groupID.map { "catalog.library.\($0).item.\(item.id)" } ?? item.id)
-        #else
-        content(false).id(groupID.map { "catalog.library.\($0).item.\(item.id)" } ?? item.id)
+        #elseif os(iOS)
+        let identifier = groupID.map { "catalog.library.\($0).item.\(item.id)" } ?? item.id
+        if let scope = phoneMovieActionScope,
+           let movie = NativeMediaBarActivation.libraryPlayableMovie(catalog.resolved(item), policy: kidsModePolicy) {
+            let selection = MovieCardSelection(itemID: movie.id, scope: scope, search: activeSearch, groupID: groupID)
+            content(movie.userData?.isFavorite == true)
+                .contextMenu { phoneMovieContextActions(movie, selection: selection) }
+                .id(identifier)
+        } else {
+            content(false).id(identifier)
+        }
         #endif
     }
 

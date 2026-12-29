@@ -589,6 +589,237 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(final.transport.isEmpty)
     }
 
+    // The pinned Library grid and list send their exact long-pressed Movie into context_action.dart.
+    @MainActor
+    func testStockJellyfinIPhoneLibraryMovieContextActionsInGridAndList() async throws {
+        struct Receipt: Decodable {
+            struct PlaylistWrite: Decodable {
+                let path: String
+                let item: String
+                let method: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct Mutation: Decodable {
+                let endpoint: String
+                let item: String
+                let method: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct PlaylistRead: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+            }
+            let transport: [TransportReport]
+            let details: [SearchPlaybackReceipt.Detail]
+            let writes: [PlaylistWrite]
+            let mutationWrites: [Mutation]
+            let playlistReads: [PlaylistRead]
+            let wrongViewer: Int
+            let outsidePages: Int
+            let serverSearches: Int
+        }
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard fixture["MOONFIN_IPHONE_LIBRARY_MOVIE_ACTIONS"] == "1",
+              let address = fixture[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1" else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Movie Library actions fixture.")
+        }
+        func id(_ key: String) throws -> String { try XCTUnwrap(fixture[prefix + key]) }
+        let key = try id("KEY")
+        let resume = try id("RESUME")
+        let fresh = try id("FRESH")
+        let decoy = try id("DECOY")
+        let playlist = try id("PLAYLIST")
+        let otherLists = try [id("PUBLIC_PLAYLIST"), id("PEER_PLAYLIST")]
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "NO", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        try signInToStockJellyfin(in: app, address: address, username: id("USER"), password: id("PASSWORD"))
+        openStockTab("Libraries", in: app)
+        let libraryLink = try app.buttons["catalog.library." + id("OWNED")].firstMatch
+        XCTAssertTrue(libraryLink.waitForExistence(timeout: 8), app.debugDescription)
+        libraryLink.tap()
+        let browse = app.navigationBars["Playback Archive"]
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(browse.waitForExistence(timeout: 8), app.debugDescription)
+        func card(_ item: String) -> XCUIElement { app.buttons["catalog.item." + item].firstMatch }
+        let resumeCard = card(resume)
+        let freshCard = card(fresh)
+        XCTAssertTrue(resumeCard.waitForExistence(timeout: 8) && freshCard.exists, app.debugDescription)
+        XCTAssertFalse(card(decoy).exists)
+        let gridHeight = freshCard.frame.height
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitFor(_ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var current = try await receipt()
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await receipt()
+            }
+            XCTAssertTrue(predicate(current), "The expected exact Stock Jellyfin operation did not finish.")
+            return current
+        }
+        func action(_ type: String, on item: String) -> XCUIElement {
+            app.buttons["catalog.library.movie.\(type).\(item)"].firstMatch
+        }
+        func openMenu(_ item: String, expecting label: String) {
+            XCTAssertTrue(card(item).isHittable, app.debugDescription)
+            card(item).press(forDuration: 0.9)
+            let play = action("play", on: item)
+            XCTAssertTrue(play.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(play.label, label)
+            XCTAssertFalse(action("play", on: item == resume ? fresh : resume).exists)
+            XCTAssertFalse(details.exists)
+        }
+        func cancelMenu(_ item: String) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+            XCTAssertTrue(action("play", on: item).waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        let initial = try await receipt()
+        openMenu(resume, expecting: "Resume")
+        XCTAssertEqual(action("favorite", on: resume).label, "Add to Favorites")
+        XCTAssertEqual(action("watched", on: resume).label, "Mark Watched")
+        XCTAssertEqual(action("playlist", on: resume).label, "Add to Playlist")
+        cancelMenu(resume)
+        let dismissed = try await receipt()
+        XCTAssertEqual(dismissed.details, initial.details)
+        XCTAssertTrue(dismissed.transport.isEmpty && dismissed.writes.isEmpty && dismissed.mutationWrites.isEmpty)
+
+        func mutate(_ type: String, _ label: String, item: String, playTitle: String,
+                    method: String, endpoint: String, count: Int) async throws {
+            let before = try await receipt()
+            openMenu(item, expecting: playTitle)
+            let button = action(type, on: item)
+            XCTAssertEqual(button.label, label)
+            button.tap()
+            let result = try await waitFor { report in
+                report.mutationWrites.count >= count && report.details.count >= before.details.count + 2
+            }
+            let write = try XCTUnwrap(result.mutationWrites.last)
+            XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+            XCTAssertEqual(write.item, item)
+            XCTAssertEqual(write.method, method)
+            XCTAssertEqual(write.endpoint, endpoint)
+            XCTAssertTrue(result.details.dropFirst(before.details.count).allSatisfy { $0.item == item && $0.authorized && $0.status == 200 })
+            XCTAssertEqual(result.transport.count, before.transport.count)
+            XCTAssertTrue(card(item).waitForExistence(timeout: 6), app.debugDescription)
+        }
+        try await mutate("favorite", "Add to Favorites", item: resume, playTitle: "Resume", method: "POST", endpoint: "/UserFavoriteItems", count: 1)
+        try await mutate("favorite", "Remove from Favorites", item: resume, playTitle: "Resume", method: "DELETE", endpoint: "/UserFavoriteItems", count: 2)
+
+        let picker = app.navigationBars["Add to Playlist"]
+        let destination = app.buttons["library-list.item." + playlist].firstMatch
+        func openPlaylistPicker() {
+            openMenu(resume, expecting: "Resume")
+            action("playlist", on: resume).tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 6) && destination.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(otherLists.allSatisfy { !app.buttons["library-list.item." + $0].exists })
+        }
+        openPlaylistPicker()
+        picker.buttons["Cancel"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 6), app.debugDescription)
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.writes.isEmpty)
+        openPlaylistPicker()
+        destination.tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+        let saved = try await receipt()
+        let playlistWrite = try XCTUnwrap(saved.writes.first)
+        XCTAssertEqual(saved.writes.count, 1)
+        XCTAssertTrue(playlistWrite.authorized && (200..<300).contains(playlistWrite.status))
+        XCTAssertEqual(playlistWrite.item, resume)
+        XCTAssertEqual(playlistWrite.method, "POST")
+        XCTAssertEqual(playlistWrite.path, "/Playlists/" + playlist + "/Items")
+        XCTAssertEqual(saved.playlistReads.filter { $0.path == playlistWrite.path && $0.authorized && $0.status == 200 }.count, 2)
+
+        func play(_ item: String, actionTitle: String, source: String, bookmark: Int64) async throws -> String {
+            let before = try await receipt()
+            openMenu(item, expecting: actionTitle)
+            action("play", on: item).tap()
+            let started = try await waitFor { $0.transport.dropFirst(before.transport.count).contains { $0.event == "start" } }
+            let start = try XCTUnwrap(started.transport.dropFirst(before.transport.count).first { $0.event == "start" })
+            XCTAssertEqual(start.item, item)
+            XCTAssertEqual(start.position, bookmark)
+            XCTAssertEqual(start.source, source)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertTrue(start.authorized && start.status == 204)
+            XCTAssertTrue(started.details.dropFirst(before.details.count).contains {
+                $0.item == item && $0.authorized && $0.status == 200 && $0.beforeNegotiation
+            })
+            let session = try XCTUnwrap(start.session)
+            let close = app.playerCloseControl
+            func closeIsVisible() -> Bool {
+                close.exists && close.isHittable && app.showsPlaybackControl(in: close.frame)
+            }
+            let revealPoints = [CGVector(dx: 0.27, dy: 0.60), CGVector(dx: 0.50, dy: 0.51), CGVector(dx: 0.64, dy: 0.55)]
+            for point in revealPoints where !closeIsVisible() {
+                app.coordinate(withNormalizedOffset: point).tap()
+                try await Task.sleep(for: .milliseconds(350))
+            }
+            XCTAssertTrue(closeIsVisible(), app.debugDescription)
+            tap(close.frame, in: app)
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            _ = try await waitFor { $0.transport.contains { $0.event == "stop" && $0.session == session && $0.item == item } }
+            XCTAssertTrue(card(item).waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertFalse(details.exists)
+            return session
+        }
+        let resumeSession = try await play(resume, actionTitle: "Resume", source: id("RESUME_SOURCE"), bookmark: 180_000_000)
+
+        let options = app.buttons["catalog.view-options"].firstMatch
+        XCTAssertTrue(options.isHittable, app.debugDescription)
+        options.tap()
+        let list = app.buttons["List"].firstMatch
+        if !list.exists { app.buttons["View As"].firstMatch.tap() }
+        XCTAssertTrue(list.waitForExistence(timeout: 6), app.debugDescription)
+        list.tap()
+        XCTAssertTrue(freshCard.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertLessThan(freshCard.frame.height, gridHeight)
+
+        let search = app.searchFields.firstMatch
+        if !search.exists { app.swipeDown() }
+        XCTAssertTrue(search.waitForExistence(timeout: 6), app.debugDescription)
+        search.tap()
+        search.typeText("Amber")
+        let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        XCTAssertTrue(freshCard.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(decoy).exists)
+        try await mutate("watched", "Mark Watched", item: fresh, playTitle: "Play", method: "POST", endpoint: "/UserPlayedItems", count: 3)
+        try await mutate("watched", "Mark Unwatched", item: fresh, playTitle: "Play", method: "DELETE", endpoint: "/UserPlayedItems", count: 4)
+        let freshSession = try await play(fresh, actionTitle: "Play", source: id("FRESH_SOURCE"), bookmark: 0)
+        XCTAssertEqual(search.value as? String, "Amber")
+        XCTAssertNotEqual(resumeSession, freshSession)
+
+        freshCard.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 6), app.debugDescription)
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(browse.waitForExistence(timeout: 6) && freshCard.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(search.value as? String, "Amber")
+        let final = try await receipt()
+        XCTAssertEqual(final.transport.filter { $0.event == "start" }.map(\.session), [resumeSession, freshSession])
+        XCTAssertEqual(final.transport.filter { $0.event == "stop" }.map(\.session), [resumeSession, freshSession])
+        XCTAssertTrue(final.transport.allSatisfy { $0.authorized && $0.item != decoy })
+        XCTAssertEqual(final.mutationWrites.count, 4)
+        XCTAssertEqual(final.writes.count, 1)
+        XCTAssertEqual(final.wrongViewer + final.outsidePages + final.serverSearches, 0)
+    }
+
     // search_screen.dart::_resultItemCard and test/ui/widgets/focus/context_action_play_test.dart
     @MainActor
     func testStockJellyfinIPhoneSearchMovieContextPlaysAndResumesTheExactResult() async throws {

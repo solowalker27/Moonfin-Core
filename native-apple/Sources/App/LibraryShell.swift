@@ -916,9 +916,7 @@ struct MoonfinLibraryShell: View {
             let favorites = item.id == LibrariesView.favorites.id
             LibraryItemsView(catalog: catalog, library: favorites ? nil : item,
                              initialFilter: favorites ? .favorite : .all, open: open)
-                #if os(tvOS)
                 .environment(\.catalogPlayLibraryMovie, playAuthorizedCatalogMovie)
-                #endif
         } else if item.type == "Studio" {
             if !kidsModePolicy.enabled {
                 LibraryItemsView(catalog: catalog, library: nil, open: open, studio: item)
@@ -1765,10 +1763,10 @@ extension EnvironmentValues {
     @Entry var catalogDetailDestination: (@MainActor (MediaItem) -> AnyView)? = nil
     @Entry var catalogOpenFullDetails: (@MainActor (MediaItem) -> Void)? = nil
     @Entry var catalogIsAtRoot: Bool = true
+    @Entry var catalogPlayLibraryMovie: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     #if os(tvOS)
     @Entry var opensJellyfinTVTitleLink = false
     @Entry var tvPlaybackIsPresented = false
-    @Entry var catalogPlayLibraryMovie: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     @Entry var tvGuidePlaybackReturn: LiveTVGuidePlaybackReturn?
     #endif
 }

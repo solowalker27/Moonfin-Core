@@ -92,6 +92,8 @@ TV_LIBRARY_DECADE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                          "testSeedAppleTVJellyfinLibraryDecadeViewers")
 IPHONE_INFO_TOUCH_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                           "testStockJellyfinIPhoneTouchReturnsFromPlaybackInfo")
+IPHONE_LIBRARY_MOVIE_ACTIONS_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                                     "testStockJellyfinIPhoneLibraryMovieContextActionsInGridAndList")
 IPHONE_SEARCH_MOVIE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                             "testStockJellyfinIPhoneSearchMovieContextPlaysAndResumesTheExactResult")
 IPHONE_SEARCH_MOVIE_SCOPE_TEST = ("MoonfinNativeTests/NativeSearchSectionsTests/"
@@ -731,8 +733,8 @@ def ordinary_peer(address, administrator, viewer_id):
     return peer, login["User"]["Id"]
 
 
-def arrange_library_card_playlists(address, administrator, viewer, viewer_id, movies):
-    peer, peer_id = ordinary_peer(address, administrator, viewer_id)
+def arrange_library_card_playlists(address, administrator, viewer, viewer_id, movies, *, peer_account=None):
+    peer, peer_id = peer_account or ordinary_peer(address, administrator, viewer_id)
 
     def create(account, user_id, name, first, public=False):
         return account.request("/Playlists", "POST", {
@@ -1479,6 +1481,30 @@ class TVLibraryCardPlaylistRelay(TVLibraryCardPlaybackRelay):
                                                      readback=server.playlist_readback()))
 
 
+class IPhoneLibraryMovieActionsRelay(SearchMoviePlaybackRelay, TVLibraryCardPlaylistRelay):
+    def request_rejection(self, path, query, body):
+        endpoint, _, item = path.rpartition("/")
+        exact_mutations = {"/UserFavoriteItems": self.server.resume_id, "/UserPlayedItems": self.server.fresh_id}
+        if self.command in {"POST", "DELETE"} and endpoint in exact_mutations:
+            if not self.authorized() or "userid" in query or item != exact_mutations[endpoint]:
+                return 403
+        if self.command in {"POST", "DELETE"} and path.startswith("/Playlists"):
+            expected = path == f"/Playlists/{self.server.private_playlist}/Items" and query.get("ids") == self.server.resume_id
+            if not self.authorized() or "userid" in query or not expected or self.command != "POST":
+                return 403
+        return super().request_rejection(path, query, body)
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        endpoint, _, item = path.rpartition("/")
+        if self.command in {"POST", "DELETE"} and endpoint in {"/UserFavoriteItems", "/UserPlayedItems"}:
+            authorized = self.authorized()
+            readback = self.server.action_readback()
+            with self.server.lock:
+                self.server.receipt["mutationWrites"].append(dict(method=self.command, endpoint=endpoint, item=item,
+                    status=status, authorized=authorized, readback=readback))
+
+
 class TVLibraryCardMutationRelay(TVLibraryCardPlaybackRelay):
     do_DELETE = LibraryRelay.exchange
 
@@ -1605,6 +1631,7 @@ def main():
     mode.add_argument("--tv-library-series-groups", action="store_true", help="Exercise Apple TV Series grouping by all stock metadata.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
                       help="Verify native iPhone touch controls after Playback Info closes.")
+    mode.add_argument("--iphone-library-movie-actions", action="store_true", help="Exercise local iPhone Movie cards in Library grid and list.")
     mode.add_argument("--iphone-search-movie-context", action="store_true", help="Exercise local iPhone Search Movie Play and Resume.")
     mode.add_argument("--tv-library-card-watched", action="store_true", help="Exercise Apple TV Movie card watched state.")
     mode.add_argument("--tv-library-card-favorite", action="store_true", help="Exercise Apple TV Movie card Favorites.")
@@ -1645,7 +1672,8 @@ def main():
     uses_playlist_movies = (options.tv_library_card_play or options.tv_library_card_playlist
                             or uses_row_playlist or card_mutation)
     search_movie_context = options.iphone_search_movie_context or options.tv_search_movie_context
-    uses_playback_movies = uses_playlist_movies or options.iphone_info_touch or search_movie_context
+    iphone_library_movie_actions = options.iphone_library_movie_actions
+    uses_playback_movies = uses_playlist_movies or options.iphone_info_touch or search_movie_context or iphone_library_movie_actions
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -1714,6 +1742,8 @@ def main():
         fixture, test, handler = "tv-library-decade", TV_LIBRARY_DECADE_TEST, TVLibraryDecadeRelay
     elif options.iphone_info_touch:
         fixture, test, handler = "iphone-info-touch", IPHONE_INFO_TOUCH_TEST, TVLibraryCardPlaybackRelay
+    elif iphone_library_movie_actions:
+        fixture, test, handler = "iphone-library-movie-actions", IPHONE_LIBRARY_MOVIE_ACTIONS_TEST, IPhoneLibraryMovieActionsRelay
     elif options.iphone_search_movie_context:
         fixture, test, handler = "iphone-search-movie-context", IPHONE_SEARCH_MOVIE_TEST, SearchMoviePlaybackRelay
     elif options.tv_playlist_next:
@@ -1884,10 +1914,29 @@ def main():
                     def playlist_occurrences():
                         return [[entry["Id"], entry["PlaylistItemId"]] for entry in viewer.request(playlist_items_path)["Items"]]
                     initial_occurrences = playlist_occurrences()
-                if options.tv_library_card_playlist:
+                if iphone_library_movie_actions:
+                    playlist_peer = ordinary_peer(address, administrator, viewer_id)
+                if options.tv_library_card_playlist or iphone_library_movie_actions:
                     playlists, initial_membership, playlist_readback = arrange_library_card_playlists(
-                        address, administrator, viewer, viewer_id, fixture_values)
+                        address, administrator, viewer, viewer_id, fixture_values,
+                        peer_account=playlist_peer if iphone_library_movie_actions else None)
                     fixture_values.update(playlists)
+                if iphone_library_movie_actions:
+                    action_peer, _ = playlist_peer
+                    action_peer.request(f"/UserFavoriteItems/{fixture_values['RESUME']}", "POST")
+                    viewer.request(f"/UserFavoriteItems/{fixture_values['DECOY']}", "POST")
+
+                    def action_readback():
+                        def read(account, name):
+                            status = account.request(f"/UserItems/{fixture_values[name]}/UserData")
+                            return {key: status[key] for key in ("IsFavorite", "Played", "PlaybackPositionTicks")}
+                        return dict(resume=read(viewer, "RESUME"), fresh=read(viewer, "FRESH"), outside=read(viewer, "DECOY"),
+                                    peerResume=read(action_peer, "RESUME"), peerFresh=read(action_peer, "FRESH"))
+
+                    initial_actions = action_readback()
+                    assert initial_actions["resume"] == dict(IsFavorite=False, Played=False, PlaybackPositionTicks=180_000_000)
+                    assert initial_actions["fresh"] == dict(IsFavorite=False, Played=False, PlaybackPositionTicks=0)
+                    assert initial_actions["outside"]["IsFavorite"] and initial_actions["peerResume"]["IsFavorite"]
                 if card_mutation:
                     peer, _ = ordinary_peer(address, administrator, viewer_id)
                     target = f"/UserItems/{fixture_values['RESUME']}/UserData"
@@ -1998,9 +2047,15 @@ def main():
                             relay.intercepted = False
                         else:
                             relay.receipt.update(chapters=chapters, runtimeTicks=duration)
-                    if options.tv_library_card_playlist:
+                    if options.tv_library_card_playlist or iphone_library_movie_actions:
                         relay.playlist_readback = playlist_readback
                         relay.receipt.update(writes=[], lists=[], playlistReads=[], initialMembership=initial_membership)
+                    if iphone_library_movie_actions:
+                        relay.movie_ids = {fixture_values[name] for name in ("RESUME", "FRESH", "DECOY")}
+                        relay.resume_id, relay.fresh_id = fixture_values["RESUME"], fixture_values["FRESH"]
+                        relay.private_playlist = fixture_values["PLAYLIST"]
+                        relay.action_readback = action_readback
+                        relay.receipt.update(details=[], mutationWrites=[], initialActions=initial_actions)
                     if card_mutation:
                         relay.mutation_readback = mutation_readback
                         relay.source_readback = source_readback
@@ -2024,7 +2079,7 @@ def main():
                     print(f"Stock Jellyfin verified the final movie's real chapters {chapters} and {duration} runtime ticks.", flush=True)
                 elif options.tv_playlist_row_play:
                     print("Stock Jellyfin verified both repeated occurrences, their order, and the original bookmark.", flush=True)
-                elif options.tv_library_card_playlist:
+                elif options.tv_library_card_playlist or iphone_library_movie_actions:
                     print("Stock Jellyfin verified private playlist ownership, the public decoy, and exact initial membership.", flush=True)
                 elif card_mutation:
                     print(f"Stock Jellyfin verified both ordinary viewers and their exact {state_field} states.", flush=True)
@@ -2075,6 +2130,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_MOVIE_GENRE_COLLECTION_QUEUE":
                         "1" if options.tv_movie_genre_collection_queue else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_MOVIE_ACTIONS": "1" if iphone_library_movie_actions else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_TV_SEARCH_MOVIE_CONTEXT": "1" if options.tv_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_CARD_MUTATION":
@@ -2282,6 +2338,32 @@ def main():
                                                                      for item in relay.favorite_items]
                         assert relay.receipt["writes"] == ["DELETE"] * len(selections)
                         assert not relay.receipt["unexpectedFavoriteDeletes"] and not relay.receipt["transport"]
+                    if iphone_library_movie_actions:
+                        resume, fresh = fixture_values["RESUME"], fixture_values["FRESH"]
+                        changes = relay.receipt["mutationWrites"]
+                        assert [(event["method"], event["endpoint"], event["item"]) for event in changes] == [
+                            ("POST", "/UserFavoriteItems", resume), ("DELETE", "/UserFavoriteItems", resume),
+                            ("POST", "/UserPlayedItems", fresh), ("DELETE", "/UserPlayedItems", fresh)]
+                        expected_changes = [("resume", "IsFavorite", True), ("resume", "IsFavorite", False),
+                                            ("fresh", "Played", True), ("fresh", "Played", False)]
+                        for event, (item, field, desired) in zip(changes, expected_changes):
+                            assert event["authorized"] and 200 <= event["status"] < 300 and event["readback"][item][field] == desired
+                            assert all(event["readback"][key] == initial_actions[key] for key in ("outside", "peerResume", "peerFresh"))
+                        final_actions, final_lists = action_readback(), playlist_readback()
+                        relay.receipt.update(finalActions=final_actions, finalMembership=final_lists)
+                        assert all(final_actions[key] == initial_actions[key] for key in ("outside", "peerResume", "peerFresh"))
+                        assert final_lists["selected"] == initial_membership["selected"] + [resume]
+                        assert all(final_lists[key] == initial_membership[key] for key in ("other", "public", "peer"))
+                        write, = relay.receipt["writes"]
+                        assert write["authorized"] and 200 <= write["status"] < 300 and write["item"] == resume
+                        assert write["method"] == "POST" and write["path"] == f"/Playlists/{fixture_values['PLAYLIST']}/Items"
+                        starts = [event for event in relay.receipt["transport"] if event["event"] == "start"]
+                        stops = [event for event in relay.receipt["transport"] if event["event"] == "stop"]
+                        assert [(event["item"], event["position"], event["source"]) for event in starts] == [
+                            (resume, 180_000_000, fixture_values["RESUME_SOURCE"]), (fresh, 0, fixture_values["FRESH_SOURCE"])]
+                        assert len(stops) == 2 and [event["session"] for event in stops] == [event["session"] for event in starts]
+                        assert all(event["authorized"] and event["status"] == 204 and event["method"] == "DirectPlay"
+                                   for event in starts + stops)
                     if search_movie_context:
                         final = peer.request(peer_bookmark_path)["PlaybackPositionTicks"]
                         relay.receipt["peerFinalBookmark"] = final
