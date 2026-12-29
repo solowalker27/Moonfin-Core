@@ -51,7 +51,8 @@ final class NativePlayerSession {
     }
 
     var canUseCompatibilityPlayback: Bool {
-        guard let stream, !compatibilityAttempted, prompt != nil, !hasExplicitPlexTracks else { return false }
+        guard let stream, !compatibilityAttempted, prompt != nil, !hasExplicitPlexTracks,
+              request.trackSelection?.nativeJellyfinMovieSubRip == nil else { return false }
         if request.localURL != nil {
             guard request.downloadedMatroskaPlayback?.permits(request, url: stream.url) == true else { return false }
         } else {
@@ -588,6 +589,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var forceTranscoding = false
     @ObservationIgnored private var qualityOverride: StreamingQuality?
     @ObservationIgnored private var fallbackPosition: Double?
+    @ObservationIgnored private var preparedMovieSubRipAwaitingEdlChoice: PreparedItem?
 
     init(
         request: PlaybackRequest,
@@ -687,6 +689,11 @@ final class NativePlayerSession {
             } catch {
                 guard generation == attempt, !Task.isCancelled else { return }
                 isLoading = false
+                #if os(iOS)
+                if preparedNativeItem?.jellyfinNativeMovieSubRip != nil {
+                    preparedMovieSubRipAwaitingEdlChoice = preparedNativeItem
+                }
+                #endif
                 prompt = .edit(error.localizedDescription)
                 return
             }
@@ -713,7 +720,7 @@ final class NativePlayerSession {
         } catch {
             guard generation == attempt, !Task.isCancelled else { return }
             isLoading = false
-            prompt = .playback(error.localizedDescription, canTranscode: canTranscode)
+            prompt = .playback(error.localizedDescription, canTranscode: canTranscode && !(error is JellyfinMovieSubtitleFailure))
         }
     }
 
@@ -732,7 +739,10 @@ final class NativePlayerSession {
         } else if let stream {
             let initialTime = fallbackPosition ?? Double(max(0, request.resumeTicks)) / 10_000_000
             let attempt = generation
-            await install(stream: stream, policy: nil, initialTime: initialTime, attempt: attempt, restoresSeriesPrimarySubtitle: true)
+            let prepared = preparedMovieSubRipAwaitingEdlChoice
+            preparedMovieSubRipAwaitingEdlChoice = nil
+            await install(stream: stream, policy: nil, initialTime: initialTime, attempt: attempt,
+                          preparedItem: prepared, restoresSeriesPrimarySubtitle: true)
             restoreSecondarySubtitle(attempt: attempt)
         }
     }
@@ -2086,6 +2096,7 @@ final class NativePlayerSession {
 
     func stop(confirmsPlexEncoderRelease: Bool = false) {
         generation += 1
+        preparedMovieSubRipAwaitingEdlChoice = nil
         nextUpWindow = .outside
         finishedPlexNextUpFile = nil
         finishedPlexNextUpSplitChild = nil
@@ -2382,6 +2393,7 @@ final class NativePlayerSession {
         #if os(iOS) || os(tvOS)
         var jellyfinHLSAudioSubtitleOff: PreparedNativeSubtitleOff?
         var jellyfinNativeMovieSubtitleOff: PreparedNativeSubtitleOff?
+        var jellyfinNativeMovieSubRip: (trackID: Int, cues: PlaybackSubtitleCues)?
         #endif
     }
 
@@ -2419,8 +2431,15 @@ final class NativePlayerSession {
             return try await prepareJellyfinEmbeddedPGS(bitmap, selection: selection, using: server, attempt: attempt)
         }
         #if os(iOS) || os(tvOS)
-        if let selection = request.trackSelection, selection.prefersNativeJellyfinMovieSubtitleOff {
-            return try await prepareJellyfinNativeMovieSubtitleOff(selection, using: server, attempt: attempt)
+        if let selection = request.trackSelection {
+            #if os(iOS)
+            let subRip = selection.nativeJellyfinMovieSubRip
+            #else
+            let subRip: PlaybackSubtitleTrack? = nil
+            #endif
+            if selection.prefersNativeJellyfinMovieSubtitleOff || subRip != nil {
+                return try await prepareJellyfinNativeMovieSubtitle(selection, subRip: subRip, using: server, attempt: attempt)
+            }
         }
         #endif
         guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
@@ -2445,8 +2464,8 @@ final class NativePlayerSession {
     }
 
     #if os(iOS) || os(tvOS)
-    private func prepareJellyfinNativeMovieSubtitleOff(
-        _ selection: PlaybackTrackSelection, using server: PlaybackServer, attempt: Int
+    private func prepareJellyfinNativeMovieSubtitle(
+        _ selection: PlaybackTrackSelection, subRip: PlaybackSubtitleTrack?, using server: PlaybackServer, attempt: Int
     ) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
@@ -2455,7 +2474,7 @@ final class NativePlayerSession {
               request.isMovie, !request.isEpisode, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
-              selection.subtitles == .off, selection.audioIndex == nil,
+              selection.subtitles == .off || subRip != nil, selection.audioIndex == nil,
               let sourceID = selection.sourceID, request.mediaSourceID == sourceID,
               sourceID.caseInsensitiveCompare(request.itemID) == .orderedSame else { return nil }
 
@@ -2464,24 +2483,48 @@ final class NativePlayerSession {
             resolved = try await server.resolve(preferringNativeJellyfinSubtitle: true)
         } catch {
             try Task.checkCancellation()
+            if subRip != nil { throw error }
             return nil
         }
         if attempt == generation, !Task.isCancelled,
-           resolved.sourceID?.caseInsensitiveCompare(sourceID) == .orderedSame,
+           let resolvedSource = resolved.sourceID, resolvedSource.caseInsensitiveCompare(sourceID) == .orderedSame,
            resolved.method == "DirectPlay", !resolved.usesServerEncoder,
-           ["MP4", "MOV"].contains(resolved.information?.container ?? ""),
-           var item = try? await prepareItem(for: resolved),
-           let off = await PreparedNativeSubtitleOff(asset: item.playerItem.asset),
-           attempt == generation, !Task.isCancelled, off.apply(to: item.playerItem) {
-            item.jellyfinNativeMovieSubtitleOff = off
-            return (resolved, item)
+           ["MP4", "MOV"].contains(resolved.information?.container ?? "") {
+            let cue: (trackID: Int, cues: PlaybackSubtitleCues)?
+            if let subRip {
+                guard resolved.externalSubtitles.filter({ $0.id == subRip.id }) == [subRip],
+                      PlaybackHTTP.sameOrigin(server.baseURL, resolved.url) else {
+                    throw JellyfinMovieSubtitleFailure.unavailable
+                }
+                let client = PlaybackSubtitleClient(baseURL: server.baseURL, authorization: request.authorization,
+                                                   itemID: request.itemID, mediaSourceID: resolvedSource)
+                do {
+                    cue = (subRip.id, try await client.loadExactSubRip(trackID: subRip.id))
+                } catch {
+                    try Task.checkCancellation()
+                    throw JellyfinMovieSubtitleFailure.unavailable
+                }
+            } else {
+                cue = nil
+            }
+            if attempt == generation, !Task.isCancelled,
+               var item = try? await prepareItem(for: resolved),
+               let off = await PreparedNativeSubtitleOff(asset: item.playerItem.asset),
+               attempt == generation, !Task.isCancelled, off.apply(to: item.playerItem) {
+                item.jellyfinNativeMovieSubtitleOff = off
+                item.jellyfinNativeMovieSubRip = cue
+                return (resolved, item)
+            }
         }
 
-        // If the regular request prepared an unused HLS plan, retire it before negotiating server Off.
+        // Retire an unused HLS plan before negotiating the original explicit server choice.
         let released = await Task { await server.release(resolved, requiresAcceptedEncoderRelease: true) }.value
         try Task.checkCancellation()
         guard attempt == generation else { throw CancellationError() }
-        guard released else { throw PlaybackFailure("Jellyfin did not confirm the unused playback session ended.") }
+        guard released else {
+            if subRip != nil { throw JellyfinMovieSubtitleFailure.unusedEncoder }
+            throw PlaybackFailure("Jellyfin did not confirm the unused playback session ended.")
+        }
         return nil
     }
     #endif
@@ -2899,8 +2942,11 @@ final class NativePlayerSession {
         }
         if let off = prepared.jellyfinNativeMovieSubtitleOff ?? hlsAudioSubtitleOff {
             if off.apply(to: item) {
-                if let externalSubRip, let sidecar = request.trackSelection?.jellyfinExternalSubRip,
-                   let identity = sidecar.episodeIdentity {
+                if let sidecar = prepared.jellyfinNativeMovieSubRip {
+                    selectedExternalSubtitle = sidecar.trackID
+                    setExternalSubtitle(sidecar.cues)
+                } else if let externalSubRip, let sidecar = request.trackSelection?.jellyfinExternalSubRip,
+                          let identity = sidecar.episodeIdentity {
                     selectedExternalSubtitle = sidecar.id
                     rememberEpisodeSubtitle(.track(identity))
                     setExternalSubtitle(externalSubRip)

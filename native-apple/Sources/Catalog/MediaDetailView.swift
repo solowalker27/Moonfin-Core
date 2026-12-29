@@ -1334,9 +1334,23 @@ struct MediaDetailView: View {
                 if current.type == "Movie", let scope = preplaySubtitleScope, explicitPrimarySubtitleScope == scope,
                    scope.sourceID == choices.sourceID,
                    scope.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,
-                   details.container == "MP4", choices.subtitles == .off, choices.audioIndex == nil,
+                   details.container == "MP4", choices.audioIndex == nil,
                    !choices.prefersNativeJellyfinExternalPGS {
-                    choices.prefersNativeJellyfinMovieSubtitleOff = true
+                    switch choices.subtitles {
+                    case .off:
+                        choices.prefersNativeJellyfinMovieSubtitleOff = true
+                    #if os(iOS)
+                    case .track(let index):
+                        let sources = current.mediaSources?.filter { $0.id == scope.sourceID }
+                        if sources?.count == 1, details.tracks.filter({ $0.id == index }).count == 1 {
+                            choices.jellyfinExternalSubRip = sources?.first?.subtitleStreams?.tracks.first {
+                                $0.id == index && $0.isJellyfinExternalSubRip
+                            }
+                        }
+                    #endif
+                    default:
+                        break
+                    }
                 }
                 #endif
                 selected.preferredMediaSourceID = choices.sourceID

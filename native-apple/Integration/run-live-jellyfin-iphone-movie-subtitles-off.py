@@ -30,11 +30,48 @@ TV_SEED = DIAGNOSTICS["LIBRARY"]["TV_LIBRARY_CARD_PLAY_SEED"]
 TV_AVKIT = "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVMovieOffClearsTheExactNativeLegibleGroup"
 TV_DIRECT = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsOffKeepsTheExactNativeSource"
 TV_FALLBACK = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsOffKeepsTheExactServerFallback"
+SRT_HOST = "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneMovieSubRipKeepsTheExactNativeAudioAndCue"
+SRT_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieDetailsSubRip"
+SRT_MOVIES = (*MOVIES, {"title": "East Signal Test Feature", "codec": "h264", "encoder": "libx264", "start": 12})
+SRT_CUE = "Original French signal"
 
 
 class NativeMovieRelay(DIAGNOSTICS["DiagnosticRelay"]):
     def catalog_rejection(self, path, query):
         return None
+
+    def exchange(self):
+        route = urlsplit(self.path)
+        refused = getattr(self.server, "refused_subtitle", None)
+        if self.command == "GET" and refused:
+            path = f"/Videos/{refused['item']}/{refused['source']}/Subtitles/{refused['track']}/Stream.js"
+            if route.path == path:
+                self.observe_response(route.path, {}, b"", 302)
+                location = f"http://localhost:{self.server.server_port}/fixture/unexpected-subtitle"
+                self.send_response(302)
+                self.send_header("Location", location)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if route.path == "/fixture/unexpected-subtitle":
+                with self.server.lock:
+                    self.server.receipt["events"].append(dict(event="redirect", item=refused["item"], status=404,
+                                                              authorized=False))
+                return self.reply(404)
+        return super().exchange()
+
+    do_GET = exchange
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if getattr(self.server, "refused_subtitle", None) and path.endswith(".m3u8") and "playsessionid" in query:
+            with self.server.lock:
+                event = next((row for row in reversed(self.server.receipt["events"])
+                              if row["event"] == "hls" and row["session"] == query["playsessionid"]
+                              and "hlsSubtitleMethod" not in row), None)
+                if event:
+                    event["hlsSubtitleMethod"] = query.get("subtitlemethod")
+                    event["hlsSubtitleIndex"] = int(query.get("subtitlestreamindex", "-1"))
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         fields = urlsplit(self.path).path.strip("/").split("/")
@@ -48,9 +85,9 @@ class NativeMovieRelay(DIAGNOSTICS["DiagnosticRelay"]):
         super().reply(status, body, content_type, headers)
 
 
-def write_movies(root, forced):
+def write_movies(root, forced, external_subrip=False):
     media = root / "media"
-    for movie in MOVIES:
+    for movie in SRT_MOVIES if external_subrip else MOVIES:
         folder = media / f"{movie['title']} (2025)"
         (folder / "edl").mkdir(parents=True)
         plain = root / "plain.mp4"
@@ -68,10 +105,13 @@ def write_movies(root, forced):
         captions.unlink()
         (folder / f"{stem}.nfo").write_text(f"<movie><title>{movie['title']}</title><year>2025</year></movie>\n")
         (folder / f"{stem}.de.srt").write_text("1\n00:00:03,000 --> 00:00:35,000\nExternal decoy cue\n")
+        if external_subrip:
+            (folder / f"{stem}.fr.srt").write_text(f"1\n00:00:03,000 --> 00:00:35,000\n{SRT_CUE}\n")
         (folder / "edl" / f"{stem}.edl").write_text(f"0 {movie['start']} 0\n")
 
 
-def prepare(address, forced):
+def prepare(address, forced, external_subrip=False):
+    movies = SRT_MOVIES if external_subrip else MOVIES
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -90,13 +130,13 @@ def prepare(address, forced):
     for _ in range(45):
         items = viewer.request(f"/Users/{user_id}/Items?{query}")["Items"]
         by_title = {row["Name"]: row for row in items if len(row.get("MediaSources", [])) == 1}
-        if all(movie["title"] in by_title for movie in MOVIES):
+        if all(movie["title"] in by_title for movie in movies):
             break
         sleep(1)
     else:
         raise RuntimeError("The ordinary viewer did not receive both stock Movies.")
     candidates = []
-    for movie in MOVIES:
+    for movie in movies:
         item = by_title[movie["title"]]
         source, = item["MediaSources"]
         assert source["Id"].casefold() == item["Id"].casefold()
@@ -107,7 +147,18 @@ def prepare(address, forced):
             assert embedded["Language"] in ("eng", "en") and embedded["IsForced"]
         assert any(track["Codec"] in {"srt", "subrip"} and track["IsExternal"] for track in source["MediaStreams"])
         assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().strip() == f"0 {movie['start']} 0"
-        candidates.append(dict(title=movie["title"], item=item["Id"], source=source["Id"], startTicks=movie["start"] * 10_000_000))
+        candidate = dict(title=movie["title"], item=item["Id"], source=source["Id"], startTicks=movie["start"] * 10_000_000)
+        if external_subrip:
+            sidecar, = [track for track in source["MediaStreams"] if track["IsExternal"]
+                        and track["Codec"] in {"srt", "subrip"} and track["Language"] in {"fra", "fre", "fr"}]
+            assert sidecar["Path"].endswith(".fr.srt") and sidecar["DisplayTitle"]
+            assert [track for track in source["MediaStreams"] if track["Index"] == sidecar["Index"]] == [sidecar]
+            path = f"/Videos/{item['Id']}/{source['Id']}/Subtitles/{sidecar['Index']}/Stream.js"
+            subtitle = viewer.request(path)
+            subtitle_text = subtitle.decode() if isinstance(subtitle, bytes) else json.dumps(subtitle)
+            assert SRT_CUE in subtitle_text
+            candidate.update(track=sidecar["Index"], captionName=sidecar["DisplayTitle"], cue=SRT_CUE)
+        candidates.append(candidate)
     library, = [row["Id"] for row in viewer.request(f"/Users/{user_id}/Views")["Items"] if row["Name"] == LIBRARY]
     caption = "embedded English forced MOV_TEXT" if forced else "embedded MOV_TEXT"
     print(f"Verified canonical stock MP4 sources, actual {caption} and external SRT, and distinct real EDLs.", flush=True)
@@ -121,14 +172,17 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Apple TV selectors and an embedded forced cue.")
+    parser.add_argument("--external-subrip", action="store_true", help="Verify exact iPhone external SubRip startup and refusal.")
     parser.add_argument("--fallback-only", action="store_true",
                         help="Check only the incompatible Movie’s exact server fallback.")
     args = parser.parse_args()
+    if args.external_subrip and args.apple_tv:
+        parser.error("--external-subrip runs the iPhone SubRip batch")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
         root = Path(temp)
-        write_movies(root, forced=args.apple_tv)
+        write_movies(root, forced=args.apple_tv or args.external_subrip, external_subrip=args.external_subrip)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -140,7 +194,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            viewer, password, library, candidates = prepare(address, forced=args.apple_tv)
+            viewer, password, library, candidates = prepare(address, forced=args.apple_tv or args.external_subrip, external_subrip=args.external_subrip)
             with ThreadingHTTPServer(("127.0.0.1", 0), NativeMovieRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.viewer_id = viewer
@@ -152,6 +206,8 @@ def main():
                 relay.inline_scrub = None
                 relay.inline_capture = None
                 relay.recognizes_subtitle_reads = True
+                if args.external_subrip:
+                    relay.refused_subtitle = candidates[2]
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 env = dict(os.environ, **{
@@ -162,7 +218,12 @@ def main():
                     "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF": json.dumps(candidates),
                     "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_SUBTITLES_OFF_FALLBACK": "1" if args.fallback_only else "",
                 })
-                if args.apple_tv:
+                if args.external_subrip:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"] = json.dumps(candidates)
+                    tests = (f"{SRT_UI}UsesExactFallback",) if args.fallback_only else (
+                        SRT_HOST, *(f"{SRT_UI}{case}" for case in ("KeepsExactDirectPlay", "UsesExactFallback", "RefusesRedirect"))
+                    )
+                elif args.apple_tv:
                     env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED"] = library
                     env["TEST_RUNNER_MOONFIN_TV_MOVIE_SUBTITLES_OFF"] = json.dumps(candidates)
                     tests = (TV_SEED, TV_FALLBACK) if args.fallback_only else (TV_SEED, TV_AVKIT, TV_DIRECT, TV_FALLBACK)

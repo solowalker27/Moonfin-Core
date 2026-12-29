@@ -36,6 +36,11 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
+    var nativeJellyfinMovieSubRip: PlaybackSubtitleTrack? {
+        guard let track = jellyfinExternalSubRip, track.isJellyfinExternalSubRip,
+              subtitles == .track(track.id), audioIndex == nil else { return nil }
+        return track
+    }
 
     mutating func changeSource(to id: String?) {
         let next = id?.isEmpty == false ? id : nil

@@ -180,6 +180,17 @@ struct PlaybackServer {
             selectedTracks = nil
         }
         #endif
+        #if os(iOS)
+        let movieSubRip: PlaybackSubtitleTrack? = if request.serverKind == .jellyfin, request.isMovie,
+            !request.isEpisode, !request.isAudio, !request.isLive, request.localURL == nil, !googleCast,
+            jellyfinBitmapSelection == nil, requestedSource == request.mediaSourceID,
+            requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame {
+            selectedTracks?.nativeJellyfinMovieSubRip
+        } else { nil }
+        if movieSubRip != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {
+            selectedTracks = nil
+        }
+        #endif
         if let jellyfinBitmapSelection, request.serverKind == .jellyfin, !googleCast, let requestedSource {
             var selection = selectedTracks ?? PlaybackTrackSelection()
             selection.changeSource(to: requestedSource)
@@ -264,7 +275,12 @@ struct PlaybackServer {
         } else {
             candidate = info.sources.first
         }
-        guard let source = candidate else { throw PlaybackFailure("The server did not provide the selected media source.") }
+        guard let source = candidate else {
+            #if os(iOS)
+            if movieSubRip != nil { throw JellyfinMovieSubtitleFailure.unavailable }
+            #endif
+            throw PlaybackFailure("The server did not provide the selected media source.")
+        }
 
         let urlAndMethod: (URL, String)
         var usesServerEncoder = false
@@ -290,6 +306,20 @@ struct PlaybackServer {
             await releaseRejectedLiveQualitySource(source, sessionID: info.sessionID, quality: quality, preserving: original)
             throw error
         }
+
+        #if os(iOS)
+        if let movieSubRip,
+           info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count != 1
+            || source.information.tracks.filter({ $0.id == movieSubRip.id }).count != 1
+            || source.mediaStreams?.tracks.filter({ $0.id == movieSubRip.id }) != [movieSubRip] {
+            let rejected = Stream(url: urlAndMethod.0, sourceID: source.id, sessionID: info.sessionID,
+                                  liveStreamID: source.liveStreamID, runtime: nil, method: urlAndMethod.1,
+                                  usesServerEncoder: usesServerEncoder)
+            let released = await Task { await release(rejected, requiresAcceptedEncoderRelease: true) }.value
+            try Task.checkCancellation()
+            throw released ? JellyfinMovieSubtitleFailure.unavailable : JellyfinMovieSubtitleFailure.unusedEncoder
+        }
+        #endif
 
         guard var streamURL = URLComponents(url: urlAndMethod.0, resolvingAgainstBaseURL: false),
               PlaybackHTTP.sameOrigin(baseURL, urlAndMethod.0) else {
@@ -984,4 +1014,16 @@ struct PlaybackFailure: LocalizedError {
     var errorDescription: String? { message }
 
     init(_ message: String) { self.message = message }
+}
+
+enum JellyfinMovieSubtitleFailure: LocalizedError {
+    case unavailable
+    case unusedEncoder
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: String(localized: "The selected subtitle is unavailable.")
+        case .unusedEncoder: String(localized: "Jellyfin did not confirm the unused playback session ended.")
+        }
+    }
 }
