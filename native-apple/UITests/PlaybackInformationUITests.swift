@@ -117,6 +117,250 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinIPhoneRecommendationRail(scope: .mixed, visibility: .server)
     }
 
+    @MainActor
+    func testStockJellyfinIPhonePureRecommendationsHonorLibraryVisibility() async throws {
+        struct Stock: Decodable {
+            struct Title: Decodable { let id: String; let title: String; let type: String }
+            struct Scope: Decodable {
+                let parent: String
+                let seedType: String
+                let anchor: Title
+                let tail: Title
+                let seedIDs: [String]
+            }
+            let pureScopes: [Scope]
+            let viewer: String
+            let userHiddenStatuses: [String: Int]
+            let hiddenStatuses: [String: Int]
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let kind: String
+                let types: String?
+                let parent: String?
+                let anchor: String?
+                let caller: String?
+                let bypass: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
+            struct Similar: Decodable { let anchor: String; let items: [Stock.Title] }
+            let recommendations: [Read]
+            let playedSeeds: [Read]
+            let details: [Detail]
+            let writes: [String]
+            let playback: [String]
+            let serverSimilar: [Similar]?
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_IPHONE_PURE_VISIBILITY_RECOMMENDATIONS_"
+        guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
+              let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run with the stock iPhone pure recommendation visibility fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        XCTAssertEqual(stock.pureScopes.map(\.seedType), ["Movie", "Episode"])
+        XCTAssertEqual(stock.userHiddenStatuses.values.sorted(), [200, 200, 200, 200])
+        XCTAssertEqual(stock.hiddenStatuses.values.sorted(), [404, 404])
+        let movies = stock.pureScopes[0]
+        let shows = stock.pureScopes[1]
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: origin, username: user, password: password)
+        let heading = app.staticTexts["catalog.shelf.heading.recommendations:1"].firstMatch
+
+        func changeSetting(_ field: String, to value: String) async throws -> Receipt {
+            let options = app.buttons["home.options"].firstMatch
+            for _ in 0..<12 where !options.isHittable { app.swipeDown() }
+            XCTAssertTrue(options.isHittable, app.debugDescription)
+            options.tap()
+            app.buttons["Edit Home"].tap()
+            if field == "count" {
+                // Rewatch uses the same pure watch-history endpoints, so isolate the recommendation reads.
+                let rewatch = app.switches["home.row.builtin:rewatch"].firstMatch
+                for _ in 0..<12 where !rewatch.isHittable { app.swipeUp() }
+                XCTAssertTrue(rewatch.isHittable, app.debugDescription)
+                if rewatch.value as? String == "1" {
+                    rewatch.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+                }
+                XCTAssertEqual(rewatch.value as? String, "0")
+            }
+            let picker = app.descendants(matching: .any)["home.recommendations." + field].firstMatch
+            for _ in 0..<12 where !picker.isHittable { app.swipeUp() }
+            XCTAssertTrue(picker.isHittable, app.debugDescription)
+            let before = try await receipt()
+            picker.tap()
+            let option = app.buttons[value].firstMatch
+            if option.waitForExistence(timeout: 3) { option.tap() } else { app.staticTexts[value].firstMatch.tap() }
+            app.buttons["Done"].tap()
+            return before
+        }
+
+        func verify(_ scope: Stock.Scope, server: Bool, field: String, value: String) async throws {
+            let before = try await changeSetting(field, to: value)
+            var loaded = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(12)
+            while loaded.recommendations.count <= before.recommendations.count && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                loaded = try await receipt()
+            }
+            let seeds = loaded.playedSeeds.dropFirst(before.playedSeeds.count)
+            XCTAssertEqual(seeds.count, 1)
+            let seed = try XCTUnwrap(seeds.first)
+            XCTAssertEqual(seed.types, scope.seedType)
+            XCTAssertEqual(seed.parent, scope.parent)
+            XCTAssertTrue(seed.authorized && seed.status == 200)
+            let queries = loaded.recommendations.dropFirst(before.recommendations.count)
+            XCTAssertEqual(queries.count, 1)
+            let query = try XCTUnwrap(queries.first)
+            XCTAssertTrue(query.authorized && query.status == 200)
+
+            let supplied: [Stock.Title]
+            let late: Stock.Title
+            if server {
+                XCTAssertEqual(query.kind, "similar")
+                XCTAssertEqual(query.anchor, scope.anchor.id)
+                XCTAssertEqual(query.caller, stock.viewer)
+                XCTAssertEqual(query.bypass, "moonfin")
+                XCTAssertNil(query.parent)
+                var similar = loaded.serverSimilar?.first(where: { $0.anchor == scope.anchor.id })
+                while similar == nil && ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(120))
+                    similar = try await receipt().serverSimilar?.first { $0.anchor == scope.anchor.id }
+                }
+                supplied = try XCTUnwrap(similar).items
+                XCTAssertGreaterThan(supplied.count, 15)
+                XCTAssertTrue(supplied.allSatisfy { $0.type == scope.anchor.type })
+                XCTAssertFalse(Set(supplied.map(\.id)).isDisjoint(with: stock.userHiddenStatuses.keys))
+                XCTAssertTrue(Set(supplied.map(\.id)).isDisjoint(with: stock.hiddenStatuses.keys))
+                late = try XCTUnwrap(supplied.last)
+            } else {
+                XCTAssertEqual(query.kind, "candidates")
+                XCTAssertEqual(query.types, scope.anchor.type)
+                XCTAssertEqual(query.parent, scope.parent)
+                supplied = []
+                late = scope.tail
+            }
+            if scope.seedType == "Episode" {
+                XCTAssertEqual(scope.seedIDs.count, 2)
+                XCTAssertTrue(loaded.details.contains { $0.item == scope.anchor.id && $0.authorized && $0.status == 200 })
+            }
+
+            for _ in 0..<12 where !heading.isHittable { app.swipeUp() }
+            XCTAssertTrue(heading.isHittable, app.debugDescription)
+            XCTAssertEqual(heading.label, "Since you watched " + scope.anchor.title)
+            let rail = try prepareStockRecommendationRail(in: app, below: heading)
+            let viewport = stockRecommendationViewport(in: app, rail: rail)
+            func card(_ id: String) -> XCUIElement { rail.buttons["catalog.item." + id].firstMatch }
+            let tail = card(late.id)
+            XCTAssertFalse(stockRecommendationCardIsVisible(tail, in: viewport))
+            let excluded = Set(stock.hiddenStatuses.keys).union(server ? [] : stock.userHiddenStatuses.keys.sorted())
+            if server {
+                let first = supplied.prefix(2).map { card($0.id) }
+                XCTAssertTrue(first.allSatisfy { stockRecommendationCardIsVisible($0, in: viewport) }, app.debugDescription)
+                XCTAssertLessThan(first[0].frame.midX, first[1].frame.midX)
+            }
+            let originCoordinate = app.coordinate(withNormalizedOffset: .zero)
+            let start = originCoordinate.withOffset(CGVector(dx: viewport.maxX - app.frame.minX - 25,
+                                                             dy: viewport.midY - app.frame.minY))
+            let end = originCoordinate.withOffset(CGVector(dx: viewport.minX - app.frame.minX + 25,
+                                                           dy: viewport.midY - app.frame.minY))
+            let hidden = supplied.filter { stock.userHiddenStatuses[$0.id] != nil }.map { card($0.id) }
+            var sawHidden = false
+            for _ in 0..<22 {
+                sawHidden = sawHidden || hidden.contains { stockRecommendationCardIsVisible($0, in: viewport) }
+                XCTAssertTrue(excluded.allSatisfy { !card($0).exists })
+                if stockRecommendationCardIsVisible(tail, in: viewport) { break }
+                start.press(forDuration: 0.06, thenDragTo: end)
+            }
+            if server { XCTAssertTrue(sawHidden, app.debugDescription) }
+            if scope.seedType == "Episode" { XCTAssertTrue(scope.seedIDs.allSatisfy { !card($0).exists }) }
+            XCTAssertTrue(stockRecommendationCardIsVisible(tail, in: viewport) && tail.isHittable, app.debugDescription)
+            let label = tail.staticTexts[late.title].firstMatch
+            XCTAssertTrue(label.isHittable, app.debugDescription)
+            originCoordinate.withOffset(CGVector(dx: label.frame.midX - app.frame.minX,
+                                                  dy: label.frame.midY - app.frame.minY)).tap()
+            let details = app.navigationBars["Details"]
+            XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+            let title = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", late.title
+            )).firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+            details.buttons["BackButton"].tap()
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8))
+            XCTAssertEqual(heading.label, "Since you watched " + scope.anchor.title)
+            let returnedRail = try XCTUnwrap(stockRecommendationRail(in: app, below: heading), app.debugDescription)
+            let returnedTail = returnedRail.buttons["catalog.item." + late.id].firstMatch
+            XCTAssertTrue(stockRecommendationCardIsVisible(returnedTail, in: stockRecommendationViewport(in: app, rail: returnedRail))
+                          && returnedTail.isHittable, app.debugDescription)
+            let final = try await receipt()
+            XCTAssertEqual(final.recommendations.count, loaded.recommendations.count)
+            XCTAssertEqual(final.playedSeeds.count, loaded.playedSeeds.count)
+            XCTAssertTrue(final.details.contains { $0.item == late.id && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
+        }
+
+        try await verify(movies, server: false, field: "count", value: "1")
+        try await verify(movies, server: true, field: "provider", value: "Media Server")
+        try await verify(shows, server: true, field: "media", value: "TV Shows")
+        try await verify(shows, server: false, field: "provider", value: "Moonfin")
+    }
+
+    @MainActor
+    private func stockRecommendationRail(in app: XCUIApplication, below heading: XCUIElement) -> XCUIElement? {
+        let headingBottom = heading.frame.maxY
+        return app.scrollViews.allElementsBoundByIndex.first {
+            $0.frame.minY >= headingBottom - 1 && $0.frame.minY < headingBottom + 65
+        }
+    }
+
+    @MainActor
+    private func stockRecommendationViewport(in app: XCUIApplication, rail: XCUIElement) -> CGRect {
+        let navigation = app.navigationBars["Home"]
+        let tabs = app.tabBars.firstMatch
+        let top = navigation.exists ? navigation.frame.maxY : app.frame.minY
+        let bottom = tabs.exists ? tabs.frame.minY : app.frame.maxY - 105
+        let content = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: max(0, bottom - top))
+        return rail.frame.intersection(content)
+    }
+
+    @MainActor
+    private func stockRecommendationCardIsVisible(_ item: XCUIElement, in viewport: CGRect) -> Bool {
+        guard item.exists else { return false }
+        let frame = item.frame
+        return viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
+    }
+
+    @MainActor
+    private func prepareStockRecommendationRail(in app: XCUIApplication, below heading: XCUIElement) throws -> XCUIElement {
+        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.73))
+        for _ in 0..<5 {
+            if let rail = stockRecommendationRail(in: app, below: heading),
+               stockRecommendationViewport(in: app, rail: rail).height >= 110 { break }
+            lower.press(forDuration: 0.06, thenDragTo: upper)
+        }
+        let rail = try XCTUnwrap(stockRecommendationRail(in: app, below: heading), app.debugDescription)
+        XCTAssertGreaterThanOrEqual(stockRecommendationViewport(in: app, rail: rail).height, 110, app.debugDescription)
+        return rail
+    }
+
     private enum StockRecommendationVisibility {
         case ordinary, moonfin, server
     }
@@ -241,29 +485,8 @@ final class PlaybackInformationUITests: XCTestCase {
         } else {
             XCTAssertTrue(heading.label.contains(stock.anchor.title))
         }
-        func recommendationRail() -> XCUIElement? {
-            let headingBottom = heading.frame.maxY
-            return app.scrollViews.allElementsBoundByIndex.first {
-                $0.frame.minY >= headingBottom - 1 && $0.frame.minY < headingBottom + 65
-            }
-        }
-        func visibleFrame(of rail: XCUIElement) -> CGRect {
-            let navigation = app.navigationBars["Home"]
-            let tabs = app.tabBars.firstMatch
-            let top = navigation.exists ? navigation.frame.maxY : app.frame.minY
-            let bottom = tabs.exists ? tabs.frame.minY : app.frame.maxY - 105
-            let content = CGRect(x: app.frame.minX, y: top, width: app.frame.width, height: max(0, bottom - top))
-            return rail.frame.intersection(content)
-        }
-        let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
-        let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.73))
-        for _ in 0..<5 {
-            if let rail = recommendationRail(), visibleFrame(of: rail).height >= 110 { break }
-            lower.press(forDuration: 0.06, thenDragTo: upper)
-        }
-        let rail = try XCTUnwrap(recommendationRail(), app.debugDescription)
-        let viewport = visibleFrame(of: rail)
-        XCTAssertGreaterThanOrEqual(viewport.height, 110, app.debugDescription)
+        let rail = try prepareStockRecommendationRail(in: app, below: heading)
+        let viewport = stockRecommendationViewport(in: app, rail: rail)
         let before = try await receipt()
         let serverCards: [Stock.Title]
         let tailItem: Stock.Title
@@ -278,11 +501,6 @@ final class PlaybackInformationUITests: XCTestCase {
             tailItem = stock.tail
         }
         let tail = rail.buttons["catalog.item." + tailItem.id].firstMatch
-        func visible(_ item: XCUIElement, in viewport: CGRect) -> Bool {
-            guard item.exists else { return false }
-            let frame = item.frame
-            return viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
-        }
         if !verifiesVisibility {
             XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
         }
@@ -348,7 +566,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(stock.hiddenStatuses).values.sorted(), [404, 404])
             XCTAssertTrue(seeds.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
         }
-        XCTAssertFalse(visible(tail, in: viewport), "The low-ranked title should be beyond the initial viewport.")
+        XCTAssertFalse(stockRecommendationCardIsVisible(tail, in: viewport), "The low-ranked title should be beyond the initial viewport.")
 
         let originCoordinate = app.coordinate(withNormalizedOffset: .zero)
         let start = originCoordinate.withOffset(CGVector(dx: viewport.maxX - app.frame.minX - 25,
@@ -361,16 +579,16 @@ final class PlaybackInformationUITests: XCTestCase {
         if serverSource {
             XCTAssertFalse(hiddenServerCards.isEmpty)
             let firstPair = serverCards.prefix(2).map { rail.buttons["catalog.item." + $0.id].firstMatch }
-            XCTAssertTrue(firstPair.allSatisfy { visible($0, in: viewport) }, app.debugDescription)
+            XCTAssertTrue(firstPair.allSatisfy { stockRecommendationCardIsVisible($0, in: viewport) }, app.debugDescription)
             XCTAssertLessThan(firstPair[0].frame.midX, firstPair[1].frame.midX)
         }
         for _ in 0..<22 {
-            if visible(tail, in: viewport) { break }
+            if stockRecommendationCardIsVisible(tail, in: viewport) { break }
             start.press(forDuration: 0.06, thenDragTo: end)
             if serverSource && !sawHiddenServerCard { sawHiddenServerCard = hiddenServerButtons.contains(where: \.exists) }
         }
         if serverSource { XCTAssertTrue(sawHiddenServerCard, app.debugDescription) }
-        XCTAssertTrue(visible(tail, in: viewport) && tail.isHittable,
+        XCTAssertTrue(stockRecommendationCardIsVisible(tail, in: viewport) && tail.isHittable,
                       "A title ranked after the initial 15 stays reachable. " + app.debugDescription)
         XCTAssertFalse(rail.buttons["catalog.item." + stock.watched.id].exists)
         for hidden in stock.hiddenIDs ?? [stock.hidden.id] {
@@ -400,9 +618,9 @@ final class PlaybackInformationUITests: XCTestCase {
         details.buttons["BackButton"].tap()
         XCTAssertTrue(details.waitForNonExistence(timeout: 8))
         XCTAssertTrue(heading.isHittable, app.debugDescription)
-        let returnedRail = try XCTUnwrap(recommendationRail(), app.debugDescription)
+        let returnedRail = try XCTUnwrap(stockRecommendationRail(in: app, below: heading), app.debugDescription)
         let returnedTail = returnedRail.buttons["catalog.item." + tailItem.id].firstMatch
-        XCTAssertTrue(visible(returnedTail, in: visibleFrame(of: returnedRail)) && returnedTail.isHittable, app.debugDescription)
+        XCTAssertTrue(stockRecommendationCardIsVisible(returnedTail, in: stockRecommendationViewport(in: app, rail: returnedRail)) && returnedTail.isHittable, app.debugDescription)
         if scope == .mixed {
             let series = try XCTUnwrap(stock.secondAnchor)
             let secondHeading = app.staticTexts["catalog.shelf.heading.recommendations:2"].firstMatch

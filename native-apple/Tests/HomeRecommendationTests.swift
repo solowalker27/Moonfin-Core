@@ -150,6 +150,51 @@ final class HomeRecommendationTests: XCTestCase {
         XCTAssertEqual(try query(serverSimilar)["bypass"], "moonfin")
     }
 
+    // Pinned pure scopes use typed visible roots for both providers and every watched source.
+    func testPureRecommendationsUseCompatibleVisibleParentsForBothSources() throws {
+        func library(_ id: String, type: String?) -> MediaItem {
+            var item = MediaItem(id: id, name: id, type: "CollectionFolder")
+            item.collectionType = type
+            return item
+        }
+        let movies = library("movies", type: "Movies")
+        let shows = library("shows", type: "TVShows")
+        let unknown = library("mixed", type: nil)
+        let music = library("audio", type: "music")
+        let libraries = [shows, unknown, movies, music, movies]
+        let jellyfin = server(.jellyfin)
+        let scopes: [(HomeRecommendationOptions.Scope, String, [String], MediaItem)] = [
+            (.movies, "Movie", ["mixed", "movies"], shows),
+            (.shows, "Series", ["shows", "mixed"], movies)
+        ]
+        for (scope, typed, expected, incompatible) in scopes {
+            for provider in HomeRecommendationOptions.Provider.allCases {
+                var options = HomeRecommendationOptions(scope: scope, provider: provider)
+                XCTAssertEqual(HomeRecommendationPlanning.visibleParents(in: libraries, options: options), expected)
+                XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: [], options: options))
+                XCTAssertNil(HomeRecommendationPlanning.visibleParents(in: [incompatible, music], options: options))
+                for seed in HomeRecommendationOptions.Seed.allCases {
+                    options.seed = seed
+                    let fields = try query(jellyfin.request(for: .recommendationSeeds(options, parentID: expected[0])))
+                    XCTAssertEqual(fields["ParentId"], expected[0])
+                    XCTAssertEqual(fields["IncludeItemTypes"], scope == .shows && seed == .recent ? "Episode" : typed)
+                    XCTAssertEqual(fields["Filters"], "IsPlayed")
+                    XCTAssertEqual(fields["SortBy"], seed == .random ? "Random" : "DatePlayed")
+                    XCTAssertEqual(fields["IsFavorite"], seed == .favorites ? "true" : nil)
+                    XCTAssertEqual(fields["Limit"], "30")
+                }
+                let candidate = try query(jellyfin.request(for: .recommendationCandidates(scope, genres: ["Drama"], parentID: expected[0])))
+                XCTAssertEqual(candidate["ParentId"], expected[0])
+                XCTAssertEqual(candidate["IncludeItemTypes"], typed)
+                XCTAssertEqual(candidate["Limit"], "100")
+                let similar = try query(jellyfin.request(for: .similar("anchor", limit: 100, bypassPlugin: true)))
+                XCTAssertEqual(similar["UserId"], "viewer")
+                XCTAssertEqual(similar["bypass"], "moonfin")
+                XCTAssertNil(similar["ParentId"])
+            }
+        }
+    }
+
     // Server Similar keeps its supplied order and existing watched/rating policy.
     func testServerMixedRecommendationsScopeSeedsAndKeepSimilarOrder() throws {
         var films = MediaItem(id: "films", name: "Films", type: "CollectionFolder")

@@ -164,7 +164,6 @@ struct HomeRecommendationShelf: Sendable {
 
 enum HomeRecommendationPlanning {
     static func visibleParents(in libraries: [MediaItem], options: HomeRecommendationOptions) -> [String]? {
-        guard options.scope == .both else { return nil }
         let parents = LibraryNavigationSettingsClient.compatibleHomeParents(in: libraries, for: options.scope)
         return parents.isEmpty ? nil : parents
     }
@@ -188,7 +187,7 @@ struct HomeRecommendationClient: Sendable {
         let rowIDs = options.rowIDs
         guard !rowIDs.isEmpty else { return [] }
         let parents: [String]?
-        if honorsLibraryVisibility && options.scope == .both {
+        if honorsLibraryVisibility {
             parents = HomeRecommendationPlanning.visibleParents(in: await server.visibleJellyfinHomeLibraries(), options: options)
         } else {
             parents = nil

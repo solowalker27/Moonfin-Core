@@ -29,6 +29,8 @@ VISIBILITY_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyf
 VISIBILITY_PLAN = "MoonfinNativeTests/HomeRecommendationTests/testLocalMixedRecommendationVisibilityScopesSeedsAndCandidates"
 SERVER_VISIBILITY_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneServerMixedRecommendationsHonorVisibleSeeds"
 SERVER_VISIBILITY_PLAN = "MoonfinNativeTests/HomeRecommendationTests/testServerMixedRecommendationsScopeSeedsAndKeepSimilarOrder"
+PURE_VISIBILITY_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhonePureRecommendationsHonorLibraryVisibility"
+PURE_VISIBILITY_PLAN = "MoonfinNativeTests/HomeRecommendationTests/testPureRecommendationsUseCompatibleVisibleParentsForBothSources"
 TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
 TV_SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack"
 TV_MIXED_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMixedRecommendationsPreserveBothAnchorsAndLateFocus"
@@ -132,7 +134,7 @@ def prepare(root, origin, series):
     return viewer, username, password, stock
 
 
-def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=False, tv_sources_visibility=False):
+def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=False, tv_sources_visibility=False, pure_visibility=False):
     administrator = DVR["Jellyfin"](origin)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     username = "atlas-viewer-" + secrets.token_hex(4)
@@ -142,9 +144,11 @@ def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=Fal
     hidden_series = "Atlas Restricted Series"
     extra_count = 9 if tv_sources_visibility else 16
     extra_movies = [f"Atlas Server Entry {number:02d}" for number in range(1, extra_count + 1)] if server_visibility else []
+    movie_tail, hidden_series_seed = "Orchard Signal Film", "Atlas Hidden Watched Series"
+    extra_shows = [f"Atlas Server Series {number:02d}" for number in range(1, 12)] if pure_visibility else []
     locations = [
-        ("movies", LIBRARY, "movies", [ANCHOR, WATCHED, *VISIBLE[2:10], *extra_movies]),
-        ("shows", "Atlas TV Archive", "tvshows", [series_anchor, *VISIBLE[10:18], TAIL]),
+        ("movies", LIBRARY, "movies", [ANCHOR, WATCHED, *VISIBLE[2:10], *extra_movies] + ([movie_tail] if pure_visibility else [])),
+        ("shows", "Atlas TV Archive", "tvshows", [series_anchor, *VISIBLE[10:18], *extra_shows, TAIL]),
         ("restricted-movies", RESTRICTED_LIBRARY, "movies", [HIDDEN]),
         ("restricted-shows", "Restricted Atlas TV Archive", "tvshows", [hidden_series]),
     ]
@@ -153,7 +157,10 @@ def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=Fal
         ("hidden-movies", "Hidden Atlas Archive", "movies", [hidden_seed, "Atlas Hidden Movie"]),
         ("hidden-shows", "Hidden Atlas TV Archive", "tvshows", ["Atlas Hidden Series"]),
     ] if scope_visibility else []
+    if pure_visibility:
+        user_hidden[-1][3].append(hidden_series_seed)
     locations.extend(user_hidden)
+    episode_count = 1 + sum(len(titles) for _, _, kind, titles in locations if kind == "tvshows")
     for location, library, kind, titles in locations:
         for name in titles:
             create_title(root / "media" / location / (name + " (2005)"), template, kind == "tvshows",
@@ -176,7 +183,7 @@ def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=Fal
             episodes = owner.request(items + "?" + urlencode(params | dict(IncludeItemTypes="Episode")))["Items"]
             seeds = sorted((item for item in episodes if item.get("SeriesId") == indexed[series_anchor]["Id"]),
                            key=lambda item: item["IndexNumber"])
-            if len(seeds) == 2 and len(episodes) == 12 + int(scope_visibility):
+            if len(seeds) == 2 and len(episodes) == episode_count:
                 break
         time.sleep(1)
     else:
@@ -243,6 +250,30 @@ def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=Fal
         assert controlled.keys() == set(controlled.values())
         stock.update(userHiddenStatuses=dict.fromkeys(controlled, 200), userHiddenLibraries=excluded_libraries,
                      userHiddenSeed=title(hidden_seed)["id"])
+    if pure_visibility:
+        hidden_episode = next(episode for episode in episodes if episode["SeriesId"] == title(hidden_series_seed)["id"])
+        owner.request("/UserPlayedItems/" + hidden_episode["Id"], "POST")
+        stock["pureScopes"] = [
+            dict(parent=allowed_libraries[0], seedType="Movie", anchor=title(ANCHOR), tail=title(movie_tail),
+                 hiddenSeed=title(hidden_seed)["id"], seedIDs=[title(ANCHOR)["id"], title(WATCHED)["id"]]),
+            dict(parent=allowed_libraries[1], seedType="Episode", anchor=title(series_anchor), tail=title(TAIL),
+                 hiddenSeed=hidden_episode["Id"], seedIDs=stock["seedEpisodes"]),
+        ]
+        for scope in stock["pureScopes"]:
+            query = seeds_query | dict(IncludeItemTypes=scope["seedType"])
+            watched = owner.request(items + "?" + urlencode(query))["Items"]
+            scoped = owner.request(items + "?" + urlencode(query | dict(ParentId=scope["parent"])))["Items"]
+            assert [item["Id"] for item in watched] == [scope["hiddenSeed"], *scope["seedIDs"]]
+            assert [item["Id"] for item in scoped] == scope["seedIDs"]
+            anchor = scope["anchor"]
+            payload = owner.request(f"/Items/{anchor['id']}/Similar?" + urlencode(dict(UserId=viewer, Limit=100, bypass="moonfin")))
+            cards = eligible_server_cards(payload["Items"], anchor["id"], types={anchor["type"]})
+            hidden_ids = {item["id"] for item in cards} & stock["userHiddenStatuses"].keys()
+            if len(cards) <= 15 or not hidden_ids:
+                raise RuntimeError(f"Stock {anchor['type']} Similar needs a late card and an authorized hidden card: "
+                                   f"{len(cards)} eligible, {len(hidden_ids)} hidden.")
+            scope.update(preflightCount=len(cards), preflightHidden=sorted(hidden_ids))
+        stock["viewer"] = viewer
     if server_visibility:
         stock["serverVisibility"] = True
         if tv_sources_visibility:
@@ -260,10 +291,10 @@ def prepare_mixed(root, origin, *, scope_visibility=False, server_visibility=Fal
     return viewer, username, password, stock
 
 
-def eligible_server_cards(items, anchor):
+def eligible_server_cards(items, anchor, *, types=("Movie", "Series")):
     return [
         dict(id=item["Id"], title=item["Name"], type=item["Type"]) for item in items
-        if item.get("Id") and item["Id"] != anchor and item.get("Type") in {"Movie", "Series"}
+        if item.get("Id") and item["Id"] != anchor and item.get("Type") in types
         and not (item.get("UserData") or {}).get("Played", False)
         and item.get("LocationType") != "Virtual" and not item.get("IsVirtualItem") and not item.get("IsMissing")
     ]
@@ -294,16 +325,19 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
 
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         server = self.server
-        if status == 200 and self.command == "GET" and server.stock.get("serverVisibility"):
+        if status == 200 and self.command == "GET" and (server.stock.get("serverVisibility") or server.stock.get("pureScopes")):
             route = urlsplit(self.path)
             query = {name.lower(): values[0] for name, values in parse_qs(route.query).items()}
             anchor = re.fullmatch(r"/Items/([a-f0-9]{32})/Similar", route.path)
             if (anchor and query.get("limit") == "100" and query.get("bypass") == "moonfin"
                     and query.get("userid") == server.viewer_id and self.authorized()):
                 original = json.loads(body)["Items"]
-                eligible = eligible_server_cards(original, anchor[1])
+                pure = server.stock.get("pureScopes")
+                scope = next((scope for scope in pure if scope["anchor"]["id"] == anchor[1]), None) if pure else None
+                eligible = (eligible_server_cards(original, anchor[1], types={scope["anchor"]["type"]})
+                            if scope else eligible_server_cards(original, anchor[1]))
                 with server.lock:
-                    if "mixedRecommendationOffset" in server.receipt:
+                    if pure or "mixedRecommendationOffset" in server.receipt:
                         server.receipt.setdefault("serverSimilar", []).append(
                             dict(anchor=anchor[1], caller=query["userid"], bypass=query["bypass"], items=eligible))
         return super().reply(status, body, content_type, headers)
@@ -339,6 +373,33 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
 def assert_receipt(receipt, stock):
     assert receipt["playback"] == receipt["writes"] == []
     content = stock["content"]
+    if pure := stock.get("pureScopes"):
+        movie, series = pure
+        seeds = receipt["playedSeeds"]
+        expected_parents = {(scope["seedType"], scope["parent"]) for scope in pure}
+        assert all((row["types"], row["parent"]) in expected_parents for row in seeds[:-4])
+        assert [(row["types"], row["parent"]) for row in seeds[-4:]] == [
+            (scope["seedType"], scope["parent"]) for scope in (movie, movie, series, series)
+        ]
+        assert all(row["authorized"] and row["status"] == 200 for row in seeds)
+        movie_candidates, movie_similar, series_similar, series_candidates = receipt["recommendations"]
+        for candidates, scope in ((movie_candidates, movie), (series_candidates, series)):
+            assert candidates == dict(kind="candidates", types=scope["anchor"]["type"],
+                                      parent=scope["parent"], authorized=True, status=200)
+        for similar, scope in ((movie_similar, movie), (series_similar, series)):
+            assert similar == dict(kind="similar", types=None, anchor=scope["anchor"]["id"], caller=stock["viewer"],
+                                   bypass="moonfin", authorized=True, status=200)
+        details = {row["item"] for row in receipt["details"] if row["authorized"] and row["status"] == 200}
+        assert {movie["tail"]["id"], series["tail"]["id"], series["anchor"]["id"]} <= details
+        assert len(receipt["serverSimilar"]) == 2
+        for response, scope in zip(receipt["serverSimilar"], pure):
+            cards = response["items"]
+            ids = {item["id"] for item in cards}
+            assert response["anchor"] == scope["anchor"]["id"] and response["caller"] == stock["viewer"] and response["bypass"] == "moonfin"
+            assert len(cards) > 15 and ids & stock["userHiddenStatuses"].keys() and not ids & stock["hiddenStatuses"].keys()
+            assert all(item["type"] == scope["anchor"]["type"] for item in cards)
+            assert cards[-1]["id"] in details
+        return
     if stock.get("tvSourcesVisibility"):
         assert receipt["mixedRecommendationOffset"] == 0
         scoped = receipt["recommendations"]
@@ -428,6 +489,8 @@ def main():
                                help="Verify the iPhone Moonfin-ranked mixed shelf with hidden stock libraries.")
     media_options.add_argument("--server-visibility", action="store_true",
                                help="Verify iPhone Media Server Similar with only visible mixed seed parents.")
+    media_options.add_argument("--pure-visibility", action="store_true",
+                               help="Verify both pure iPhone scopes with both recommendation sources.")
     media_options.add_argument("--tv-sources-visibility", action="store_true",
                                help="Verify both Apple TV mixed sources through one stock native Edit Home transition.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
@@ -437,12 +500,14 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    if (args.mixed_visibility or args.server_visibility) and args.platform != "iphone":
-        parser.error("The mixed visibility fixtures require iPhone.")
+    if (args.mixed_visibility or args.server_visibility or args.pure_visibility) and args.platform != "iphone":
+        parser.error("The iPhone visibility fixtures require iPhone.")
     if args.tv_sources_visibility and args.platform != "tvos":
         parser.error("The both-sources visibility fixture requires Apple TV.")
     if args.tv_sources_visibility:
         media = "sources_visibility"
+    elif args.pure_visibility:
+        media = "pure_visibility"
     elif args.server_visibility:
         media = "server_visibility"
     elif args.mixed_visibility:
@@ -462,11 +527,11 @@ def main():
         ], text=True).strip()
         try:
             origin = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            visibility = args.mixed_visibility or args.server_visibility or args.tv_sources_visibility
+            visibility = args.mixed_visibility or args.server_visibility or args.tv_sources_visibility or args.pure_visibility
             viewer, username, password, stock = (
                 prepare_mixed(root, origin, scope_visibility=visibility,
-                              server_visibility=args.server_visibility or args.tv_sources_visibility,
-                              tv_sources_visibility=args.tv_sources_visibility)
+                              server_visibility=args.server_visibility or args.tv_sources_visibility or args.pure_visibility,
+                              tv_sources_visibility=args.tv_sources_visibility, pure_visibility=args.pure_visibility)
                 if args.mixed or visibility else prepare(root, origin, args.series)
             )
             print("Stock Jellyfin " + DVR["Jellyfin"](origin).request("/System/Info/Public")["Version"], flush=True)
@@ -493,6 +558,8 @@ def main():
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
                                 f"TEST_RUNNER_MOONFIN_TV_{seed_media.upper()}_RECOMMENDATION_ROW": "1"})
+                elif args.pure_visibility:
+                    scheme, tests = "MoonfinNative", (PURE_VISIBILITY_UI,) if args.ui_only else (PURE_VISIBILITY_PLAN, PURE_VISIBILITY_UI)
                 elif args.server_visibility:
                     scheme, tests = "MoonfinNative", (SERVER_VISIBILITY_UI,) if args.ui_only else (SERVER_VISIBILITY_PLAN, SERVER_VISIBILITY_UI)
                 elif args.mixed_visibility:
