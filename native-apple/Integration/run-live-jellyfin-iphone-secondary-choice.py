@@ -25,7 +25,10 @@ EPISODES = (
     ("First Conversation", 6, {"eng": "ENGLISH FIRST LINE", "fra": "FRENCH FIRST LINE"}),
     ("Second Conversation", 9, {"eng": "ENGLISH SECOND LINE", "fra": "UNSELECTED FRENCH LINE", "spa": "SPANISH SECOND LINE"}),
 )
-TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode"
+TESTS = {
+    "restore": "testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode",
+    "settings": "testStockJellyfinIPhoneSecondarySettingsRankWithoutSelectingAndPreserveChoice",
+}
 
 
 def write_episodes(root):
@@ -122,6 +125,10 @@ def prepare(address):
 
 
 def run_suite(args, address, stock, user, password):
+    selector = "MoonfinNativeUITests/PlaybackInformationUITests/" + TESTS[args.scenario]
+    if args.scenario == "settings":
+        tracks = stock["episodes"][1]["tracks"]
+        assert tracks["fra"]["id"] < tracks["spa"]["id"], "The stock source must list the nonpreferred track first."
     with ThreadingHTTPServer(("127.0.0.1", 0), DIAGNOSTICS["DiagnosticRelay"]) as relay:
         relay.upstream = urlsplit(address)
         relay.viewer_id = user
@@ -146,7 +153,7 @@ def run_suite(args, address, stock, user, password):
                 "-scheme", "MoonfinNative", "-destination", f"id={args.device}", "-jobs", "3",
                 "-parallel-testing-enabled", "NO", "-derivedDataPath", str(args.derived_data),
                 "-resultBundlePath", str(args.result_bundle), "CODE_SIGN_IDENTITY=-",
-                "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{TEST}",
+                "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{selector}",
             ], env=env, check=True)
             result = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
@@ -161,6 +168,7 @@ def run_suite(args, address, stock, user, password):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
+    parser.add_argument("--scenario", choices=TESTS, default="restore")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)

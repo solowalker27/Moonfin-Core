@@ -108,6 +108,45 @@ struct SecondarySubtitleLanguagePreferences {
     var data: Data { (try? JSONEncoder().encode(languages)) ?? Data() }
 }
 
+struct IPhoneJellyfinSecondarySubtitlePreferences {
+    static let storageKey = "nativeIPhoneJellyfinSecondarySubtitlePreferences"
+
+    struct Settings: Codable {
+        var enabled = true
+        var language = ""
+    }
+
+    private var saved: [String: Settings]
+
+    init(data: Data = Data()) {
+        saved = (try? JSONDecoder().decode([String: Settings].self, from: data)) ?? [:]
+    }
+
+    // Unset profiles predate the switch and keep the formerly available picker.
+    func settings(for accountID: String) -> Settings {
+        saved[accountID] ?? Settings()
+    }
+
+    mutating func seedFreshProfile(_ accountID: String) {
+        guard saved[accountID] == nil else { return }
+        saved[accountID] = Settings(enabled: false)
+    }
+
+    mutating func setEnabled(_ enabled: Bool, for accountID: String) {
+        var profile = settings(for: accountID)
+        profile.enabled = enabled
+        saved[accountID] = profile
+    }
+
+    mutating func setLanguage(_ language: String, for accountID: String) {
+        var profile = settings(for: accountID)
+        profile.language = language
+        saved[accountID] = profile
+    }
+
+    var data: Data { (try? JSONEncoder().encode(saved)) ?? Data() }
+}
+
 struct SecondarySubtitleRestoreMetadata: Codable, Hashable, Sendable {
     let language: String?
     let title: String?
@@ -155,6 +194,10 @@ struct JellyfinSecondarySubtitleChoices {
     subscript(scope: Scope) -> Choice? {
         get { saved[scope] }
         set { saved[scope] = newValue }
+    }
+
+    func hasChoice(for accountID: String) -> Bool {
+        saved.keys.contains { $0.accountID == accountID }
     }
 
     func restoredTrack(for scope: Scope, in eligible: [PlaybackSubtitleTrack]) -> Int? {

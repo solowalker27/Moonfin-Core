@@ -110,6 +110,26 @@ final class DualSubtitleTests: XCTestCase {
         XCTAssertEqual(reopened.language(for: "jellyfin-b"), "fra")
     }
 
+    func testIPhoneFreshSecondaryPreferencesStartOffWithoutChangingExistingProfiles() {
+        var preferences = IPhoneJellyfinSecondarySubtitlePreferences()
+        XCTAssertTrue(preferences.settings(for: "legacy").enabled)
+        XCTAssertEqual(preferences.settings(for: "legacy").language, "")
+
+        preferences.seedFreshProfile("fresh")
+        XCTAssertFalse(preferences.settings(for: "fresh").enabled)
+        preferences.setLanguage("spa", for: "fresh")
+        preferences.setEnabled(true, for: "fresh")
+        preferences.seedFreshProfile("fresh")
+
+        var reopened = IPhoneJellyfinSecondarySubtitlePreferences(data: preferences.data)
+        XCTAssertTrue(reopened.settings(for: "fresh").enabled)
+        XCTAssertEqual(reopened.settings(for: "fresh").language, "spa")
+        reopened.setEnabled(false, for: "fresh")
+        XCTAssertEqual(reopened.settings(for: "fresh").language, "spa")
+        XCTAssertTrue(reopened.settings(for: "legacy").enabled)
+        XCTAssertEqual(reopened.settings(for: "legacy").language, "")
+    }
+
     // Translates Flutter track_picker eligibility and PlaybackManager's same-track rule.
     func testSecondaryPickerOffersOnlyDistinctSupportedTextSidecars() throws {
         let streams = try JSONDecoder().decode(PlaybackSubtitleTrack.MediaStreams.self, from: Data("""

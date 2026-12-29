@@ -513,6 +513,19 @@ final class Accounts {
         var updated = saved.filter { $0.accountID != session.accountID }
         updated.append(session)
         try keychain.save(updated)
+        #if os(iOS)
+        if isNewProfile, UIDevice.current.userInterfaceIdiom == .phone, session.kind == .jellyfin {
+            let choices = JellyfinSecondarySubtitleChoices(
+                data: defaults.data(forKey: JellyfinSecondarySubtitleChoices.storageKey) ?? Data()
+            )
+            if !choices.hasChoice(for: session.accountID) {
+                let key = IPhoneJellyfinSecondarySubtitlePreferences.storageKey
+                var preferences = IPhoneJellyfinSecondarySubtitlePreferences(data: defaults.data(forKey: key) ?? Data())
+                preferences.seedFreshProfile(session.accountID)
+                defaults.set(preferences.data, forKey: key)
+            }
+        }
+        #endif
         if isNewProfile, HomeNextUpWindow.supports(session.kind) {
             var layout = HomeLayout(data: defaults.data(forKey: HomeLayout.storageKey) ?? Data())
             if layout.seedNewJellyfinNextUpWindow(accountID: session.accountID) {

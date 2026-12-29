@@ -296,6 +296,75 @@ private struct SecondarySubtitlePicker: View {
     }
 }
 
+#if os(iOS)
+struct IPhoneSecondarySubtitleSettings: View {
+    let accountID: String
+    let canEdit: () -> Bool
+    @Environment(\.locale) private var locale
+    @AppStorage(IPhoneJellyfinSecondarySubtitlePreferences.storageKey) private var stored = Data()
+
+    private var settings: IPhoneJellyfinSecondarySubtitlePreferences.Settings {
+        IPhoneJellyfinSecondarySubtitlePreferences(data: stored).settings(for: accountID)
+    }
+
+    var body: some View {
+        Form {
+            Toggle("Secondary Subtitles", isOn: Binding(get: { settings.enabled }, set: { value in
+                update { $0.setEnabled(value, for: accountID) }
+            }))
+            .accessibilityIdentifier("settings.playback.secondarySubtitles.enabled")
+            if settings.enabled {
+                NavigationLink {
+                    List {
+                        languageButton("")
+                        ForEach(SecondarySubtitleRules.languageOptions(in: locale), id: \.self) { code in
+                            languageButton(code)
+                        }
+                    }
+                    .navigationTitle("Preferred Language")
+                } label: {
+                    LabeledContent {
+                        Text(languageName(settings.language))
+                    } label: {
+                        Text("Preferred Secondary Subtitle Language")
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                .accessibilityIdentifier("settings.playback.secondarySubtitles.language")
+            }
+        }
+        .disabled(!canEdit())
+        .navigationTitle("Secondary Subtitles")
+    }
+
+    private func languageButton(_ code: String) -> some View {
+        let selected = settings.language == code
+        return Button {
+            update { $0.setLanguage(code, for: accountID) }
+        } label: {
+            HStack {
+                Text(languageName(code))
+                Spacer()
+                if selected { Image(systemName: "checkmark") }
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings.playback.secondarySubtitles.language.\(code.isEmpty ? "none" : code)")
+    }
+
+    private func languageName(_ code: String) -> String {
+        code.isEmpty ? String(localized: "None") : (locale.localizedString(forLanguageCode: code) ?? code)
+    }
+
+    private func update(_ edit: (inout IPhoneJellyfinSecondarySubtitlePreferences) -> Void) {
+        guard canEdit() else { return }
+        var preferences = IPhoneJellyfinSecondarySubtitlePreferences(data: stored)
+        edit(&preferences)
+        stored = preferences.data
+    }
+}
+#endif
+
 #if os(tvOS)
 struct TVSecondarySubtitlePreferences: DynamicProperty {
     @AppStorage(SecondarySubtitleRules.enabledPreferenceKey) var isEnabled = false

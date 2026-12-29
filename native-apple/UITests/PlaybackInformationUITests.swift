@@ -4407,6 +4407,16 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode() async throws {
+        try await verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneSecondarySettingsRankWithoutSelectingAndPreserveChoice() async throws {
+        try await verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: true)
+    }
+
+    @MainActor
+    private func verifyStockIPhoneSecondaryEpisodeChoice(checksPreferences: Bool) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 struct Track: Decodable { let id: Int; let name: String; let cue: String }
@@ -4457,8 +4467,50 @@ final class PlaybackInformationUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        let settings = app.tabBars.buttons["Settings"].firstMatch
+        let settingsPage = app.navigationBars["Secondary Subtitles"]
+        let enabled = app.switches["settings.playback.secondarySubtitles.enabled"].firstMatch
+        let language = app.buttons["settings.playback.secondarySubtitles.language"].firstMatch
+
+        func openSecondaryPreferences() {
+            if !settingsPage.exists || !enabled.isHittable { settings.tap() }
+            if enabled.isHittable { return }
+            let search = app.searchFields.firstMatch
+            XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+            search.tap()
+            if search.value as? String != "secondary subtitles" { search.typeText("secondary subtitles") }
+            app.buttons["settings.search.result.secondary-subtitles"].firstMatch.tap()
+            XCTAssertTrue(enabled.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func setSecondaryEnabled(_ value: Bool) {
+            let expected = value ? "1" : "0"
+            if enabled.value as? String != expected {
+                let control = enabled.switches.firstMatch
+                XCTAssertTrue(control.isHittable, app.debugDescription)
+                control.tap()
+            }
+            let selection = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: enabled)
+            XCTAssertEqual(XCTWaiter.wait(for: [selection], timeout: 5), .completed, app.debugDescription)
+        }
+
+        openSecondaryPreferences()
+        XCTAssertEqual(enabled.value as? String, "0", "Fresh Jellyfin profiles use the pinned Off default.")
+        XCTAssertFalse(language.exists)
+        setSecondaryEnabled(true)
+        if checksPreferences {
+            XCTAssertTrue(language.waitForExistence(timeout: 5), app.debugDescription)
+            language.tap()
+            let spanishLanguage = app.buttons["settings.playback.secondarySubtitles.language.spa"].firstMatch
+            for _ in 0..<4 where !spanishLanguage.isHittable { app.swipeUp() }
+            XCTAssertTrue(spanishLanguage.isHittable, app.debugDescription)
+            spanishLanguage.tap()
+            app.navigationBars["Preferred Language"].buttons.firstMatch.tap()
+            XCTAssertTrue(enabled.waitForExistence(timeout: 5))
+        }
+        let details = checksPreferences ? next : first
         openStockResultFromSearch("Secondary Choice Series", item: stock.series, in: app)
-        for id in [stock.season, first.item] {
+        for id in [stock.season, details.item] {
             let card = app.buttons["catalog.item." + id].firstMatch
             XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
             card.tap()
@@ -4554,11 +4606,11 @@ final class PlaybackInformationUITests: XCTestCase {
             if holds { try await pause(episode, session: session, after: count) }
             return session
         }
-        func playFirst(holds: Bool = true) async throws -> String {
+        func playDetail(holds: Bool = true) async throws -> String {
             let before = try await events().count
             for _ in 0..<5 where !play.isHittable { app.swipeDown() }
             openPlayback(in: app)
-            return try await opened(first, after: before, holds: holds)
+            return try await opened(details, after: before, holds: holds)
         }
         func stop(_ session: String, episode: Stock.Episode) async throws -> SubtitleReport {
             let stopped = try await wait("Stop the exact prior occurrence once.") { $0.event == "stop" && $0.session == session }
@@ -4569,7 +4621,7 @@ final class PlaybackInformationUITests: XCTestCase {
             return stopped
         }
         func close(_ session: String, episode: Stock.Episode) async throws {
-            await closeNativePlayer(in: app, returningTo: first.title)
+            await closeNativePlayer(in: app, returningTo: details.title)
             _ = try await stop(session, episode: episode)
         }
         func choose(_ episode: Stock.Episode, replacing session: String, prior: Stock.Episode) async throws -> String {
@@ -4587,14 +4639,75 @@ final class PlaybackInformationUITests: XCTestCase {
             return current
         }
 
-        let original = try await playFirst(holds: false)
+        if checksPreferences {
+            let original = try await playDetail(holds: false)
+            verifyAudio()
+            choosePrimary()
+            try await pause(details, session: original, after: 0)
+            XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
+            let unselected = try await events()
+            XCTAssertFalse(unselected.contains { $0.event == "subtitle" }, "Ranking never chooses a track.")
+            playerButton("playback.externalSubtitles").tap()
+            app.buttons["playback.secondarySubtitle"].firstMatch.tap()
+            let ranked = app.buttons[spanish.name].firstMatch
+            let other = app.buttons[decoy.name].firstMatch
+            XCTAssertTrue(ranked.waitForExistence(timeout: 5) && other.isHittable, app.debugDescription)
+            XCTAssertLessThan(ranked.frame.midY, other.frame.midY, "Spanish is ranked above the earlier French stream.")
+            tapMenuItem(ranked)
+            try verifyVisible(spanish, name: "Explicitly selected visible Spanish after preferred-language ranking")
+            try await close(original, episode: details)
+
+            openSecondaryPreferences()
+            setSecondaryEnabled(false)
+            XCTAssertTrue(language.waitForNonExistence(timeout: 5), app.debugDescription)
+            app.tabBars.buttons["Search"].firstMatch.tap()
+            let disabled = try await playDetail()
+            verifyPrimary()
+            verifyAudio()
+            XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
+            playerButton("playback.externalSubtitles").tap()
+            let frenchPrimary = app.buttons[decoy.name].firstMatch
+            XCTAssertTrue(frenchPrimary.waitForExistence(timeout: 5), app.debugDescription)
+            XCTAssertTrue(app.buttons["playback.secondarySubtitle"].firstMatch.waitForNonExistence(timeout: 3))
+            let outsideMenu = app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.28))
+            outsideMenu.tap()
+            XCTAssertTrue(frenchPrimary.waitForNonExistence(timeout: 5), app.debugDescription)
+            try await close(disabled, episode: details)
+            let whileDisabled = try await events()
+            XCTAssertEqual(whileDisabled.filter { $0.event == "subtitle" }.count, 1)
+
+            openSecondaryPreferences()
+            setSecondaryEnabled(true)
+            XCTAssertTrue(language.label.contains("Spanish") || (language.value as? String)?.contains("Spanish") == true,
+                          app.debugDescription)
+            app.tabBars.buttons["Search"].firstMatch.tap()
+            let restored = try await playDetail()
+            try verifyVisible(spanish, name: "Restored visible Spanish after re-enabling secondary subtitles")
+            verifyAudio()
+            chooseSecondary(nil)
+            try await close(restored, episode: details)
+
+            let final = try await events()
+            XCTAssertEqual(Set(sessions).count, 3)
+            XCTAssertEqual(final.filter { $0.event == "start" }.compactMap(\.session), sessions)
+            XCTAssertEqual(final.filter { $0.event == "stop" }.compactMap(\.session), sessions)
+            XCTAssertFalse(final.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+            let reads = final.filter { $0.event == "subtitle" }
+            XCTAssertEqual(reads.count, 2)
+            XCTAssertTrue(reads.allSatisfy {
+                $0.authorized && $0.status == 200 && $0.item == details.item && $0.source == details.source && $0.subtitleIndex == spanish.id
+            })
+            return
+        }
+
+        let original = try await playDetail(holds: false)
         verifyAudio()
         choosePrimary()
         try await pause(first, session: original, after: 0)
         chooseSecondary(french)
         try await close(original, episode: first)
 
-        let reopened = try await playFirst()
+        let reopened = try await playDetail()
         XCTAssertTrue(secondary.wait(for: \.label, toEqual: french.cue, timeout: 8), app.debugDescription)
         verifyAudio()
         try verifyVisible(french, name: "Reopened first Episode restores its own French secondary cue")
@@ -4614,7 +4727,7 @@ final class PlaybackInformationUITests: XCTestCase {
         try await close(returned, episode: first)
 
         let beforeOff = try await events().count
-        let explicitOff = try await playFirst()
+        let explicitOff = try await playDetail()
         XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
         let afterOff = try await events().dropFirst(beforeOff)
         XCTAssertFalse(afterOff.contains { $0.event == "subtitle" && $0.item == first.item && $0.subtitleIndex == french.id })

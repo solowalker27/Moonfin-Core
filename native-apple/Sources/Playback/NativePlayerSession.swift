@@ -1555,11 +1555,21 @@ final class NativePlayerSession {
         return JellyfinSecondarySubtitleChoices.Scope(request: request, sourceID: stream.sourceID)
     }
 
+    #if os(iOS)
+    var iPhoneSecondarySubtitleSettings: IPhoneJellyfinSecondarySubtitlePreferences.Settings? {
+        guard let scope = secondarySubtitleScope, let defaults = secondarySubtitleDefaults else { return nil }
+        return IPhoneJellyfinSecondarySubtitlePreferences(
+            data: defaults.data(forKey: IPhoneJellyfinSecondarySubtitlePreferences.storageKey) ?? Data()
+        ).settings(for: scope.accountID)
+    }
+    #endif
+
     private func restoreSecondarySubtitle(attempt: Int) {
         guard generation == attempt, prompt == nil, !isFinished,
               let defaults = secondarySubtitleDefaults, let scope = secondarySubtitleScope else { return }
         let choices = JellyfinSecondarySubtitleChoices(data: defaults.data(forKey: JellyfinSecondarySubtitleChoices.storageKey) ?? Data())
         #if os(iOS)
+        guard iPhoneSecondarySubtitleSettings?.enabled == true else { return }
         let authorizedSidecars = secondarySubtitleTracks.filter { track in
             track.savedFormat == .text && track.secondaryRestoreMetadata?.isExternal == true
                 && TextSubtitleFormat(codec: track.secondaryRestoreMetadata?.codec) != nil

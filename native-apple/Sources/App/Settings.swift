@@ -135,6 +135,7 @@ struct MoonfinSettingsView: View {
         if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
         return .init(profileRevision: accounts.activeProfileRevision, kind: active?.kind, demo: demo,
                      kidsMode: kidsModePolicy.enabled || accounts.kidsMode.isEnabled, platform: platform,
+                     phoneSecondarySubtitles: isPhone && active?.token.isEmpty == false,
                      phoneSubtitleDownloadLanguages: isPhone, phonePlayerButtons: isPhone && active?.token.isEmpty == false,
                      phoneCreditsNextUp: isPhone,
                      phoneSkipAutoHide: isPhone, verified: verified)
@@ -488,6 +489,10 @@ struct MoonfinSettingsView: View {
             #if os(tvOS)
             if let account = accounts.active, account.kind == .jellyfin {
                 return AnyView(tvSecondarySubtitleSettings(for: account))
+            }
+            #elseif os(iOS)
+            if searchScope.permits(.secondarySubtitles), let account = accounts.active {
+                return AnyView(iPhoneSecondarySubtitleSettings(for: account))
             }
             #endif
             return AnyView(ContentUnavailableView("Setting Unavailable", systemImage: "lock"))
@@ -940,6 +945,16 @@ struct MoonfinSettingsView: View {
     }
     #endif
 
+    #if os(iOS)
+    private func iPhoneSecondarySubtitleSettings(for account: ServerSession) -> IPhoneSecondarySubtitleSettings {
+        let revision = accounts.activeProfileRevision
+        return IPhoneSecondarySubtitleSettings(accountID: account.accountID) {
+            !kidsModePolicy.enabled && !accounts.kidsMode.isEnabled
+                && accounts.active == account && accounts.activeProfileRevision == revision
+        }
+    }
+    #endif
+
     #if os(tvOS)
     private func tvSecondarySubtitleSettings(for account: ServerSession) -> TVSecondarySubtitleSettings {
         let revision = accounts.activeProfileRevision
@@ -1163,6 +1178,15 @@ struct MoonfinSettingsView: View {
             if let account = accounts.active, account.kind == .jellyfin {
                 NavigationLink {
                     tvSecondarySubtitleSettings(for: account)
+                } label: {
+                    Label("Secondary Subtitles", systemImage: "text.line.2.alt")
+                }
+                .accessibilityIdentifier("settings.playback.secondarySubtitles")
+            }
+            #elseif os(iOS)
+            if searchScope.permits(.secondarySubtitles), let account = accounts.active {
+                NavigationLink {
+                    iPhoneSecondarySubtitleSettings(for: account)
                 } label: {
                     Label("Secondary Subtitles", systemImage: "text.line.2.alt")
                 }

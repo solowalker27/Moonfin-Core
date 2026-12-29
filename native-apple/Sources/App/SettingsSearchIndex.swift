@@ -52,6 +52,7 @@ enum SettingsSearchIndex {
         var demo = false
         var kidsMode = false
         let platform: Platform
+        var phoneSecondarySubtitles = false
         var phoneSubtitleDownloadLanguages = false
         var phonePlayerButtons = false
         var phoneCreditsNextUp = false
@@ -75,7 +76,7 @@ enum SettingsSearchIndex {
             case .screensaver: return verified.contains(.screensaver)
             case .topShelf, .playerZoomMode, .clickpadSeeking: return platform == .tv && kind == .jellyfin && !demo
             case .playerButtons: return (platform == .tv || phonePlayerButtons) && kind == .jellyfin && !demo
-            case .secondarySubtitles: return platform == .tv && kind == .jellyfin && !demo
+            case .secondarySubtitles: return (platform == .tv || phoneSecondarySubtitles) && kind == .jellyfin && !demo
             case .subtitleDownloadLanguages: return (platform == .tv || phoneSubtitleDownloadLanguages) && kind == .jellyfin && !demo
             case .skipAutoHide:
                 return (platform == .tv || phoneSkipAutoHide) && kind == .jellyfin && !demo && verified.contains(.skipAutoHide)

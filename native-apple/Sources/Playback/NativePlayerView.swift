@@ -231,6 +231,12 @@ struct NativePlayerView: View {
     private var offeredSecondarySubtitles: [PlaybackSubtitleTrack] {
         #if os(tvOS)
         if isStandaloneJellyfinVideo { return tvSecondarySubtitlePreferences.tracks(for: session) }
+        #elseif os(iOS)
+        if let settings = session.iPhoneSecondarySubtitleSettings {
+            return SecondarySubtitleRules.offeredTracks(session.externalSubtitleTracks, primary: session.selectedExternalSubtitle,
+                                                        secondary: session.selectedSecondaryExternalSubtitle,
+                                                        enabled: settings.enabled, preferredLanguage: settings.language)
+        }
         #endif
         return session.secondarySubtitleTracks
     }

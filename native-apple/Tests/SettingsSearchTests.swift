@@ -4,6 +4,17 @@ import XCTest
 
 final class SettingsSearchTests: XCTestCase {
     // lib/ui/screens/settings/panel/settings_search_index.dart
+    func testSecondarySubtitleSettingsAreScopedToJellyfinPhonesAndAppleTV() {
+        let revision = UUID()
+        func permits(_ scope: SettingsSearchIndex.Scope) -> Bool { scope.permits(.secondarySubtitles) }
+        XCTAssertTrue(permits(.init(profileRevision: revision, kind: .jellyfin, platform: .mobile, phoneSecondarySubtitles: true)))
+        XCTAssertFalse(permits(.init(profileRevision: revision, kind: .jellyfin, platform: .mobile)))
+        XCTAssertTrue(permits(.init(profileRevision: revision, kind: .jellyfin, platform: .tv)))
+        XCTAssertFalse(permits(.init(profileRevision: revision, kind: .emby, platform: .mobile, phoneSecondarySubtitles: true)))
+        XCTAssertFalse(permits(.init(profileRevision: revision, kind: .jellyfin, kidsMode: true,
+                                     platform: .mobile, phoneSecondarySubtitles: true)))
+    }
+
     func testSearchRequiresAllWordsAndRanksTitlesAheadOfBreadcrumbsAndKeywords() {
         let scope = SettingsSearchIndex.Scope(profileRevision: UUID(), demo: true, platform: .mobile)
         XCTAssertTrue(results("  \n ", scope).isEmpty)
