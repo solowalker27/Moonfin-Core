@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV linked Movie and Series Library Group By | Audit existing merged Siri Remote browsing and the signed iPhone owner-scoped grouping | Verify both stock sources, exact repeated card focus, linked Details confirmation, paging and saved viewer preference. |
-| Jellyfin iPhone Movie Search Add to Playlist | Audit the pinned action and existing authorized native Playlist picker | Verify deliberate existing-playlist add with exact readback, inert Cancel and unchanged Search query. |
+| Jellyfin Apple TV Movie Search Add to Playlist | Reuse the owner-scoped native TV picker and signed iPhone readback | Verify existing-playlist add, inert Menu and Cancel, current privacy, exact focus and zero playback traffic. |
 | Jellyfin iPhone manual Episode HLS audio and external SRT carry | Audit same-Episode authenticated SRT and the existing successor startup contract | Verify exact authorized subtitle and audio identities on the new HLS source if the startup route can preserve their scope. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Movie Search Add to Playlist, `2e8796ce7`. Signed stock verified pure Cancel, a destination that became public while open blocked before write, one accepted exact add to an owned private playlist and fresh membership readback. Search and ordinary Details stayed available, and the case made zero playback requests. Dedicated resources were retired.
 
 - Jellyfin iPhone Credits Next Up HLS audio and embedded PGS carry, `e7d627029`. Two signed stock cases verified deliberate Play Next and the 15-second Credits countdown, with independent Stop and encoder holds, zero successor traffic until both accepted, and 960 Hz plus the authored bitmap at original EDL second 9. Dedicated resources were retired.
 
