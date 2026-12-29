@@ -3762,10 +3762,24 @@ final class NativePlayerSession {
         guard !startsPaused, !isLoading, !isFinished, !seeking, prompt == nil, startedReporting,
               !isChangingStreamingQuality, !isSwitchingBurnedSubtitle,
               player.currentItem?.status == .readyToPlay, mediaTracks.hasLoadedTracks, audioTracks.count <= 1,
-              selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil,
+              selectedEmbeddedSubtitle == nil,
+              selectedSecondaryExternalSubtitle == nil || activeJellyfinHLSAudioSecondarySubtitle != nil,
               selectedBurnedSubtitleID == nil, let server, let stream,
               selectedExternalSubtitle == nil || activeJellyfinHLSAudioSubtitle(in: stream) != nil else { return nil }
         return server.jellyfinHLSAudio(in: stream)
+    }
+
+    private var activeJellyfinHLSAudioSecondarySubtitle: PlaybackSubtitleTrack? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.isEpisode,
+              request.trackSelection?.subtitles == .off, selectedExternalSubtitle == nil,
+              let stream, let id = selectedSecondaryExternalSubtitle, secondarySubtitleCues != nil,
+              secondarySubtitleScope != nil else { return nil }
+        let matches = stream.verifiedJellyfinHLSSecondarySubRip.filter { $0.id == id }
+        return matches.count == 1 ? matches.first : nil
+        #else
+        return nil
+        #endif
     }
 
     private enum JellyfinHLSAudioSubtitle: Equatable {
@@ -3815,6 +3829,7 @@ final class NativePlayerSession {
               choices.tracks.contains(where: { $0.id == id }), let previous = stream, let server else { return }
         let attempt = generation
         let subtitle = activeJellyfinHLSAudioSubtitle(in: previous)
+        let secondary = activeJellyfinHLSAudioSecondarySubtitle
         isLoading = true
         audioTrackError = nil
         defer { if generation == attempt { isLoading = false } }
@@ -3824,6 +3839,10 @@ final class NativePlayerSession {
                                                                              forceTranscoding: forceTranscoding)
             do {
                 if let subtitle, !subtitle.matches(replacement) {
+                    throw PlaybackFailure(String(localized: "The selected subtitle is unavailable."))
+                }
+                if let secondary,
+                   replacement.verifiedJellyfinHLSSecondarySubRip.filter({ $0.id == secondary.id }) != [secondary] {
                     throw PlaybackFailure(String(localized: "The selected subtitle is unavailable."))
                 }
                 var prepared = try await prepareItem(for: replacement)
@@ -3837,17 +3856,18 @@ final class NativePlayerSession {
                       startedReporting, !seeking, prompt == nil,
                       selectedEmbeddedSubtitle == nil, selectedExternalSubtitle == subtitle?.id,
                       activeJellyfinHLSAudioSubtitle(in: previous) == subtitle,
-                      selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil else {
+                      selectedSecondaryExternalSubtitle == secondary?.id,
+                      activeJellyfinHLSAudioSecondarySubtitle == secondary, selectedBurnedSubtitleID == nil else {
                     throw CancellationError()
                 }
                 try await adoptJellyfinHLSAudio(replacement, replacing: previous, using: server, prepared: prepared,
-                                                 item: item, attempt: attempt, retainsSubtitle: subtitle != nil)
+                                                 item: item, attempt: attempt, retainsSubtitle: subtitle != nil || secondary != nil)
                 #if os(iOS) || os(tvOS)
                 let canCarryAudio = switch subtitle {
                 case nil, .embeddedPGS: true
                 case .externalSubRip: offersJellyfinHLSExternalSubRipHandoff
                 }
-                if request.isEpisode, canCarryAudio, generation == attempt, player.currentItem === prepared.playerItem,
+                if secondary == nil, request.isEpisode, canCarryAudio, generation == attempt, player.currentItem === prepared.playerItem,
                    let session = replacement.sessionID,
                    let track = replacement.information?.audio.first(where: { $0.id == id }),
                    let identity = JellyfinSeriesAudioChoices.identity(of: track) {
