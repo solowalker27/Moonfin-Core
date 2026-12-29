@@ -44,6 +44,9 @@ EMBEDDED_FORCED = "English forced decoy"
 EMBEDDED_HOST = ("MoonfinNativeTests/PlaybackInformationTests/"
                  "testStockJellyfinIPhoneMovieEmbeddedTextKeepsExactNativeAudioAndOption")
 EMBEDDED_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieEmbeddedText"
+AUDIO_HOST = "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneMovieAACDeliversTheExactNativeAudio"
+AUDIO_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieDetailsAAC"
+AUDIO_TONES = (("eng", "English Dialogue", 440), ("jpn", "Japanese Dialogue", 880))
 TV_EMBEDDED_HOST = ("MoonfinNativeTVTests/PlaybackInformationTests/"
                     "testStockJellyfinAppleTVMovieEmbeddedTextKeepsExactNativeAudioAndOption")
 TV_EMBEDDED_UI = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieEmbeddedText"
@@ -85,7 +88,10 @@ class NativeMovieRelay(DIAGNOSTICS["DiagnosticRelay"]):
                 if event:
                     event["hlsSubtitleMethod"] = query.get("subtitlemethod")
                     event["hlsSubtitleIndex"] = int(query.get("subtitlestreamindex", "-1"))
-        if getattr(self.server, "embedded_text", False) and path == "/Videos/ActiveEncodings" and self.command == "DELETE":
+                    if getattr(self.server, "embedded_audio", False):
+                        event["hlsAudioIndex"] = int(query.get("audiostreamindex", "-1"))
+        records_owner = getattr(self.server, "embedded_text", False) or getattr(self.server, "embedded_audio", False)
+        if records_owner and path == "/Videos/ActiveEncodings" and self.command == "DELETE":
             with self.server.lock:
                 matching = [row for row in self.server.receipt["events"] if row["session"] == query.get("playsessionid")]
                 owner = next((row["item"] for row in matching if row["event"] == "negotiate"), None)
@@ -128,9 +134,30 @@ def write_embedded_movie(root, plain, output, ambiguous):
     assert EMBEDDED_CUE in actual
 
 
-def write_movies(root, forced, external_subrip=False, embedded_text=False):
+def write_aac_movie(root, movie, output):
+    tracks = AUDIO_TONES + (("jpn", "Japanese Commentary", 1210),) if movie.get("ambiguous") else AUDIO_TONES
+    captions = root / "automatic.srt"
+    captions.write_text("1\n00:00:03,000 --> 00:00:35,000\nAutomatic English caption\n")
+    inputs, maps, metadata = [], [], []
+    for index, (language, role, tone) in enumerate(tracks):
+        inputs += ["-f", "lavfi", "-i", f"sine=frequency={tone}:duration=42"]
+        maps += ["-map", f"{index + 1}:a:0"]
+        metadata += [f"-metadata:s:a:{index}", f"language={language}", f"-metadata:s:a:{index}", f"handler_name={role}",
+                     f"-disposition:a:{index}", "default" if index == 0 else "0"]
+    # The compatible fallback can copy video. Give it seekable segment boundaries.
+    segment_keyframes = ["-g", "24", "-keyint_min", "24", "-sc_threshold", "0"] if movie.get("ambiguous") else []
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=640x360:r=24:d=42",
+        *inputs, "-i", str(captions), "-map", "0:v:0", *maps, "-map", f"{len(tracks) + 1}:s:0",
+        "-c:v", movie["encoder"], *segment_keyframes, "-pix_fmt", "yuv420p", "-c:a", "aac", "-c:s", "mov_text", *metadata,
+        "-metadata:s:s:0", "language=eng", "-disposition:s:0", "default+forced", "-movflags", "+faststart", str(output),
+    ], check=True)
+    captions.unlink()
+
+
+def write_movies(root, forced, external_subrip=False, embedded_text=False, embedded_audio=False):
     media = root / "media"
-    movies = EMBEDDED_MOVIES if embedded_text else SRT_MOVIES if external_subrip else MOVIES
+    movies = EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
     for movie in movies:
         folder = media / f"{movie['title']} (2025)"
         (folder / "edl").mkdir(parents=True)
@@ -138,8 +165,11 @@ def write_movies(root, forced, external_subrip=False, embedded_text=False):
         captions = root / "embedded.srt"
         stem = folder.name
         output = folder / f"{stem}.mp4"
-        DIAGNOSTICS["write_movie"](plain, movie["encoder"], "640x360", duration=42, color="navy", dual_audio=True)
-        if embedded_text:
+        if not embedded_audio:
+            DIAGNOSTICS["write_movie"](plain, movie["encoder"], "640x360", duration=42, color="navy", dual_audio=True)
+        if embedded_audio:
+            write_aac_movie(root, movie, output)
+        elif embedded_text:
             write_embedded_movie(root, plain, output, movie.get("ambiguous", False))
         else:
             captions.write_text("1\n00:00:03,000 --> 00:00:35,000\nAuthorized embedded movie caption\n")
@@ -151,15 +181,15 @@ def write_movies(root, forced, external_subrip=False, embedded_text=False):
             ], check=True)
             captions.unlink()
             (folder / f"{stem}.de.srt").write_text("1\n00:00:03,000 --> 00:00:35,000\nExternal decoy cue\n")
-        plain.unlink()
+        plain.unlink(missing_ok=True)
         (folder / f"{stem}.nfo").write_text(f"<movie><title>{movie['title']}</title><year>2025</year></movie>\n")
         if external_subrip:
             (folder / f"{stem}.fr.srt").write_text(f"1\n00:00:03,000 --> 00:00:35,000\n{SRT_CUE}\n")
         (folder / "edl" / f"{stem}.edl").write_text(f"0 {movie['start']} 0\n")
 
 
-def prepare(address, forced, external_subrip=False, embedded_text=False):
-    movies = EMBEDDED_MOVIES if embedded_text else SRT_MOVIES if external_subrip else MOVIES
+def prepare(address, forced, external_subrip=False, embedded_text=False, embedded_audio=False):
+    movies = EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -195,9 +225,21 @@ def prepare(address, forced, external_subrip=False, embedded_text=False):
             original_subtitle, = embedded
             if forced:
                 assert original_subtitle["Language"] in ("eng", "en") and original_subtitle["IsForced"]
-            assert any(track["Codec"] in {"srt", "subrip"} and track["IsExternal"] for track in source["MediaStreams"])
+            if not embedded_audio:
+                assert any(track["Codec"] in {"srt", "subrip"} and track["IsExternal"] for track in source["MediaStreams"])
         assert viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().strip() == f"0 {movie['start']} 0"
         candidate = dict(title=movie["title"], item=item["Id"], source=source["Id"], startTicks=movie["start"] * 10_000_000)
+        if embedded_audio:
+            audio = [track for track in source["MediaStreams"] if track["Type"] == "Audio"]
+            assert all(track["Codec"] == "aac" and track["Profile"] == "LC" and track["Channels"] == 1
+                       and track["IsExternal"] is False for track in audio)
+            english, = [track for track in audio if track["Language"] in {"eng", "en"}]
+            japanese = [track for track in audio if track["Language"] in {"jpn", "ja"}]
+            assert english["IsDefault"] and len(japanese) == (2 if movie.get("ambiguous") else 1)
+            selected, = [track for track in japanese if track["Title"] == "Japanese Dialogue"]
+            assert not selected["IsDefault"]
+            candidate.update(track=selected["Index"], audioName=selected["DisplayTitle"],
+                             defaultTone=AUDIO_TONES[0][2], selectedTone=AUDIO_TONES[1][2])
         if embedded_text:
             french = [track for track in embedded if track["Language"] in {"fra", "fre", "fr"}]
             full = sorted((track for track in french if not track["IsForced"]), key=lambda track: track["Index"])
@@ -224,7 +266,9 @@ def prepare(address, forced, external_subrip=False, embedded_text=False):
         candidates.append(candidate)
     library, = [row["Id"] for row in viewer.request(f"/Users/{user_id}/Views")["Items"] if row["Name"] == LIBRARY]
     caption = "embedded English forced MOV_TEXT" if forced else "embedded MOV_TEXT"
-    if embedded_text:
+    if embedded_audio:
+        print("Verified canonical stock MP4 sources with exact Japanese and English AAC-LC roles, forced caption, and original EDL starts.", flush=True)
+    elif embedded_text:
         print("Verified canonical stock MP4 sources, exact French and default/forced MOV_TEXT tracks, and original EDL starts.", flush=True)
     else:
         print(f"Verified canonical stock MP4 sources, actual {caption} and external SRT, and distinct real EDLs.", flush=True)
@@ -240,17 +284,22 @@ def main():
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Apple TV selectors and an embedded forced cue.")
     parser.add_argument("--external-subrip", action="store_true", help="Verify exact external SubRip startup and redirect refusal.")
     parser.add_argument("--embedded-text", action="store_true", help="Verify embedded MOV_TEXT startup and exact fallbacks.")
+    parser.add_argument("--embedded-aac", action="store_true", help="Verify explicit iPhone AAC startup and exact fallbacks.")
+    parser.add_argument("--only-testing", action="append", metavar="SELECTOR",
+                        help="Run a named selector from the selected fixture batch. Repeat for multiple selectors.")
     parser.add_argument("--fallback-only", action="store_true",
                         help="Check only the incompatible Movie’s exact server fallback.")
     args = parser.parse_args()
-    if args.embedded_text and args.external_subrip:
-        parser.error("Choose one subtitle fixture per run")
+    if sum((args.embedded_text, args.embedded_aac, args.external_subrip)) > 1:
+        parser.error("Choose one track fixture per run")
+    if args.embedded_aac and args.apple_tv:
+        parser.error("--embedded-aac runs the iPhone audio batch")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
         root = Path(temp)
-        write_movies(root, forced=args.apple_tv or args.external_subrip, external_subrip=args.external_subrip,
-                     embedded_text=args.embedded_text)
+        write_movies(root, forced=args.apple_tv or args.external_subrip or args.embedded_aac, external_subrip=args.external_subrip,
+                     embedded_text=args.embedded_text, embedded_audio=args.embedded_aac)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -263,8 +312,8 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             viewer, password, library, candidates = prepare(
-                address, forced=args.apple_tv or args.external_subrip, external_subrip=args.external_subrip,
-                embedded_text=args.embedded_text,
+                address, forced=args.apple_tv or args.external_subrip or args.embedded_aac, external_subrip=args.external_subrip,
+                embedded_text=args.embedded_text, embedded_audio=args.embedded_aac,
             )
             with ThreadingHTTPServer(("127.0.0.1", 0), NativeMovieRelay) as relay:
                 relay.upstream = urlsplit(address)
@@ -277,8 +326,9 @@ def main():
                 relay.inline_scrub = None
                 relay.inline_capture = None
                 relay.recognizes_subtitle_reads = True
-                relay.records_subtitle_route = args.external_subrip or args.embedded_text
+                relay.records_subtitle_route = args.external_subrip or args.embedded_text or args.embedded_aac
                 relay.embedded_text = args.embedded_text
+                relay.embedded_audio = args.embedded_aac
                 if args.external_subrip:
                     relay.refused_subtitle = candidates[2]
                 thread = Thread(target=relay.serve_forever, daemon=True)
@@ -293,7 +343,13 @@ def main():
                 })
                 if args.apple_tv:
                     env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED"] = library
-                if args.embedded_text:
+                if args.embedded_aac:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_MOVIE_AAC"] = json.dumps(candidates)
+                    tests = (f"{AUDIO_UI}UsesExactIncompatibleFallback",) if args.fallback_only else (
+                        AUDIO_HOST, *(f"{AUDIO_UI}{case}" for case in
+                                      ("KeepsExactDirectPlay", "UsesExactIncompatibleFallback", "UsesExactAmbiguousFallback"))
+                    )
+                elif args.embedded_text:
                     platform = "TV" if args.apple_tv else "IPHONE"
                     env[f"TEST_RUNNER_MOONFIN_{platform}_MOVIE_EMBEDDED_TEXT"] = json.dumps(candidates)
                     ui = TV_EMBEDDED_UI if args.apple_tv else EMBEDDED_UI
@@ -322,6 +378,10 @@ def main():
                     tests = (TV_SEED, TV_FALLBACK) if args.fallback_only else (TV_SEED, TV_AVKIT, TV_DIRECT, TV_FALLBACK)
                 else:
                     tests = (UI,) if args.fallback_only else (AVKIT, UI)
+                if args.only_testing:
+                    if not set(args.only_testing).issubset(tests):
+                        parser.error("--only-testing must identify selectors in the selected fixture batch")
+                    tests = tuple(args.only_testing)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),

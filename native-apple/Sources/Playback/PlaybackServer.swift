@@ -187,8 +187,14 @@ struct PlaybackServer {
             && requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame
         let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
         let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
-        let nativeMovieSubtitleIndex = movieSubRip?.id ?? movieEmbedded?.index
-        if nativeMovieSubtitleIndex != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {
+        #if os(iOS)
+        let movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
+        #else
+        let movieAudio: JellyfinMovieNativeAudio? = nil
+        #endif
+        let nativeMovieTrackIndex = movieSubRip?.id ?? movieEmbedded?.index ?? movieAudio?.index
+        let unavailableMovieTrack: JellyfinMovieTrackFailure = movieAudio == nil ? .subtitleUnavailable : .audioUnavailable
+        if nativeMovieTrackIndex != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {
             selectedTracks = nil
         }
         #endif
@@ -278,7 +284,7 @@ struct PlaybackServer {
         }
         guard let source = candidate else {
             #if os(iOS) || os(tvOS)
-            if nativeMovieSubtitleIndex != nil { throw JellyfinMovieSubtitleFailure.unavailable }
+            if nativeMovieTrackIndex != nil { throw unavailableMovieTrack }
             #endif
             throw PlaybackFailure("The server did not provide the selected media source.")
         }
@@ -309,13 +315,15 @@ struct PlaybackServer {
         }
 
         #if os(iOS) || os(tvOS)
-        if let nativeMovieSubtitleIndex {
-            let tracks = source.information.tracks.filter { $0.id == nativeMovieSubtitleIndex }
+        if let nativeMovieTrackIndex {
+            let tracks = source.information.tracks.filter { $0.id == nativeMovieTrackIndex }
             let matches: Bool
             if let movieSubRip {
                 matches = source.mediaStreams?.tracks.filter { $0.id == movieSubRip.id } == [movieSubRip]
             } else if let movieEmbedded, let track = tracks.first {
                 matches = JellyfinMovieEmbeddedText(track) == movieEmbedded
+            } else if let movieAudio, let track = tracks.first {
+                matches = JellyfinMovieNativeAudio(track) == movieAudio
             } else {
                 matches = false
             }
@@ -326,7 +334,7 @@ struct PlaybackServer {
                                       usesServerEncoder: usesServerEncoder)
                 let released = await Task { await release(rejected, requiresAcceptedEncoderRelease: true) }.value
                 try Task.checkCancellation()
-                throw released ? JellyfinMovieSubtitleFailure.unavailable : JellyfinMovieSubtitleFailure.unusedEncoder
+                throw released ? unavailableMovieTrack : JellyfinMovieTrackFailure.unusedEncoder
             }
         }
         #endif
@@ -1026,13 +1034,15 @@ struct PlaybackFailure: LocalizedError {
     init(_ message: String) { self.message = message }
 }
 
-enum JellyfinMovieSubtitleFailure: LocalizedError {
-    case unavailable
+enum JellyfinMovieTrackFailure: LocalizedError {
+    case subtitleUnavailable
+    case audioUnavailable
     case unusedEncoder
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: String(localized: "The selected subtitle is unavailable.")
+        case .subtitleUnavailable: String(localized: "The selected subtitle is unavailable.")
+        case .audioUnavailable: String(localized: "The selected audio track is unavailable.")
         case .unusedEncoder: String(localized: "Jellyfin did not confirm the unused playback session ended.")
         }
     }

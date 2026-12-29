@@ -260,6 +260,115 @@ final class PlaybackInformationTests: XCTestCase {
     }
     #endif
 
+    #if os(iOS)
+    @MainActor
+    func testStockJellyfinIPhoneMovieAACDeliversTheExactNativeAudio() async throws {
+        guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
+        struct Movie: Decodable {
+            let title: String
+            let item: String
+            let source: String
+            let track: Int
+            let defaultTone: Double
+            let selectedTone: Double
+            let startTicks: Int64
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let user = env["MOONFIN_BROWSE_SEARCH_USER"], let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let data = env["MOONFIN_IPHONE_MOVIE_AAC"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the exact stock Jellyfin Movie AAC fixture.")
+        }
+        let movie = try XCTUnwrap(JSONDecoder().decode([Movie].self, from: data).first)
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: user, password: password,
+                                                   deviceID: "fixture-native-movie-aac")
+        let details = try await MediaServer(session: viewer).item(movie.item)
+        let source = try XCTUnwrap(details.mediaSources?.first { $0.id == movie.source })
+        let track = try XCTUnwrap(source.mediaInformation?.tracks.first { $0.id == movie.track })
+        let expected = try XCTUnwrap(JellyfinMovieNativeAudio(track))
+        XCTAssertEqual(expected.identity.language, "ja")
+        var request = PlaybackRequest(title: movie.title, itemID: movie.item, serverURL: address,
+                                      userID: viewer.userID, authorization: viewer.authorization, accessToken: viewer.token,
+                                      usesJellyfinEDL: true, mediaSourceID: movie.source, deviceID: viewer.deviceID,
+                                      serverKind: .jellyfin, accountID: viewer.accountID, isMovie: true)
+        let english = AVPlayerMediaSelectionCriteria(preferredLanguages: ["en"], preferredMediaCharacteristics: [])
+        func selectedOption(_ item: AVPlayerItem, _ characteristic: AVMediaCharacteristic) async throws -> AVMediaSelectionOption {
+            let loaded = try await item.asset.loadMediaSelectionGroup(for: characteristic)
+            return try XCTUnwrap(item.currentMediaSelection.selectedMediaOption(in: try XCTUnwrap(loaded)))
+        }
+        func meter(_ session: NativePlayerSession, item: AVPlayerItem, language: String) async throws -> Double {
+            let meter = NativeEpisodeAudioMeter()
+            try await meter.observe(item, language: language)
+            session.player.play()
+            let start = item.currentTime().seconds
+            let deadline = ContinuousClock.now + .seconds(6)
+            var estimates: [Double] = []
+            while estimates.count < 8, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(175))
+                let frequency = meter.frequency
+                if frequency > 0 { estimates.append(frequency) }
+            }
+            session.player.pause()
+            XCTAssertGreaterThan(item.currentTime().seconds, start + 0.5)
+            XCTAssertEqual(estimates.count, 8)
+            print("Stock iPhone Movie \(language) live PCM measurements: \(estimates) Hz.")
+            return try XCTUnwrap(estimates.sorted().dropFirst(estimates.count / 2).first)
+        }
+
+        let automatic = NativePlayerSession(request: request)
+        defer { automatic.stop() }
+        automatic.player.setMediaSelectionCriteria(english, forMediaCharacteristic: .legible)
+        await automatic.start()
+        automatic.player.pause()
+        let defaultItem = try XCTUnwrap(automatic.player.currentItem)
+        let defaultAudio = try await selectedOption(defaultItem, .audible)
+        let defaultSubtitle = try await selectedOption(defaultItem, .legible)
+        XCTAssertEqual(PlaybackEpisodeTrackIdentity(language: defaultAudio.extendedLanguageTag, title: nil)?.language, "en")
+        let originalTone = try await meter(automatic, item: defaultItem, language: "en")
+        XCTAssertEqual(originalTone, movie.defaultTone, accuracy: 65)
+        let originalFileTone = try await NativeEpisodeAudioMeter().decodeSelectedPart(
+            of: defaultItem, language: "en", time: Double(movie.startTicks) / 10_000_000
+        )
+        XCTAssertEqual(originalFileTone, movie.defaultTone, accuracy: 35)
+        await automatic.stopAndWaitForReporting()
+
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: movie.source)
+        selection.audioIndex = movie.track
+        selection.jellyfinMovieNativeAudio = expected
+        request.trackSelection = selection
+        var ticks: [Int64] = []
+        let explicit = NativePlayerSession(request: request, onPosition: { ticks.append($0) })
+        defer { explicit.stop() }
+        explicit.player.setMediaSelectionCriteria(english, forMediaCharacteristic: .legible)
+        await explicit.start()
+        explicit.player.pause()
+        XCTAssertEqual(ticks.first, movie.startTicks)
+        XCTAssertEqual(explicit.playbackInformation?.methodTitle, "Direct Play")
+        XCTAssertEqual(explicit.remoteSubtitleTarget?.sourceID, movie.source)
+        XCTAssertTrue(explicit.player.appliesMediaSelectionCriteriaAutomatically)
+        let item = try XCTUnwrap(explicit.player.currentItem)
+        let audio = try await selectedOption(item, .audible)
+        let subtitle = try await selectedOption(item, .legible)
+        let nativeMatch = await NativeMediaTracks.matchingEpisodeTrack(expected.identity, kind: .audible, in: item.asset)
+        XCTAssertEqual(audio, try XCTUnwrap(nativeMatch).option)
+        XCTAssertEqual(subtitle.displayName, defaultSubtitle.displayName)
+        XCTAssertEqual(subtitle.extendedLanguageTag, defaultSubtitle.extendedLanguageTag)
+        XCTAssertNil(explicit.selectedExternalSubtitle)
+        let selectedTone = try await meter(explicit, item: item, language: "ja")
+        XCTAssertEqual(selectedTone, movie.selectedTone, accuracy: 65)
+        XCTAssertGreaterThan(selectedTone, originalTone + 250)
+        let selectedFileTone = try await NativeEpisodeAudioMeter().decodeSelectedPart(
+            of: item, language: "ja", time: Double(movie.startTicks) / 10_000_000
+        )
+        XCTAssertEqual(selectedFileTone, movie.selectedTone, accuracy: 35)
+        let stillSelected = try await selectedOption(item, .audible)
+        XCTAssertEqual(stillSelected, audio)
+        print("Stock iPhone Movie actual native PCM: Automatic \(originalTone) Hz and explicit Japanese \(selectedTone) Hz.")
+        await explicit.stopAndWaitForReporting()
+    }
+    #endif
+
     func testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback() throws {
         let data = Data("""
         {

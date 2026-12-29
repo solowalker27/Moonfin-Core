@@ -43,6 +43,28 @@ struct JellyfinMovieEmbeddedText: Hashable, Sendable {
     }
 }
 
+struct JellyfinMovieNativeAudio: Hashable, Sendable {
+    let index: Int
+    let identity: PlaybackEpisodeTrackIdentity
+    let channels: Int
+
+    init?(_ track: PlaybackInformation.Track) {
+        guard track.kind == .audio, track.isExternal == false, track.codec == "AAC", track.profile == "LC",
+              let channels = track.channels, (1...2).contains(channels),
+              let identity = JellyfinSeriesAudioChoices.identity(of: track) else { return nil }
+        index = track.id
+        self.identity = identity
+        self.channels = channels
+    }
+
+    func hasUniqueNativeLanguage(in tracks: [PlaybackInformation.Track]) -> Bool {
+        let audio = tracks.filter { $0.kind == .audio }
+        let identities = audio.compactMap { track in JellyfinSeriesAudioChoices.identity(of: track).map { (track.id, $0) } }
+        guard identities.count == audio.count else { return false }
+        return identities.filter { $0.1.language == identity.language }.map(\.0) == [index]
+    }
+}
+
 struct PlaybackTrackSelection: Hashable, Sendable {
     enum EmbeddedJellyfinPGS: Hashable, Sendable {
         case off
@@ -64,6 +86,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var embeddedJellyfinPGS: EmbeddedJellyfinPGS?
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
     var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
+    var jellyfinMovieNativeAudio: JellyfinMovieNativeAudio?
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
     var nativeJellyfinMovieSubRip: PlaybackSubtitleTrack? {
@@ -74,6 +97,11 @@ struct PlaybackTrackSelection: Hashable, Sendable {
 
     var nativeJellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText? {
         guard let track = jellyfinMovieEmbeddedText, subtitles == .track(track.index), audioIndex == nil else { return nil }
+        return track
+    }
+
+    var nativeJellyfinMovieAudio: JellyfinMovieNativeAudio? {
+        guard let track = jellyfinMovieNativeAudio, audioIndex == track.index, subtitles == .automatic else { return nil }
         return track
     }
 
@@ -94,6 +122,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         embeddedJellyfinPGS = nil
         jellyfinExternalSubRip = nil
         jellyfinMovieEmbeddedText = nil
+        jellyfinMovieNativeAudio = nil
     }
 
     mutating func refreshAudioIndex(for id: String, before: [PlaybackInformation.Track], after: [PlaybackInformation.Track]) {
@@ -119,6 +148,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         if let audioIndex, audioIndex < 0 || !audio.contains(audioIndex) {
             selection.audioIndex = nil
             selection.plexAudioChoice = nil
+            selection.jellyfinMovieNativeAudio = nil
         }
         if case .track(let index) = subtitles, index < 0 || !subtitleIndices.contains(index) {
             selection.subtitles = .automatic
