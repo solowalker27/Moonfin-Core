@@ -10116,9 +10116,17 @@ final class MoonfinUITests: XCTestCase {
         try await verifyAppleTVJellyfinGroupedLibrary(.genreCollections)
     }
 
+    @MainActor
+    func testAppleTVJellyfinMovieGenreCollectionPlaysAndShufflesTheCompleteExactEDLQueue() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_MOVIE_GENRE_COLLECTION_QUEUE"] == "1" else {
+            throw XCTSkip("Run the stock Apple TV Movie Genre Collection queue fixture.")
+        }
+        try await verifyAppleTVJellyfinGroupedLibrary(.genreMovieQueue)
+    }
+
     private enum StockLibraryGrouping {
         case decade, rating, metadata, series, favoriteFocus, typedGenre, genreLibraryFilter, homeGenreLibraryFilter
-        case flatCollections, collectionDefault, genreCollections
+        case flatCollections, collectionDefault, genreCollections, genreMovieQueue
     }
 
     @MainActor
@@ -10160,6 +10168,7 @@ final class MoonfinUITests: XCTestCase {
                 let session: String?
                 let status: Int
                 let method: String?
+                let paused: Bool?
             }
             struct Details: Decodable {
                 let item: String
@@ -10217,7 +10226,18 @@ final class MoonfinUITests: XCTestCase {
                 let genre: String
                 let types: String
                 let ids: [String]
+                let includesAllMovies: Bool?
             }
+            struct QueueEDL: Decodable {
+                let item: String
+                let source: String?
+                let authorized: Bool
+                let status: Int
+                let lines: [String]
+            }
+            let queueIDs: [String]?
+            let queueSources: [String: String]?
+            let queueEDL: [QueueEDL]?
             let collectionPages: [CollectionPage]?
             let collectionMembers: [CollectionMembers]?
             let genrePages: [GenrePage]?
@@ -10502,6 +10522,129 @@ final class MoonfinUITests: XCTestCase {
                 return pages.contains { $0.authorized && $0.status == 200 && $0.collapse == "false" && $0.types.isEmpty } &&
                     pages.contains { $0.authorized && $0.status == 200 && $0.collapse == "false" && $0.types.hasPrefix("Folder,") }
             }
+            return
+        }
+
+        if grouping == .genreMovieQueue {
+            let genre = try id("COLLECTION_GENRE")
+            let collection = try id("MOVIE_COLLECTION")
+            let matchingOutside = try id("PLAY_QUEUE_AUTHORIZED")
+            let wrongGenre = try id("UNKNOWN")
+            let hidden = try id("PLAY_QUEUE_HIDDEN")
+            let resumedMovie = try id("NEWEST")
+            let choice = card(collection)
+            let playButton = app.buttons["detail.play-container"].firstMatch
+            let shuffle = app.buttons["Shuffle"].firstMatch
+            let list = app.navigationBars["Playback Queue"]
+            let prefix = "playback.queue.item."
+            let startReport = try await receipt()
+            let expected = try XCTUnwrap(startReport.queueIDs)
+            let sources = try XCTUnwrap(startReport.queueSources)
+            XCTAssertEqual(Set(expected).count, 62)
+            XCTAssertEqual(expected.first, resumedMovie)
+            XCTAssertTrue(expected.contains(matchingOutside))
+            XCTAssertFalse(expected.contains(wrongGenre) || expected.contains(hidden))
+            XCTAssertTrue(startReport.transport.isEmpty)
+
+            openLibrary("Metadata Archive", id: libraryID)
+            openGenre(genre)
+            XCTAssertTrue(choice.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<8 where !focused(choice) { remote.press(.down) }
+            try await waitForFocus(choice)
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(playButton.wait(for: \.label, toEqual: "Resume", timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.buttons["detail.collection-playlist"].exists, app.debugDescription)
+            for _ in 0..<8 where !focused(playButton) { remote.press(.up) }
+            for _ in 0..<5 where !focused(playButton) { remote.press(.left) }
+            if !focused(playButton) {
+                for _ in 0..<5 where !focused(playButton) { remote.press(.down) }
+            }
+            try await waitForFocus(playButton)
+
+            func inspectQueue(start event: Receipt.Event, inOrder: Bool) async throws {
+                remote.press(.playPause)
+                _ = try await received("The exact original pauses while the Siri queue is inspected.") {
+                    $0.transport.contains { $0.event == "progress" && $0.session == event.session && $0.paused == true }
+                }
+                _ = openTVPlaylistPlaybackQueue(app, remote: remote)
+                let pending = expected.filter { $0 != event.item }
+                var ordered: [String] = []
+                var seen: Set<String> = []
+                for _ in 0..<75 {
+                    let snapshot = try app.snapshot()
+                    let screen = snapshot.frame
+                    var stack: [any XCUIElementSnapshot] = [snapshot]
+                    var rows: [(String, CGFloat)] = []
+                    while let element = stack.popLast() {
+                        if element.elementType == .button, element.identifier.hasPrefix(prefix),
+                           element.frame.intersects(screen), !element.frame.isEmpty {
+                            rows.append((String(element.identifier.dropFirst(prefix.count)), element.frame.minY))
+                        }
+                        stack.append(contentsOf: element.children)
+                    }
+                    for row in rows.sorted(by: { $0.1 < $1.1 }) where seen.insert(row.0).inserted { ordered.append(row.0) }
+                    if seen.count >= pending.count { break }
+                    remote.press(.down)
+                }
+                XCTAssertEqual(seen, Set(pending))
+                if inOrder { XCTAssertEqual(ordered, pending) }
+                remote.press(.menu)
+                XCTAssertTrue(list.waitForNonExistence(timeout: timeout), app.debugDescription)
+            }
+
+            func playAndClose(_ action: XCUIElement, count: Int, originalTicks: Int64, ordered: Bool) async throws -> Receipt.Event {
+                try await waitForFocus(action)
+                remote.press(.select)
+                XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
+                let playing = try await received("The native route must start the authorized original and use its stock EDL.") { report in
+                    let starts = report.transport.filter { $0.event == "start" }
+                    guard starts.count >= count, let active = starts.last else { return false }
+                    return (report.queueEDL ?? []).contains { $0.item == active.item && $0.source == active.source } &&
+                        report.transport.contains { $0.event == "stream" && $0.item == active.item }
+                }
+                let started = try XCTUnwrap(playing.transport.last { $0.event == "start" })
+                if ordered { XCTAssertEqual(started.item, resumedMovie) }
+                XCTAssertTrue(expected.contains(started.item))
+                XCTAssertEqual(started.source, sources[started.item])
+                XCTAssertEqual(started.position, originalTicks)
+                XCTAssertEqual(started.method, "DirectPlay")
+                let edits = try XCTUnwrap(playing.queueEDL?.last { $0.item == started.item && $0.source == started.source })
+                XCTAssertTrue(edits.authorized && edits.status == 200)
+                XCTAssertEqual(edits.lines, ["0 4 0", "30 34 0"])
+                try await inspectQueue(start: started, inOrder: ordered)
+                for _ in 0..<3 where close.exists { remote.press(.menu) }
+                XCTAssertTrue(close.waitForNonExistence(timeout: timeout), app.debugDescription)
+                XCTAssertTrue(details.waitForExistence(timeout: timeout), app.debugDescription)
+                try await waitForFocus(action)
+                let stopped = try await received("One exact accepted Stop is required for the opened source.") {
+                    $0.transport.filter { $0.event == "stop" }.count >= count
+                }
+                let matching = stopped.transport.filter { $0.event == "stop" && $0.session == started.session }
+                XCTAssertEqual(matching.count, 1)
+                XCTAssertTrue(matching.allSatisfy { $0.authorized && $0.status == 204 && $0.item == started.item &&
+                    $0.source == started.source && ($0.position ?? 0) >= originalTicks })
+                return started
+            }
+
+            let first = try await playAndClose(playButton, count: 1, originalTicks: 180_000_000, ordered: true)
+            XCTAssertTrue(shuffle.waitForExistence(timeout: timeout), app.debugDescription)
+            if !focused(shuffle) {
+                remote.press(shuffle.frame.midY > playButton.frame.midY + 10 ? .down : .right)
+            }
+            for _ in 0..<4 where !focused(shuffle) { remote.press(.left) }
+            for _ in 0..<4 where !focused(shuffle) { remote.press(.down) }
+            let second = try await playAndClose(shuffle, count: 2, originalTicks: 40_000_000, ordered: false)
+            let final = try await receipt()
+            XCTAssertEqual(final.transport.filter { $0.event == "stop" }.map(\.session), [first.session, second.session])
+            XCTAssertTrue(final.transport.allSatisfy { $0.authorized && [first.item, second.item].contains($0.item) })
+            let freshReads = (final.collectionMembers ?? []).filter { $0.includesAllMovies == true }
+            XCTAssertEqual(freshReads.count, 2)
+            XCTAssertTrue(freshReads.allSatisfy { $0.parent == collection && $0.genre == genre && $0.types == "Movie" &&
+                $0.recursive == "false" && $0.authorized && $0.status == 200 && $0.ids == expected })
+            remote.press(.menu)
+            XCTAssertTrue(genreListing.waitForExistence(timeout: timeout), app.debugDescription)
+            try await waitForFocus(choice)
             return
         }
 
@@ -10987,7 +11130,7 @@ final class MoonfinUITests: XCTestCase {
         let libraryName = switch grouping {
         case .decade: "Decade Archive"
         case .rating: "Rating Archive"
-        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter, .flatCollections, .collectionDefault, .genreCollections:
+        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter, .flatCollections, .collectionDefault, .genreCollections, .genreMovieQueue:
             "Metadata Archive"
         case .series: "Series Archive"
         }

@@ -253,7 +253,7 @@ struct MediaDetailView: View {
                 tvPlaybackActionFocus = restoresTVContainerPlaybackFocus ? restoredTVPlaybackAction : .primary
             }
             if restoresHomePlaybackFocus { tvHomePlaybackPresented = false }
-            if containerPlaybackKind == .collection {
+            if containerPlaybackKind == .collection, genreCollectionScope == nil {
                 let offersResume = await catalog.jellyfinCollectionOffersResume(current, policy: kidsModePolicy)
                 if !Task.isCancelled { collectionOffersResume = offersResume }
             }
@@ -1241,12 +1241,11 @@ struct MediaDetailView: View {
 
     private var playableMovieGenreCollection: LibraryGenreCollectionScope? {
         #if os(iOS)
-        if let scope = genreCollectionScope, UIDevice.current.userInterfaceIdiom == .phone, scope.type == .movies,
-           authorizesGenreCollection(scope), children.contains(where: ContainerPlaybackPlanner.isPlayableCollectionVideo) {
-            return scope
-        }
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         #endif
-        return nil
+        guard let scope = genreCollectionScope, scope.type == .movies, authorizesGenreCollection(scope),
+              children.contains(where: ContainerPlaybackPlanner.isPlayableCollectionVideo) else { return nil }
+        return scope
     }
 
     private var containerPlaybackKind: ContainerPlaybackPlan.Kind? {
@@ -1531,7 +1530,7 @@ struct MediaDetailView: View {
                 #endif
         }
         #if os(tvOS)
-        if containerPlaybackKind == .collection {
+        if containerPlaybackKind == .collection, genreCollectionScope == nil {
             Button("Playlist Order", systemImage: "list.number") { showsCollectionPlaylist = true }
                 .buttonStyle(.bordered)
                 .focused($tvPlaybackActionFocus, equals: .playlistOrder)
@@ -1751,7 +1750,9 @@ struct MediaDetailView: View {
 
     private func containerPlayTitle(_ kind: ContainerPlaybackPlan.Kind) -> LocalizedStringKey {
         #if os(tvOS)
-        if kind == .collection { return resumePlayback && collectionOffersResume ? "Resume" : "Play" }
+        if kind == .collection, genreCollectionScope == nil {
+            return resumePlayback && collectionOffersResume ? "Resume" : "Play"
+        }
         #endif
         guard kind == .episodic || playableMovieGenreCollection != nil else { return "Play All" }
         let canResume = children.contains { $0.userData?.played != true && ($0.userData?.positionTicks ?? 0) > 0 }
@@ -1872,7 +1873,7 @@ struct MediaDetailView: View {
 
     #if os(tvOS)
     private var collectionMemberRemotePlaybackAction: ((MediaItem) -> (() -> Bool)?)? {
-        guard let playContainer, kidsModePolicy.allows(.play) else { return nil }
+        guard genreCollectionScope == nil, let playContainer, kidsModePolicy.allows(.play) else { return nil }
         return { member in
             guard ContainerPlaybackPlanner.isPlayableCollectionVideo(member), kidsModePolicy.allows(member) else { return nil }
             return { prepareContainerPlayback(startingAtCollectionMember: member, onReady: playContainer) }

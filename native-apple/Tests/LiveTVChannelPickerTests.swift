@@ -133,7 +133,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
         let genreCollections = fixture["MOONFIN_TV_GENRE_COLLECTIONS"] == "1"
-        if fixture["MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT"] == "1" || genreCollections {
+        let movieGenreQueue = fixture["MOONFIN_TV_MOVIE_GENRE_COLLECTION_QUEUE"] == "1"
+        if fixture["MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT"] == "1" || genreCollections || movieGenreQueue {
             defaults.removeObject(forKey: LibraryBrowsingPreferences.storageKey)
             defaults.removeObject(forKey: LibraryCollectionGroupingDefaults.storageKey)
             defaults.set(false, forKey: "mergeOpenServerLibraries")
@@ -258,10 +259,14 @@ final class LiveTVChannelPickerTests: XCTestCase {
             preferences.save(options, scope: scope)
         }
         defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
-        if genreCollections {
+        if genreCollections || movieGenreQueue {
             var profileDefaults = LibraryCollectionGroupingDefaults()
             profileDefaults.setEnabled(true, for: viewer.accountID)
             defaults.set(profileDefaults.data, forKey: LibraryCollectionGroupingDefaults.storageKey)
+        }
+        if movieGenreQueue {
+            defaults.set(true, forKey: "resumePlayback")
+            defaults.set(true, forKey: "applyEDL")
         }
     }
 

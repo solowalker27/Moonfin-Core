@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import shutil
 import subprocess
 import tempfile
 from threading import Event, Lock, Thread
@@ -58,8 +59,10 @@ IPHONE_GENRE_COLLECTIONS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
 GENRE_COLLECTIONS_CONTRACT = "LibraryBrowsingPreferencesTests/testJellyfinGenreCollectionRequestsKeepTypedParentAndMemberScope"
 IPHONE_MOVIE_GENRE_QUEUE_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                 "testStockIPhoneJellyfinMovieGenreCollectionPlaysAndShufflesTheCompleteExactQueue")
-IPHONE_MOVIE_GENRE_QUEUE_CONTRACT = ("MoonfinNativeTests/ContainerPlaybackTests/"
-                                    "testScopedMovieCollectionPlaybackRequiresCompleteExactMoviesAndPreservesBookmark")
+MOVIE_GENRE_QUEUE_CONTRACT = "ContainerPlaybackTests/testScopedMovieCollectionPlaybackRequiresCompleteExactMoviesAndPreservesBookmark"
+TV_MOVIE_GENRE_QUEUE_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                            "testAppleTVJellyfinMovieGenreCollectionPlaysAndShufflesTheCompleteExactEDLQueue")
+MOVIE_GENRE_QUEUE_EDL = "0 4 0\n30 34 0\n"
 TV_GENRE_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                             "testAppleTVJellyfinTypedGenreCollectionsKeepMembersAndSiriBack")
 TV_LIBRARY_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -1016,6 +1019,16 @@ def arrange_movie_genre_queue(root, administrator, viewer, viewer_id, values):
                 PLAY_QUEUE_AUTHORIZED=values["DECOY"], PLAY_QUEUE_HIDDEN=hidden_id), ids, sources
 
 
+def write_movie_genre_queue_edl(root, viewer, ids, sources):
+    for film in (root / "media").rglob("*.mp4"):
+        edits = film.parent / "edl"
+        edits.mkdir(exist_ok=True)
+        (edits / (film.stem + ".edl")).write_text(MOVIE_GENRE_QUEUE_EDL)
+    for title in (ids[0], ids[-1]):
+        export = viewer.request(f"/Plugins/Edl/ByItem/{title}?" + urlencode(dict(mediaSourceId=sources[title])))
+        assert export.decode().splitlines() == MOVIE_GENRE_QUEUE_EDL.splitlines()
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -1238,6 +1251,14 @@ class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
 
 
 class LibraryCollectionBrowseRelay(TVLibraryDecadeRelay):
+    def observe_edl(self, route, query, body, status):
+        if not getattr(self.server, "records_queue_edl", False) or not route.path.startswith("/Plugins/Edl/ByItem/"):
+            return
+        with self.server.lock:
+            self.server.receipt["queueEDL"].append(dict(item=route.path.rsplit("/", 1)[-1],
+                source=query.get("mediasourceid"), authorized=self.request_viewer() == self.server.viewer_id,
+                status=status, lines=body.decode().splitlines() if status == 200 else []))
+
     def catalog_rejection(self, path, query):
         parent = query.get("parentid")
         if path.endswith("/Items") and parent in self.server.collection_members:
@@ -1249,6 +1270,7 @@ class LibraryCollectionBrowseRelay(TVLibraryDecadeRelay):
         route = urlsplit(self.path)
         query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
         server = self.server
+        self.observe_edl(route, query, body, status)
         if route.path.endswith("/Items"):
             parent = query.get("parentid")
             viewer = self.request_viewer()
@@ -1526,6 +1548,7 @@ def main():
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--xctestrun", type=Path, help="Use an existing signed test build.")
     parser.add_argument("--receipt", type=Path, help="Save the disposable relay receipt.")
+    parser.add_argument("--plugin-build", type=Path, help="Locally compiled Jellyfin EDL plugin for the scoped TV Movie queue.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
     mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
@@ -1555,6 +1578,8 @@ def main():
                       help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
                       help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
+    mode.add_argument("--tv-movie-genre-collection-queue", action="store_true",
+                      help="Exercise exact real scoped Movie Collection queue Play and Shuffle with stock EDL on Apple TV.")
     mode.add_argument("--iphone-movie-genre-collection-queue", action="store_true",
                       help="Exercise exact real scoped Movie Collection queue Play and Shuffle on iPhone.")
     mode.add_argument("--tv-genre-collections", action="store_true",
@@ -1588,7 +1613,10 @@ def main():
     tv_library_collections = options.tv_library_collections or options.tv_library_collection_default or options.tv_genre_collections
     collection_default = options.iphone_library_collection_default or options.tv_library_collection_default
     genre_collections = options.iphone_genre_collections or options.tv_genre_collections
-    movie_genre_queue = options.iphone_movie_genre_collection_queue
+    movie_genre_queue = options.iphone_movie_genre_collection_queue or options.tv_movie_genre_collection_queue
+    if options.tv_movie_genre_collection_queue and (options.plugin_build is None or
+            not (options.plugin_build / "Jellyfin.Plugin.Edl.dll").is_file()):
+        parser.error("--tv-movie-genre-collection-queue requires a valid --plugin-build.")
     library_collections = options.iphone_library_collections or tv_library_collections or collection_default or genre_collections
     iphone_genre_library_filter = options.iphone_genre_library_filter or options.iphone_home_genre_library_filter
     tv_genre_library_filter = options.tv_genre_library_filter or options.tv_home_genre_library_filter
@@ -1639,7 +1667,11 @@ def main():
         test = TV_LIBRARY_GENRE_GROUPS_TEST if options.tv_library_genre_groups else IPHONE_LIBRARY_GENRE_GROUPS_TEST
         handler = TypedLibraryGenreGroupingRelay
     elif movie_genre_queue:
-        fixture, test, handler = "iphone-movie-genre-collection-queue", IPHONE_MOVIE_GENRE_QUEUE_TEST, LibraryCollectionBrowseRelay
+        if options.tv_movie_genre_collection_queue:
+            fixture, test = "tv-movie-genre-collection-queue", TV_MOVIE_GENRE_QUEUE_TEST
+        else:
+            fixture, test = "iphone-movie-genre-collection-queue", IPHONE_MOVIE_GENRE_QUEUE_TEST
+        handler = LibraryCollectionBrowseRelay
     elif library_collections:
         if options.tv_genre_collections:
             fixture, test = "tv-genre-collections", TV_GENRE_COLLECTIONS_TEST
@@ -1702,6 +1734,10 @@ def main():
         root = Path(temporary)
         for folder in ("media", "config", "cache"):
             (root / folder).mkdir()
+        if options.tv_movie_genre_collection_queue:
+            plugin = root / "config" / "plugins" / "Edl"
+            plugin.mkdir(parents=True)
+            shutil.copyfile(options.plugin_build / "Jellyfin.Plugin.Edl.dll", plugin / "Jellyfin.Plugin.Edl.dll")
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
             "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
@@ -1745,6 +1781,8 @@ def main():
                     genre_queue_fixture, queue_ids, queue_sources = arrange_movie_genre_queue(
                         root, administrator, viewer, viewer_id, fixture_values)
                     fixture_values.update(genre_queue_fixture)
+                    if options.tv_movie_genre_collection_queue:
+                        write_movie_genre_queue_edl(root, viewer, queue_ids, queue_sources)
                 elif genre_collections:
                     fixture_values.update(arrange_genre_collections(root, administrator, viewer, viewer_id, fixture_values,
                                           includes_cross_library_members=options.tv_genre_collections))
@@ -1890,7 +1928,9 @@ def main():
                     if movie_genre_queue:
                         relay.collection_libraries = {fixture_values["OWNED"]}
                         relay.collection_members = {fixture_values["MOVIE_COLLECTION"]}
-                        relay.receipt.update(collectionPages=[], collectionMembers=[], queueIDs=queue_ids, queueSources=queue_sources)
+                        relay.records_queue_edl = options.tv_movie_genre_collection_queue
+                        relay.receipt.update(collectionPages=[], collectionMembers=[], queueIDs=queue_ids,
+                                             queueSources=queue_sources, queueEDL=[])
                     elif library_collections:
                         relay.collection_libraries = {fixture_values["OWNED"], fixture_values["SERIES"]}
                         relay.collection_members = {fixture_values["MOVIE_COLLECTION"], fixture_values["SERIES_COLLECTION"]}
@@ -2004,7 +2044,10 @@ def main():
                         "1" if options.tv_library_collection_default else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_GENRE_COLLECTIONS": "1" if options.iphone_genre_collections else "",
                     "TEST_RUNNER_MOONFIN_TV_GENRE_COLLECTIONS": "1" if options.tv_genre_collections else "",
-                    "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_GENRE_COLLECTION_QUEUE": "1" if movie_genre_queue else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_MOVIE_GENRE_COLLECTION_QUEUE":
+                        "1" if options.iphone_movie_genre_collection_queue else "",
+                    "TEST_RUNNER_MOONFIN_TV_MOVIE_GENRE_COLLECTION_QUEUE":
+                        "1" if options.tv_movie_genre_collection_queue else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_TV_SEARCH_MOVIE_CONTEXT": "1" if options.tv_search_movie_context else "",
@@ -2014,7 +2057,7 @@ def main():
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
                           options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults,
-                          grouped_movies and not iphone_groups and not movie_genre_queue, uses_playlist_movies,
+                          grouped_movies and not iphone_groups and not options.iphone_movie_genre_collection_queue, uses_playlist_movies,
                           options.tv_search_movie_context))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
@@ -2035,8 +2078,11 @@ def main():
                 if grouped_movies and not iphone_groups and not movie_genre_queue:
                     tests.append(TV_LIBRARY_GROUPED_FAVORITE_SEED if grouped_favorite else TV_LIBRARY_DECADE_SEED)
                 if movie_genre_queue:
-                    tests.extend(("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers",
-                                  IPHONE_MOVIE_GENRE_QUEUE_CONTRACT))
+                    if tv:
+                        tests.append(TV_LIBRARY_DECADE_SEED)
+                    else:
+                        tests.extend(("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers",
+                                      "MoonfinNativeTests/" + MOVIE_GENRE_QUEUE_CONTRACT))
                 elif library_collections:
                     if not tv:
                         tests.append("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers")
@@ -2099,7 +2145,14 @@ def main():
                             stops = [event for event in transport if event["event"] == "stop"]
                             assert len(starts) == len(stops) == 2 and {event["session"] for event in starts} == {event["session"] for event in stops}
                             assert starts[0]["item"] == fixture_values["NEWEST"] and starts[0]["position"] == 180_000_000
-                            assert starts[1]["position"] == 0 and starts[1]["item"] in queue_ids
+                            shuffle_start = 40_000_000 if options.tv_movie_genre_collection_queue else 0
+                            assert starts[1]["position"] == shuffle_start and starts[1]["item"] in queue_ids
+                            if options.tv_movie_genre_collection_queue:
+                                edl = relay.receipt["queueEDL"]
+                                assert [(event["item"], event["source"]) for event in edl] == [
+                                    (event["item"], event["source"]) for event in starts]
+                                assert all(event["authorized"] and event["status"] == 200 and
+                                           event["lines"] == MOVIE_GENRE_QUEUE_EDL.splitlines() for event in edl)
                             assert all(event["authorized"] and event["status"] == 204 and
                                        event["source"] == queue_sources[event["item"]] for event in starts + stops)
                             assert all(event["authorized"] and event["item"] in {start["item"] for start in starts}
