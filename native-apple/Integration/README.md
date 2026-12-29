@@ -1454,6 +1454,8 @@ Pass `--tv-library-metadata-groups` with a fresh result and receipt for both loc
 
 Pass `--iphone-library-groups` on a dedicated iPhone simulator with a fresh result and receipt. The stock fixture covers all four grouping modes for Movies and Series, exact duplicate card Details and Back, two authorized pages, Folder View and per-viewer settings, with zero playback traffic or viewer writes.
 
+Pass `--tv-library-series-groups` on a dedicated Apple TV simulator. The stock case verifies all four Series modes, exact repeated-card focus after Details, independent Movie settings, authorized pages, Folder View and viewer isolation, with zero playback traffic or viewer writes.
+
 Pass `--folder-view` with a new result bundle to verify the iPhone Folder View preference for stock Jellyfin mixed, home-video, and movie libraries. The signed test switches mixed browsing to a recursive flat list, keeps the home-video default, and switches a recursive Movie library to direct folder browsing. It checks the selection when each changed library reopens, then searches from the movie folder view and returns from the existing child-folder browser. Hosted tests verify the separate saved choice for each viewer and library.
 
 Pass `--clear-filters` with a new result bundle to verify the iPhone Clear Filters action. The stock catalog produces an empty result when the ordinary viewer combines Played, Subtitles, and the imax tag. The signed test clears the combination in one action, restores the items with the existing sort, and checks that the filters stay cleared when the same library reopens.
