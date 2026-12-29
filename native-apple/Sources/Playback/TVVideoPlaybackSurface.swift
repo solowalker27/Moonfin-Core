@@ -78,6 +78,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onVideoNext: (() -> Void)?
     var onVideoPrevious: (() -> Void)?
     var titleFavorite: PlaybackTitleFavorite?
+    var playbackInformationTab: PlaybackInformationView?
     var onOpenPlaybackInformation: (() -> Void)?
     var onOpenStreamingQuality: (() -> Void)?
     var onOpenChapters: (() -> Void)?
@@ -394,8 +395,21 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         } else {
             coordinator.chapterPreviewTab = nil
         }
-        let tabs = [coordinator.externalSubtitleTab as UIViewController?, coordinator.castTab, coordinator.chapterPreviewTab]
-            .compactMap { $0 }
+        if let content = playbackInformationTab, let item = player.currentItem {
+            let scopedContent = TVPlaybackInformationTab(itemID: ObjectIdentifier(item), content: content)
+            if let tab = coordinator.playbackInformationTab {
+                tab.rootView = scopedContent
+            } else {
+                let tab = UIHostingController(rootView: scopedContent)
+                tab.title = String(localized: "Playback Info")
+                tab.preferredContentSize = CGSize(width: 1500, height: 380)
+                coordinator.playbackInformationTab = tab
+            }
+        } else {
+            coordinator.playbackInformationTab = nil
+        }
+        let tabs = [coordinator.externalSubtitleTab as UIViewController?, coordinator.playbackInformationTab,
+                    coordinator.castTab, coordinator.chapterPreviewTab].compactMap { $0 }
         if tabs.map(ObjectIdentifier.init) != controller.customInfoViewControllers.map(ObjectIdentifier.init) {
             controller.customInfoViewControllers = tabs
         }
@@ -527,6 +541,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var externalSubtitleTab: ExternalSubtitlesTabController?
         var castTab: UIHostingController<TVPlaybackCastCredits>?
         fileprivate var chapterPreviewTab: UIHostingController<TVChapterPreviews>?
+        fileprivate var playbackInformationTab: UIHostingController<TVPlaybackInformationTab>?
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
         var onCycleVideoFit: (() -> Void)?
@@ -603,6 +618,13 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         }
     }
 }
+private struct TVPlaybackInformationTab: View {
+    let itemID: ObjectIdentifier
+    let content: PlaybackInformationView
+
+    var body: some View { content.id(itemID) }
+}
+
 private struct TVChapterPreviews: View {
     let itemID: ObjectIdentifier
     let previews: [TVPlaybackChapterPreview]

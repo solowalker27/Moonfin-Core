@@ -31,73 +31,85 @@ struct PlaybackInformationView: View {
 
     private var isJellyfin: Bool { session.request.serverKind == .jellyfin }
 
+    var isTVContentTab = false
+
     var body: some View {
-        NavigationStack {
+        if isTVContentTab {
             if let information = session.playbackInformation {
-                Form {
-                    Section("Playback") {
-                        let live = currentLiveDetails
-                        row("Channel", live?.channel, id: "channel")
-                        row(LocalizedStringKey("Program"), live?.program.flatMap { $0.isAiring(at: .now) ? nonempty($0.name) : nil }, id: "program")
-                        row("Method", information.displayedMethod(for: session.request.serverKind), id: "method")
-                        row("Container", information.container, id: "container")
-                        row("Source Bitrate", bitrate(information.bitRate), id: "sourceBitrate")
-                        row("File Size", information.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) },
-                            id: "fileSize")
-                    }
-
-                    if let video = information.sourceVideo {
-                        Section("Video") {
-                            row("Codec", video.codec, id: "videoCodec")
-                            row("Profile", video.profile, id: "videoProfile")
-                            row("Resolution", video.resolution, id: "videoResolution")
-                            row("Frame Rate", video.frameRate.map { "\($0.formatted(.number.precision(.fractionLength(0...3)))) fps" },
-                                id: "frameRate")
-                            row("Dynamic Range", video.range, id: "dynamicRange")
-                        }
-                    }
-
-                    if !information.sourceAudio.isEmpty {
-                        Section("Audio") {
-                            ForEach(information.sourceAudio) { track in
-                                trackRow(track)
+                Form { informationSections(information) }
+                    .focusSection()
+            }
+        } else {
+            NavigationStack {
+                if let information = session.playbackInformation {
+                    Form { informationSections(information) }
+                        .navigationTitle("Playback Info")
+                        .task(id: liveScope?.identity) { await loadLiveDetails() }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done") { dismiss() }
                             }
                         }
-                    }
-
-                    if !information.subtitles.isEmpty {
-                        Section("Subtitles") {
-                            ForEach(information.subtitles) { track in
-                                trackRow(track)
-                            }
-                        }
-                    }
-
-                    if isJellyfin, information.deliveredVideo != nil || information.deliveredAudio != nil {
-                        deliveredOutput(information)
-                    }
-
-                    if let output = information.output {
-                        requestedOutput(output, information: information)
-                    }
-
-                    if !information.transcodeReasons.isEmpty {
-                        Section {
-                            ForEach(information.transcodeReasons, id: \.self) { reason in
-                                Text(verbatim: reason)
-                            }
-                        } header: {
-                            if isJellyfin { Text("Stream Reasons") } else { Text("Transcode Reasons") }
-                        }
-                    }
                 }
-                .navigationTitle("Playback Info")
-                .task(id: liveScope?.identity) { await loadLiveDetails() }
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("Done") { dismiss() }
-                    }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func informationSections(_ information: PlaybackInformation) -> some View {
+        Section("Playback") {
+            let live = currentLiveDetails
+            row("Channel", live?.channel, id: "channel")
+            row(LocalizedStringKey("Program"), live?.program.flatMap { $0.isAiring(at: .now) ? nonempty($0.name) : nil }, id: "program")
+            row("Method", information.displayedMethod(for: session.request.serverKind), id: "method")
+            row("Container", information.container, id: "container")
+            row("Source Bitrate", bitrate(information.bitRate), id: "sourceBitrate")
+            row("File Size", information.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) },
+                id: "fileSize")
+        }
+
+        if let video = information.sourceVideo {
+            Section("Video") {
+                row("Codec", video.codec, id: "videoCodec")
+                row("Profile", video.profile, id: "videoProfile")
+                row("Resolution", video.resolution, id: "videoResolution")
+                row("Frame Rate", video.frameRate.map { "\($0.formatted(.number.precision(.fractionLength(0...3)))) fps" },
+                    id: "frameRate")
+                row("Dynamic Range", video.range, id: "dynamicRange")
+            }
+        }
+
+        if !information.sourceAudio.isEmpty {
+            Section("Audio") {
+                ForEach(information.sourceAudio) { track in
+                    trackRow(track)
                 }
+            }
+        }
+
+        if !information.subtitles.isEmpty {
+            Section("Subtitles") {
+                ForEach(information.subtitles) { track in
+                    trackRow(track)
+                }
+            }
+        }
+
+        if isJellyfin, information.deliveredVideo != nil || information.deliveredAudio != nil {
+            deliveredOutput(information)
+        }
+
+        if let output = information.output {
+            requestedOutput(output, information: information)
+        }
+
+        if !information.transcodeReasons.isEmpty {
+            Section {
+                ForEach(information.transcodeReasons, id: \.self) { reason in
+                    Text(verbatim: reason)
+                }
+            } header: {
+                if isJellyfin { Text("Stream Reasons") } else { Text("Transcode Reasons") }
             }
         }
     }
@@ -196,7 +208,7 @@ struct PlaybackInformationView: View {
                 .accessibilityValue(Text(verbatim: value))
                 .accessibilityIdentifier("playback.information.\(id)")
                 #if os(tvOS)
-                .focusable(isJellyfin && session.request.isLive)
+                .focusable(isTVContentTab || (isJellyfin && session.request.isLive))
                 #endif
         }
     }
@@ -215,7 +227,7 @@ struct PlaybackInformationView: View {
             }
         }
         #if os(tvOS)
-        .focusable(isJellyfin && session.request.isLive)
+        .focusable(isTVContentTab || (isJellyfin && session.request.isLive))
         #endif
     }
 

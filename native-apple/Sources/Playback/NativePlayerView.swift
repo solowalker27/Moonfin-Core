@@ -1846,8 +1846,10 @@ struct NativePlayerView: View {
                                       onVideoPrevious: tvVideoPreviousAction,
                                       titleFavorite: offersTVJellyfinPlaybackActions && usesTVJellyfinVideoPreferences
                                         && TVPlayerButtons.favorite.isShown(in: hiddenTVPlayerButtons) ? titleFavorite : nil,
+                                      playbackInformationTab: usesTVPlaybackInformationTab
+                                        ? PlaybackInformationView(session: session, isTVContentTab: true) : nil,
                                       onOpenPlaybackInformation: usesTVNativePlaybackInformation && showsPlaybackInformationButton
-                                        ? openTVNativePlaybackInformation : nil,
+                                        && !usesTVPlaybackInformationTab ? openTVNativePlaybackInformation : nil,
                                       onOpenStreamingQuality: canOpenTVNativeStreamingQuality ? openTVNativeStreamingQuality : nil,
                                       liveChannels: liveChannels,
                                       onOpenLiveChannels: liveChannels != nil && session.canSwitchLiveChannel && channelSwitch == nil
@@ -1937,8 +1939,14 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private var usesTVPlaybackInformationTab: Bool {
+        usesTVJellyfinVideoPreferences && offersTVJellyfinPlaybackActions
+            && showsPlaybackInformationButton && session.playbackInformation != nil && session.player.currentItem != nil
+    }
+
     private func openTVNativePlaybackInformation() {
-        guard usesTVNativePlaybackInformation, showsPlaybackInformationButton else { return }
+        guard usesTVNativePlaybackInformation, showsPlaybackInformationButton,
+              !usesTVPlaybackInformationTab else { return }
         showsPlaybackInformation = true
     }
 

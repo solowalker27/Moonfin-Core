@@ -172,11 +172,15 @@ def main():
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--neutral", action="store_true", help="Use the source that reproduces the old-cursor rollback.")
     parser.add_argument("--chapter-previews", action="store_true", help="Verify readable stock chapter artwork in the native content tab.")
+    parser.add_argument("--playback-info-tab", choices=("shown", "hidden"),
+                        help="Verify the optional native diagnostics tab beside the existing content tabs.")
     parser.add_argument("--paused-only", action="store_true", help="Use the native paused-only clickpad policy.")
     parser.add_argument("--scrub-after-chapter", action="store_true", help="Select a different native seek after the chapter.")
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
+    if args.playback_info_tab and not args.chapter_previews:
+        parser.error("--playback-info-tab requires --chapter-previews")
     with TemporaryDirectory(prefix="moonfin-stock-named-chapters-") as temp:
         root = Path(temp)
         create_media(root, args.neutral or args.chapter_previews, artwork=args.chapter_previews)
@@ -193,6 +197,8 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, args.chapter_previews)
             stock.update(neutral=args.neutral, pausedOnly=args.paused_only, scrubAfterChapter=args.scrub_after_chapter)
+            if args.playback_info_tab:
+                stock["playbackInfoTab"] = args.playback_info_tab
             print("Stock authorized MKV and exact named Chapters verified with real EDL.", flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), NamedChaptersRelay) as relay:
                 relay.upstream = urlsplit(address)

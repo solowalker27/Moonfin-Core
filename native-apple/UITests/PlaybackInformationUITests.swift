@@ -8987,6 +8987,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let pausedOnly: Bool
             let scrubAfterChapter: Bool
             let chapterPreviews: Bool
+            let playbackInfoTab: String?
         }
         struct Receipt: Decodable {
             struct Manifest: Decodable {
@@ -9030,6 +9031,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        if stock.playbackInfoTab == "hidden" { app.launchArguments += ["-hiddenOsdButtonsTv", "info"] }
         if stock.pausedOnly { app.launchArguments += ["-appleTvClickpadSeekMode", "pausedOnly"] }
         app.launch()
         defer { app.terminate() }
@@ -9140,13 +9142,84 @@ final class PlaybackInformationUITests: XCTestCase {
             $0.events.dropFirst(canceled.events.count).contains { progress($0) && $0.paused == false }
         }
         remote.press(.playPause)
-        let held = try await wait("The repeated native Play/Pause pauses the original item.") {
+        var held = try await wait("The repeated native Play/Pause pauses the original item.") {
             $0.events.dropFirst(resumed.events.count).contains { progress($0) && $0.paused == true }
+        }
+
+        if let setting = stock.playbackInfoTab {
+            let tabs = app.collectionViews["AVInfoMenuCollection"].cells
+            let method = element("playback.information.method")
+            let info = tabs.containing(.staticText, identifier: "Playback Info").firstMatch
+            app.openTVExternalSubtitles(with: remote)
+            XCTAssertTrue(tabs.containing(.staticText, identifier: "Chapter Previews").firstMatch.exists)
+            XCTAssertEqual(info.exists, setting == "shown")
+            XCTAssertFalse(app.buttons["playback.information.open"].exists)
+            if setting == "hidden" {
+                XCTAssertFalse(method.exists)
+                remote.press(.menu)
+            } else {
+                XCTAssertEqual(tabs.containing(.staticText, identifier: "Playback Info").count, 1)
+                let offeredAudio = element("playback.information.outputAudioCodec")
+                for cycle in 1...2 {
+                    openNativeTVContentTab("Playback Info", showing: method, in: app, remote: remote,
+                                           restoredRow: cycle == 2 ? offeredAudio : nil)
+                    if method.exists {
+                        XCTAssertEqual(method.value as? String, "Server Stream")
+                        XCTAssertEqual(element("playback.information.container").value as? String, "MKV")
+                    }
+                    if cycle == 1 {
+                        // Form can retain offscreen rows while focus scrolls to the next diagnostic.
+                        let visiblePane = app.frame.insetBy(dx: 0, dy: 44)
+                        var visibleCodec: String?
+                        for _ in 0..<28 {
+                            if offeredAudio.exists, visiblePane.contains(offeredAudio.frame),
+                               offeredAudio.frame.height > 0 {
+                                visibleCodec = offeredAudio.value as? String
+                                break
+                            }
+                            remote.press(.down)
+                            try await Task.sleep(for: .milliseconds(250))
+                        }
+                        XCTAssertEqual(visibleCodec, "AAC",
+                                       "The original HLS requested audio codec must remain visible and reachable by remote.")
+                        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                        screenshot.name = "Authorized native Playback Info requested output"
+                        screenshot.lifetime = .keepAlways
+                        add(screenshot)
+                    }
+                    let diagnosticRow = method.exists ? method : offeredAudio
+                    remote.press(.menu)
+                    XCTAssertTrue(diagnosticRow.waitForNonExistence(timeout: 8), app.debugDescription)
+                    XCTAssertTrue(close.exists && !method.exists && !offeredAudio.exists)
+                    let afterBack = try await receipt()
+                    let pauseTicks = try XCTUnwrap(held.events.last { progress($0) && $0.paused == true }?.ticks)
+                    XCTAssertTrue(afterBack.events.dropFirst(held.events.count).filter(progress).allSatisfy {
+                        $0.paused == true && abs(($0.ticks ?? 0) - pauseTicks) < 2_500_000
+                    }, "One Back must keep the original paused source clock.")
+                    remote.press(.playPause)
+                    let openedPlayback = try await wait("Cycle \(cycle) must resume on the first bare Play/Pause after Info Back.") {
+                        $0.events.dropFirst(afterBack.events.count).contains { progress($0) && $0.paused == false }
+                    }
+                    try await Task.sleep(for: .milliseconds(650))
+                    remote.press(.playPause)
+                    held = try await wait("Cycle \(cycle) must pause the original source again.") {
+                        $0.events.dropFirst(openedPlayback.events.count).contains {
+                            progress($0) && $0.paused == true && ($0.ticks ?? 0) > pauseTicks
+                        }
+                    }
+                }
+            }
         }
 
         let finalPreview = app.buttons["playback.chapterPreviews.2"].firstMatch
         if stock.chapterPreviews {
-            app.openTVExternalSubtitles(with: remote)
+            if stock.playbackInfoTab == "shown" {
+                openNativeTVContentTab("External Subtitles", showing: element("playback.captions.primary"),
+                                       in: app, remote: remote)
+                openNativeTVContentTab("Chapter Previews", showing: finalPreview, in: app, remote: remote)
+            } else {
+                app.openTVExternalSubtitles(with: remote)
+            }
             let tabs = app.collectionViews["AVInfoMenuCollection"].firstMatch
             let subtitles = tabs.cells.containing(.staticText, identifier: "External Subtitles").firstMatch
             let previews = tabs.cells.containing(.staticText, identifier: "Chapter Previews").firstMatch
@@ -12820,6 +12893,31 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(app.staticTexts["playback.secondarySubtitleText"].label, "Independent secondary cue")
     }
 
+    @MainActor
+    private func openNativeTVContentTab(_ title: String, showing detail: XCUIElement, in app: XCUIApplication,
+                                        remote: XCUIRemote, restoredRow: XCUIElement? = nil) {
+        func showingDetails() -> Bool { detail.exists || restoredRow?.exists == true }
+        let tabs = app.collectionViews["AVInfoMenuCollection"].cells
+        let speed = app.cells["Playback Speed"].firstMatch
+        if !speed.exists { remote.press(.up) }
+        XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
+        func focused(_ element: XCUIElement) -> Bool {
+            element.hasFocus || element.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        for direction in [XCUIRemote.Button.down, .down, .up, .down, .up]
+            where !showingDetails() && !tabs.allElementsBoundByIndex.contains(where: focused) {
+            remote.press(direction)
+        }
+        let target = tabs.containing(.staticText, identifier: title).firstMatch
+        XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<5 where !showingDetails() && !focused(target) {
+            guard let active = tabs.allElementsBoundByIndex.first(where: focused) else { break }
+            remote.press(active.frame.midX < target.frame.midX ? .right : .left)
+        }
+        if !showingDetails() && focused(target) { remote.press(.select) }
+        XCTAssertTrue(showingDetails() || detail.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
     // The pinned Apple TV player offers Info only when its saved button choice allows it.
     @MainActor
     func testStockJellyfinPlayerButtonsControlOnlyNativeInformation() async throws {
@@ -12962,7 +13060,6 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(speed.waitForExistence(timeout: 6), app.debugDescription)
         let transport = [nativeOptions, nativeInfo, app.cells["Playback Timeline"].firstMatch, speed,
                          app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
-        let navigated = nativeOptions.exists ? nativeOptions : nativeInfo
         func focusTransport(_ target: XCUIElement) {
             guard target.exists else { return }
             if !transport.contains(where: focused) { remote.press(.up) }
@@ -13052,36 +13149,9 @@ final class PlaybackInformationUITests: XCTestCase {
             try await closeOriginalPlayer(at: XCTUnwrap(held.ticks))
             return
         }
-        if playerButtons {
-            XCTAssertFalse(overlayInfo.exists, "Restored Info should remain in the native transport.")
-        }
-        focusTransport(navigated)
-        if focused(nativeOptions) {
-            let submenuItem = app.cells.containing(.staticText, identifier: "Playback Info").firstMatch
-            if playerButtons { openNativeOptions(containing: submenuItem) }
-            else { remote.press(.select) }
-            if submenuItem.waitForExistence(timeout: 2) {
-                move(to: submenuItem, with: Array(repeating: .down, count: 6))
-                XCTAssertTrue(focused(submenuItem), app.debugDescription)
-                remote.press(.select)
-            } else {
-                XCTAssertFalse(playerButtons, "Restored Playback Information was absent from the native AVKit options.")
-                remote.press(.menu)
-                move(to: overlayInfo, with: [.up, .up, .up, .left, .right, .down, .up])
-                XCTAssertTrue(focused(overlayInfo),
-                              "Siri Remote cannot reach Playback Info in the AVKit transport or SwiftUI overlay. \(app.debugDescription)")
-                remote.press(.select)
-            }
-        } else if focused(nativeInfo) {
-            remote.press(.select)
-        } else {
-            XCTAssertFalse(playerButtons, "Restored Playback Information must be reachable in AVKit.")
-            move(to: overlayInfo, with: [.up, .up, .up, .left, .right, .down, .up])
-            XCTAssertTrue(focused(overlayInfo), "Siri Remote cannot reach Playback Info. \(app.debugDescription)")
-            remote.press(.select)
-        }
-
+        XCTAssertFalse(overlayInfo.exists, "Restored Info should appear only in the native content rail.")
         let method = element("playback.information.method")
+        openNativeTVContentTab("Playback Info", showing: method, in: app, remote: remote)
         XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
         let encodingWasRequested = before.contains { $0.event == "hls" && $0.videoStreamCopy?.lowercased() == "false" }
         let expectedMethod = mode == "direct" ? "Direct Play" : encodingWasRequested ? "Transcoding Requested" : "Server Stream"
@@ -13156,20 +13226,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(Double(try XCTUnwrap(report.ticks)) / 10_000_000, Double(pauseTicks) / 10_000_000, accuracy: 0.25)
         }
         if playerButtons {
-            var transportEvents = returned
-            if scenario == "info-restored" {
-                remote.press(.up)
-                focusTransport(speed)
-                XCTAssertTrue(focused(speed), "One deliberate return of focus to native transport must be reachable.")
-                transportEvents = try await events()
-                let focusedReports = transportEvents.dropFirst(returned.count)
-                XCTAssertFalse(focusedReports.contains { stableEvents.contains($0.event) })
-                XCTAssertTrue(focusedReports.filter { $0.event == "progress" }.allSatisfy {
-                    $0.session == sessionID && $0.source == source && $0.paused == true
-                        && abs(($0.ticks ?? 0) - pauseTicks) <= 2_500_000
-                })
-            }
-            let held = try await exerciseTransport(after: transportEvents.count)
+            let held = try await exerciseTransport(after: returned.count)
             try await closeOriginalPlayer(at: XCTUnwrap(held.ticks))
             return
         }
