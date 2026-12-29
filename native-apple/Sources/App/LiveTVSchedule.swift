@@ -138,6 +138,29 @@ struct ScheduledLiveTVRecording: Decodable, Hashable {
     }
 }
 
+struct LiveTVStandaloneGuideTimer: Hashable {
+    let id: String
+    let airing: ScheduledLiveTVRecording.Airing
+
+    init?(program: LiveTVProgram, channelID: String, at now: Date) {
+        guard program.channelID == channelID, !channelID.isEmpty, !program.id.isEmpty,
+              let start = program.start, let end = program.end, end > max(start, now),
+              let timerID = program.timerID, !timerID.isEmpty else { return nil }
+        id = timerID
+        airing = .init(programID: program.id, channelID: channelID, start: start)
+    }
+
+    func matches(_ timer: ScheduledLiveTVRecording, at now: Date) -> Bool {
+        timer.id == id && timer.upcomingAiring == airing && timer.end.map { $0 > now } == true
+            && timer.status == (now < airing.start ? "New" : "InProgress")
+    }
+}
+
+struct LiveTVStandaloneGuideRecordingScope {
+    let channelID: String
+    let authorized: @MainActor () -> Bool
+}
+
 private struct LiveTVScheduleResponse<Item: Decodable>: Decodable {
     let items: [Item]
     enum CodingKeys: String, CodingKey { case items = "Items" }
@@ -207,6 +230,47 @@ extension LiveTVClient {
     }
 
     @MainActor
+    func cancelStandaloneGuideRecording(_ target: LiveTVStandaloneGuideTimer, isCurrent: () -> Bool) async throws {
+        func requireCurrent() throws {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+        }
+
+        guard session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+        try requireCurrent()
+        try await requireScheduledRecordingManagement()
+        try requireCurrent()
+        let lineup = try await scheduleResponse(for: channelsRequest())
+        try requireCurrent()
+        let channels = try JSONDecoder().decode(LiveTVScheduleResponse<LiveTVItem>.self, from: lineup.data).items
+        guard channels.filter({ $0.id == target.airing.channelID }).count == 1 else {
+            throw LiveTVGuideProgramWatch.Unavailable.channel
+        }
+
+        let request = try MediaServer(session: session).request(path: ["LiveTv", "Programs", target.airing.programID], query: [
+            URLQueryItem(name: "UserId", value: session.userID),
+        ])
+        let response = try await scheduleResponse(for: request)
+        try requireCurrent()
+        let program = try JSONDecoder().decode(LiveTVProgram.self, from: response.data)
+        guard LiveTVStandaloneGuideTimer(program: program, channelID: target.airing.channelID, at: .now) == target,
+              let timer = try await exactScheduledRecording(target.id) else {
+            throw LiveTVGuideFutureCancellation.Failure.changed
+        }
+        try requireCurrent()
+        let now = Date.now
+        guard target.matches(timer, at: now), let end = program.end, end > now else {
+            throw LiveTVGuideFutureCancellation.Failure.changed
+        }
+
+        switch try await submitScheduledCancellation(timer, requireCurrent: requireCurrent) {
+        case .cancelled: return
+        case .changed: throw LiveTVGuideFutureCancellation.Failure.changed
+        case .unconfirmed: throw LiveTVGuideFutureCancellation.Failure.notConfirmed
+        }
+    }
+
+    @MainActor
     fileprivate func cancelScheduledRecording(
         _ expected: ScheduledLiveTVRecording, isCurrent: () -> Bool
     ) async throws -> LiveTVScheduleCancellation {
@@ -227,6 +291,13 @@ extension LiveTVClient {
         if fresh.isCancelled { return .cancelled }
         guard fresh.isCancellable(at: .now) else { return .changed(fresh) }
 
+        return try await submitScheduledCancellation(expected, requireCurrent: requireCurrent)
+    }
+
+    @MainActor
+    private func submitScheduledCancellation(_ expected: ScheduledLiveTVRecording, requireCurrent: () throws -> Void) async throws
+        -> LiveTVScheduleCancellation {
+        try requireCurrent()
         let request = try cancellationRequest(expected.id, series: false)
         do {
             _ = try await scheduleResponse(for: request)

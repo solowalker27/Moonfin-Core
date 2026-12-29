@@ -821,6 +821,7 @@ struct LiveTVGuideView: View {
     #endif
     let tune: (LiveTVItem) -> Void
 
+    @State private var standaloneRecordingRevision = 0
     @State private var window = LiveTVGuideWindow(containing: .now)
     @State private var page: LiveTVGuideProgramPage?
     @State private var error: String?
@@ -926,7 +927,8 @@ struct LiveTVGuideView: View {
 
     private var loadIdentity: LoadIdentity {
         let identity = LiveTVGuideProgramPage.Identity(accountID: client.session.accountID, window: window,
-                                                       recordingRevision: recordingRevision, lineupRevision: lineupRevision)
+                                                       recordingRevision: recordingRevision + standaloneRecordingRevision,
+                                                       lineupRevision: lineupRevision)
         if currentChannelID == nil, filteredChannelAuthorization != nil {
             if filter == .all { return LoadIdentity(page: identity, read: .all(channelSort)) }
             if filter == .favorites { return LoadIdentity(page: identity, read: .favorites(channelSort)) }
@@ -1568,6 +1570,16 @@ struct LiveTVGuideView: View {
         .frame(height: timeHeaderHeight)
     }
 
+    private func standaloneRecordingScope(for channelID: String) -> LiveTVStandaloneGuideRecordingScope? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, currentChannelID == nil, client.session.kind == .jellyfin,
+              let authorized = filteredChannelAuthorization else { return nil }
+        return .init(channelID: channelID, authorized: authorized)
+        #else
+        return nil
+        #endif
+    }
+
     private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell], rail: LiveTVGuideChannelRail) -> some View {
         HStack(spacing: 0) {
             Button {
@@ -1605,8 +1617,11 @@ struct LiveTVGuideView: View {
                                               requiresFreshSchedule: currentChannelID != nil,
                                               guideWatch: authorizesChannelWatch.map {
                                                   LiveTVGuideProgramWatch(channelID: channel.id, authorized: $0, tune: tune)
-                                              }, onGuideRecordingChanged: onRecordingChanged,
-                                              onGuideFavoriteChanged: onFavoriteChanged)
+                                              }, standaloneRecordingScope: standaloneRecordingScope(for: channel.id),
+                                              onGuideRecordingChanged: {
+                                                  if currentChannelID == nil { standaloneRecordingRevision += 1 }
+                                                  onRecordingChanged?()
+                                              }, onGuideFavoriteChanged: onFavoriteChanged)
                         } label: {
                             Text(program.title)
                                 .font(.footnote.weight(.medium))
