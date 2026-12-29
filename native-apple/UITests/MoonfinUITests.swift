@@ -9244,7 +9244,12 @@ final class MoonfinUITests: XCTestCase {
         try await verifyAppleTVJellyfinGroupedLibrary(.series)
     }
 
-    private enum StockLibraryGrouping { case decade, rating, metadata, series }
+    @MainActor
+    func testAppleTVJellyfinGroupedFavoriteRemovalKeepsTheNewBrowseFocus() async throws {
+        try await verifyAppleTVJellyfinGroupedLibrary(.favoriteFocus)
+    }
+
+    private enum StockLibraryGrouping { case decade, rating, metadata, series, favoriteFocus }
 
     @MainActor
     private func verifyAppleTVJellyfinGroupedLibrary(_ grouping: StockLibraryGrouping) async throws {
@@ -9304,8 +9309,14 @@ final class MoonfinUITests: XCTestCase {
             let facets: [Facet]
             let transport: [Event]
             let details: [Details]
+            struct HeldFavorite: Decodable {
+                let item: String
+                let role: String?
+                let status: Int?
+            }
             let writes: [String]
             let serverSearches: Int
+            let heldFavorite: HeldFavorite?
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: url.appending(path: "fixture/state"))
@@ -9473,12 +9484,67 @@ final class MoonfinUITests: XCTestCase {
         let libraryName = switch grouping {
         case .decade: "Decade Archive"
         case .rating: "Rating Archive"
-        case .metadata: "Metadata Archive"
+        case .metadata, .favoriteFocus: "Metadata Archive"
         case .series: "Series Archive"
         }
         let independentName = series ? "Metadata Archive" : "Other " + libraryName
         let parent = series ? "series" : "owned"
         openLibrary(libraryName, id: libraryID)
+        if grouping == .favoriteFocus {
+            let targetID = try id("NEWEST")
+            let companionID = try id("OLDER")
+            let retainedID = try id("MIDDLE")
+            func groupedCard(_ group: String, item: String) -> XCUIElement {
+                element("catalog.library.\(group).item.\(item)", in: app)
+            }
+            let actionCard = groupedCard("genre.Action", item: targetID)
+            XCTAssertTrue(actionCard.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<6 where !focused(actionCard) { remote.press(.down) }
+            try await waitForFocus(actionCard)
+            try await Task.sleep(for: .milliseconds(500))
+            XCTAssertTrue(focused(actionCard), app.debugDescription)
+            remote.press(.select, forDuration: 1)
+            let removeTitle = "Remove from Favorites"
+            XCTAssertTrue(element(removeTitle, in: app).waitForExistence(timeout: timeout), app.debugDescription)
+            menuReach(removeTitle, moves: 8)
+            remote.press(.select)
+            let held = try await received("The exact Favorite DELETE must still be waiting.") {
+                $0.heldFavorite?.item == targetID && $0.heldFavorite?.status == nil
+            }
+            XCTAssertEqual(held.heldFavorite?.role, "owner")
+            XCTAssertTrue(held.writes.isEmpty)
+            chooseGrouping("Studio")
+            let studioCard = groupedCard("studio.A24", item: targetID)
+            XCTAssertTrue(studioCard.waitForExistence(timeout: timeout), app.debugDescription)
+            let retainedCard = groupedCard("studio.A24", item: retainedID)
+            XCTAssertTrue(retainedCard.exists, app.debugDescription)
+            XCTAssertFalse(actionCard.exists, "The old Action occurrence has left the active browse surface.")
+            let headers = [genres, options, search]
+            for _ in 0..<6 where !headers.contains(where: focused) { remote.press(.up) }
+            for _ in 0..<4 where !focused(genres) { remote.press(.left) }
+            try await waitForFocus(genres)
+            let pending = try await receipt()
+            XCTAssertNil(pending.heldFavorite?.status)
+            XCTAssertTrue(pending.writes.isEmpty)
+
+            var release = URLRequest(url: url.appending(path: "fixture/release"))
+            release.httpMethod = "POST"
+            release.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (_, response) = try await URLSession.shared.data(for: release)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            let completed = try await received("Stock Jellyfin must accept the authorized Favorite removal.") {
+                $0.heldFavorite?.status.map { (200..<300).contains($0) } == true
+            }
+            XCTAssertEqual(completed.writes, ["DELETE"])
+            XCTAssertTrue(completed.transport.isEmpty)
+            XCTAssertTrue(completed.details.contains { $0.item == targetID && $0.role == "owner" &&
+                $0.authorized && $0.status == 200 })
+            XCTAssertTrue(studioCard.waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(retainedCard.exists, "The A24 rail must still exist after removal.")
+            XCTAssertTrue(groupedCard("studio.Warner Bros.", item: companionID).exists, app.debugDescription)
+            XCTAssertTrue(focused(genres), "Completing an obsolete grouped selection must leave Genres focused. \(app.debugDescription)")
+            return
+        }
         XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertFalse(heading(firstHeading).exists || heading(unratedHeading).exists || outside.exists)
         let flat = try await receipt()

@@ -571,6 +571,7 @@ struct LibraryItemsView: View {
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     private enum BrowseFocus: Hashable {
         case alphabet
+        case genres
         case options
         case title(String, groupID: String? = nil)
     }
@@ -943,6 +944,9 @@ struct LibraryItemsView: View {
                 Label("Genres", systemImage: "square.grid.2x2")
             }
             .accessibilityIdentifier("catalog.genres")
+            #if os(tvOS)
+            .focused($browseFocus, equals: .genres)
+            #endif
         }
         Menu {
             #if os(tvOS)
@@ -1260,6 +1264,7 @@ struct LibraryItemsView: View {
     private func updateMovieCard(_ mutation: MovieCardMutation, item: MediaItem, scope: LibraryBrowseTextQuery.Scope, groupID: String?) {
         let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch, groupID: groupID)
         guard authorizesMovieCard(selection), movieCardTask == nil else { return }
+        let groupingAtSelection = activeGrouping
         movieCardTask = Task {
             defer { movieCardTask = nil }
             do {
@@ -1275,7 +1280,7 @@ struct LibraryItemsView: View {
                 }
                 guard !Task.isCancelled, authorizesMovieCard(selection) else { return }
                 if mutation.removesMovie(from: selection.scope.query.filters) {
-                    removeMovieFromFilteredResults(selection)
+                    removeMovieFromFilteredResults(selection, groupingAtSelection: groupingAtSelection)
                 }
             } catch where !Task.isCancelled && authorizesMovieCard(selection) {
                 movieCardError = (mutation.errorTitle, error.localizedDescription)
@@ -1283,15 +1288,17 @@ struct LibraryItemsView: View {
         }
     }
 
-    private func removeMovieFromFilteredResults(_ selection: MovieCardSelection) {
-        guard let visibleIndex = visibleItems.firstIndex(where: { $0.id == selection.itemID }) else { return }
-        let index = movieCards(in: selection.groupID).firstIndex(where: { $0.id == selection.itemID }) ?? visibleIndex
+    private func removeMovieFromFilteredResults(_ selection: MovieCardSelection,
+                                                groupingAtSelection: LibraryBrowsingPreferences.Grouping) {
+        guard visibleItems.contains(where: { $0.id == selection.itemID }) else { return }
         let returnsFocus = browseFocus == nil || browseFocus == selection.focus
+        let index = returnsFocus && groupingAtSelection == activeGrouping
+            ? movieCards(in: selection.groupID).firstIndex(where: { $0.id == selection.itemID }) : nil
         cancelBrowseWork()
         items.removeAll { $0.id == selection.itemID }
         // Every following server result shifts one position when the movie leaves this filter.
         nextOffset = max(0, nextOffset - 1)
-        guard returnsFocus else { return }
+        guard let index else { return }
         let remaining = movieCards(in: selection.groupID)
         browseFocus = remaining.isEmpty ? .options : .title(remaining[min(index, remaining.count - 1)].id, groupID: selection.groupID)
     }

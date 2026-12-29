@@ -42,6 +42,10 @@ TV_LIBRARY_RATINGS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                           "testAppleTVJellyfinMovieLibraryGroupsByParentalRatingAndPersistsScope")
 TV_LIBRARY_METADATA_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                    "testAppleTVJellyfinMovieLibraryGroupsByGenreAndStudio")
+TV_LIBRARY_GROUPED_FAVORITE_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                    "testAppleTVJellyfinGroupedFavoriteRemovalKeepsTheNewBrowseFocus")
+TV_LIBRARY_GROUPED_FAVORITE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+                                    "testSeedAppleTVJellyfinGroupedFavoritesViewer")
 IPHONE_LIBRARY_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                               "testStockIPhoneJellyfinGroupsMoviesAndSeriesAndReturnsToTheExactCategory")
 TV_LIBRARY_SERIES_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -494,7 +498,8 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapter_ti
     raise RuntimeError("Stock Jellyfin did not expose both selectable movies and their ordinary viewer sources.")
 
 
-def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *, parental_ratings, metadata_groups):
+def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *,
+                           parental_ratings, metadata_groups, stable_favorite_focus=False):
     template = create_playback_template(root)
     grouping_name = "Metadata" if metadata_groups else "Rating" if parental_ratings else "Decade"
     library_name = f"{grouping_name} Archive"
@@ -511,6 +516,8 @@ def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *, p
     genres = dict.fromkeys(years, ("Action",))
     genres.update({newest: ("Action", "Comedy"), older: ("Comedy",), resume: ("Comedy",),
                    unknown: (), decoy: ("Western",)})
+    if stable_favorite_focus:
+        genres[fillers[0][0]] = ("Biography",)
     studios = dict.fromkeys(years, ("A24",))
     studios.update({newest: ("A24", "Warner Bros."), older: ("Warner Bros.",), resume: ("Warner Bros.",),
                     unknown: (), decoy: ("Outside Studio",)})
@@ -953,6 +960,31 @@ class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
                 self.server.receipt["writes"].append(self.command)
 
 
+class TVGroupedFavoriteRelay(TVLibraryDecadeRelay):
+    do_DELETE = LibraryRelay.exchange
+
+    def request_rejection(self, path, query, body):
+        if self.command != "DELETE" or not path.startswith("/UserFavoriteItems/"):
+            return super().request_rejection(path, query, body)
+        server = self.server
+        if path != f"/UserFavoriteItems/{server.favorite_item}":
+            with server.lock:
+                server.receipt["unexpectedFavoriteDeletes"].append(path.rsplit("/", 1)[-1])
+            return 403
+        role = server.roles.get(self.request_viewer())
+        with server.lock:
+            server.receipt["heldFavorite"] = dict(item=server.favorite_item, role=role, status=None)
+        if role != "owner":
+            return 403
+        return None if server.released.wait(timeout=55) else 504
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if self.command == "DELETE" and path == f"/UserFavoriteItems/{self.server.favorite_item}":
+            with self.server.lock:
+                self.server.receipt["heldFavorite"]["status"] = status
+
+
 class TVPlaylistRowPlayRelay(TVLibraryCardPlaybackRelay):
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
@@ -1106,6 +1138,8 @@ def main():
     mode.add_argument("--tv-search-movie-context", action="store_true", help="Exercise local Apple TV Search Movie Play and Resume.")
     mode.add_argument("--tv-library-decade", action="store_true", help="Exercise Apple TV local Movie browsing grouped by stock ProductionYear.")
     mode.add_argument("--tv-library-ratings", action="store_true", help="Exercise Apple TV local Movie browsing grouped by stock OfficialRating.")
+    mode.add_argument("--tv-library-grouped-favorite-focus", action="store_true",
+                      help="Hold a grouped Movie Favorite removal while changing Apple TV focus and grouping.")
     mode.add_argument("--tv-library-metadata-groups", action="store_true", help="Exercise Apple TV Movie grouping by stock genres and studios.")
     mode.add_argument("--iphone-library-groups", action="store_true", help="Exercise iPhone Movie and Series grouping by all stock metadata.")
     mode.add_argument("--tv-library-series-groups", action="store_true", help="Exercise Apple TV Series grouping by all stock metadata.")
@@ -1124,7 +1158,9 @@ def main():
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
     series_groups = options.iphone_library_groups or options.tv_library_series_groups
-    grouped_movies = options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups or series_groups
+    grouped_favorite = options.tv_library_grouped_favorite_focus
+    grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
+                      or grouped_favorite or series_groups)
     playlist_stop_mode = options.tv_playlist_next or options.tv_playlist_previous
     observes_playlist_steps = bool(playlist_stop_mode or options.tv_playlist_terminal_next)
     uses_row_playlist = bool(options.tv_playlist_row_play or observes_playlist_steps)
@@ -1151,6 +1187,8 @@ def main():
         fixture, test, handler = "iphone-library-groups", IPHONE_LIBRARY_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_library_series_groups:
         fixture, test, handler = "tv-library-series-groups", TV_LIBRARY_SERIES_GROUPS_TEST, TVLibraryDecadeRelay
+    elif grouped_favorite:
+        fixture, test, handler = "tv-library-grouped-favorite-focus", TV_LIBRARY_GROUPED_FAVORITE_TEST, TVGroupedFavoriteRelay
     elif options.tv_library_metadata_groups:
         fixture, test, handler = "tv-library-metadata-groups", TV_LIBRARY_METADATA_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_search_movie_context:
@@ -1224,12 +1262,35 @@ def main():
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif grouped_movies:
-                metadata_groups = options.tv_library_metadata_groups or series_groups
+                metadata_groups = options.tv_library_metadata_groups or grouped_favorite or series_groups
                 fixture_values, decade_initial, decade_snapshot = arrange_grouped_movies(
                     root, address, administrator, viewer, viewer_id,
-                    parental_ratings=options.tv_library_ratings or metadata_groups, metadata_groups=metadata_groups)
+                    parental_ratings=options.tv_library_ratings or metadata_groups, metadata_groups=metadata_groups,
+                    stable_favorite_focus=grouped_favorite)
                 if series_groups:
                     fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id))
+                if grouped_favorite:
+                    for name in ("NEWEST", "OLDER", "RESUME", "MIDDLE"):
+                        viewer.request(f"/UserFavoriteItems/{fixture_values[name]}", "POST")
+                    peer = DVR["Jellyfin"](address)
+                    peer.authorization = peer.authorization.replace('DeviceId="moonfin-fixture"', 'DeviceId="moonfin-grouped-favorite-peer"')
+                    peer_login = peer.request("/Users/AuthenticateByName", "POST", {
+                        "Username": fixture_values["DECADE_PEER_NAME"], "Pw": fixture_values["DECADE_PEER_PASSWORD"],
+                    })
+                    assert peer_login["User"]["Id"] == fixture_values["DECADE_PEER_ID"]
+                    peer.authorization += ', Token="' + peer_login["AccessToken"] + '"'
+                    peer.request(f"/UserFavoriteItems/{fixture_values['NEWEST']}", "POST")
+
+                    def grouped_favorites():
+                        target, companion, retained = (f"/UserItems/{fixture_values[name]}/UserData"
+                                                       for name in ("NEWEST", "OLDER", "MIDDLE"))
+                        return dict(ownerTarget=viewer.request(target)["IsFavorite"],
+                                    ownerCompanion=viewer.request(companion)["IsFavorite"],
+                                    ownerRetained=viewer.request(retained)["IsFavorite"],
+                                    peerTarget=peer.request(target)["IsFavorite"])
+
+                    favorite_initial = grouped_favorites()
+                    assert favorite_initial == dict(ownerTarget=True, ownerCompanion=True, ownerRetained=True, peerTarget=True)
             elif uses_playback_movies:
                 chapter_title_key = None
                 if options.tv_playlist_next:
@@ -1338,6 +1399,9 @@ def main():
                     if series_groups:
                         relay.parents[fixture_values["SERIES"]] = "series"
                     relay.receipt.update(transport=[], details=[], writes=[], facets=[], initial=decade_initial)
+                    if grouped_favorite:
+                        relay.favorite_item = fixture_values["NEWEST"]
+                        relay.receipt.update(heldFavorite=None, unexpectedFavoriteDeletes=[], favoriteInitial=favorite_initial)
                 elif uses_playback_movies:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["transport"] = []
@@ -1446,7 +1510,7 @@ def main():
                 if uses_playlist_movies or options.tv_search_movie_context:
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
                 if grouped_movies and not options.iphone_library_groups:
-                    tests.append(TV_LIBRARY_DECADE_SEED)
+                    tests.append(TV_LIBRARY_GROUPED_FAVORITE_SEED if grouped_favorite else TV_LIBRARY_DECADE_SEED)
                 if series_groups:
                     preferences = ("MoonfinNativeTVTests/" if tv else "MoonfinNativeTests/") + "LibraryBrowsingPreferencesTests/"
                     tests.extend(preferences + case for case in (
@@ -1488,13 +1552,16 @@ def main():
                     if grouped_movies:
                         final = decade_snapshot()
                         relay.receipt["final"] = final
-                        if options.tv_library_ratings or options.tv_library_metadata_groups or series_groups:
+                        if options.tv_library_ratings or options.tv_library_metadata_groups or grouped_favorite or series_groups:
                             assert final == decade_initial and not relay.receipt["transport"], (decade_initial, final)
                         else:
                             assert final["ownerBookmark"] > decade_initial["ownerBookmark"], (decade_initial, final)
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
+                    if grouped_favorite:
+                        assert grouped_favorites() == dict(ownerTarget=False, ownerCompanion=True, ownerRetained=True, peerTarget=True)
+                        assert relay.receipt["writes"] == ["DELETE"] and not relay.receipt["transport"]
                     if search_movie_context:
                         final = peer.request(peer_bookmark_path)["PlaybackPositionTicks"]
                         relay.receipt["peerFinalBookmark"] = final
@@ -1505,6 +1572,8 @@ def main():
                     thread.join()
                     if observes_playlist_steps:
                         relay.receipt["finalOccurrences"] = playlist_occurrences()
+                    if grouped_favorite:
+                        relay.receipt["favoriteFinal"] = grouped_favorites()
                     snapshot = json.dumps(relay.receipt, sort_keys=True)
                     if options.receipt:
                         options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")

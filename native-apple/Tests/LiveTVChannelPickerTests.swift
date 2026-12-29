@@ -69,6 +69,14 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinGroupedFavoritesViewer() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKeys: ["MOONFIN_BROWSE_SEARCH_OWNED"]) {
+            $0.grouping = .genres
+            $0.filters.favoritesOnly = true
+        }
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinLibraryCardPlaybackViewer() async throws {
         try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED")
         let defaults = UserDefaults.standard
@@ -111,7 +119,8 @@ final class LiveTVChannelPickerTests: XCTestCase {
 
     @MainActor
     private func seedAppleTVStockLibraryPreferences(libraryKeys: [String], year: Int? = nil,
-                                                  includeDecadePeer: Bool = false) async throws {
+                                                  includeDecadePeer: Bool = false,
+                                                  configure: (inout LibraryBrowsingPreferences.Options) -> Void = { _ in }) async throws {
         let fixture = ProcessInfo.processInfo.environment
         let libraries = libraryKeys.compactMap { fixture[$0] }
         guard libraries.count == libraryKeys.count, let address = fixture["MOONFIN_BROWSE_SEARCH_URL"],
@@ -218,6 +227,7 @@ final class LiveTVChannelPickerTests: XCTestCase {
             var options = preferences.options(scope: scope, initialFilter: .all)
             options.showsAlphabet = true
             if let year { options.filters.years = [year] }
+            configure(&options)
             preferences.save(options, scope: scope)
         }
         defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
