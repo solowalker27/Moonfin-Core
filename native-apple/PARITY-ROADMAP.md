@@ -12,14 +12,18 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin iPhone Movie Library card actions | Audit pinned long press in grid and list, and reuse verified native item actions | Verify exact Play or Resume, Favorite and watched state, and authorized playlist membership. |
+| Jellyfin Apple TV Series Library card actions | Audit pinned Series actions and reuse verified native next-episode and mutation routes | Verify exact episode, Series writes, Siri return and authorized playlist behavior. |
 | Jellyfin Apple TV standalone Guide Record Series | Reuse the verified three iPhone episode choices and Siri focus | Verify one exact rule per choice, fresh Guide status, and one Menu back to the same airing. |
-| Jellyfin Movie Direct Play with explicit AAC and Subtitles Off | Audit combined selection for compatible original movies on iPhone and Apple TV | Verify exact audible track, no forced captions, original EDL and exact server fallback. |
+| Jellyfin Movie Direct Play with explicit AAC and text captions | Audit exact embedded MOV_TEXT and authorized external SRT selection on iPhone and Apple TV | Verify selected audio and text cue at original EDL, with safe exact fallback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Movie Library context actions, `b4f67590d`. Signed stock verified grid Resume at 18 seconds, filtered list Play from zero, two accepted Stops, four exact Favorite and watched writes, and one confirmed private playlist addition. Dismissal made no write, and playback and Details returned to the same library and search. Only the affected selector was repeated after fixture setup and Close assertions were corrected. Dedicated resources were retired.
+
+- Jellyfin iPhone and Apple TV Direct Play with explicit AAC and Subtitles Off, `428efeb47`. Signed stock verified audible selection, no forced caption and the exact original EDL on both platforms. Ambiguous and incompatible sources used the exact audio index and Off sentinel with accepted encoder release. Only the two affected selectors were repeated after correcting fixture assertions. Both sequential slim simulators were retired.
 
 - Jellyfin iPhone standalone Guide Record Series, `fbc27cd77`. The signed stock workflow verified New Episodes Only, All Episodes and Episodes Not Already Recorded, one exact accepted rule per choice, fresh rule and airing readback, and Guide refresh. It preserved an existing one-time timer and made no write on dismissal or refused access. Only the affected selector was repeated after correcting the short-airing fixture tap. Dedicated resources were retired.
 
