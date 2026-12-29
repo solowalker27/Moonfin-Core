@@ -3354,7 +3354,7 @@ final class NativePlayerSession {
     }
 
     private func activeJellyfinHLSAudioSubtitle(in stream: PlaybackServer.Stream) -> JellyfinHLSAudioSubtitle? {
-        guard request.isMovie, let id = selectedExternalSubtitle else { return nil }
+        guard request.isMovie || request.isEpisode, let id = selectedExternalSubtitle else { return nil }
         if subtitleCues != nil, bitmapSubtitleCues == nil,
            let track = stream.externalSubtitles.first(where: { $0.id == id && $0.isJellyfinExternalSubRip }) {
             return .externalSubRip(track)
@@ -3402,7 +3402,7 @@ final class NativePlayerSession {
                 try await adoptJellyfinHLSAudio(replacement, replacing: previous, using: server, prepared: prepared,
                                                  item: item, attempt: attempt, retainsSubtitle: subtitle != nil)
                 #if os(iOS) || os(tvOS)
-                if request.isEpisode, generation == attempt, player.currentItem === prepared.playerItem,
+                if request.isEpisode, subtitle == nil, generation == attempt, player.currentItem === prepared.playerItem,
                    let session = replacement.sessionID,
                    let track = replacement.information?.audio.first(where: { $0.id == id }),
                    let identity = JellyfinSeriesAudioChoices.identity(of: track) {

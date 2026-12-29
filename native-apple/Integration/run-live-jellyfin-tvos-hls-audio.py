@@ -71,33 +71,41 @@ def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *
     (stem.parent / "edl" / (stem.name + ".edl")).write_text(edl)
 
 
+def write_switch_bitmaps(root):
+    write_bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
+    selected, other, forced = (root / name for name in ("selected.sup", "other.sup", "forced.sup"))
+    yellow, green = root / "before-cut.sup", root / "after-cut.sup"
+    write_bitmap(yellow, display_times=(3.6, 6, 8, 10, 12), clear_time=13.9)
+    write_bitmap(green, display_times=(15.8, 18, 20, 22, 24), clear_time=40, color=(145, 34, 54))
+    selected.write_bytes(yellow.read_bytes() + green.read_bytes())
+    write_bitmap(other, display_times=(3.7,), clear_time=18, color=(114, 210, 225))
+    write_bitmap(forced, display_times=(3.8,), clear_time=13, color=(145, 34, 54))
+    forced_track = (forced, FORCED_PGS, "forced")
+    return {
+        EDITION: ((selected, EMBEDDED_PGS, "0"), forced_track),
+        DECOY: ((other, EMBEDDED_PGS, "0"), forced_track),
+    }
+
+
 def create_media(root, with_srt=False, *, with_pgs=False):
     folder = root / "media" / f"{TITLE} (2025)"
     (folder / "edl").mkdir(parents=True)
-    if with_pgs:
-        write_bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
-        selected, other, forced = (root / name for name in ("selected.sup", "other.sup", "forced.sup"))
-        yellow, green = root / "before-cut.sup", root / "after-cut.sup"
-        write_bitmap(yellow, display_times=(3.6, 6, 8, 10, 12), clear_time=13.9)
-        write_bitmap(green, display_times=(15.8, 18, 20, 22, 24), clear_time=40, color=(145, 34, 54))
-        selected.write_bytes(yellow.read_bytes() + green.read_bytes())
-        write_bitmap(other, display_times=(3.7,), clear_time=18, color=(114, 210, 225))
-        write_bitmap(forced, display_times=(3.8,), clear_time=13, color=(145, 34, 54))
+    bitmaps = write_switch_bitmaps(root) if with_pgs else {}
     for edition, tones in ((EDITION, (440, 880)), (DECOY, (620, 1040))):
         text = (CAPTION if edition == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
         end = "00:00:13,000" if with_srt else "00:00:36,000"
-        bitmaps = ((selected if edition == EDITION else other, EMBEDDED_PGS, "0"),
-                   (forced, FORCED_PGS, "forced")) if with_pgs else ()
         write_cut(folder / f"{folder.name} - {edition}", tones,
-                  f"<movie><title>{TITLE}</title><year>2025</year></movie>", EDL, text, end, bitmaps=bitmaps)
+                  f"<movie><title>{TITLE}</title><year>2025</year></movie>", EDL, text, end,
+                  bitmaps=bitmaps.get(edition, ()))
 
 
-def create_episode_media(root, *, next_episode=False, ambiguous=False):
+def create_episode_media(root, *, next_episode=False, ambiguous=False, with_srt=False, with_pgs=False):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
     (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
     (season / "season.nfo").write_text("<season><seasonnumber>1</seasonnumber></season>\n")
+    bitmaps = write_switch_bitmaps(root) if with_pgs else {}
     for title, number, cut, tones, edl in (
         (EPISODE, 1, EDITION, (440, 880), EPISODE_EDL),
         (OTHER_EPISODE_EDITION, 1, DECOY, (620, 1040), "0 11 0\n"),
@@ -111,7 +119,10 @@ def create_episode_media(root, *, next_episode=False, ambiguous=False):
             tracks = (JAPANESE, JAPANESE, ENGLISH) if ambiguous else (JAPANESE, ENGLISH)
             write_cut(stem, tones, nfo, "0 9 0\n", tracks=tracks)
         else:
-            write_cut(stem, tones, nfo, edl, seconds=30 if next_episode else 96)
+            text = (CAPTION if cut == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
+            end = "00:00:13,000" if with_srt else "00:00:36,000"
+            write_cut(stem, tones, nfo, edl, text, end, seconds=30 if next_episode else 96,
+                      bitmaps=bitmaps.get(cut, ()))
 
 
 def exact_episode(viewer, owner, admin):
@@ -222,6 +233,10 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
         decoy_caption_path = other_sidecar["Path"]
         assert decoy_caption_path and sidecar["Path"] and decoy_caption_path != sidecar["Path"]
         assert other_sidecar["Index"] == sidecar["Index"]
+        if episode:
+            other = viewer.request(f"/Videos/{item['Id']}/{decoy['Id']}/Subtitles/{other_sidecar['Index']}/Stream.js")
+            other_text = other.decode() if isinstance(other, bytes) else json.dumps(other)
+            assert DECOY_CAPTION in other_text and CAPTION not in other_text
         caption_name = sidecar.get("DisplayTitle") or sidecar.get("Title")
         assert caption_name, "The selected stock SRT must have its advertised menu title."
         caption = {"index": sidecar["Index"], "text": CAPTION, "name": caption_name}
@@ -475,24 +490,22 @@ def main():
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous", "close-held"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
-    parser.add_argument("--tv-caption-pgs", action="store_true", help="Select and retain the exact Movie embedded PGS on Apple TV.")
-    parser.add_argument("--iphone-caption-pgs", action="store_true", help="Select and retain the exact Movie embedded PGS on iPhone.")
+    parser.add_argument("--tv-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on Apple TV.")
+    parser.add_argument("--iphone-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on iPhone.")
     args = parser.parse_args()
-    if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt or args.tv_episode
+    if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt
                                 or args.tv_next_episode or args.tv_episodes_picker):
-        parser.error("--tv-caption-pgs requires the Apple TV Movie fixture")
-    if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt or args.iphone_episode
+        parser.error("--tv-caption-pgs requires the Apple TV Movie or same-Episode fixture")
+    if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt
                                     or args.iphone_next_episode or args.iphone_episodes_picker):
-        parser.error("--iphone-caption-pgs requires the iPhone Movie fixture")
+        parser.error("--iphone-caption-pgs requires the iPhone Movie or same-Episode fixture")
     with_pgs = args.tv_caption_pgs or args.iphone_caption_pgs
-    if args.caption_srt and args.iphone_episode:
-        parser.error("--caption-srt is a Movie fixture")
     if args.mode == "mismatched-caption" and not (args.caption_srt or with_pgs):
         parser.error("mismatched-caption requires an SRT or embedded PGS fixture")
     if args.iphone_episode and args.platform != "iphone":
         parser.error("--iphone-episode requires --platform iphone")
-    if args.tv_episode and (args.platform != "tvos" or args.caption_srt):
-        parser.error("--tv-episode requires tvos and subtitles Off")
+    if args.tv_episode and args.platform != "tvos":
+        parser.error("--tv-episode requires --platform tvos")
     if args.tv_next_episode and (args.platform != "tvos" or args.caption_srt or args.tv_episode):
         parser.error("--tv-next-episode requires tvos and subtitles Off in place of --tv-episode")
     if args.iphone_next_episode and (args.platform != "iphone" or args.caption_srt or args.iphone_episode):
@@ -514,7 +527,8 @@ def main():
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
         root = Path(temp)
         if episode:
-            create_episode_media(root, next_episode=successor, ambiguous=ambiguous)
+            create_episode_media(root, next_episode=successor, ambiguous=ambiguous,
+                                 with_srt=args.caption_srt, with_pgs=with_pgs)
         else:
             create_media(root, args.caption_srt, with_pgs=with_pgs)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
@@ -562,8 +576,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_STANDALONE_STEPS": "hls-audio-" + (
                         "episode-picker-" if args.tv_episodes_picker else "episode-next-" if args.tv_next_episode
-                        else "episode-" if args.tv_episode else "srt-" if args.caption_srt else "pgs-" if args.tv_caption_pgs else ""
-                    ) + args.mode,
+                        else "episode-" if args.tv_episode else ""
+                    ) + ("srt-" if args.caption_srt else "pgs-" if args.tv_caption_pgs else "") + args.mode,
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_ITEM": stock["item"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_SOURCE": stock["source"],
                     "TEST_RUNNER_MOONFIN_TV_PLAYBACK_INFO_CUT": stock["edition"],

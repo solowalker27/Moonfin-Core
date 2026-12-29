@@ -2110,6 +2110,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let episode = try environment["MOONFIN_IPHONE_HLS_AUDIO_EPISODE"].map {
             try JSONDecoder().decode(Episode.self, from: Data($0.utf8))
         }
+        let sameEpisodeCaption = episode != nil && (activeSRT || activePGS)
         let expectsReplacement = mode == "held" || episode?.next != nil
         struct Receipt: Decodable {
             struct Signal: Decodable {
@@ -2242,15 +2243,6 @@ final class PlaybackInformationUITests: XCTestCase {
             $0.subtitleIndex == "-1" || (!activeSRT && !activePGS && $0.subtitleIndex == nil)
         })
 
-        let pause = nativeTransport(in: app, paused: false).firstMatch
-        let resume = nativeTransport(in: app, paused: true).firstMatch
-        PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
-        let paused = try await wait("Native Pause retains the exact original playback.") {
-            $0.events.contains { $0.event == "progress" && $0.paused == true && exact($0, in: original) }
-        }
-        let pausedTicks = try XCTUnwrap(paused.events.last {
-            $0.event == "progress" && $0.paused == true && exact($0, in: original)
-        }?.ticks)
         func waitForVisibleControl(_ control: XCUIElement, message: String) {
             let visible = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 control.exists && control.isHittable && app.showsPlaybackControl(in: control.frame)
@@ -2261,6 +2253,26 @@ final class PlaybackInformationUITests: XCTestCase {
             if !control.exists || !app.showsPlaybackControl(in: control.frame) { tapPicture(in: app) }
             waitForVisibleControl(control, message: message)
         }
+        let pause = nativeTransport(in: app, paused: false).firstMatch
+        let resume = nativeTransport(in: app, paused: true).firstMatch
+        func toggleTransport(from control: XCUIElement, to changed: XCUIElement) {
+            if sameEpisodeCaption {
+                // AVKit can omit the state label during an Episode's HLS startup.
+                // Confirm each transport change through the authorized stock session receipt.
+                let transport = app.buttons["Play/Pause"].firstMatch
+                reveal(transport, message: "The exact Episode must offer visible native Play/Pause.")
+                tap(transport.frame, in: app)
+            } else {
+                PlaybackChromeUITests.tapNativeTransport(control, until: changed, in: app)
+            }
+        }
+        toggleTransport(from: pause, to: resume)
+        let paused = try await wait("Native Pause retains the exact original playback.") {
+            $0.events.contains { $0.event == "progress" && $0.paused == true && exact($0, in: original) }
+        }
+        let pausedTicks = try XCTUnwrap(paused.events.last {
+            $0.event == "progress" && $0.paused == true && exact($0, in: original)
+        }?.ticks)
         let captions = app.buttons["playback.externalSubtitles"].firstMatch
         let caption = activeSRT ? try XCTUnwrap(playing.caption) : nil
         let bitmap = activePGS ? try XCTUnwrap(playing.bitmap) : nil
@@ -2287,7 +2299,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let choices = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", captionName))
             let track = choices.firstMatch
             XCTAssertTrue(track.waitForExistence(timeout: 7) && track.isHittable,
-                          "The iPhone must offer the exact authorized subtitle for unburned Jellyfin Movie HLS.")
+                          "The iPhone must offer the exact authorized subtitle for the selected Jellyfin HLS version.")
             if let bitmap {
                 XCTAssertEqual(choices.count, 1)
                 let forced = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", bitmap.decoyName)).firstMatch
@@ -2622,7 +2634,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         let beforeResume = try await receipt().events.count
-        PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+        toggleTransport(from: resume, to: pause)
         _ = try await wait("Native Play moves the retained original source clock.") {
             $0.events.dropFirst(beforeResume).contains {
                 $0.event == "progress" && $0.paused == false && ($0.ticks ?? 0) > pausedTicks && exact($0, in: active)
@@ -2630,7 +2642,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         if activePGS { try await assertExternalPGSPixels(.green, in: app, stage: "after the later EDL cut") }
-        PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+        toggleTransport(from: pause, to: resume)
         let heldAgain = try await wait("The exact continued stream pauses before Close.") {
             $0.events.dropFirst(beforeResume).contains { $0.event == "progress" && $0.paused == true && exact($0, in: active) }
         }
@@ -2645,7 +2657,7 @@ final class PlaybackInformationUITests: XCTestCase {
                        expectsReplacement ? [original, active] : [original])
         XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.status == 204 }.compactMap(\.session),
                        expectsReplacement ? [original, active] : [original])
-        if activePGS {
+        if activePGS || sameEpisodeCaption {
             XCTAssertEqual(closed.events.dropFirst(beforeClose).filter {
                 $0.event == "encoderRelease" && $0.session == active && $0.authorized
             }.map(\.status), [204])
@@ -6930,9 +6942,9 @@ final class PlaybackInformationUITests: XCTestCase {
             throw XCTSkip("Run against the disposable stock Jellyfin Apple TV HLS audio fixture.")
         }
         continueAfterFailure = false
-        let activeSRT = mode.hasPrefix("hls-audio-srt-")
-        let activePGS = mode.hasPrefix("hls-audio-pgs-")
         let usesEpisode = mode.hasPrefix("hls-audio-episode-")
+        let activeSRT = mode.hasPrefix("hls-audio-srt-") || mode.hasPrefix("hls-audio-episode-srt-")
+        let activePGS = mode.hasPrefix("hls-audio-pgs-") || mode.hasPrefix("hls-audio-episode-pgs-")
         let usesNextEpisode = mode.hasPrefix("hls-audio-episode-next-")
         let usesEpisodePicker = mode.hasPrefix("hls-audio-episode-picker-")
         let usesSuccessor = usesNextEpisode || usesEpisodePicker
@@ -7496,11 +7508,12 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         XCTAssertEqual(finished.events.filter { $0.event == "stop" && $0.session == surviving && $0.status == 204 }.count, 1)
-        if activePGS {
-            let closed = try await wait("Release exactly the active encoder after the retained bitmap and final Stop.") {
+        if activePGS || (usesEpisode && activeSRT) {
+            let closed = try await wait("Release exactly the active encoder after the retained subtitle and final Stop.") {
                 $0.events.contains { $0.event == "encoderRelease" && $0.session == surviving && $0.status == 204 }
             }
             XCTAssertEqual(closed.events.filter { $0.event == "encoderRelease" && $0.session == surviving }.map(\.status), [204])
+            XCTAssertTrue(closed.events.filter { $0.event == "negotiate" }.allSatisfy { $0.requestedSubtitleIndex == -1 })
         }
         XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, refusesStop || rejectsMismatchedCaption ? 1 : 2)
         if let captionIndex {
@@ -7516,7 +7529,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 2)
         XCTAssertTrue(finished.playlists.allSatisfy { $0.source == source })
         if let episode {
-            XCTAssertFalse(finished.events.contains { $0.event == "subtitle" })
+            if captionIndex == nil { XCTAssertFalse(finished.events.contains { $0.event == "subtitle" }) }
             XCTAssertTrue(app.staticTexts[episode.title].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
             func normalized(_ value: String?) -> String? { value?.replacingOccurrences(of: "-", with: "").lowercased() }
             XCTAssertFalse(finished.events.contains { normalized($0.item) == normalized(episode.sibling)
