@@ -19,6 +19,7 @@ final class SyncPlayCoordinator {
     private(set) var isReconnecting = false
     private(set) var ignoreWait = false
     private(set) var changingIgnoreWait = false
+    private(set) var editingUpcomingOccurrence = false
     private(set) var queueTitles: [String: String] = [:]
     var error: String?
 
@@ -243,6 +244,54 @@ final class SyncPlayCoordinator {
               !changingMembership, playbackDeparture == nil else { throw CancellationError() }
         if let failure { throw failure }
         ignoreWait = enabled
+    }
+
+    enum QueueEdit {
+        case move(by: Int)
+        case remove
+
+        func request(for occurrence: String, index: Int) -> SyncPlayRequest {
+            switch self {
+            case .move(let distance): .move(occurrence, index: index + distance)
+            case .remove: .remove([occurrence], clear: false, clearPlayingItem: false)
+            }
+        }
+    }
+
+    func editUpcomingOccurrence(_ occurrence: String, edit: QueueEdit) async throws {
+        guard let groupID = group?.id, let queue, let current = queue.currentItem,
+              let active = selection, active.item == current, !changingMembership, !isReconnecting,
+              playbackDeparture == nil, !editingUpcomingOccurrence,
+              Set(queue.items.map(\.id)).count == queue.items.count,
+              let index = queue.items.firstIndex(where: { $0.id == occurrence }), index > queue.index else {
+            throw CancellationError()
+        }
+
+        var expected = queue.items
+        switch edit {
+        case .move(let distance):
+            guard distance == -1 || distance == 1 else { throw CancellationError() }
+            let destination = index + distance
+            guard expected.indices.contains(destination) else { throw CancellationError() }
+            let moved = expected.remove(at: index)
+            expected.insert(moved, at: destination)
+        case .remove:
+            expected.remove(at: index)
+        }
+
+        let attempt = membershipAttempt
+        editingUpcomingOccurrence = true
+        defer { editingUpcomingOccurrence = false }
+        _ = try await client.send(edit.request(for: occurrence, index: index))
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(8)
+        repeat {
+            guard group?.id == groupID, membershipAttempt == attempt, selection?.id == active.id,
+                  !changingMembership, !isReconnecting, playbackDeparture == nil else { throw CancellationError() }
+            if self.queue?.items == expected { return }
+            try await clock.sleep(for: .milliseconds(100))
+        } while clock.now < deadline
+        throw PlaybackFailure("Jellyfin didn’t confirm the queue edit.")
     }
 
     func finished(_ completed: SyncPlaySelection) async {
