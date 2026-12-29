@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Home recommendations across Movies and Shows | Catalog workstream. Extend the verified iPhone mixed shelf to native Siri Remote navigation. | Verify the watched Movie and exact Episode parent, a late card, restored focus, and stable requests. |
-| Jellyfin Apple TV SyncPlay group discovery | SyncPlay workstream. Verify the shared participant lists and refresh protection on the native Siri Remote path. | Distinguish groups with the same name, refuse stale Join, and check focus and Menu around exact idle Join and Leave. |
+| Jellyfin iPhone SyncPlay entry during local playback | SyncPlay workstream. Trace the Flutter entry and the choice between the current local queue and the joined group. | Confirm the reachable route, the exact provider action, and safe cancellation before editing. |
 | Jellyfin iPhone Quality changes with a primary picture subtitle | Playback workstream. Compare Flutter and native handoff for an authorized app-rendered PGS cue. | Confirm a reproducible carry gap and exact source requirements before changing playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin Apple TV SyncPlay group discovery, `370146e33`. Two focused signed tests against stock Jellyfin 12.4 verified group-scoped rosters, native Refresh focus, stale Join protection during a pending or refused refresh, and one exact idle Join and Leave. Siri Remote Menu returned once from either directory state. Focus returned to Refresh after Leave, with a directional move to the previous group. The test caused no playback. Dedicated resources were retired.
 - Jellyfin Apple TV clean HLS Episode Quality switch with an active secondary cue, `410bda4f1`. Two focused signed stock tests verified Automatic to 2 Mbps and back, the original source clock and EDL, audible Japanese, delayed Spanish, Primary Off, and exact Stop and release. An incompatible subtitle descriptor left the original session intact. Native External Subtitles Back passed first Play/Pause. Separate Quality Back diagnostics remain open. Dedicated resources were retired.
 - Jellyfin iPhone mixed Home recommendations beyond item 15, `db2d4dfd7`. Two focused signed tests verified ranking and navigation. Stock Jellyfin 12.4.0 supplied the watched Movie and one exact Series parent for two played Episodes. A cross-type Series beyond item 15 opened its exact Details and Back restored the same card. A restricted Movie and a restricted Series remained inaccessible. Scrolling and returning made no additional recommendation reads or writes. Dedicated resources were retired.
 - Jellyfin iPhone SyncPlay group discovery, `5d223acab`. A focused signed stock Jellyfin 12.4 test distinguished two groups with the same name by their participant lists. A pending or refused refresh prevented stale joins, and a fresh list enabled one exact idle Join and Leave. Jellyfin received no playback requests. Dedicated resources were retired.
