@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an iPhone local album joins an exact existing stock Jellyfin SyncPlay queue."""
+"""Verify an iPhone or Apple TV local album joins an exact existing stock Jellyfin SyncPlay queue."""
 
 import argparse
 from contextlib import ExitStack
@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -21,7 +22,9 @@ QUEUE = ALBUM["QUEUE"]
 group_rows = ALBUM["group_rows"]
 post = ALBUM["json_post"]
 HOST, TARGET, VIEWER = "album-host", "Album Host Group", "album-join-viewer"
-TEST = "MoonfinNativeUITests/SyncPlayAlbumJoinUITests/testStockJellyfinJoinsExactExistingGroupFromPlayingIPhoneAlbum"
+PHONE_TEST = "MoonfinNativeUITests/SyncPlayAlbumJoinUITests/testStockJellyfinJoinsExactExistingGroupFromPlayingIPhoneAlbum"
+TV_TEST = "MoonfinNativeTVUITests/TVSyncPlayAlbumJoinUITests/testAppleTVJoinsTheExactGroupFromABegunAlbum"
+TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 JOIN, LEAVE_GROUP, SET_QUEUE = "/SyncPlay/Join", "/SyncPlay/Leave", "/SyncPlay/SetNewQueue"
 CLOCK = 130_000_000
 
@@ -70,7 +73,11 @@ class AlbumJoinRelay(QUEUE["QueueRelay"]):
                 fixture.release_queue.set()
             elif action not in {"state", "finish"}:
                 return self.reply(404)
-            return self.reply(200, json.dumps(fixture.snapshot()).encode())
+            snapshot = fixture.snapshot()
+            if action == "finish":
+                with fixture.lock:
+                    fixture.receipt["stockAtFinish"] = snapshot["stock"]
+            return self.reply(200, json.dumps(snapshot).encode())
         return super().exchange()
 
     def request_rejection(self, path, query, payload):
@@ -137,13 +144,17 @@ class AlbumJoinRelay(QUEUE["QueueRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
 
+    apple_tv = args.platform == "tvos"
+    guest_name = "sync-guest" if apple_tv else VIEWER
     with ExitStack() as cleanup:
-        admin, address, guest, guest_id, password, host, target, other, library, album, tracks, observer, original = stock(cleanup)
+        fixture = stock(cleanup, guest_name=guest_name, include_upcoming=apple_tv)
+        admin, address, guest, guest_id, password, host, target, other, library, album, tracks, observer, original = fixture
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), AlbumJoinRelay))
         relay.upstream = urlsplit(address)
         relay.viewer_id = guest_id
@@ -160,7 +171,7 @@ def main():
         relay.phase = "idle"
         relay.joined = False
         relay.did_request_join = False
-        relay.receipt = dict(version=admin.request("/System/Info/Public")["Version"], viewer=VIEWER, host=HOST, other=other,
+        relay.receipt = dict(version=admin.request("/System/Info/Public")["Version"], viewer=guest_name, host=HOST, other=other,
                              target=target, targetName=TARGET, album=album, albumTitle=ALBUM["ALBUM"],
                              library=library, artist=ALBUM["ARTIST"],
                              tracks=[{"id": track["Id"], "title": track["Name"]} for track in tracks],
@@ -182,19 +193,30 @@ def main():
         env = dict(os.environ, TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_JOIN_URL=relay_url,
                    TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_JOIN_PASSWORD=password,
                    TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_JOIN_KEY=relay.fixture_key)
+        scheme = "MoonfinNative"
+        selectors = (PHONE_TEST,)
+        if apple_tv:
+            scheme = "MoonfinNativeTV"
+            selectors = (TV_SEED, TV_TEST)
+            token = re.search(r'\bToken="([^"]+)"', guest.authorization)[1]
+            relay.tokens.add(token)
+            env.update(TEST_RUNNER_MOONFIN_SYNCPLAY_ALBUM_JOIN_USER=guest_id,
+                       TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_URL=relay_url,
+                       TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_USER=guest_id,
+                       TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_TOKEN=token)
         try:
             status = subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST,
+                *("-only-testing:" + selector for selector in selectors),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")
         if status == 0:
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(selectors), 0, 0)
             assert not relay.receipt["otherWrites"] and relay.receipt["heldQueue"]["ids"] == original["ids"]
         return status
 

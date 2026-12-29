@@ -9,9 +9,7 @@ struct SyncPlayAlbumContext {
 struct SyncPlayAlbumActions {
     enum Operation {
         case create(String)
-        #if os(iOS)
         case join(SyncPlayGroup)
-        #endif
     }
 
     let coordinator: SyncPlayCoordinator
@@ -196,17 +194,21 @@ private struct SyncPlayAlbumJoinView: View {
 #endif
 
 #if os(tvOS)
-struct TVSyncPlayAlbumCreationView: View {
+struct TVSyncPlayAlbumActionsView: View {
+    let coordinator: SyncPlayCoordinator
     let create: @MainActor (String) async throws -> Void
+    let join: @MainActor (SyncPlayGroup) async throws -> Void
 
     private enum Focus: Hashable {
-        case name, create, cancel, pending
+        case name, create, join, cancel, pending
     }
 
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focus: Focus?
     @State private var groupName = ""
     @State private var creating = false
+    @State private var showsJoin = false
+    @State private var joining = false
     @State private var error: String?
 
     private var proposedName: String { groupName.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -240,6 +242,15 @@ struct TVSyncPlayAlbumCreationView: View {
                 .focused($focus, equals: .create)
                 .accessibilityIdentifier("syncPlay.album.create")
             }
+            Button {
+                showsJoin = true
+            } label: {
+                Label("Join Group", systemImage: "person.2.wave.2").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+            .disabled(creating)
+            .focused($focus, equals: .join)
+            .accessibilityIdentifier("syncPlay.album.join.open")
             Button(role: .cancel, action: close) {
                 Text("Cancel").frame(maxWidth: .infinity)
             }
@@ -252,15 +263,28 @@ struct TVSyncPlayAlbumCreationView: View {
         .frame(idealWidth: 840)
         .defaultFocus($focus, .name)
         .onExitCommand(perform: close)
-        .interactiveDismissDisabled(creating)
+        .interactiveDismissDisabled(creating || joining)
+        .sheet(isPresented: $showsJoin, onDismiss: restoreJoinFocus) {
+            TVSyncPlayAlbumJoinView(coordinator: coordinator, joining: $joining, join: join) { dismiss() }
+                .frame(idealWidth: 860, idealHeight: 700)
+                .presentationSizing(.fitted)
+        }
         .onChange(of: creating) { _, creating in
             focus = creating ? .pending : .cancel
         }
     }
 
     private func close() {
-        guard !creating else { return }
+        guard !creating, !showsJoin, !joining else { return }
         dismiss()
+    }
+
+    private func restoreJoinFocus() {
+        Task { @MainActor in
+            await Task.yield()
+            guard !showsJoin, !creating, !joining else { return }
+            focus = .join
+        }
     }
 
     private func submit() {
@@ -273,6 +297,132 @@ struct TVSyncPlayAlbumCreationView: View {
             do {
                 try await create(name)
                 dismiss()
+            } catch is CancellationError {
+                error = String(localized: "The current playback changed.")
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct TVSyncPlayAlbumJoinView: View {
+    let coordinator: SyncPlayCoordinator
+    @Binding var joining: Bool
+    let join: @MainActor (SyncPlayGroup) async throws -> Void
+    let didJoin: () -> Void
+
+    private enum Focus: Hashable {
+        case group(String), back, refresh, pending
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focus: Focus?
+    @State private var selection: SyncPlayGroup?
+    @State private var attemptedGroup: String?
+    @State private var error: String?
+
+    private var activeGroups: [SyncPlayGroup] {
+        coordinator.groups.filter { $0.state == .playing || $0.state == .paused }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Available Groups") {
+                    if joining {
+                        ProgressView("Joining Group")
+                            .focusable()
+                            .focusEffectDisabled()
+                            .focused($focus, equals: .pending)
+                            .accessibilityIdentifier("syncPlay.album.join.pending")
+                    } else if coordinator.loading {
+                        ProgressView("Loading Groups")
+                    } else if activeGroups.isEmpty {
+                        Text("No groups available").foregroundStyle(.secondary)
+                    }
+                    ForEach(activeGroups) { group in
+                        Button {
+                            selection = group
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(group.name)
+                                Text(group.participants.formatted(.list(type: .and)))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(joining || coordinator.loading || !coordinator.confirmedAvailableGroups)
+                        .focused($focus, equals: .group(group.id))
+                        .accessibilityIdentifier("syncPlay.album.join.\(group.id)")
+                    }
+                }
+                if let error {
+                    Text(error)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("syncPlay.album.join.error")
+                }
+            }
+            .navigationTitle("Join Group")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back", action: close)
+                        .disabled(joining)
+                        .focused($focus, equals: .back)
+                        .accessibilityIdentifier("syncPlay.album.join.back")
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("Refresh Groups", systemImage: "arrow.clockwise") {
+                        Task { await coordinator.refresh() }
+                    }
+                    .disabled(joining || coordinator.loading)
+                    .focused($focus, equals: .refresh)
+                    .accessibilityIdentifier("syncPlay.album.join.refresh")
+                }
+            }
+            .alert("Join SyncPlay group?", isPresented: Binding(
+                get: { selection != nil }, set: { if !$0 { selection = nil } }
+            ), presenting: selection) { group in
+                Button("Cancel", role: .cancel) {}
+                Button("Join") { submit(group) }
+            } message: { _ in
+                Text("Joining a SyncPlay group may replace your current playback queue. Continue?")
+            }
+            .task {
+                await coordinator.refresh()
+                if !Task.isCancelled, coordinator.confirmedAvailableGroups, let first = activeGroups.first {
+                    focus = .group(first.id)
+                }
+            }
+            .onChange(of: joining) { _, joining in
+                if joining {
+                    focus = .pending
+                } else if let attemptedGroup, activeGroups.contains(where: { $0.id == attemptedGroup }) {
+                    focus = .group(attemptedGroup)
+                } else {
+                    focus = .back
+                }
+            }
+        }
+        .onExitCommand(perform: close)
+        .interactiveDismissDisabled(joining)
+    }
+
+    private func close() {
+        guard !joining else { return }
+        dismiss()
+    }
+
+    private func submit(_ group: SyncPlayGroup) {
+        guard !joining else { return }
+        attemptedGroup = group.id
+        joining = true
+        error = nil
+        Task {
+            defer { joining = false }
+            do {
+                try await join(group)
+                didJoin()
             } catch is CancellationError {
                 error = String(localized: "The current playback changed.")
             } catch {

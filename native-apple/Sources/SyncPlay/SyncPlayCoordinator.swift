@@ -54,6 +54,9 @@ final class SyncPlayCoordinator {
     @ObservationIgnored private var membershipAttempt = 0
     @ObservationIgnored private var membershipReceipt = 0
     @ObservationIgnored private var albumHandoffID: UUID?
+    #if os(tvOS)
+    @ObservationIgnored private var compensatingAlbumJoinGroupID: String?
+    #endif
     @ObservationIgnored private var verifiedAlbumJoin: (selectionID: String, item: MediaItem)?
     @ObservationIgnored private var clockJitter: TimeInterval = 0
     @ObservationIgnored private var syncPoint: SyncPlayCommand?
@@ -327,7 +330,7 @@ final class SyncPlayCoordinator {
 
     #endif
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func joinFromLocalAlbum(_ requestedGroup: SyncPlayGroup, isCurrent: () -> Bool,
                             retireLocalPlayback: () async -> Bool) async throws {
         guard group == nil, !changingMembership, !isReconnecting, albumHandoffID == nil, isCurrent(),
@@ -409,6 +412,10 @@ final class SyncPlayCoordinator {
             publishSelection(from: confirmed, groupID: target, albumJoinItem: item)
         } catch {
             if ownsMembershipAttempt(), joined, group?.id == target {
+                #if os(tvOS)
+                compensatingAlbumJoinGroupID = target
+                defer { compensatingAlbumJoinGroupID = nil }
+                #endif
                 do {
                     _ = try await client.send(.leave)
                 } catch {
@@ -747,6 +754,13 @@ final class SyncPlayCoordinator {
     }
 
     private func receive(_ event: SyncPlayEvent) {
+        #if os(tvOS)
+        // The local Join sheet reports the original failure after its compensating Leave.
+        if let compensatingAlbumJoinGroupID, case .rejected(let groupID, _) = event,
+           groupID == compensatingAlbumJoinGroupID || groupID.isEmpty {
+            return
+        }
+        #endif
         if let departure = playbackDeparture {
             if case .left(let groupID) = event, groupID == departure.groupID || groupID.isEmpty {
                 playbackDeparture?.acknowledged = true

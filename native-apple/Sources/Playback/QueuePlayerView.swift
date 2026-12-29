@@ -371,12 +371,10 @@ struct QueuePlayerView: View {
                         guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { return nil }
                         return SyncPlayTime.ticks(player.navigationPosition)
                     }, retireLocalPlayback: retire)
-            #if os(iOS)
             case .join(let group):
                 guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { throw CancellationError() }
                 try await syncPlayAlbum.coordinator.joinFromLocalAlbum(group, isCurrent: isCurrent,
                                                                        retireLocalPlayback: retire)
-            #endif
             }
         }
         #else

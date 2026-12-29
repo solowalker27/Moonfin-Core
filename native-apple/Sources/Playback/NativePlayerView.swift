@@ -1497,9 +1497,11 @@ struct NativePlayerView: View {
         }
         #elseif os(tvOS)
         .sheet(item: $albumGroupPresentation) { presentation in
-            TVSyncPlayAlbumCreationView { name in
+            TVSyncPlayAlbumActionsView(coordinator: presentation.actions.coordinator, create: { name in
                 try await presentation.actions.perform(.create(name), session)
-            }
+            }, join: { group in
+                try await presentation.actions.perform(.join(group), session)
+            })
             .presentationSizing(.fitted)
         }
         #endif
