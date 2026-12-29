@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin iPhone Home Since You Watched continuation | Reuse the pinned full authorized Movie recommendation snapshot in the native rail | Verify the exact card beyond 15 and same Home Back. |
 | Jellyfin Apple TV in-player SyncPlay group queue | Reuse confirmed exact upcoming edits and native Siri focus | Verify each occurrence, delayed update and preserved current playback. |
-| Jellyfin iPhone HLS Audio switch with an active secondary cue | Audit exact same-source audio and caption ownership | Verify the selected audio and unchanged secondary cue through original-clock handoff. |
+| Jellyfin Apple TV HLS Audio switch with an active secondary cue | Reuse exact descriptor and source handoff in native Siri Audio | Verify visible secondary, selected audio, source time and first transport press. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone clean HLS Episode Audio switch with an active secondary cue, `9d7af0571`. Signed stock verified audible original and replacement tracks, the exact visible Spanish cue through refused and held handoffs, independently Off primary captions, and accepted Stops and encoder releases. The measured replacement time remained within one microsecond of the original. Dedicated resources were retired.
 
 - Jellyfin iPhone in-player SyncPlay upcoming queue edits, `77ea078b8`. Signed stock verified numbered same-title rows, exact moves and one exact removal, refusal with unchanged order, and disabled pending controls until the real stock group update arrived. The original paused video and current occurrence stayed intact. Dedicated resources were retired.
 
