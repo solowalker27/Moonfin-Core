@@ -233,6 +233,175 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(final.wrongViewer, 0)
     }
 
+    // Translates the pinned watched and favorite actions for the exact local Series in Search.
+    @MainActor
+    func testStockJellyfinIPhoneSearchSeriesActionsUseOneContainerMutationAndFreshEpisodes() async throws {
+        struct Receipt: Decodable {
+            struct Write: Decodable {
+                let item: String
+                let endpoint: String
+                let method: String
+                let authorized: Bool
+                let status: Int
+            }
+
+            struct SeriesRead: Decodable {
+                let event: String
+                let series: String
+                let authorized: Bool
+                let status: Int
+            }
+
+            let details: [SearchPlaybackReceipt.Detail]
+            let seriesReads: [SeriesRead]
+            let transport: [TransportReport]
+            let writes: [Write]
+            let heldSeriesDetails: Int
+            let wrongViewer: Int
+        }
+
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_SEARCH_TV_TITLE_MODE"] == "series-actions",
+              let address = fixture["MOONFIN_SEARCH_TV_TITLE_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_SEARCH_TV_TITLE_KEY"], let username = fixture["MOONFIN_SEARCH_TV_TITLE_USER"],
+              let password = fixture["MOONFIN_SEARCH_TV_TITLE_PASSWORD"],
+              let target = fixture["MOONFIN_SEARCH_SERIES_TARGET"], let adjacent = fixture["MOONFIN_SEARCH_SERIES_ADJACENT"] else {
+            throw XCTSkip("Run the stock Jellyfin iPhone Search Series actions fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Search", in: app)
+
+        let query = "Cobalt"
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6), app.debugDescription)
+        search.tap()
+        search.typeText(query)
+        let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        let picker = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+        picker.tap()
+        let shows = app.buttons["TV Shows"].firstMatch
+        XCTAssertTrue(shows.waitForExistence(timeout: 6), app.debugDescription)
+        shows.tap()
+        XCTAssertEqual(picker.value as? String, "TV Shows")
+
+        func result(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func action(_ name: String, at id: String) -> XCUIElement {
+            app.buttons["catalog.search.series." + name + "." + id].firstMatch
+        }
+        func playback(at id: String) -> XCUIElement {
+            app.buttons["catalog.search.tv-title.play." + id].firstMatch
+        }
+        func control(_ path: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(_ matches: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            repeat {
+                let receipt = try await control("state")
+                if matches(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(100))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, "Expected the exact Series and child readback from stock Jellyfin.")
+        }
+
+        func openMenu(_ id: String, play: String, favorite: String, watched: String) {
+            let series = result(id)
+            XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(series.isHittable, app.debugDescription)
+            series.press(forDuration: 0.9)
+            let playAction = playback(at: id)
+            XCTAssertTrue(playAction.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(playAction.label, play)
+            XCTAssertEqual(action("favorite", at: id).label, favorite)
+            XCTAssertEqual(action("watched", at: id).label, watched)
+        }
+        func cancelMenu(_ id: String) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+            XCTAssertTrue(playback(at: id).waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+
+        let addFavorite = "Add to Favorites"
+        let removeFavorite = "Remove from Favorites"
+        let watch = "Mark Watched"
+        let unwatch = "Mark Unwatched"
+        let initial = try await control("state")
+        openMenu(adjacent, play: "Play", favorite: removeFavorite, watched: watch)
+        XCTAssertFalse(action("favorite", at: target).exists)
+        cancelMenu(adjacent)
+        let cancelled = try await control("state")
+        XCTAssertEqual(cancelled.details, initial.details)
+        XCTAssertTrue(cancelled.writes.isEmpty && cancelled.transport.isEmpty)
+
+        func change(_ name: String, play: String, favorite: String, watched: String, writes: Int, watchedChanges: Int) async throws -> Receipt {
+            openMenu(target, play: play, favorite: favorite, watched: watched)
+            action(name, at: target).tap()
+            return try await waitForReceipt {
+                $0.writes.count == writes && $0.details.count >= initial.details.count + writes * 2
+                    && $0.seriesReads.count >= initial.seriesReads.count + watchedChanges * 2
+            }
+        }
+
+        _ = try await change("favorite", play: "Resume", favorite: addFavorite, watched: watch, writes: 1, watchedChanges: 0)
+        _ = try await change("watched", play: "Resume", favorite: removeFavorite, watched: watch, writes: 2, watchedChanges: 1)
+        _ = try await change("favorite", play: "Play", favorite: removeFavorite, watched: unwatch, writes: 3, watchedChanges: 1)
+        let changed = try await change("watched", play: "Play", favorite: addFavorite, watched: unwatch, writes: 4, watchedChanges: 2)
+        XCTAssertEqual(changed.writes.map(\.method), ["POST", "POST", "DELETE", "DELETE"])
+        XCTAssertEqual(changed.writes.map(\.endpoint), [
+            "/UserFavoriteItems", "/UserPlayedItems", "/UserFavoriteItems", "/UserPlayedItems",
+        ])
+        XCTAssertTrue(changed.writes.allSatisfy { $0.item == target && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(changed.details.dropFirst(initial.details.count).allSatisfy {
+            $0.item == target && $0.authorized && $0.status == 200
+        })
+        let childReads = changed.seriesReads.dropFirst(initial.seriesReads.count)
+        XCTAssertEqual(childReads.count, 4)
+        XCTAssertTrue(childReads.allSatisfy { $0.event == "episodes" && $0.series == target && $0.authorized && $0.status == 200 })
+
+        openMenu(target, play: "Play", favorite: addFavorite, watched: watch)
+        attach(app.screenshot(), named: "Series Search actions after stock completion changes")
+        cancelMenu(target)
+        XCTAssertEqual(picker.value as? String, "TV Shows")
+        XCTAssertEqual(search.value as? String, query)
+
+        openMenu(adjacent, play: "Play", favorite: removeFavorite, watched: watch)
+        _ = try await control("hold-series-detail", method: "POST")
+        action("watched", at: adjacent).tap()
+        _ = try await waitForReceipt { $0.heldSeriesDetails == 1 }
+        search.tap()
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: query.count) + "Relay")
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        XCTAssertTrue(result(adjacent).waitForNonExistence(timeout: 8), app.debugDescription)
+        _ = try await control("release", method: "POST")
+        _ = try await waitForReceipt { $0.details.last?.item == adjacent }
+        XCTAssertTrue(result(target).waitForExistence(timeout: 8), app.debugDescription)
+
+        result(target).tap()
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Cobalt Relay"].exists)
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(result(target).waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(search.value as? String, "Relay")
+        let final = try await control("state")
+        XCTAssertEqual(final.writes.count, 4)
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.transport.isEmpty)
+    }
+
     // Translates the pinned Episode watched, favorite, and Go to Series actions in the Search result menu.
     @MainActor
     func testStockJellyfinIPhoneSearchEpisodeActionsUseOnlyTheExactEpisodeAndParent() async throws {

@@ -37,6 +37,7 @@ final class CatalogModel {
     private struct ProgressOverride {
         var positionTicks: Int64
         var played: Bool?
+        var seriesCounts: (total: Int, unwatched: Int)? = nil
     }
 
     private var favorites: [String: Bool] = [:]
@@ -800,6 +801,57 @@ final class CatalogModel {
         playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: enabled)
     }
 
+    #if os(iOS)
+    func updateJellyfinSeriesWatched(itemID: String, enabled: Bool, isCurrent: () -> Bool) async throws {
+        guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+
+        func readSeriesScope() async throws -> (container: ProgressOverride, episodes: [String: ProgressOverride]) {
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            let request = try server.request(
+                path: ["Users", server.session.userID, "Items", itemID],
+                query: [URLQueryItem(name: "Fields", value: "RecursiveItemCount")]
+            )
+            let data = try await server.send(request)
+            let series = try JSONDecoder().decode(MediaItem.self, from: data)
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            guard series.id == itemID, series.type == "Series", !series.isTrailer,
+                  let watched = series.userData?.played, let unwatched = series.userData?.unplayedItemCount,
+                  let total = series.recursiveItemCount, total > 0 else { throw MediaServerError.invalidResponse }
+            let page = try await server.page(.episodes(seriesID: itemID, seasonID: nil))
+            try Task.checkCancellation()
+            guard isCurrent() else { throw CancellationError() }
+            let items = page.items
+            let itemIDs = Set(items.map { $0.id.lowercased() })
+            guard items.count == total, page.total == nil || page.total == total, itemIDs.count == total,
+                  items.allSatisfy({
+                      $0.type == "Episode" && !$0.id.isEmpty && $0.id.caseInsensitiveCompare(itemID) != .orderedSame
+                          && $0.seriesID?.caseInsensitiveCompare(itemID) == .orderedSame && $0.userData?.played != nil
+                  }), items.filter({ $0.userData?.played == false }).count == unwatched,
+                  watched == (unwatched == 0) else { throw MediaServerError.invalidResponse }
+            let container = ProgressOverride(positionTicks: series.userData?.positionTicks ?? 0, played: watched,
+                                             seriesCounts: (total, unwatched))
+            let episodes = Dictionary(uniqueKeysWithValues: items.map {
+                ($0.id, ProgressOverride(positionTicks: $0.userData?.positionTicks ?? 0, played: $0.userData?.played))
+            })
+            return (container, episodes)
+        }
+
+        let previous = try await readSeriesScope()
+        var state = previous
+        if state.container.played != enabled || state.episodes.values.contains(where: { $0.played != enabled }) {
+            try await sendJellyfinCardMutation(.played(itemID, enabled: enabled), server: server, isCurrent: isCurrent)
+            state = try await readSeriesScope()
+            guard Set(state.episodes.keys) == Set(previous.episodes.keys), state.container.played == enabled,
+                  state.episodes.values.allSatisfy({ $0.played == enabled }) else { throw MediaServerError.invalidResponse }
+        }
+        guard isCurrent() else { throw CancellationError() }
+        playback[itemID] = state.container
+        for (episodeID, progress) in state.episodes { playback[episodeID] = progress }
+    }
+    #endif
+
     #if os(tvOS)
     func markJellyfinEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
         try await updateJellyfinEpisodeWatched(itemID: itemID, seriesID: seriesID, enabled: true, isCurrent: isCurrent)
@@ -844,6 +896,10 @@ final class CatalogModel {
         if let progress {
             data.positionTicks = progress.positionTicks
             if let played = progress.played { data.played = played }
+            if let counts = progress.seriesCounts {
+                result.recursiveItemCount = counts.total
+                data.unplayedItemCount = counts.unwatched
+            }
         }
         result.userData = data
         return result

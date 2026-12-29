@@ -614,6 +614,11 @@ struct SearchView: View {
                 if playbackSource == .searchTVTitle, let seriesID = localEpisodeSeriesID(for: match) {
                     episodeActions(for: match, seriesID: seriesID)
                 }
+                #if os(iOS)
+                if playbackSource == .searchTVTitle, offersSeriesActions(for: match) {
+                    seriesActions(for: match)
+                }
+                #endif
             }
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
@@ -864,6 +869,45 @@ struct SearchView: View {
         .accessibilityIdentifier("catalog.search.episode.series.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
     }
+
+    #if os(iOS)
+    private func offersSeriesActions(for match: NativeSearchSections.Match) -> Bool {
+        allowsLocalSearchActions && match.item.type == "Series"
+            && match.offersTVTitleContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
+    }
+
+    @ViewBuilder private func seriesActions(for match: NativeSearchSections.Match) -> some View {
+        let item = catalog.resolved(match.item)
+        let favorite = item.userData?.isFavorite == true
+        let request = searchQuery
+        let category = categorySelection
+        let revision = accounts.activeProfileRevision
+        let isCurrent: @MainActor () -> Bool = {
+            contextPlaybackTask == nil && accounts.activeProfileRevision == revision && offersSeriesActions(for: match)
+                && searchQuery == request && loadedQuery == request && categorySelection == category
+                && responses[.titles]?.matches.contains(where: { $0.id == match.id && $0.item.type == "Series" }) == true
+        }
+
+        if kidsModePolicy.allows(.markWatched), let watched = item.userData?.played,
+           let total = item.recursiveItemCount, total > 0,
+           let unwatched = item.userData?.unplayedItemCount, (0...total).contains(unwatched) {
+            Button(watched ? "Mark Unwatched" : "Mark Watched", systemImage: watched ? "eye.slash" : "eye") {
+                performTitleAction(errorTitle: "Couldn’t Update the Series", isCurrent: isCurrent) {
+                    try await catalog.updateJellyfinSeriesWatched(itemID: item.id, enabled: !watched, isCurrent: isCurrent)
+                }
+            }
+            .accessibilityIdentifier("catalog.search.series.watched.\(item.id)")
+            .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+        }
+        Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "heart.fill" : "heart") {
+            performTitleAction(errorTitle: "Couldn’t Update the Series", isCurrent: isCurrent) {
+                try await catalog.updateJellyfinFavorite(itemID: item.id, type: "Series", enabled: !favorite, isCurrent: isCurrent)
+            }
+        }
+        .accessibilityIdentifier("catalog.search.series.favorite.\(item.id)")
+        .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+    }
+    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {
