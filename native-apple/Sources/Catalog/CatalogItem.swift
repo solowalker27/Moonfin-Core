@@ -127,6 +127,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
     var chapters: [MediaChapterEntry]?
     var people: [Person]?
     var childCount: Int?
+    var recursiveItemCount: Int?
     var imageTags: [String: String]?
     var backdropImageTags: [String]?
     var parentBackdropItemID: String?
@@ -166,7 +167,8 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         case sortName = "SortName", originalTitle = "OriginalTitle", dateCreated = "DateCreated"
         case isVirtualItem = "IsVirtualItem", isMissing = "IsMissing", isPlaceholder = "IsPlaceholder"
         case tags = "Tags", studios = "Studios", chapters = "Chapters"
-        case people = "People", childCount = "ChildCount", imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
+        case people = "People", childCount = "ChildCount", recursiveItemCount = "RecursiveItemCount"
+        case imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case parentBackdropItemID = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
         case userData = "UserData", isFolder = "IsFolder", mediaType = "MediaType", status = "Status", mediaSources = "MediaSources"
     }

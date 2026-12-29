@@ -134,9 +134,9 @@ enum PlexCatalog {
                 let types = MediaServer.searchItemTypes.compactMap { typeNumbers[$0] }.joined(separator: ",")
                 return paged(route("/library/all", ("type", types), ("studio", name)))
             }
-        case .jellyfinSearch, .jellyfinSearchSuggestions:
+        case .jellyfinSearch, .jellyfinSearchSuggestions, .jellyfinSeriesNextUp:
             throw MediaServerError.invalidURL
-        case .librarySearch(let raw, let scope, let itemTypes):
+        case .librarySearch(let raw, let scope, let itemTypes, _):
             guard let section = sectionKey(scope.id), let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
             let types = itemTypes.compactMap { typeNumbers[$0] }
             return paged(route("/library/sections/\(section)/all", term.parameter(title: "title", studio: "studio"),

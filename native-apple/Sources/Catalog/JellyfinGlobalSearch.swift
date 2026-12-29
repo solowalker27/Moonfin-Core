@@ -90,11 +90,12 @@ struct JellyfinGlobalSearch: Sendable {
 }
 
 extension MediaServer {
-    func searchTitles(_ term: String, allowing isVisible: @escaping @Sendable (MediaItem) -> Bool) async throws -> [MediaItem] {
+    func searchTitles(_ term: String, includingSeriesProgress: Bool = false,
+                      allowing isVisible: @escaping @Sendable (MediaItem) -> Bool) async throws -> [MediaItem] {
         guard session.kind == .jellyfin else { return try await page(.search(term)).items }
         guard let query = CatalogSearchTerm(term) else { throw MediaServerError.invalidURL }
         return try await JellyfinGlobalSearch().search(allowing: isVisible) { searchPage in
-            try await page(.jellyfinSearch(query, page: searchPage)).items
+            try await page(.jellyfinSearch(query, page: searchPage, includingSeriesProgress: includingSeriesProgress)).items
         }
     }
 }

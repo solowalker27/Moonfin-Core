@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Run iPhone Series and Episode Search playback against disposable Jellyfin."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
+import time
+from urllib.parse import urlencode, urlsplit
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
+DVR = BROWSE["DVR"]
+UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+      "testStockJellyfinIPhoneSearchSeriesAndEpisodesPlayTheExactAuthorizedChild")
+SCOPE = ("MoonfinNativeTests/NativeSearchSectionsTests/"
+         "testIPhoneSearchTVTitleContextUsesExactProfileAndSupportedResultType")
+TERM = "Cobalt"
+SERIES = {
+    "NEW": ("Cobalt Launch", ("Opening Coil", "Following Wire")),
+    "NEXT": ("Cobalt Relay", ("Earlier Dispatch", "Pending Dispatch", "Later Dispatch")),
+    "LEAF": ("Distant Watch", ("Sibling Clock", "Cobalt Playhead", "Cobalt Cold")),
+}
+
+
+def sign_in(address, administrator, name, device):
+    password = secrets.token_urlsafe(18)
+    administrator.request("/Users/New", "POST", {"Name": name, "Password": password})
+    client = DVR["Jellyfin"](address)
+    client.authorization = client.authorization.replace('DeviceId="moonfin-fixture"', f'DeviceId="{device}"')
+    reply = client.request("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": password})
+    assert not reply["User"]["Policy"]["IsAdministrator"]
+    client.authorization += ', Token="' + reply["AccessToken"] + '"'
+    return client, reply["User"]["Id"], password
+
+
+def prepare(root, address):
+    administrator = DVR["Jellyfin"](address)
+    DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+    current = administrator.request("/System/Configuration")
+    current["MinResumeDurationSeconds"] = 0
+    administrator.request("/System/Configuration", "POST", current)
+    username = "cobalt-viewer-" + secrets.token_hex(4)
+    owner, owner_id, password = sign_in(address, administrator, username, "moonfin-search-tv-title-stock-owner")
+    peer, peer_id, _ = sign_in(address, administrator, "cobalt-peer-" + secrets.token_hex(4), "moonfin-search-tv-title-stock-peer")
+    assert owner_id != peer_id
+    asset = BROWSE["create_playback_template"](root)
+    for title, episode_titles in SERIES.values():
+        show = root / "media" / "series" / title
+        season = show / "Season 01"
+        season.mkdir(parents=True)
+        (show / "tvshow.nfo").write_text(f"<tvshow><title>{title}</title></tvshow>\n")
+        for number, episode_title in enumerate(episode_titles, start=1):
+            file = season / f"{title} S01E{number:02}"
+            os.link(asset, file.with_suffix(".mp4"))
+            file.with_suffix(".nfo").write_text(
+                f"<episodedetails><title>{episode_title}</title><season>1</season><episode>{number}</episode></episodedetails>\n")
+    administrator.add_library("Search TV Titles", "tvshows", "/media/series")
+    administrator.request("/Library/Refresh", "POST")
+
+    def listed(kind, *, search=None):
+        query = {"Recursive": "true", "IncludeItemTypes": kind,
+                 "Fields": "Overview,Genres,RecursiveItemCount,UserData,MediaSources"}
+        if search is not None:
+            query["SearchTerm"] = search
+        return {row["Name"]: row for row in owner.request(f"/Users/{owner_id}/Items?{urlencode(query)}")["Items"]}
+
+    title_names = {title for title, _ in SERIES.values()}
+    episode_names = {name for _, episodes in SERIES.values() for name in episodes}
+    for _ in range(50):
+        titles = listed("Series")
+        episodes = listed("Episode")
+        if set(titles) == title_names and set(episodes) == episode_names and all(row.get("MediaSources") for row in episodes.values()):
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("Stock Jellyfin did not index the exact Series and Episode sources.")
+
+    new_series, next_series, unrelated = (titles[SERIES[key][0]] for key in ("NEW", "NEXT", "LEAF"))
+    fresh, watched, next_episode, later, sibling, bookmarked, cold = (episodes[title] for title in (
+        "Opening Coil", "Earlier Dispatch", "Pending Dispatch", "Later Dispatch", "Sibling Clock", "Cobalt Playhead", "Cobalt Cold"
+    ))
+    owner.request(f"/UserPlayedItems/{watched['Id']}", "POST")
+    for client, item, ticks in ((owner, next_episode, 180_000_000), (owner, sibling, 320_000_000),
+                                (owner, bookmarked, 230_000_000), (peer, next_episode, 310_000_000),
+                                (peer, bookmarked, 420_000_000)):
+        path = f"/UserItems/{item['Id']}/UserData"
+        client.request(path, "POST", {"PlaybackPositionTicks": ticks})
+        assert client.request(path)["PlaybackPositionTicks"] == ticks
+
+    visible_series = listed("Series", search=TERM)
+    visible_episodes = listed("Episode", search=TERM)
+    assert set(visible_series) == {new_series["Name"], next_series["Name"]}
+    assert set(visible_episodes) == {bookmarked["Name"], cold["Name"]}
+    fresh_search, next_search = (visible_series[item["Name"]] for item in (new_series, next_series))
+    next_up = owner.request("/Shows/NextUp?" + urlencode({"UserId": owner_id, "SeriesId": next_series["Id"],
+                                                         "Limit": 1, "EnableResumable": "true"}))["Items"]
+    assert [item["Id"] for item in next_up] == [next_episode["Id"]]
+    preflight = {"freshCounts": (fresh_search.get("RecursiveItemCount"), fresh_search["UserData"].get("UnplayedItemCount")),
+                 "continuingCounts": (next_search.get("RecursiveItemCount"), next_search["UserData"].get("UnplayedItemCount"))}
+    assert preflight == {"freshCounts": (2, 2), "continuingCounts": (3, 2)}, preflight
+    assert visible_episodes[bookmarked["Name"]]["UserData"]["PlaybackPositionTicks"] == 230_000_000
+    assert fresh["SeriesId"] == new_series["Id"] and next_episode["SeriesId"] == next_series["Id"]
+    assert bookmarked["SeriesId"] == cold["SeriesId"] == unrelated["Id"]
+
+    def peer_bookmarks():
+        return [peer.request(f"/UserItems/{item['Id']}/UserData")["PlaybackPositionTicks"] for item in (next_episode, bookmarked)]
+
+    stock = {"freshSeries": new_series["Id"], "nextSeries": next_series["Id"], "leafSeries": unrelated["Id"],
+             "decoys": [watched["Id"], later["Id"], sibling["Id"]]}
+    for name, item in (("fresh", fresh), ("next", next_episode), ("bookmarked", bookmarked), ("cold", cold)):
+        stock[name] = {"item": item["Id"], "source": item["MediaSources"][0]["Id"], "title": item["Name"]}
+    return administrator, (owner_id, username, password), stock, preflight, peer_bookmarks
+
+
+class SeriesSearchRelay(BROWSE["SearchMoviePlaybackRelay"]):
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        parts = path.strip("/").split("/")
+        if self.command != "GET":
+            return
+        if path == "/Shows/NextUp" and query.get("seriesid"):
+            event, series = "nextUp", query["seriesid"]
+        elif len(parts) == 3 and parts[0] == "Shows" and parts[2] == "Episodes":
+            event, series = "episodes", parts[1]
+        else:
+            return
+        authorized = self.authorized() and query.get("userid") == self.server.viewer_id
+        with self.server.lock:
+            self.server.receipt["seriesReads"].append(dict(event=event, series=series, authorized=authorized, status=status))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("--result-bundle", type=Path, required=True)
+    parser.add_argument("--derived-data", type=Path, required=True)
+    parser.add_argument("--receipt", type=Path, required=True)
+    args = parser.parse_args()
+    if args.result_bundle.exists():
+        parser.error("Use a fresh result bundle.")
+    with TemporaryDirectory(prefix="moonfin-live-iphone-search-tv-titles-") as temporary:
+        root = Path(temporary)
+        for name in ("media", "config", "cache"):
+            (root / name).mkdir()
+        container = subprocess.check_output([
+            "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
+            "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
+            "--mount", f"type=bind,source={root / 'config'},target=/config",
+            "--mount", f"type=bind,source={root / 'cache'},target=/cache", "ghcr.io/jellyfin/jellyfin:12.4",
+        ], text=True).strip()
+        try:
+            address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            administrator, (owner_id, username, password), stock, preflight, peer_bookmarks = prepare(root, address)
+            print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
+            print(json.dumps(preflight), flush=True)
+            with ThreadingHTTPServer(("127.0.0.1", 0), SeriesSearchRelay) as relay:
+                relay.upstream = urlsplit(address)
+                relay.fixture_key = secrets.token_urlsafe(24)
+                relay.viewer_id = owner_id
+                relay.owned = relay.other = ""
+                relay.lock = Lock()
+                relay.released = Event()
+                relay.released.set()
+                relay.tokens = set()
+                relay.movie_ids = {stock[key] for key in ("freshSeries", "nextSeries", "leafSeries")} | set(stock["decoys"]) | {
+                    stock[key]["item"] for key in ("fresh", "next", "bookmarked", "cold")}
+                relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0, details=[], transport=[],
+                                     seriesReads=[], peerBefore=peer_bookmarks(), preflight=preflight)
+                thread = Thread(target=relay.serve_forever, daemon=True)
+                thread.start()
+                env = dict(os.environ, **{
+                    "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_URL": f"http://127.0.0.1:{relay.server_port}",
+                    "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_KEY": relay.fixture_key,
+                    "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_USER": username,
+                    "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_PASSWORD": password,
+                    "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_STOCK": json.dumps(stock),
+                })
+                try:
+                    subprocess.run([
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
+                        "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
+                        "-only-testing:" + UI, "-only-testing:" + SCOPE, "-resultBundlePath", str(args.result_bundle.resolve()),
+                    ], check=True, env=env)
+                    summary = json.loads(subprocess.check_output([
+                        "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
+                    ]))
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                finally:
+                    relay.shutdown()
+                    thread.join()
+                    relay.receipt["peerAfter"] = peer_bookmarks()
+                    args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
+                    assert relay.receipt["peerBefore"] == relay.receipt["peerAfter"] == [310_000_000, 420_000_000]
+        finally:
+            subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()

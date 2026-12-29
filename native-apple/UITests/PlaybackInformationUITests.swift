@@ -43,6 +43,196 @@ final class PlaybackInformationUITests: XCTestCase {
         let wrongViewer: Int
     }
 
+    // Translates Search's context action and the Series/episode distinction in item_detail_screen.dart.
+    @MainActor
+    func testStockJellyfinIPhoneSearchSeriesAndEpisodesPlayTheExactAuthorizedChild() async throws {
+        struct Stock: Decodable {
+            struct Episode: Decodable {
+                let item: String
+                let source: String
+                let title: String
+            }
+            let freshSeries: String
+            let nextSeries: String
+            let leafSeries: String
+            let decoys: [String]
+            let fresh: Episode
+            let next: Episode
+            let bookmarked: Episode
+            let cold: Episode
+        }
+        struct Receipt: Decodable {
+            struct SeriesRead: Decodable, Equatable {
+                let event: String
+                let series: String
+                let authorized: Bool
+                let status: Int
+            }
+            let details: [SearchPlaybackReceipt.Detail]
+            let transport: [TransportReport]
+            let seriesReads: [SeriesRead]
+            let wrongViewer: Int
+        }
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_SEARCH_TV_TITLE_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_SEARCH_TV_TITLE_KEY"],
+              let username = fixture["MOONFIN_SEARCH_TV_TITLE_USER"], let password = fixture["MOONFIN_SEARCH_TV_TITLE_PASSWORD"],
+              let raw = fixture["MOONFIN_SEARCH_TV_TITLE_STOCK"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone Search TV-title fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "NO", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6), app.debugDescription)
+        search.tap()
+        let term = "Cobalt"
+        search.typeText(term)
+        let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        let picker = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        let details = app.navigationBars["Details"]
+        func result(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+
+        func selectCategory(_ label: String) {
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            picker.tap()
+            let option = app.buttons[label].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 6), app.debugDescription)
+            option.tap()
+            XCTAssertEqual(picker.value as? String, label)
+        }
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func report(_ event: String, item: String, after count: Int) async throws -> TransportReport {
+            let deadline = ContinuousClock.now + .seconds(12)
+            repeat {
+                if let hit = try await receipt().transport.dropFirst(count).first(where: {
+                    $0.event == event && $0.item == item
+                }) { return hit }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as TransportReport?, "Stock Jellyfin should report \(event) for the exact Episode.")
+        }
+
+        func showAction(_ label: String, resultID: String) -> XCUIElement {
+            let card = result(resultID)
+            XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card.isHittable, app.debugDescription)
+            card.press(forDuration: 0.9)
+            let action = app.buttons["catalog.search.tv-title.play." + resultID].firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(action.label, label)
+            XCTAssertFalse(details.exists)
+            return action
+        }
+
+        let shows = "TV Shows"
+        let episodes = "Episodes"
+        selectCategory(shows)
+        XCTAssertFalse(result(stock.bookmarked.item).exists)
+        let initial = try await receipt()
+        let menu = showAction("Resume", resultID: stock.nextSeries)
+        let entered = try await receipt()
+        XCTAssertEqual(entered.details, initial.details)
+        XCTAssertEqual(entered.seriesReads, initial.seriesReads)
+        XCTAssertTrue(entered.transport.isEmpty)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5), app.debugDescription)
+        let dismissed = try await receipt()
+        XCTAssertEqual(dismissed.details, initial.details)
+        XCTAssertEqual(dismissed.seriesReads, initial.seriesReads)
+        XCTAssertTrue(dismissed.transport.isEmpty)
+
+        func play(_ label: String, resultID: String, episode: Stock.Episode, series: String, position: Int64,
+                  category: String, checksNextUp: Bool = false) async throws -> String {
+            let before = try await receipt()
+            let action = showAction(label, resultID: resultID)
+            if checksNextUp || resultID == stock.bookmarked.item {
+                attach(app.screenshot(), named: checksNextUp ? "Series Resume in Search" : "Episode Resume in Search")
+            }
+            action.tap()
+            let moving = try waitForInitialChrome(in: app)
+            tap(moving.transport, in: app)
+            let paused = try waitForChrome(in: app, paused: true)
+            let start = try await report("start", item: episode.item, after: before.transport.count)
+            XCTAssertEqual(start.position, position)
+            XCTAssertEqual(start.source, episode.source)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertTrue(start.authorized)
+            XCTAssertEqual(start.status, 204)
+            let session = try XCTUnwrap(start.session)
+            let scoped = try await receipt()
+            let reads = scoped.details.dropFirst(before.details.count)
+            XCTAssertTrue(reads.contains { $0.item == resultID && $0.beforeNegotiation && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(reads.contains { $0.item == episode.item && $0.beforeNegotiation && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(reads.allSatisfy { $0.authorized && $0.status == 200 && [resultID, episode.item, series].contains($0.item) },
+                          "The native episode queue may read its exact parent Series, but no other title.")
+            let seriesReads = scoped.seriesReads.dropFirst(before.seriesReads.count)
+            if resultID != episode.item {
+                XCTAssertTrue(seriesReads.contains { $0.event == "episodes" && $0.series == series && $0.authorized && $0.status == 200 })
+            }
+            XCTAssertTrue(seriesReads.allSatisfy { $0.series == series && $0.authorized && $0.status == 200 })
+            XCTAssertEqual(seriesReads.contains { $0.event == "nextUp" }, checksNextUp)
+            tap(paused.close, in: app)
+            XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+            let stop = try await report("stop", item: episode.item, after: before.transport.count)
+            XCTAssertEqual(stop.source, episode.source)
+            XCTAssertEqual(stop.session, session)
+            XCTAssertTrue(stop.authorized)
+            XCTAssertEqual(stop.status, 204)
+            XCTAssertFalse(details.exists)
+            XCTAssertTrue(result(resultID).waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(picker.value as? String, category)
+            XCTAssertEqual(search.value as? String, term)
+            return session
+        }
+
+        let fresh = try await play("Play", resultID: stock.freshSeries, episode: stock.fresh, series: stock.freshSeries,
+                                   position: 0, category: shows)
+        let next = try await play("Resume", resultID: stock.nextSeries, episode: stock.next, series: stock.nextSeries,
+                                  position: 180_000_000, category: shows, checksNextUp: true)
+        XCTAssertFalse(result(stock.bookmarked.item).exists)
+        let beforeDetails = try await receipt()
+        result(stock.nextSeries).tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play-container"].waitForExistence(timeout: 6), app.debugDescription)
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(result(stock.nextSeries).waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(picker.value as? String, shows)
+        XCTAssertEqual(search.value as? String, term)
+        let afterDetails = try await receipt()
+        XCTAssertEqual(afterDetails.transport.count, beforeDetails.transport.count, "Plain tap opens Details without playback.")
+
+        selectCategory(episodes)
+        XCTAssertFalse(result(stock.nextSeries).exists)
+        let marked = try await play("Resume", resultID: stock.bookmarked.item, episode: stock.bookmarked, series: stock.leafSeries,
+                                    position: 230_000_000, category: episodes)
+        let cold = try await play("Play", resultID: stock.cold.item, episode: stock.cold, series: stock.leafSeries,
+                                  position: 0, category: episodes)
+        let final = try await receipt()
+        XCTAssertEqual(final.transport.filter { $0.event == "start" }.compactMap(\.session), [fresh, next, marked, cold])
+        XCTAssertEqual(final.transport.filter { $0.event == "stop" }.compactMap(\.session), [fresh, next, marked, cold])
+        XCTAssertEqual(final.transport.filter { $0.event == "negotiate" }.map(\.item),
+                       [stock.fresh.item, stock.next.item, stock.bookmarked.item, stock.cold.item])
+        XCTAssertTrue(final.transport.allSatisfy { $0.authorized && !stock.decoys.contains($0.item) })
+        XCTAssertEqual(final.wrongViewer, 0)
+    }
+
     // search_screen.dart::_resultItemCard and test/ui/widgets/focus/context_action_play_test.dart
     @MainActor
     func testStockJellyfinIPhoneSearchMovieContextPlaysAndResumesTheExactResult() async throws {

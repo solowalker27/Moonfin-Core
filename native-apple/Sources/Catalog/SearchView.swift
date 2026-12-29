@@ -7,9 +7,10 @@ struct SearchView: View {
     var remoteInput: RemoteSearchInput? = nil
     var requestsFirstScope: SeerrAccountScope? = nil
     var playMovieFromSearch: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
+    var playTVTitleFromSearch: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("resumePlayback") private var resumePlayback = true
-    @State private var moviePlaybackTask: Task<Void, Never>?
+    @State private var contextPlaybackTask: Task<Void, Never>?
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
@@ -155,7 +156,7 @@ struct SearchView: View {
         #endif
     }
 
-    private var movieContextIsAtSearchRoot: Bool {
+    private var contextPlaybackIsAtSearchRoot: Bool {
         #if os(tvOS)
         atCatalogRoot && !tvPlaybackIsPresented
         #else
@@ -359,8 +360,8 @@ struct SearchView: View {
             #endif
             remember(term)
         }
-        .onDisappear { moviePlaybackTask?.cancel() }
-        .onChange(of: accounts.activeProfileRevision) { moviePlaybackTask?.cancel() }
+        .onDisappear { contextPlaybackTask?.cancel() }
+        .onChange(of: accounts.activeProfileRevision) { contextPlaybackTask?.cancel() }
         #if os(iOS)
         .onDisappear { voiceSearch.cancel() }
         .onChange(of: accounts.active) { _, _ in
@@ -549,12 +550,10 @@ struct SearchView: View {
 
     private func resultTile(_ match: NativeSearchSections.Match) -> some View {
         let foreignSession = match.session.flatMap { $0.accountID == accountID ? nil : $0 }
-        let offersMovieContext = playMovieFromSearch != nil && movieContextIsAtSearchRoot && match.offersMovieContextPlayback(
-            active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy
-        )
+        let playbackSource = contextPlaybackSource(for: match)
         return VStack(alignment: .leading, spacing: 4) {
             MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item,
-                      boundsArtworkInteraction: offersMovieContext) { item in
+                      boundsArtworkInteraction: playbackSource != nil) { item in
                 remember(term)
                 if let foreignSession {
                     foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
@@ -574,9 +573,9 @@ struct SearchView: View {
             .focused($focusedResult, equals: match.id)
             #endif
             .accessibilityHint(match.session?.serverName ?? match.item.metadata)
-            .contentShape(offersMovieContext ? .interaction : [], Rectangle())
+            .contentShape(playbackSource != nil ? .interaction : [], Rectangle())
             .contextMenu {
-                if offersMovieContext { movieContextAction(for: match) }
+                if let playbackSource { contextPlaybackAction(for: match, source: playbackSource) }
             }
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
@@ -588,19 +587,34 @@ struct SearchView: View {
         }
     }
 
-    @ViewBuilder private func movieContextAction(for match: NativeSearchSections.Match) -> some View {
-        if let playMovieFromSearch, let session = match.session {
-            let movie = catalog.resolved(match.item)
-            let hasBookmark = resumePlayback && (movie.userData?.positionTicks ?? 0) > 0 && movie.userData?.played != true
-            let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
+    private func contextPlaybackSource(for match: NativeSearchSections.Match) -> NativeMediaBarActivation.Source? {
+        guard contextPlaybackIsAtSearchRoot else { return nil }
+        let active = accounts.active
+        let session = catalog.server?.session
+        if playMovieFromSearch != nil, match.offersMovieContextPlayback(active: active, catalog: session, policy: kidsModePolicy) {
+            return .libraryMovie
+        }
+        if playTVTitleFromSearch != nil, match.offersTVTitleContextPlayback(active: active, catalog: session, policy: kidsModePolicy) {
+            return .searchTVTitle
+        }
+        return nil
+    }
+
+    @ViewBuilder private func contextPlaybackAction(for match: NativeSearchSections.Match, source: NativeMediaBarActivation.Source) -> some View {
+        let isMovie = source == .libraryMovie
+        if let playTitle = isMovie ? playMovieFromSearch : playTVTitleFromSearch, let session = match.session {
+            let item = catalog.resolved(match.item)
+            let hasProgress = isMovie ? (item.userData?.positionTicks ?? 0) > 0 && item.userData?.played != true
+                : NativeSearchSections.Match.hasTVTitlePlaybackProgress(for: item)
+            let title: LocalizedStringKey = resumePlayback && hasProgress ? "Resume" : "Play"
             let revision = accounts.activeProfileRevision
             let request = searchQuery
             let category = categorySelection
             Button(title, systemImage: "play.fill") {
-                guard moviePlaybackTask == nil else { return }
-                let intent = NativeMediaBarActivation.Intent(item: movie, accountID: session.accountID, source: .libraryMovie) {
-                    movieContextIsAtSearchRoot && accounts.activeProfileRevision == revision && !accounts.kidsMode.isEnabled
-                        && match.offersMovieContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
+                guard contextPlaybackTask == nil else { return }
+                let intent = NativeMediaBarActivation.Intent(item: item, accountID: session.accountID, source: source) {
+                    accounts.activeProfileRevision == revision && !accounts.kidsMode.isEnabled
+                        && contextPlaybackSource(for: match) == source
                         && searchQuery == request && loadedQuery == request && categorySelection == category
                         && responses[.titles]?.matches.contains(where: { $0.id == match.id }) == true
                 }
@@ -609,9 +623,9 @@ struct SearchView: View {
                 jellyfinPlaybackReturnFocus = .init(result: match.id, query: request, category: category,
                                                      session: session, profileRevision: revision)
                 #endif
-                moviePlaybackTask = Task {
-                    defer { moviePlaybackTask = nil }
-                    if await playMovieFromSearch(intent) {
+                contextPlaybackTask = Task {
+                    defer { contextPlaybackTask = nil }
+                    if await playTitle(intent) {
                         remember(request.term)
                     } else {
                         #if os(tvOS)
@@ -620,7 +634,7 @@ struct SearchView: View {
                     }
                 }
             }
-            .accessibilityIdentifier("catalog.search.movie.play.\(movie.id)")
+            .accessibilityIdentifier(isMovie ? "catalog.search.movie.play.\(item.id)" : "catalog.search.tv-title.play.\(item.id)")
         }
     }
 
@@ -786,16 +800,20 @@ struct SearchView: View {
         pending = Set(phases)
 
         let localCatalog = catalog
+        let seriesProgressSession = playTVTitleFromSearch == nil ? nil : catalog.server?.session
         if !catalog.isDemo {
             do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
         }
 
         let loadTitles: FederatedSearch.Loader = { source, term in
-            try await MediaServer(session: source).searchTitles(term) { request.visibility.allows($0) }
+            try await MediaServer(session: source).searchTitles(term, includingSeriesProgress: source == seriesProgressSession) {
+                request.visibility.allows($0)
+            }
         }
         await NativeSearchSections().run(phases: phases) { phase in
             if let library = request.library, let source = sources.first {
-                let items = try await library.search(request.term, on: MediaServer(session: source))
+                let items = try await library.search(request.term, on: MediaServer(session: source),
+                                                     includingSeriesProgress: source == seriesProgressSession)
                 return .init(matches: items.map { .init(item: $0, session: source) })
             }
             if sources.isEmpty {

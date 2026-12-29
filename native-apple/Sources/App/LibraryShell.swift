@@ -839,6 +839,7 @@ struct MoonfinLibraryShell: View {
         var search = SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return search }
+        search.playTVTitleFromSearch = { intent in await playAuthorizedSearchTVTitle(intent) }
         #endif
         search.playMovieFromSearch = { intent in await playAuthorizedCatalogMovie(intent) }
         return search
@@ -970,6 +971,31 @@ struct MoonfinLibraryShell: View {
         play(movie)
         return playback != nil
     }
+
+    #if os(iOS)
+    private func playAuthorizedSearchTVTitle(_ intent: NativeMediaBarActivation.Intent) async -> Bool {
+        guard let session, session.kind == .jellyfin else { return false }
+        func authorizes() -> Bool {
+            !Task.isCancelled && accounts.active == session && catalog.server?.session == session && playback == nil
+                && syncPlay?.group == nil && watchParties?.playbackSelection == nil && intent.eligible(policy: kidsModePolicy)
+        }
+
+        guard authorizes(), let item = try? await catalog.details(for: intent.item), authorizes(),
+              intent.take(authorized: item, accountID: session.accountID, policy: kidsModePolicy) else { return false }
+        if item.type == "Series" {
+            guard let plan = try? await catalog.jellyfinSearchSeriesPlayback(for: item, resume: resume, policy: kidsModePolicy,
+                                                                            authorizes: authorizes),
+                  authorizes() else { return false }
+            play(plan)
+        } else {
+            guard item.type == "Episode" else { return false }
+            var episode = item
+            if episode.userData?.played == true { episode.userData?.positionTicks = 0 }
+            play(episode)
+        }
+        return playback != nil
+    }
+    #endif
 
     private func playFromChapter(_ item: MediaItem, startTicks: Int64) {
         guard !kidsModePolicy.enabled, let session, accounts.active == session else { return }

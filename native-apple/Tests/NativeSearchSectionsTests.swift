@@ -4,6 +4,53 @@ import XCTest
 
 final class NativeSearchSectionsTests: XCTestCase {
     // test/ui/widgets/focus/context_action_play_test.dart
+    func testIPhoneSearchTVTitleContextUsesExactProfileAndSupportedResultType() throws {
+        func session(_ kind: ServerKind, _ user: String) -> ServerSession {
+            ServerSession(baseURL: URL(string: "https://titles.example.test")!, serverName: "TV Titles",
+                          kind: kind, userID: user, userName: user, token: "fixture", deviceID: "native")
+        }
+        func item(_ type: String, count: Int? = nil, unplayed: Int? = nil, position: Int64? = nil,
+                  played: Bool = false, virtual: Bool = false) throws -> MediaItem {
+            var json: [String: Any] = ["Id": type, "Name": type, "Type": type, "IsVirtualItem": virtual]
+            json["RecursiveItemCount"] = count
+            var userData: [String: Any] = ["Played": played]
+            userData["UnplayedItemCount"] = unplayed
+            userData["PlaybackPositionTicks"] = position
+            json["UserData"] = userData
+            return try JSONDecoder().decode(MediaItem.self, from: JSONSerialization.data(withJSONObject: json))
+        }
+        let active = session(.jellyfin, "viewer")
+        let other = session(.jellyfin, "other")
+        let policy = KidsModePolicy(enabled: false)
+        typealias Match = NativeSearchSections.Match
+        let fresh = try item("Series", count: 3, unplayed: 3)
+        let continuing = try item("Series", count: 3, unplayed: 2)
+        let completed = try item("Series", count: 3, unplayed: 0, played: true)
+        let bookmarked = try item("Episode", position: 230_000_000)
+        let virtual = try item("Episode", virtual: true)
+        for allowed in [fresh, continuing, completed, bookmarked] {
+            let local = Match(item: allowed, session: active)
+            XCTAssertTrue(local.offersTVTitleContextPlayback(active: active, catalog: active, policy: policy))
+            XCTAssertFalse(local.offersTVTitleContextPlayback(active: other, catalog: active, policy: policy))
+            XCTAssertFalse(local.offersTVTitleContextPlayback(active: active, catalog: other, policy: policy))
+            XCTAssertFalse(local.offersTVTitleContextPlayback(active: active, catalog: active, policy: .init(enabled: true)))
+        }
+        for unsupported in [try item("Season"), try item("Movie"), try item("Person"), virtual] {
+            XCTAssertFalse(Match(item: unsupported, session: active)
+                .offersTVTitleContextPlayback(active: active, catalog: active, policy: policy))
+        }
+        for provider in [ServerKind.emby, .plex] {
+            let account = session(provider, "viewer")
+            XCTAssertFalse(Match(item: continuing, session: account)
+                .offersTVTitleContextPlayback(active: account, catalog: account, policy: policy))
+        }
+        XCTAssertTrue(Match.hasTVTitlePlaybackProgress(for: continuing))
+        XCTAssertTrue(Match.hasTVTitlePlaybackProgress(for: bookmarked))
+        XCTAssertFalse(Match.hasTVTitlePlaybackProgress(for: fresh))
+        XCTAssertFalse(Match.hasTVTitlePlaybackProgress(for: completed))
+    }
+
+    // test/ui/widgets/focus/context_action_play_test.dart
     func testMovieSearchPlaybackUsesOnlyTheActiveLocalJellyfinProfile() {
         func session(_ kind: ServerKind, user: String) -> ServerSession {
             ServerSession(baseURL: URL(string: "https://movies.example.test")!, serverName: "Movies",

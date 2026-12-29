@@ -568,6 +568,37 @@ final class CatalogModel {
         return try await server.page(.episodes(seriesID: seriesID, seasonID: seasonID)).items
     }
 
+    #if os(iOS)
+    func jellyfinSearchSeriesPlayback(for series: MediaItem, resume: Bool, policy: KidsModePolicy,
+                                     authorizes: () -> Bool) async throws -> ContainerPlaybackPlan? {
+        guard let server, server.session.kind == .jellyfin, series.type == "Series", authorizes() else { return nil }
+        let members = try await episodes(seriesID: series.id).map(resolved).filter { episode in
+            !episode.id.isEmpty && episode.seriesID?.caseInsensitiveCompare(series.id) == .orderedSame
+                && policy.allows(episode) && EpisodeQueuePlanner.isEligible(episode)
+        }
+        guard authorizes() else { return nil }
+        let continues = series.userData?.played != true && members.contains { $0.userData?.played == true }
+            && members.contains { $0.userData?.played != true }
+        let resumes = resume && continues
+        let scopedNextUp = continues ? try? await server.page(.jellyfinSeriesNextUp(series.id)) : nil
+        guard authorizes() else { return nil }
+        let nextID = scopedNextUp?.items.first { episode in
+            episode.seriesID?.caseInsensitiveCompare(series.id) == .orderedSame && EpisodeQueuePlanner.isEligible(episode)
+                && members.contains { $0.id == episode.id && $0.userData?.played != true }
+        }?.id
+        let next = nextID.flatMap {
+            ContainerPlaybackPlanner.plan(for: series, entries: members, resume: resumes, startingAt: $0)
+        }
+        guard let plan = next ?? ContainerPlaybackPlanner.plan(for: series, entries: members, resume: resumes,
+                                                              startsAtFirstEntry: !continues) else { return nil }
+        let member = try await details(for: plan.first)
+        guard authorizes(), member.id == plan.first.id, member.seriesID?.caseInsensitiveCompare(series.id) == .orderedSame,
+              policy.allows(member), EpisodeQueuePlanner.isEligible(member) else { return nil }
+        let bookmark = resumes && member.userData?.played != true ? max(0, member.userData?.positionTicks ?? 0) : 0
+        return .init(kind: plan.kind, first: member, preceding: plan.preceding, upcoming: plan.upcoming, resumeTicks: bookmark)
+    }
+    #endif
+
     func containerPlayback(
         for container: MediaItem, resume: Bool, loadedChildren: [MediaItem], startsAtFirstEntry: Bool = false,
         policy: KidsModePolicy = .init(enabled: false), startingAtCollectionMember selected: MediaItem? = nil,

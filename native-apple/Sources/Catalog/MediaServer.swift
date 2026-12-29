@@ -137,14 +137,15 @@ struct MediaServer: Sendable {
         case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter,
                    browseFilters: LibraryBrowseFilters? = nil)
         case search(String)
-        case jellyfinSearch(CatalogSearchTerm, page: JellyfinGlobalSearch.Page)
+        case jellyfinSearch(CatalogSearchTerm, page: JellyfinGlobalSearch.Page, includingSeriesProgress: Bool = false)
         case jellyfinSearchSuggestions(String, parentID: String?)
-        case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String])
+        case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String], includingSeriesProgress: Bool = false)
         case peopleSearch(String)
         case detail(String)
         case resume(startIndex: Int?, limit: Int = 18)
         case resumeAudio(startIndex: Int, limit: Int = HomeListeningPage.pageSize, compact: Bool = false)
         case nextUp(startIndex: Int?, limit: Int = 18, excludesResumable: Bool = false, cutoff: Date? = nil)
+        case jellyfinSeriesNextUp(String)
         case recentlyPlayedEpisodes
         case seriesPlaybackHistory([String])
         case latest(parentID: String?)
@@ -287,7 +288,7 @@ struct MediaServer: Sendable {
     }
 
     func request(for endpoint: Endpoint) throws -> URLRequest {
-        if case .librarySearch(_, let scope, let itemTypes) = endpoint {
+        if case .librarySearch(_, let scope, let itemTypes, _) = endpoint {
             guard scope.accountID == session.accountID, !session.token.isEmpty else { throw MediaServerError.http(401) }
             guard scope.itemTypeBatches.contains(itemTypes) else { throw MediaServerError.invalidURL }
         }
@@ -325,10 +326,11 @@ struct MediaServer: Sendable {
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"),
                 ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
                 ("IncludeItemTypes", Self.searchItemTypes.joined(separator: ",")))
-        case .jellyfinSearch(let term, let page):
+        case .jellyfinSearch(let term, let page, let includesSeriesProgress):
             guard session.kind == .jellyfin else { throw MediaServerError.invalidURL }
+            let fields = includesSeriesProgress ? cardFields + ",RecursiveItemCount" : cardFields
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"),
-                           ("Recursive", "true"), ("Limit", String(page.limit)), ("Fields", cardFields),
+                           ("Recursive", "true"), ("Limit", String(page.limit)), ("Fields", fields),
                            ("IncludeItemTypes", page.includedTypes), ("ExcludeItemTypes", page.excludedTypes))
         case .jellyfinSearchSuggestions(let raw, let parentID):
             guard session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty,
@@ -338,10 +340,12 @@ struct MediaServer: Sendable {
             return try get(items, ("SearchTerm", term), ("ParentId", parentID), ("Recursive", "true"),
                            ("Limit", String(Self.jellyfinSuggestionLimit)), ("Fields", "Type,OfficialRating"),
                            ("IncludeItemTypes", Self.jellyfinSuggestionTypes.joined(separator: ",")))
-        case .librarySearch(let raw, let scope, let itemTypes):
+        case .librarySearch(let raw, let scope, let itemTypes, let includesSeriesProgress):
             guard let term = CatalogSearchTerm(raw) else { throw MediaServerError.invalidURL }
+            let fields = session.kind == .jellyfin && includesSeriesProgress && itemTypes.contains("Series")
+                ? cardFields + ",RecursiveItemCount" : cardFields
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"), ("ParentId", scope.id), ("Recursive", "true"),
-                           ("Limit", String(scope.limit)), ("Fields", cardFields), ("IncludeItemTypes", itemTypes.joined(separator: ",")))
+                           ("Limit", String(scope.limit)), ("Fields", fields), ("IncludeItemTypes", itemTypes.joined(separator: ",")))
         case .peopleSearch(let term):
             return try get(["Persons"], ("UserId", session.userID), ("SearchTerm", term), ("Limit", "24"),
                            ("EnableImageTypes", "Primary"))
@@ -365,6 +369,12 @@ struct MediaServer: Sendable {
             return try get(["Shows", "NextUp"], ("UserId", session.userID), ("StartIndex", offset.map(String.init)),
                 ("Limit", String(limit)), ("Fields", fields), ("LegacyNextUp", isEmby ? "true" : nil),
                 ("EnableResumable", excludesResumable ? "false" : nil), ("NextUpDateCutoff", isEmby ? nil : cutoff?.ISO8601Format()))
+        case .jellyfinSeriesNextUp(let seriesID):
+            guard session.kind == .jellyfin, !seriesID.isEmpty, !session.userID.isEmpty, !session.token.isEmpty else {
+                throw MediaServerError.invalidURL
+            }
+            return try get(["Shows", "NextUp"], ("UserId", session.userID), ("SeriesId", seriesID), ("Limit", "1"),
+                           ("EnableResumable", "true"))
         case .recentlyPlayedEpisodes:
             return try get(items, ("IncludeItemTypes", "Episode"), ("Filters", "IsPlayed"), ("Recursive", "true"),
                            ("SortBy", "DatePlayed"), ("SortOrder", "Descending"), ("Limit", "100"), ("Fields", "UserData,SeriesId"))

@@ -31,12 +31,13 @@ struct CatalogSearchLibrary: Equatable, Identifiable, Sendable {
         itemTypeBatches.joined().contains { $0.caseInsensitiveCompare(item.type) == .orderedSame }
     }
 
-    func search(_ term: String, on server: MediaServer) async throws -> [MediaItem] {
+    func search(_ term: String, on server: MediaServer, includingSeriesProgress: Bool = false) async throws -> [MediaItem] {
         try await withThrowingTaskGroup(of: (Int, [MediaItem]).self) { group in
             for (index, itemTypes) in itemTypeBatches.enumerated() {
                 group.addTask {
                     try Task.checkCancellation()
-                    let page = try await server.page(.librarySearch(term, scope: self, itemTypes: itemTypes))
+                    let page = try await server.page(.librarySearch(term, scope: self, itemTypes: itemTypes,
+                                                                    includingSeriesProgress: includingSeriesProgress))
                     return (index, page.items.filter(includes))
                 }
             }

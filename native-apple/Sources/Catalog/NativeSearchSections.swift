@@ -17,6 +17,20 @@ struct NativeSearchSections: Sendable {
             guard let session, session.kind == .jellyfin, session == active, session == catalog else { return false }
             return NativeMediaBarActivation.libraryPlayableMovie(item, policy: policy) != nil
         }
+
+        func offersTVTitleContextPlayback(active: ServerSession?, catalog: ServerSession?, policy: KidsModePolicy) -> Bool {
+            guard let session, session.kind == .jellyfin, session == active, session == catalog else { return false }
+            return NativeMediaBarActivation.searchPlayableTVTitle(item, policy: policy) != nil
+        }
+
+        static func hasTVTitlePlaybackProgress(for item: MediaItem) -> Bool {
+            guard item.userData?.played != true else { return false }
+            if item.type == "Series" {
+                guard let total = item.recursiveItemCount, let unwatched = item.userData?.unplayedItemCount else { return false }
+                return unwatched > 0 && unwatched < total
+            }
+            return item.type == "Episode" && (item.userData?.positionTicks ?? 0) > 0
+        }
     }
 
     struct Response: Sendable {
