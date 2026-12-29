@@ -3,6 +3,9 @@ import SwiftUI
 struct SyncPlayQueueView: View {
     let coordinator: SyncPlayCoordinator
     var close: (() -> Void)? = nil
+    #if os(tvOS)
+    var focusesCurrentOccurrence = false
+    #endif
     @State private var confirmsClear = false
     @State private var editError: String?
     @State private var queueModeError: String?
@@ -41,6 +44,29 @@ struct SyncPlayQueueView: View {
     #endif
 
     var body: some View {
+        #if os(tvOS)
+        if focusesCurrentOccurrence, let occurrence = coordinator.queue?.currentItem?.id {
+            ScrollViewReader { scroll in
+                queueList
+                    .defaultFocus($queueFocus, .item(occurrence))
+                    .task {
+                        await Task.yield()
+                        guard !Task.isCancelled, coordinator.queue?.currentItem?.id == occurrence else { return }
+                        scroll.scrollTo(occurrence, anchor: .center)
+                        await Task.yield()
+                        guard !Task.isCancelled, coordinator.queue?.currentItem?.id == occurrence else { return }
+                        queueFocus = .item(occurrence)
+                    }
+            }
+        } else {
+            queueList
+        }
+        #else
+        queueList
+        #endif
+    }
+
+    private var queueList: some View {
         List {
             Section {
                 queueModeControls

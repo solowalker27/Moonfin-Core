@@ -184,6 +184,10 @@ struct NativePlayerView: View {
     }
 
     #if os(tvOS)
+    private var usesTVSyncPlayMusicControls: Bool {
+        activeSyncPlay?.isMusic == true && session.request.serverKind == .jellyfin
+    }
+
     private var showsJellyfinMusicNowPlaying: Bool {
         let request = session.request
         return request.isAudio && request.serverKind == .jellyfin && request.serverURL != nil && request.localURL == nil
@@ -1219,7 +1223,11 @@ struct NativePlayerView: View {
         }
         .overlay(alignment: .bottom) {
             if let activeSyncPlay {
+                #if os(tvOS)
+                SyncPlayControls(playback: activeSyncPlay, player: session, focusesMusicQueue: usesTVSyncPlayMusicControls)
+                #else
                 SyncPlayControls(playback: activeSyncPlay, player: session)
+                #endif
             } else if let watchParty {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }

@@ -1296,7 +1296,8 @@ struct MoonfinLibraryShell: View {
                 isAudio: ["Audio", "AudioBook", "Audiobook"].contains(item.type) || item.mediaType == "Audio",
                 isEpisode: item.type == "Episode", synchronized: true
             )
-            presentPlayback(request, syncPlay: SyncPlayPlayback(coordinator: syncPlay, selection: selection))
+            presentPlayback(request, syncPlay: SyncPlayPlayback(coordinator: syncPlay, selection: selection,
+                                                               isMusic: item.type == "Audio" && !item.isAudiobook))
         } catch is CancellationError {
         } catch {
             syncPlay.error = error.localizedDescription

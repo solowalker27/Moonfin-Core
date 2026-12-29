@@ -448,6 +448,7 @@ struct SyncPlayGroupsView: View {
 struct SyncPlayPlayback {
     let coordinator: SyncPlayCoordinator
     let selection: SyncPlaySelection
+    let isMusic: Bool
 
     @MainActor
     var isDetached: Bool { coordinator.detachedPlaybackID == selection.id }
@@ -472,6 +473,8 @@ struct SyncPlayControls: View {
     @State private var showsGroup = false
     #endif
     #if os(tvOS)
+    var focusesMusicQueue = false
+    @FocusState private var musicQueueFocused: Bool
     @FocusState private var groupButtonFocused: Bool
     #endif
 
@@ -480,16 +483,43 @@ struct SyncPlayControls: View {
     private var itemID: String { playback.selection.item.id }
 
     var body: some View {
+        #if os(tvOS)
+        if focusesMusicQueue {
+            controls
+                .focusSection()
+                .defaultFocus($musicQueueFocused, true)
+        } else {
+            controls
+        }
+        #else
+        controls
+        #endif
+    }
+
+    private var controls: some View {
         VStack(spacing: 12) {
             if coordinator.isReconnecting {
                 ProgressView("Reconnecting…").font(.subheadline)
             }
             TimelineView(.periodic(from: .now, by: 0.5)) { _ in
                 if let duration = player.navigationDuration {
+                    #if os(tvOS)
+                    if focusesMusicQueue {
+                        ProgressView(value: min(duration, player.navigationPosition), total: duration)
+                    } else {
+                        progress(duration: duration)
+                    }
+                    #else
                     progress(duration: duration)
+                    #endif
                 }
             }
             HStack {
+                #if os(tvOS)
+                if focusesMusicQueue, let duration = player.navigationDuration {
+                    musicSeekButton(backward: true, duration: duration)
+                }
+                #endif
                 Button("Previous Item", systemImage: "backward.end.fill") { send(.previous(itemID)) }
                     .disabled(coordinator.queue.map { $0.index <= 0 && $0.repeatMode == .none } ?? true)
                 Button(playing ? "Pause Group" : "Play Group", systemImage: playing ? "pause.fill" : "play.fill") {
@@ -498,10 +528,12 @@ struct SyncPlayControls: View {
                 .accessibilityIdentifier("syncPlay.transport.toggle")
                 Button("Next Item", systemImage: "forward.end.fill") { send(.next(itemID)) }
                     .disabled(coordinator.queue.map { $0.index + 1 >= $0.items.count && $0.repeatMode == .none } ?? true)
-                Button("Group Queue", systemImage: "list.bullet") { showsQueue = true }
-                    .accessibilityIdentifier("syncPlay.transport.queue")
+                queueButton
                 #if os(tvOS)
                 groupButton.focused($groupButtonFocused)
+                if focusesMusicQueue, let duration = player.navigationDuration {
+                    musicSeekButton(backward: false, duration: duration)
+                }
                 #elseif os(iOS)
                 if UIDevice.current.userInterfaceIdiom == .phone { groupButton }
                 #endif
@@ -515,14 +547,39 @@ struct SyncPlayControls: View {
         .background(.regularMaterial, in: .rect(cornerRadius: 24))
         .padding(.horizontal, 18)
         .padding(.bottom)
-        .sheet(isPresented: $showsQueue) {
+        .sheet(isPresented: $showsQueue, onDismiss: restoreMusicQueueFocus) {
             NavigationStack {
+                #if os(tvOS)
+                SyncPlayQueueView(coordinator: coordinator, close: { showsQueue = false },
+                                  focusesCurrentOccurrence: focusesMusicQueue)
+                #else
                 SyncPlayQueueView(coordinator: coordinator, close: { showsQueue = false })
+                #endif
             }
         }
         #if os(iOS) || os(tvOS)
         .sheet(isPresented: $showsGroup, onDismiss: restoreGroupButtonFocus) {
             SyncPlayPlayerGroupView(playback: playback, player: player)
+        }
+        #endif
+    }
+
+    private var queueButton: some View {
+        Button("Group Queue", systemImage: "list.bullet") { showsQueue = true }
+            .accessibilityIdentifier("syncPlay.transport.queue")
+            #if os(tvOS)
+            .focused($musicQueueFocused)
+            #endif
+    }
+
+    private func restoreMusicQueueFocus() {
+        #if os(tvOS)
+        guard focusesMusicQueue, !playback.isDetached, coordinator.selection?.id == playback.selection.id else { return }
+        musicQueueFocused = false
+        Task { @MainActor in
+            await Task.yield()
+            guard !showsQueue, !playback.isDetached, coordinator.selection?.id == playback.selection.id else { return }
+            musicQueueFocused = true
         }
         #endif
     }
@@ -543,6 +600,17 @@ struct SyncPlayControls: View {
             groupButtonFocused = true
         }
         #endif
+    }
+    #endif
+
+    #if os(tvOS)
+    private func musicSeekButton(backward: Bool, duration: TimeInterval) -> some View {
+        let title: LocalizedStringKey = backward ? "Back 15 Seconds" : "Forward 15 Seconds"
+        return Button(title, systemImage: backward ? "gobackward.15" : "goforward.15") {
+            let target = player.navigationPosition + (backward ? -15 : 15)
+            playback.seek(min(duration, max(0, target)))
+        }
+        .labelStyle(.iconOnly)
     }
     #endif
 

@@ -26,18 +26,20 @@ JOIN, LEAVE_GROUP, SET_QUEUE = "/SyncPlay/Join", "/SyncPlay/Leave", "/SyncPlay/S
 CLOCK = 130_000_000
 
 
-def stock(cleanup):
+def stock(cleanup, guest_name=VIEWER, include_upcoming=False):
     admin, address, _, _, _, _, other, library, album, tracks = ALBUM["stock"](cleanup)
-    guest, guest_id, password = LEAVE["viewer"](admin, address, VIEWER, "JoinGroups")
+    guest, guest_id, password = LEAVE["viewer"](admin, address, guest_name, "JoinGroups")
     host, _, _ = LEAVE["viewer"](admin, address, HOST, "CreateAndJoinGroups")
     assert post(host, "/SyncPlay/New", {"GroupName": TARGET}) == 200
     target, = [identity for identity, row in group_rows(host).items() if row["name"] == TARGET]
     observer = QUEUE["OwnerObserver"](cleanup, address, host, target)
     order = [tracks[2]["Id"], tracks[0]["Id"], tracks[2]["Id"]]
+    if include_upcoming:
+        order.append(tracks[1]["Id"])
     assert post(host, SET_QUEUE, {"PlayingQueue": order, "PlayingItemPosition": 2, "StartPositionTicks": CLOCK}) == 204
     original = QUEUE["wait_for"](observer.latest, "The ordinary host did not receive the exact stock queue.")
     assert original["items"] == order and original["index"] == 2 and original["position"] == CLOCK
-    assert len(set(original["ids"])) == 3
+    assert len(set(original["ids"])) == len(order)
     ready = {"PlaylistItemId": original["ids"][2], "PositionTicks": CLOCK, "IsPlaying": False,
              "When": datetime.now(timezone.utc).isoformat()}
     assert post(host, "/SyncPlay/Ready", ready) == 204
