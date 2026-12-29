@@ -757,6 +757,7 @@ struct MoonfinLibraryShell: View {
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
                     CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil,
+                                      opensInitialLinkedLibraryDetails: session?.kind == .jellyfin,
                                       initialDetailStyle: preferredDetailStyle,
                                       detail: detail, remote: librariesRemote, remoteEnabled: remoteControlActive,
                                       notifiedItem: notifiedItem(for: .libraries), canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
@@ -1614,6 +1615,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil,
          initialPlayback: NativeMediaBarActivation.Intent? = nil, genreCatalog: CatalogModel? = nil,
          opensInitialHomeActivityDetails: Bool = false,
+         opensInitialLinkedLibraryDetails: Bool = false,
          initialDetailStyle: NativeDetailStyle,
          detail: @escaping (MediaItem, @escaping (MediaItem) -> Void) -> Detail,
          remote: RemoteCatalogFocus? = nil, remoteEnabled: Bool = false,
@@ -1633,7 +1635,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
         if let initialPlayback { path.append(initialPlayback) }
         else if preview == nil, let initialItem {
             #if os(tvOS)
-            if opensInitialHomeActivityDetails {
+            if opensInitialHomeActivityDetails || opensInitialLinkedLibraryDetails {
                 path.append(LinkedJellyfinTVTitle(item: initialItem, playbackIntent: nil))
             } else {
                 path.append(initialItem)

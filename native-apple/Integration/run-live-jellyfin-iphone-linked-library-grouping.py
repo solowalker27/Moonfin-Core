@@ -26,6 +26,11 @@ TV_TESTS = [
     "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinLinkedLibraryViewers",
     "MoonfinNativeTVUITests/FederatedSearchUITests/testStockAppleTVLinkedJellyfinGroupsMoviesAndSeriesByTheOwningProfile",
 ]
+TV_DETAILS_BACK_TESTS = [
+    TV_TESTS[0],
+    "MoonfinNativeTVUITests/FederatedSearchUITests/testStockAppleTVLinkedJellyfinDetailsReturnsToOwnerLibrariesImmediately",
+    "MoonfinNativeTVUITests/FederatedSearchUITests/testStockAppleTVLinkedJellyfinDetailsReturnsToOwnerLibrariesAfterSettling",
+]
 
 
 class GroupingRelay(BROWSE["LibraryRelay"]):
@@ -197,12 +202,19 @@ def stock_server(root, role, template, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--apple-tv", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apple-tv", action="store_true")
+    mode.add_argument("--apple-tv-details-back", action="store_true")
     parser.add_argument("--derived-data", required=True, type=Path)
     parser.add_argument("--result-bundle", required=True, type=Path)
     parser.add_argument("--receipt", required=True, type=Path)
     args = parser.parse_args()
-    scheme, tests = ("MoonfinNativeTV", TV_TESTS) if args.apple_tv else ("MoonfinNative", TESTS)
+    apple_tv = args.apple_tv or args.apple_tv_details_back
+    scheme = "MoonfinNativeTV" if apple_tv else "MoonfinNative"
+    if args.apple_tv_details_back:
+        tests = TV_DETAILS_BACK_TESTS
+    else:
+        tests = TV_TESTS if args.apple_tv else TESTS
     with TemporaryDirectory(prefix="moonfin-stock-linked-library-") as temporary, ExitStack() as stack:
         root = Path(temporary)
         template = BROWSE["create_playback_template"](root)
@@ -216,7 +228,7 @@ def main():
             prefix = f"TEST_RUNNER_MOONFIN_LINKED_GROUPS_{role.upper()}_"
             environment[prefix + "URL"] = f"http://127.0.0.1:{relay.server_port}"
             environment[prefix + "PASSWORD"] = password
-            if args.apple_tv:
+            if apple_tv:
                 environment[prefix + "VIEWER"] = viewer
                 environment[prefix + "MOVIE"] = ids["Movie"]
                 environment[prefix + "SERIES"] = ids["Series"]

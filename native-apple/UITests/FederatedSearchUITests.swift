@@ -3949,6 +3949,23 @@ final class FederatedSearchUITests: XCTestCase {
     // Pinned merged Browse supports the same four flat Movie and Series groupings as local Browse.
     @MainActor
     func testStockAppleTVLinkedJellyfinGroupsMoviesAndSeriesByTheOwningProfile() async throws {
+        try await verifyStockAppleTVLinkedLibrary()
+    }
+
+    @MainActor
+    func testStockAppleTVLinkedJellyfinDetailsReturnsToOwnerLibrariesImmediately() async throws {
+        try await verifyStockAppleTVLinkedLibrary(detailsBack: .immediate)
+    }
+
+    @MainActor
+    func testStockAppleTVLinkedJellyfinDetailsReturnsToOwnerLibrariesAfterSettling() async throws {
+        try await verifyStockAppleTVLinkedLibrary(detailsBack: .settled)
+    }
+
+    private enum DetailsBack { case immediate, settled }
+
+    @MainActor
+    private func verifyStockAppleTVLinkedLibrary(detailsBack: DetailsBack? = nil) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_LINKED_GROUPS_"
         guard let origin = environment[prefix + "ORIGIN_URL"].flatMap(URL.init(string:)),
@@ -4126,6 +4143,64 @@ final class FederatedSearchUITests: XCTestCase {
             XCTAssertTrue(viewOptions.waitForNonExistence(timeout: 8), app.debugDescription)
         }
 
+        func confirmOwnerDetails() async throws {
+            let ownerBefore = try await receipt(owner)
+            remote.press(.select)
+            let openOwner = element("Open on Owner Group")
+            XCTAssertTrue(openOwner.waitForExistence(timeout: 10), app.debugDescription)
+            let waitingForApproval = try await receipt(owner)
+            XCTAssertEqual(waitingForApproval.details, ownerBefore.details)
+            for _ in 0..<6 where !menuFocused("Open on Owner Group") { remote.press(.down) }
+            for _ in 0..<6 where !menuFocused("Open on Owner Group") { remote.press(.up) }
+            XCTAssertTrue(menuFocused("Open on Owner Group"), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["AA Owner Series"].exists, app.debugDescription)
+            XCTAssertFalse(app.staticTexts["AA Origin Series"].exists, app.debugDescription)
+            _ = try await received(owner) {
+                $0.details.dropFirst(ownerBefore.details.count).contains { $0.item == seriesID && $0.authorized && $0.status == 200 }
+            }
+        }
+        func expectReadOnlyTraffic() async throws {
+            for server in [origin, owner] {
+                let state = try await receipt(server)
+                XCTAssertEqual(state.disallowed, 0)
+                XCTAssertEqual(state.transport, 0)
+                XCTAssertEqual(state.writes, 0)
+                XCTAssertTrue(state.details.allSatisfy { $0.authorized && $0.status == 200 })
+            }
+        }
+
+        if let detailsBack {
+            switchViewer(to: "Origin Group")
+            openMerged("tvshows")
+            groupBy("Genres")
+            expectPair("Series", id: seriesID, section: "genre.Comedy")
+            let primary = card("genre.Comedy", id: seriesID, title: "AA Origin Series")
+            let linked = card("genre.Comedy", id: seriesID, title: "AA Owner Series")
+            for _ in 0..<8 where !focused(primary) && !focused(linked) { remote.press(.down) }
+            if focused(primary) { remote.press(linked.frame.minX > primary.frame.minX ? .right : .left) }
+            XCTAssertTrue(focused(linked), app.debugDescription)
+            try await confirmOwnerDetails()
+            if detailsBack == .settled { try await Task.sleep(for: .seconds(3)) }
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8),
+                          "One Siri Remote Menu press must leave the signed-in owner's Details. \(app.debugDescription)")
+            XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(viewOptions.exists, "Back must stop at the owning profile's Libraries root.")
+
+            let localSeries = element("Owned Series")
+            XCTAssertTrue(localSeries.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<12 where !focused(localSeries) { remote.press(.down) }
+            for _ in 0..<12 where !focused(localSeries) { remote.press(.up) }
+            XCTAssertTrue(focused(localSeries), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(app.buttons["AA Owner Series"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.buttons["AA Origin Series"].exists, "Back must keep the authorized owner active.")
+            try await expectReadOnlyTraffic()
+            return
+        }
+
         switchViewer(to: "Origin Group")
         openMerged("movies")
         groupBy("Genres")
@@ -4200,29 +4275,8 @@ final class FederatedSearchUITests: XCTestCase {
 
         remote.press(foreign.frame.minX > exact.frame.minX ? .right : .left)
         XCTAssertTrue(focused(foreign), app.debugDescription)
-        let ownerBefore = try await receipt(owner)
-        remote.press(.select)
-        let openOwner = element("Open on Owner Group")
-        XCTAssertTrue(openOwner.waitForExistence(timeout: 10), app.debugDescription)
-        let waitingForApproval = try await receipt(owner)
-        XCTAssertEqual(waitingForApproval.details, ownerBefore.details)
-        for _ in 0..<6 where !menuFocused("Open on Owner Group") { remote.press(.down) }
-        for _ in 0..<6 where !menuFocused("Open on Owner Group") { remote.press(.up) }
-        XCTAssertTrue(menuFocused("Open on Owner Group"), app.debugDescription)
-        remote.press(.select)
-        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
-        XCTAssertTrue(app.staticTexts["AA Owner Series"].exists, app.debugDescription)
-        XCTAssertFalse(app.staticTexts["AA Origin Series"].exists, app.debugDescription)
-        _ = try await received(owner) {
-            $0.details.dropFirst(ownerBefore.details.count).contains { $0.item == seriesID && $0.authorized && $0.status == 200 }
-        }
-        for server in [origin, owner] {
-            let state = try await receipt(server)
-            XCTAssertEqual(state.disallowed, 0)
-            XCTAssertEqual(state.transport, 0)
-            XCTAssertEqual(state.writes, 0)
-            XCTAssertTrue(state.details.allSatisfy { $0.authorized && $0.status == 200 })
-        }
+        try await confirmOwnerDetails()
+        try await expectReadOnlyTraffic()
     }
 }
 #endif
