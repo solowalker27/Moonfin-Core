@@ -1111,15 +1111,11 @@ struct QueuePlayerView: View {
                     isCurrent() && queue.adjacentOccurrence(direction)?.id == target.id
                 }
                 confirmQueueSelection(playbackID: playbackID, retire: retire, stillEligible: stillEligible) {
-                    #if os(iOS)
                     let startup = await JellyfinEpisodeStepStartup.approve(selection, from: request, to: target.request, viewer: viewer)
                     guard !Task.isCancelled, stillEligible(),
                           queue.playAdjacentOccurrence(direction, matching: target.id) else { return false }
                     if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
                     return true
-                    #else
-                    return queue.playAdjacentOccurrence(direction, matching: target.id)
-                    #endif
                 }
             }
         }

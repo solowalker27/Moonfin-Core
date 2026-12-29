@@ -400,7 +400,7 @@ struct JellyfinSeriesAudioChoices {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 struct JellyfinEpisodeStepStartup {
     let primarySubtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?
     let audio: JellyfinSeriesAudioChoices.Startup?

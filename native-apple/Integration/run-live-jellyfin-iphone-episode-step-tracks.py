@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check stock iPhone Direct Play track carry through deliberate Episode transport."""
+"""Check stock iPhone and Apple TV Direct Play track carry through deliberate Episode transport."""
 
 import argparse
 from contextlib import ExitStack
@@ -22,10 +22,15 @@ DVR = STEPS["DVR"]
 SERIES = "Carried Signals"
 LIBRARY = "Episode Track Carry"
 VIEWER = "episode-track-viewer"
-METER_DEVICE = "iphone-episode-step-pcm"
-SELECTORS = [
+METER_DEVICES = ("iphone-episode-step-pcm", "appletv-episode-step-pcm")
+IPHONE_SELECTORS = [
     "MoonfinNativeTests/PlaybackInformationTests/testStockIPhoneJellyfinEpisodeStepCarryRendersExactNativePCMAndPrimaryOff",
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinEpisodeStepsCarryExplicitAudioAndPrimaryOff",
+]
+APPLE_TV_SELECTORS = [
+    STEPS["TV_SEED"],
+    "MoonfinNativeTVTests/PlaybackInformationTests/testStockAppleTVJellyfinEpisodeStepCarryRendersExactNativePCMAndPrimaryOff",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinEpisodeStepsCarryExplicitAudioAndPrimaryOff",
 ]
 EPISODES = (
     ("Carrier One", 4, (("eng", 440, "English"), ("jpn", 720, "Japanese")), True),
@@ -118,12 +123,17 @@ def prepare(address):
                         "name": row["DisplayTitle"], "tone": frequency} for row, (language, frequency, _) in zip(tracks, audio)]})
     assert records[0]["audio"][-1]["index"] != records[1]["audio"][-1]["index"]
     series, = {row["SeriesId"] for row in episodes.values()}
-    return {"viewer": owner, "title": SERIES, "series": series, "episodes": records, "version": version}, password
+    library, = [entry["Id"] for entry in viewer.request(f"/Users/{owner}/Views")["Items"] if entry["Name"] == LIBRARY]
+    seasons = viewer.request(f"/Shows/{series}/Seasons?UserId={owner}")["Items"]
+    season, = [entry["Id"] for entry in seasons if entry.get("IndexNumber") == 1]
+    return {"viewer": owner, "title": SERIES, "series": series, "season": season, "library": library,
+            "episodes": records, "version": version}, password
 
 
 class CarryRelay(STEPS["EpisodeStepRelay"]):
     def is_meter(self, query):
-        return query.get("deviceid") == METER_DEVICE or f'DeviceId="{METER_DEVICE}"' in self.headers.get("Authorization", "")
+        authorization = self.headers.get("Authorization", "")
+        return any(query.get("deviceid") == device or f'DeviceId="{device}"' in authorization for device in METER_DEVICES)
 
     def request_rejection(self, path, query, body):
         if self.is_meter(query):
@@ -171,25 +181,29 @@ def verify(args, address, stock, password):
         relay.receipt = {"transport": [], "meter": [], "stock": {key: value for key, value in stock.items() if key != "viewer"}}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
+        selectors = APPLE_TV_SELECTORS if args.apple_tv else IPHONE_SELECTORS
+        scheme = "MoonfinNativeTV" if args.apple_tv else "MoonfinNative"
+        fixture_key = "MOONFIN_TV_EPISODE_STEP_CARRY" if args.apple_tv else "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-            "TEST_RUNNER_MOONFIN_IPHONE_EPISODE_STEP_CARRY": json.dumps(relay.receipt["stock"]),
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
+            "TEST_RUNNER_" + fixture_key: json.dumps(relay.receipt["stock"]),
         })
         try:
             subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", f"id={args.device}", "-jobs", "3", "-parallel-testing-enabled", "NO",
                 "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
                 "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
-                *("-only-testing:" + selector for selector in SELECTORS),
+                *("-only-testing:" + selector for selector in selectors),
             ], env=env, check=True)
             result = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
             ]))
-            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(SELECTORS), 0, 0)
+            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(selectors), 0, 0)
         finally:
             relay.released.set()
             relay.encoder_released.set()
@@ -201,6 +215,7 @@ def verify(args, address, stock, password):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
+    parser.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)

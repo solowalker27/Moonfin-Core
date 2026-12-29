@@ -497,6 +497,9 @@ final class NativePlayerSession {
     @ObservationIgnored private var disablesAutomaticMediaSelectionForJellyfinStartupSubtitle = false
     @ObservationIgnored private var previousKeyboardSubtitle: Int?
     @ObservationIgnored private var recordedEpisodeTracks = PlaybackEpisodeTrackSelection()
+    #if os(tvOS)
+    @ObservationIgnored private var tvDirectJellyfinEpisodeStepAudio: PlaybackEpisodeTrackIdentity?
+    #endif
     @ObservationIgnored private var finishedJellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle?
     @ObservationIgnored private var finishedJellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var finishedJellyfinHLSAudio: PlaybackEpisodeTrackIdentity?
@@ -1177,13 +1180,19 @@ final class NativePlayerSession {
 
     func directJellyfinEpisodeStepTrackSelection() -> PlaybackEpisodeTrackSelection {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, startedReporting, permitsEpisodeTracks,
-              request.serverKind == .jellyfin, let stream, hasExactJellyfinEpisodeChapters,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return PlaybackEpisodeTrackSelection() }
+        #endif
+        guard startedReporting, permitsEpisodeTracks, request.serverKind == .jellyfin, let stream, hasExactJellyfinEpisodeChapters,
               PlaybackEpisodeTrackSelection.matchesCanonicalJellyfinDirectOffer(stream, itemID: request.itemID),
               let item = player.currentItem else { return PlaybackEpisodeTrackSelection() }
         mediaTracks.synchronizeSelection(for: item)
         var selection = PlaybackEpisodeTrackSelection()
-        if let recorded = recordedEpisodeTracks.audio,
+        #if os(tvOS)
+        let audio = tvDirectJellyfinEpisodeStepAudio
+        #else
+        let audio = recordedEpisodeTracks.audio
+        #endif
+        if let recorded = audio,
            audioTracks.first(where: { $0.id == selectedAudioTrack })?.episodeIdentity == recorded,
            let tracks = stream.information?.audio, let track = JellyfinSeriesAudioChoices.match(recorded, in: tracks),
            let descriptor = JellyfinMovieNativeAudio(track), descriptor.hasUniqueNativeLanguage(in: tracks) {
@@ -1193,9 +1202,6 @@ final class NativePlayerSession {
             selection.subtitle = .off
         }
         return selection
-        #else
-        PlaybackEpisodeTrackSelection()
-        #endif
     }
     #endif
 
@@ -1818,7 +1824,14 @@ final class NativePlayerSession {
     #elseif os(tvOS)
     func updatedSeriesAudio(for option: AVMediaSelectionOption?, in group: AVMediaSelectionGroup,
                             viewer: ServerSession, data: Data) -> Data? {
-        updatedSeriesAudio(viewer: viewer, data: data) { mediaTracks.selectedSeriesAudioIdentity(option, in: group, for: $0) }
+        updatedSeriesAudio(viewer: viewer, data: data) { item in
+            guard let identity = mediaTracks.selectedSeriesAudioIdentity(option, in: group, for: item) else { return nil }
+            if permitsEpisodeTracks, let stream,
+               PlaybackEpisodeTrackSelection.matchesCanonicalJellyfinDirectOffer(stream, itemID: request.itemID) {
+                tvDirectJellyfinEpisodeStepAudio = identity
+            }
+            return identity
+        }
     }
     #endif
 
@@ -3006,6 +3019,7 @@ final class NativePlayerSession {
             disablesAutomaticMediaSelectionForJellyfinStartupSubtitle = false
         }
         #if os(tvOS)
+        tvDirectJellyfinEpisodeStepAudio = nil
         if let playerItem = item?.playerItem, request.serverKind == .jellyfin, request.serverURL != nil,
            request.localURL == nil, !request.isAudio, !request.isLive, !startsPaused, !request.title.isEmpty {
             // AVKit publishes the item's metadata and owns the transport and Now Playing session.
@@ -3189,9 +3203,14 @@ final class NativePlayerSession {
                 prompt = .playback(String(localized: "The selected audio track is unavailable."), canTranscode: canTranscode)
                 return
             }
+            #if os(tvOS)
+            if selected, carriedAudio != nil { recordedEpisodeTracks.audio = startupAudio.identity }
+            if selected, verifiesEpisodeStepAudio, seriesAudio != nil { tvDirectJellyfinEpisodeStepAudio = startupAudio.identity }
+            #else
             if selected, carriedAudio != nil || (verifiesEpisodeStepAudio && seriesAudio != nil) {
                 recordedEpisodeTracks.audio = startupAudio.identity
             }
+            #endif
             mediaTracks.synchronizeSelection(for: item)
         }
         if let episodeEmbedded {
