@@ -1106,6 +1106,7 @@ struct LiveTVProgramView: View {
                 .focusable(closeStandaloneGuide != nil && (recordedStandaloneGuideAiring || cancelledGuideTimerID != nil ||
                     updatedGuideProgram.map { $0.seriesTimerID != program.seriesTimerID } == true))
                 .focused($standaloneProgramFocused)
+                .accessibilityIdentifier("liveGuide.standalone.programHeading")
                 #endif
             if let overview = program.overview, !overview.isEmpty {
                 Text(overview)
@@ -1257,7 +1258,7 @@ struct LiveTVProgramView: View {
     private var recordingRows: some View {
         let program = updatedGuideProgram ?? self.program
         if scheduled || program.timerID.map({ !$0.isEmpty && $0 != cancelledGuideTimerID }) == true {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if standaloneRecordingScope != nil, program.recordingStatus == "InProgress", program.isAiring(at: .now) {
                 Label("Recording in Progress", systemImage: "record.circle")
             } else {
@@ -1298,7 +1299,7 @@ struct LiveTVProgramView: View {
 
     @ViewBuilder
     private func currentAiringRecordingButton(_ airing: LiveTVProgram, channelID: String) -> some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let scope = standaloneRecordingScope {
             LiveTVCurrentAiringRecordingButton(client: client, program: airing, channelID: channelID,
                                               title: "Record", busy: $saving, authorize: {
@@ -1319,7 +1320,14 @@ struct LiveTVProgramView: View {
                 cancelledGuideTimerID = nil
                 confirmedSkippedSeries = nil
                 onGuideRecordingChanged?()
+                #if os(tvOS)
+                Task { await focusAfterStandaloneRecording() }
+                #endif
             }) { outcome in
+                #if os(tvOS)
+                // The confirmed badge and heading provide the current-airing feedback.
+                if outcome == .currentScheduled { return }
+                #endif
                 message = outcome.message
             }
         } else {
@@ -1330,7 +1338,7 @@ struct LiveTVProgramView: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func canRecordCurrentGuideAiring(_ airing: LiveTVProgram, in scope: LiveTVStandaloneGuideRecordingScope) -> Bool {
         let current = updatedGuideProgram ?? program
         return scope.authorized() && current.id == airing.id && current.channelID == scope.channelID

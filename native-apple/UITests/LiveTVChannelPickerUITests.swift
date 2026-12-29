@@ -10062,6 +10062,194 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(finished.playback.isEmpty)
     }
 
+    // test/livetv/guide_dialog_test.dart and test/livetv/incomplete_recording_test.dart
+    func testSiriRemoteStandaloneGuideRecordsAndRefreshesOnlyTheStockCurrentAiring() async throws {
+        struct Airing: Decodable {
+            let title: String
+            let channel: String
+            let channelID: String
+            let program: String
+        }
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let method: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let program: String?
+                let timer: String?
+            }
+
+            let reads: [Event]
+            let writes: [Event]
+            let laterRequests: [Event]
+            let guide: [Event]
+            let playback: [Event]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_CURRENT_GUIDE_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_CURRENT_GUIDE_KEY"], let raw = env["MOONFIN_CURRENT_GUIDE_AIRING"] else {
+            throw XCTSkip("Run with the stock Jellyfin Apple TV current-airing Guide fixture.")
+        }
+        let airing = try JSONDecoder().decode(Airing.self, from: Data(raw.utf8))
+        let programPath = "/LiveTv/Programs/" + airing.program
+
+        func receipt(_ phase: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let guide = app.scrollViews["liveGuide.standalone.schedule"]
+        let guideBar = app.navigationBars["Program Guide"]
+        let channel = guide.buttons["liveGuide.channel." + airing.channelID].firstMatch
+        let card = guide.buttons[airing.title + ", " + airing.channel].firstMatch
+        let details = app.navigationBars[airing.title].firstMatch
+        let heading = app.cells.containing(.staticText, identifier: "liveGuide.standalone.programHeading").firstMatch
+        let record = app.cells["Record"].firstMatch
+        let watch = app.cells["Watch Live"].firstMatch
+        let cancel = element("liveGuide.standalone.cancelRecording", in: app)
+        let active = app.staticTexts["Recording in Progress"].firstMatch
+        let nowOnly = app.buttons["Record Now Only"].firstMatch
+        let laterOnly = app.buttons["Record Future Showing Only"].firstMatch
+        let both = app.buttons["Record Now and Future Showing"].firstMatch
+        let notification = app.alerts["Recording"]
+
+        func expectFocus(_ target: XCUIElement) {
+            let predicate = NSPredicate { _, _ in self.hasFocus(target) }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)],
+                                          timeout: 8), .completed, app.debugDescription)
+        }
+
+        func openOptions() {
+            XCTAssertTrue(record.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<6 where !hasFocus(record) { remote.press(.down) }
+            for _ in 0..<6 where !hasFocus(record) { remote.press(.up) }
+            expectFocus(record)
+            remote.press(.select)
+            XCTAssertTrue(nowOnly.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(laterOnly.exists && both.exists, app.debugDescription)
+        }
+
+        func choose(_ choice: XCUIElement) {
+            func choiceHasFocus() -> Bool {
+                guard choice.exists else { return false }
+                let frame = choice.frame
+                let buttons = app.buttons.matching(NSPredicate(format: "label == %@", choice.label))
+                return buttons.allElementsBoundByIndex.contains { $0.hasFocus && $0.frame == frame }
+            }
+
+            for _ in 0..<4 where !choiceHasFocus() { remote.press(.up) }
+            for _ in 0..<4 where !choiceHasFocus() { remote.press(.down) }
+            XCTAssertTrue(choiceHasFocus(), app.debugDescription)
+            remote.press(.select)
+        }
+
+        func dismissNotification() {
+            let ok = notification.buttons["OK"].firstMatch
+            expectFocus(ok)
+            remote.press(.select)
+            XCTAssertTrue(notification.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        func backToAiring() {
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(guideBar.exists && guide.exists, app.debugDescription)
+            expectFocus(card)
+            let focusedTitle = app.staticTexts["liveGuide.standalone.focus.title"].firstMatch
+            XCTAssertTrue(focusedTitle.wait(for: \.label, toEqual: airing.title, timeout: 8), app.debugDescription)
+        }
+
+        XCTAssertTrue(channel.waitForExistence(timeout: 12), app.debugDescription)
+        focusGuideChannel(channel, in: app, with: remote)
+        for _ in 0..<6 where !hasFocus(card) { remote.press(.right) }
+        expectFocus(card)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8) && watch.exists, app.debugDescription)
+        XCTAssertFalse(cancel.exists || active.exists, app.debugDescription)
+
+        openOptions()
+        remote.press(.menu)
+        XCTAssertTrue(nowOnly.waitForNonExistence(timeout: 8) && details.exists, app.debugDescription)
+        let dismissed = try await receipt()
+        XCTAssertTrue(dismissed.writes.isEmpty && dismissed.laterRequests.isEmpty && dismissed.playback.isEmpty)
+
+        openOptions()
+        choose(laterOnly)
+        XCTAssertTrue(notification.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(notification.staticTexts["Later showing requested."].exists, app.debugDescription)
+        dismissNotification()
+        XCTAssertTrue(details.exists && record.exists && watch.exists && !cancel.exists, app.debugDescription)
+        let later = try await receipt()
+        XCTAssertTrue(later.writes.isEmpty && later.playback.isEmpty)
+        XCTAssertEqual(later.laterRequests.count, 1)
+        let request = try XCTUnwrap(later.laterRequests.first)
+        XCTAssertEqual(request.program, airing.program)
+        XCTAssertTrue(request.authorized && request.status == 204)
+
+        openOptions()
+        _ = try await receipt("deny-current", method: "POST")
+        choose(nowOnly)
+        XCTAssertTrue(notification.waitForExistence(timeout: 8), app.debugDescription)
+        dismissNotification()
+        XCTAssertTrue(details.exists && record.exists && !cancel.exists && !active.exists, app.debugDescription)
+        let denied = try await receipt()
+        XCTAssertTrue(denied.writes.isEmpty && denied.playback.isEmpty)
+        XCTAssertEqual(denied.laterRequests.count, 1)
+        XCTAssertTrue(denied.reads.dropFirst(later.reads.count).contains {
+            $0.path == programPath && $0.status == 403 && $0.authorized
+        })
+
+        _ = try await receipt("allow-current", method: "POST")
+        openOptions()
+        choose(nowOnly)
+        XCTAssertTrue(active.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(watch.exists && cancel.exists && !record.exists, app.debugDescription)
+        let headingFocus = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.hasFocus(heading) || heading.staticTexts.allElementsBoundByIndex.contains(where: \.hasFocus)
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [headingFocus], timeout: 8), .completed, app.debugDescription)
+
+        let saved = try await receipt()
+        XCTAssertEqual(saved.writes.count, 1)
+        let write = try XCTUnwrap(saved.writes.first)
+        XCTAssertEqual(write.method, "POST")
+        XCTAssertEqual(write.path, "/LiveTv/Timers")
+        XCTAssertEqual(write.program, airing.program)
+        XCTAssertTrue(write.authorized && write.status == 204)
+        let reads = saved.reads.dropFirst(denied.reads.count)
+        XCTAssertTrue(reads.contains { $0.path == "/Users/Me" && $0.authorized && $0.status == 200 })
+        let confirmedProgram = try XCTUnwrap(reads.last {
+            $0.path == programPath && $0.authorized && $0.status == 200 && $0.timer != nil
+        })
+        let timer = try XCTUnwrap(confirmedProgram.timer)
+        XCTAssertTrue(reads.contains { $0.path == "/LiveTv/Timers/" + timer && $0.authorized && $0.status == 200 })
+        XCTAssertEqual(saved.laterRequests.count, 1)
+        XCTAssertTrue(saved.playback.isEmpty)
+
+        backToAiring()
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8) && cancel.exists && watch.exists, app.debugDescription)
+        backToAiring()
+        let final = try await receipt()
+        XCTAssertEqual(final.guide.count, denied.guide.count + 1)
+        XCTAssertEqual(final.writes.count, 1)
+        XCTAssertTrue(final.playback.isEmpty)
+    }
+
     // test/livetv/guide_dialog_test.dart and test/livetv/schedule_timer_test.dart
     func testSiriRemoteStandaloneGuideCancelsOnlyTheSelectedStockActiveAndFutureTimer() async throws {
         struct Stock: Decodable {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify iPhone standalone Guide Record Now using a stock Jellyfin DVR."""
+"""Verify standalone Apple Guide Record Now using a stock Jellyfin DVR."""
 
 import argparse
 from contextlib import ExitStack
@@ -23,6 +23,8 @@ ACTIVE = CANCEL["ACTIVE"]
 DVR = CANCEL["DVR"]
 UI_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
            "testStockJellyfinStandaloneGuideRecordsAndRefreshesOnlyTheCurrentAiring")
+TV_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+              "testSiriRemoteStandaloneGuideRecordsAndRefreshesOnlyTheStockCurrentAiring")
 
 
 def prepare_guide(media):
@@ -156,7 +158,8 @@ def snapshot(viewer, viewer_id, target, neighbors):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -195,12 +198,21 @@ def main():
             "TEST_RUNNER_MOONFIN_CURRENT_GUIDE_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_CURRENT_GUIDE_AIRING": json.dumps(target),
         })
+        scheme, tests = "MoonfinNative", (UI_TEST,)
+        if args.platform == "tvos":
+            scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_UI_TEST)
+            env.update({
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_CURRENT_GUIDE_URL"],
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": viewer_id,
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
+            })
         try:
             status = subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                 "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + UI_TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                *("-only-testing:" + test for test in tests),
             ], env=env).returncode
         finally:
             after = snapshot(viewer, viewer_id, target, neighbors)
@@ -214,11 +226,13 @@ def main():
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
             ]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
             assert len(after["matches"]) == 1 and after["matches"] == [after["timer"]]
             assert after["exactTimer"] and after["status"] == "InProgress" and after["recording"]
             assert after["neighbors"] == before["neighbors"]
             assert initial_tuner_opens == 0 and final_tuner_opens >= 1
+            if args.platform == "tvos":
+                assert final_tuner_opens == 1
             assert len(relay.receipt["writes"]) == len(relay.receipt["laterRequests"]) == 1
             assert not relay.receipt["playback"]
         return status
