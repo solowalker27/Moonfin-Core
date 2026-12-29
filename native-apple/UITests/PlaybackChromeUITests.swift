@@ -1431,6 +1431,191 @@ final class SyncPlayDiscoveryUITests: XCTestCase {
 
 @MainActor
 final class JellyfinAlbumAccessoryUITests: XCTestCase {
+    func testStockAlbumUsesTheInlineMenuAfterScrollingAnIPhoneLibrary() async throws {
+        struct Receipt: Decodable {
+            struct Item: Decodable {
+                let id: String
+                let title: String
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+            }
+
+            let viewer: String
+            let album: String
+            let library: String
+            let libraryTitle: String
+            let tracks: [Item]
+            let browse: [Item]
+            let events: [Event]
+            let unexpectedWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_INLINE_ALBUM_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_INLINE_ALBUM_PASSWORD"], let key = env["MOONFIN_INLINE_ALBUM_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin inline album fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(seed: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: seed ? "fixture/seed-browse" : "fixture/state"), timeoutInterval: 95)
+            request.httpMethod = seed ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observe(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(16)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let initial = try await state()
+        XCTAssertEqual(initial.tracks.count, 3)
+        let first = initial.tracks[0]
+        let successor = initial.tracks[1]
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tapCenter(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription)
+            let frame = element.frame
+            XCTAssertTrue(frame.intersects(app.frame) && !frame.isEmpty, app.debugDescription)
+            let offset = CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(offset).tap()
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], initial.viewer),
+                               (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        app.buttons["login.signIn"].tap()
+        let passwordSheet = app.sheets["Save Password?"]
+        let postponePassword = passwordSheet.buttons["Not Now"]
+        if postponePassword.waitForExistence(timeout: 3) {
+            postponePassword.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), postponePassword.exists { tapCenter(postponePassword) }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let album = app.buttons["catalog.item." + initial.album].firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 8), app.debugDescription)
+        tapCenter(album.staticTexts[album.label].firstMatch)
+        tapCenter(app.buttons["detail.play-container"].firstMatch)
+        let minimize = app.buttons["playback.album.minimize"]
+        XCTAssertTrue(minimize.waitForExistence(timeout: 12), app.debugDescription)
+        minimize.tap()
+
+        let open = app.buttons["playback.album.accessory.open"]
+        let more = app.buttons["playback.album.accessory.actions"]
+        let expandedNext = app.buttons["playback.album.accessory.next"]
+        let expandedStop = app.buttons["playback.album.accessory.stop"]
+        let fullControls = app.buttons["playback-close"]
+        XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(open.label, first.title)
+        XCTAssertTrue(expandedNext.exists && expandedStop.exists, app.debugDescription)
+        XCTAssertFalse(more.exists, app.debugDescription)
+        let expandedCenter = open.frame.midY
+        let baseline = try await observe("The first exact track starts before scrolling.") { $0.starts.first?.item == first.id }
+        let original = try XCTUnwrap(baseline.starts.first?.session)
+
+        let seeded = try await state(seed: true)
+        XCTAssertGreaterThanOrEqual(seeded.browse.count, 35)
+        let firstBrowse = try XCTUnwrap(seeded.browse.first)
+        tapCenter(app.tabBars.buttons["Libraries"].firstMatch)
+        tapCenter(app.buttons["catalog.library." + initial.library].firstMatch)
+        XCTAssertTrue(app.navigationBars[initial.libraryTitle].waitForExistence(timeout: 10), app.debugDescription)
+        let anchor = app.buttons["catalog.item." + firstBrowse.id].firstMatch
+        XCTAssertTrue(anchor.waitForExistence(timeout: 10), app.debugDescription)
+        let originalAnchor = anchor.frame.minY
+
+        func scrollDown() {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.72))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.27))
+            start.press(forDuration: 0.04, thenDragTo: end)
+        }
+
+        func requireInline() {
+            for _ in 0..<6 where !more.exists { scrollDown() }
+            let inline = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                more.exists && more.isEnabled && open.exists && !expandedNext.exists && !expandedStop.exists
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [inline], timeout: 8), .completed, app.debugDescription)
+            XCTAssertGreaterThan(more.frame.midY, expandedCenter + 12,
+                                 "The collapsed menu shares the lower native tab-bar band.\n" + app.debugDescription)
+            XCTAssertFalse(fullControls.exists, app.debugDescription)
+        }
+
+        requireInline()
+        XCTAssertTrue(!anchor.exists || anchor.frame.minY < originalAnchor - 35, app.debugDescription)
+        let captured = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        captured.name = "Native inline album accessory"
+        captured.lifetime = .keepAlways
+        add(captured)
+
+        tapCenter(more)
+        let next = app.buttons["Next"].firstMatch
+        let stop = app.buttons["Stop"].firstMatch
+        XCTAssertTrue(next.waitForExistence(timeout: 8) && stop.exists, app.debugDescription)
+        XCTAssertTrue(next.isEnabled && stop.isEnabled, app.debugDescription)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, app.debugDescription)
+        let actions = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        actions.name = "Native inline album actions"
+        actions.lifetime = .keepAlways
+        add(actions)
+        let openMenu = try await state()
+        XCTAssertEqual(openMenu.starts.count, 1)
+        XCTAssertTrue(openMenu.stops.isEmpty)
+        tapCenter(next)
+
+        let advanced = try await observe("Inline Next retires the original before starting the exact adjacent track.") {
+            $0.starts.count == 2 && $0.starts.last?.item == successor.id && $0.stops.first?.session == original
+        }
+        let second = try XCTUnwrap(advanced.starts.last?.session)
+        XCTAssertNotEqual(second, original)
+        XCTAssertEqual(advanced.stops.map(\.status), [204])
+        requireInline()
+        XCTAssertEqual(open.label, successor.title)
+        tapCenter(more)
+        XCTAssertTrue(stop.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.keyboards.firstMatch.exists, app.debugDescription)
+        tapCenter(stop)
+
+        let finished = try await observe("Inline Stop retires the exact successor without reopening playback.") {
+            $0.stops.count == 2 && $0.stops.last?.session == second && $0.stops.last?.status == 204
+        }
+        XCTAssertTrue(more.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(open.exists, app.debugDescription)
+        XCTAssertFalse(fullControls.exists, app.debugDescription)
+        XCTAssertTrue(app.navigationBars[initial.libraryTitle].exists, app.debugDescription)
+        XCTAssertEqual(finished.starts.map(\.item), [first.id, successor.id])
+        XCTAssertEqual(finished.stops.map(\.item), [first.id, successor.id])
+        XCTAssertEqual(finished.stops.map(\.session), [original, second])
+        XCTAssertEqual(finished.events.filter { $0.path.hasSuffix("/PlaybackInfo") }.count, 2)
+        XCTAssertTrue(finished.events.allSatisfy { $0.authorized && (200...299).contains($0.status) })
+        XCTAssertTrue(finished.unexpectedWrites.isEmpty)
+    }
+
     func testStockAlbumAccessoryShowsExactArtworkAndConfirmsNextAndStop() async throws {
         struct Receipt: Decodable {
             struct Track: Decodable {

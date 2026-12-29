@@ -68,6 +68,7 @@ struct MoonfinLibraryShell: View {
     @State private var plexDownloadsAllowed = false
     @State private var guideRecordingsHandoff: GuideRecordingsHandoff?
     @State private var albumBrowsing: AlbumBrowsing?
+    @State private var albumInlineMenuPlaybackID: UUID?
     @State private var followedEvents = AutoDownloadEventDebouncer()
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followsNewEpisodes = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
@@ -515,6 +516,15 @@ struct MoonfinLibraryShell: View {
             player(for: playback).id(playback.id)
         }
         .fullScreenCover(item: presentedGuideRecordings, content: guideRecordingsScreen)
+        .confirmationDialog("Playback Controls", isPresented: Binding(
+            get: { inlineAlbumMenu != nil },
+            set: { if !$0 { albumInlineMenuPlaybackID = nil } }
+        ), titleVisibility: .hidden, presenting: inlineAlbumMenu) { menu in
+            Button("Next") { advanceAlbumAccessory(menu.album, player: menu.player) }
+                .disabled(menu.album.nextOccurrence == nil)
+            Button("Stop", role: .destructive) { stopAlbumAccessory(menu.album, player: menu.player) }
+            Button("Cancel", role: .cancel) {}
+        }
         .alert("Jellyfin couldn’t confirm that the current title stopped.", isPresented: Binding(
             get: { album?.isMinimized == true && album?.stopRejected == true },
             set: { if !$0 { album?.stopRejected = false } }
@@ -581,6 +591,7 @@ struct MoonfinLibraryShell: View {
     private func closeAlbumBrowsing(_ album: AlbumBrowsing) {
         guard albumBrowsing === album else { return }
         albumBrowsing = nil
+        albumInlineMenuPlaybackID = nil
         if playback?.phonePresentationID == album.presentationID {
             playback = nil
             playbackDismissed()
@@ -907,14 +918,31 @@ struct MoonfinLibraryShell: View {
                 guard canControlAlbumAccessory(album, player: player) else { return }
                 player.togglePlayback()
             }, next: {
-                guard canControlAlbumAccessory(album, player: player), let playbackID = album.playbackID,
-                      let occurrence = album.nextOccurrence else { return }
-                album.command = .next(id: UUID(), playbackID: playbackID, occurrence: occurrence)
+                advanceAlbumAccessory(album, player: player)
             }, stop: {
-                guard canControlAlbumAccessory(album, player: player), let playbackID = album.playbackID else { return }
-                album.command = .stop(id: UUID(), playbackID: playbackID)
+                stopAlbumAccessory(album, player: player)
+            }, showActions: {
+                guard canControlAlbumAccessory(album, player: player) else { return }
+                albumInlineMenuPlaybackID = album.playbackID
             }
         )
+    }
+
+    private var inlineAlbumMenu: (album: AlbumBrowsing, player: NativePlayerSession)? {
+        guard let album = albumBrowsing, let selected = albumInlineMenuPlaybackID, album.playbackID == selected,
+              let player = album.player, canControlAlbumAccessory(album, player: player) else { return nil }
+        return (album, player)
+    }
+
+    private func advanceAlbumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) {
+        guard canControlAlbumAccessory(album, player: player), let playbackID = album.playbackID,
+              let occurrence = album.nextOccurrence else { return }
+        album.command = .next(id: UUID(), playbackID: playbackID, occurrence: occurrence)
+    }
+
+    private func stopAlbumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) {
+        guard canControlAlbumAccessory(album, player: player), let playbackID = album.playbackID else { return }
+        album.command = .stop(id: UUID(), playbackID: playbackID)
     }
 
     private func canControlAlbumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) -> Bool {
@@ -1881,6 +1909,7 @@ private struct IPhoneAlbumAccessory: View {
     let toggle: () -> Void
     let next: () -> Void
     let stop: () -> Void
+    let showActions: () -> Void
 
     var body: some View {
         let isPlaying = player.audiobookPlaybackState.isPlaying
@@ -1908,14 +1937,8 @@ private struct IPhoneAlbumAccessory: View {
                     id: "toggle", action: toggle)
                 .disabled(!ready)
             if inline {
-                Menu {
-                    Button("Next", systemImage: "forward.end.fill", action: next).disabled(!hasNext)
-                    Button("Stop", systemImage: "stop.fill", role: .destructive, action: stop)
-                } label: {
-                    controlLabel("More", icon: "ellipsis")
-                }
-                .accessibilityIdentifier("playback.album.accessory.actions")
-                .disabled(!ready)
+                control("More", icon: "ellipsis", id: "actions", action: showActions)
+                    .disabled(!ready)
             } else {
                 control("Next", icon: "forward.end.fill", id: "next", action: next).disabled(!ready || !hasNext)
                 control("Stop", icon: "stop.fill", id: "stop", action: stop).disabled(!ready)
