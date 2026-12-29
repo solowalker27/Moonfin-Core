@@ -212,6 +212,7 @@ struct AddToLibraryListView: View {
                     creation = try await client.createOwnedPrivatePlaylist(name: name, item: item,
                                                                            episodeSeasonID: privatePlaylistEpisodeSeasonID,
                                                                            allowsSeries: addsSeriesToPrivatePlaylist,
+                                                                           requiresCompletedRecording: addsRecordedEpisodeToPrivatePlaylist,
                                                                            whileCurrent: privatePlaylistIsCurrent) {
                         privateCreateAccepted = true
                     }

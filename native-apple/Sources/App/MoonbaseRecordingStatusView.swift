@@ -628,6 +628,7 @@ private struct LiveTVSavedRecordingDetail: View {
                 AddToLibraryListView(client: LibraryListsClient(server: MediaServer(session: client.session)),
                                      kind: .playlist, item: selection.episode,
                                      privatePlaylistIsCurrent: { authorizesPlaylist(selection) },
+                                     allowsPrivatePlaylistCreation: true,
                                      addsRecordedEpisodeToPrivatePlaylist: true)
             }
         }

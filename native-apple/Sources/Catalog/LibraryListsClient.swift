@@ -305,6 +305,7 @@ struct LibraryListsClient {
 
     fileprivate enum PrivatePlaylistSeed {
         case single(id: String, type: String, seriesID: String?, seasonID: String?)
+        case recordedEpisode(MediaItem)
         case series(id: String, episodeIDs: [String])
     }
 
@@ -316,7 +317,7 @@ struct LibraryListsClient {
 
     @MainActor
     func createOwnedPrivatePlaylist(name: String, item: MediaItem, episodeSeasonID: String? = nil,
-                                   allowsSeries: Bool = false,
+                                   allowsSeries: Bool = false, requiresCompletedRecording: Bool = false,
                                    whileCurrent: @MainActor () -> Bool,
                                    didAccept: @MainActor () -> Void) async throws -> PrivatePlaylistCreation {
         struct Reply: Decodable {
@@ -327,7 +328,14 @@ struct LibraryListsClient {
         let name = try validatedName(name)
         let exact: MediaItem
         let seed: PrivatePlaylistSeed
-        if allowsSeries {
+        if requiresCompletedRecording {
+            guard item.type == "Episode", let seasonID = item.seasonID, !seasonID.isEmpty else {
+                throw MediaServerError.invalidResponse
+            }
+            let episode = try await exactPlaylistSeed(item, allowsEpisode: true, seasonID: seasonID, whileCurrent: whileCurrent)
+            exact = try await revalidateCompletedPlaylistRecording(episode, whileCurrent: whileCurrent)
+            seed = .recordedEpisode(exact)
+        } else if allowsSeries {
             exact = try await exactSeriesPlaylistSeed(item, whileCurrent: whileCurrent)
             let episodes = try await orderedSeriesPlaylistEpisodeIDs(for: exact, whileCurrent: whileCurrent)
             seed = .series(id: exact.id.lowercased(), episodeIDs: episodes)
@@ -368,6 +376,13 @@ struct LibraryListsClient {
                   let seed = page.items.first, seed.type == type,
                   seed.id.caseInsensitiveCompare(id) == .orderedSame else { throw MediaServerError.invalidResponse }
             if let seasonID, seed.seasonID != seasonID || seed.seriesID != seriesID {
+                throw MediaServerError.invalidResponse
+            }
+        case .recordedEpisode(let episode):
+            let entries = try await orderedPlaylistPageItems(path: ["Playlists", playlist.id, "Items"], whileCurrent: whileCurrent)
+            guard entries.count == 1, let entry = entries.first, entry.type == "Episode",
+                  entry.id.caseInsensitiveCompare(episode.id) == .orderedSame,
+                  entry.seriesID == episode.seriesID, entry.seasonID == episode.seasonID else {
                 throw MediaServerError.invalidResponse
             }
         case .series(let id, let episodeIDs):
@@ -419,18 +434,25 @@ struct LibraryListsClient {
     @MainActor
     func submitOwnedPrivateRecordedEpisodeAddition(_ addition: RecordedEpisodePlaylistAddition,
                                                     whileCurrent: @MainActor () -> Bool) async throws {
-        try checkPlaylistScope(whileCurrent)
-        let recording = try await LiveTVClient(session: server.session).recordedItem(id: addition.item.id)
-        try checkPlaylistScope(whileCurrent)
-        guard let saved = recording.completedPlaylistEpisode,
-              saved.id.caseInsensitiveCompare(addition.item.id) == .orderedSame,
-              saved.seriesID == addition.item.seriesID, saved.seasonID == addition.item.seasonID else {
-            throw MediaServerError.invalidResponse
-        }
+        let saved = try await revalidateCompletedPlaylistRecording(addition.item, whileCurrent: whileCurrent)
         guard try await isOwnedPrivatePlaylist(addition.list) else { throw MediaServerError.http(403) }
         let mutation = try request(.add(kind: .playlist, listID: addition.list.id, itemID: saved.id))
         let (bytes, _) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
         bytes.task.cancel()
+    }
+
+    @MainActor
+    private func revalidateCompletedPlaylistRecording(_ episode: MediaItem,
+                                                     whileCurrent: @MainActor () -> Bool) async throws -> MediaItem {
+        try checkPlaylistScope(whileCurrent)
+        let recording = try await LiveTVClient(session: server.session).recordedItem(id: episode.id)
+        try checkPlaylistScope(whileCurrent)
+        guard let saved = recording.completedPlaylistEpisode,
+              saved.id.caseInsensitiveCompare(episode.id) == .orderedSame,
+              saved.seriesID == episode.seriesID, saved.seasonID == episode.seasonID else {
+            throw MediaServerError.invalidResponse
+        }
+        return saved
     }
 
     @MainActor

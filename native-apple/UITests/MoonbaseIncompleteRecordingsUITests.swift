@@ -778,7 +778,7 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
             tap(add)
             XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(owned.waitForExistence(timeout: 8), app.debugDescription)
-            XCTAssertFalse(publicList.exists || peerList.exists || app.buttons["library-list.create"].exists, app.debugDescription)
+            XCTAssertFalse(publicList.exists || peerList.exists, app.debugDescription)
         }
 
         func dismissPicker() {
@@ -1434,8 +1434,7 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
             XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(owned.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertFalse(app.buttons["library-list.item." + stock.publicPlaylist].exists
-                           || app.buttons["library-list.item." + stock.peerPlaylist].exists
-                           || app.buttons["library-list.create"].exists, app.debugDescription)
+                           || app.buttons["library-list.item." + stock.peerPlaylist].exists, app.debugDescription)
         }
 
         func expectPickerReturn() {
@@ -1465,14 +1464,13 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         XCTAssertTrue(watched.exists && goToSeries.exists, app.debugDescription)
 
         openPicker()
-        expectFocus(owned)
         remote.press(.menu)
         expectPickerReturn()
         expectUnchanged(try await state())
 
         openPicker()
         let beforeRefusal = try await state("stale-private")
-        select(owned, moving: [.down, .up])
+        select(owned, moving: moveList)
         let refused = try await observed {
             $0.events.dropFirst(beforeRefusal.events.count).contains {
                 $0.path == choicesPath && $0.authorized && $0.staleVisibility
@@ -1486,7 +1484,7 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         _ = try await state("allow")
         openPicker()
         let beforeAdd = try await state("verify-after-add")
-        select(owned, moving: [.down, .up])
+        select(owned, moving: moveList)
         XCTAssertTrue(verify.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(picker.exists && !owned.isEnabled, app.debugDescription)
         let uncertain = try await state()
@@ -1903,6 +1901,303 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
             }
         }
         return colored > 250
+    }
+
+    // Pinned DVR Details uses one private Create and Add with the exact completed saved Episode.
+    @MainActor
+    func testStockJellyfinCreatesOnePrivatePlaylistWithItsExactCompletedDVRRecording() async throws {
+        struct Receipt: Decodable {
+            struct Member: Decodable, Equatable {
+                let id: String
+                let type: String
+                let series: String
+                let season: String
+            }
+
+            struct Created: Decodable {
+                let id: String
+                let name: String
+                let isPublic: Bool
+                let ownerAuthorized: Bool
+                let peerStatus: Int
+                let members: [Member]
+            }
+
+            struct Event: Decodable {
+                let method: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let viewer: String?
+                let ordered: Bool
+                let name: String?
+                let ids: [String]?
+                let isPublic: Bool?
+            }
+
+            let viewer: String
+            let recording: String
+            let title: String
+            let series: String
+            let season: String
+            let existing: String
+            let publicList: String
+            let peerList: String
+            let liveTitle: String
+            let liveTimer: String
+            let liveStatus: String
+            let tunerOpens: Int
+            let events: [Event]
+            let playback: [String]
+            let otherWrites: [String]
+            let existingPreserved: Bool
+            let created: Created?
+
+            var creates: [Event] { events.filter { $0.method == "POST" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_DVR_CREATE_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = env["MOONFIN_DVR_CREATE_KEY"], let playlistName = env["MOONFIN_DVR_CREATE_NAME"] else {
+            throw XCTSkip("Run with the disposable signed stock Jellyfin DVR playlist creation fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var value = try await state()
+            while !predicate(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                value = try await state()
+            }
+            XCTAssertTrue(predicate(value), "Expected the exact authenticated DVR request.")
+            return value
+        }
+
+        let stock = try await state()
+        XCTAssertEqual(stock.liveStatus, "InProgress")
+        #if os(iOS)
+        let password = try XCTUnwrap(env["MOONFIN_DVR_CREATE_PASSWORD"])
+        let app = openStockRecordingDetails(address: address, password: password, title: stock.title)
+        let recordings = app.navigationBars["Recordings"]
+        #else
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let recordings = app.navigationBars["All Recordings"]
+        let downAndUp = Array(repeating: XCUIRemote.Button.down, count: 10) + Array(repeating: .up, count: 10)
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(stock.viewer)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func expectFocus(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription,
+                           file: file, line: line)
+        }
+
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            expectFocus(control, file: file, line: line)
+            remote.press(.select)
+        }
+
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !focused(home) && !focused(libraries) { remote.press(.up) }
+        if !focused(libraries) { remote.press(.right) }
+        expectFocus(libraries)
+        let liveTV = app.navigationBars["Libraries"].buttons
+            .matching(NSPredicate(format: "label IN %@", ["tv", "Live TV"])).firstMatch
+        if !liveTV.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(liveTV, moving: [.down, .up, .left, .left, .left])
+        select(app.cells["Recordings"].firstMatch, moving: [.down, .down, .up])
+        select(app.cells["All Recordings"].firstMatch, moving: [.down, .up])
+        select(app.buttons[stock.title].firstMatch, moving: downAndUp)
+        #endif
+        defer { app.terminate() }
+
+        let details = app.navigationBars[stock.title]
+        let picker = app.navigationBars["Add to Playlist"]
+        let add = app.buttons["dvr.recording.playlist"].firstMatch
+        let create = app.buttons["library-list.create"].firstMatch
+        let name = app.textFields["library-list.name"].firstMatch
+        let existing = app.buttons["library-list.item." + stock.existing].firstMatch
+        let episodePath = "/LiveTv/Recordings/" + stock.recording
+
+        func press(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            #if os(iOS)
+            reveal(control, in: app)
+            tap(control)
+            #else
+            select(control, moving: downAndUp, file: file, line: line)
+            #endif
+        }
+
+        func openPicker() {
+            press(add)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8) && name.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(app.staticTexts["library-list.seed-title"].firstMatch.label, stock.title)
+            XCTAssertTrue(existing.waitForExistence(timeout: 8) && !create.isEnabled, app.debugDescription)
+            XCTAssertFalse(app.buttons["library-list.item." + stock.publicList].exists
+                           || app.buttons["library-list.item." + stock.peerList].exists, app.debugDescription)
+        }
+
+        func enterName() {
+            press(name)
+            #if os(tvOS)
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 8), app.debugDescription)
+            name.typeText(" " + playlistName + " ")
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), app.debugDescription)
+            #else
+            name.typeText(" " + playlistName + " ")
+            #endif
+            XCTAssertTrue(picker.exists && create.isEnabled, app.debugDescription)
+        }
+
+        func expectPickerReturn() {
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(details.exists, app.debugDescription)
+            #if os(tvOS)
+            expectFocus(add)
+            #endif
+        }
+
+        func returnToRow(_ title: String) {
+            let bar = app.navigationBars[title]
+            #if os(iOS)
+            tap(bar.buttons.firstMatch)
+            #else
+            remote.press(.menu)
+            #endif
+            XCTAssertTrue(bar.waitForNonExistence(timeout: 8) && recordings.exists, app.debugDescription)
+            let row = app.buttons[title].firstMatch
+            XCTAssertTrue(row.exists, app.debugDescription)
+            #if os(tvOS)
+            expectFocus(row)
+            #endif
+        }
+
+        func expectOtherState(_ current: Receipt) {
+            XCTAssertEqual(current.liveStatus, stock.liveStatus)
+            XCTAssertEqual(current.liveTimer, stock.liveTimer)
+            XCTAssertEqual(current.tunerOpens, stock.tunerOpens)
+            XCTAssertTrue(current.existingPreserved && current.playback.isEmpty && current.otherWrites.isEmpty)
+        }
+
+        func expectNoCreate(_ current: Receipt) {
+            XCTAssertTrue(current.creates.isEmpty)
+            XCTAssertNil(current.created)
+            expectOtherState(current)
+        }
+
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["dvr.recording.goToSeries"].exists && app.buttons["dvr.recording.watched"].exists,
+                      app.debugDescription)
+        openPicker()
+        enterName()
+        #if os(iOS)
+        tap(picker.buttons["Cancel"])
+        #else
+        remote.press(.menu)
+        #endif
+        expectPickerReturn()
+        expectNoCreate(try await state())
+
+        openPicker()
+        enterName()
+        let beforeRefusal = try await state("deny-recording")
+        press(create)
+        let refused = try await observed {
+            $0.events.dropFirst(beforeRefusal.events.count).contains {
+                $0.path == episodePath && $0.viewer == stock.viewer && $0.authorized && $0.status == 403
+            }
+        }
+        expectNoCreate(refused)
+        XCTAssertTrue(picker.exists && create.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+
+        let beforeCreate = try await state("withhold-receipt")
+        press(create)
+        XCTAssertTrue(create.wait(for: \.label, toEqual: "Verify Playlist", timeout: 10), app.debugDescription)
+        XCTAssertTrue(picker.exists && !name.isEnabled && !existing.isEnabled, app.debugDescription)
+        XCTAssertTrue(create.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+        let beforeVerify = try await state()
+        let created = try XCTUnwrap(beforeVerify.created)
+        let writes = beforeVerify.creates
+        XCTAssertEqual(writes.count, 1)
+        let write = try XCTUnwrap(writes.first)
+        XCTAssertEqual(write.path, "/Playlists")
+        XCTAssertEqual(write.viewer, stock.viewer)
+        XCTAssertEqual(write.name, playlistName)
+        XCTAssertEqual(write.ids, [stock.recording])
+        XCTAssertEqual(write.isPublic, false)
+        XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+
+        let events = Array(beforeVerify.events.dropFirst(beforeCreate.events.count))
+        let mutation = try XCTUnwrap(events.firstIndex { $0.method == "POST" })
+        let route = "/Playlists/" + created.id
+        let viewerItems = "/Users/" + stock.viewer + "/Items/"
+        for path in [episodePath, viewerItems + stock.recording, viewerItems + stock.series, viewerItems + stock.season] {
+            XCTAssertTrue(events.prefix(mutation).contains {
+                $0.path == path && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+            }, "Missing exact authorized DVR seed read for \(path).")
+        }
+        func orderedMembership(_ event: Receipt.Event, status: Int) -> Bool {
+            event.path == route + "/Items" && event.ordered && event.viewer == stock.viewer
+                && event.authorized && event.status == status
+        }
+
+        XCTAssertTrue(events.dropFirst(mutation + 1).contains { orderedMembership($0, status: 503) })
+        press(create)
+        expectPickerReturn()
+        let after = try await state()
+        XCTAssertEqual(after.creates.count, 1)
+        let verifyEvents = after.events.dropFirst(beforeVerify.events.count)
+        XCTAssertTrue(verifyEvents.contains { orderedMembership($0, status: 200) })
+        XCTAssertTrue(verifyEvents.contains { $0.path == route + "/Users" && $0.authorized && $0.status == 200 })
+        let final = try XCTUnwrap(after.created)
+        XCTAssertEqual(final.id, created.id)
+        XCTAssertEqual(final.name, playlistName)
+        XCTAssertFalse(final.isPublic)
+        XCTAssertTrue(final.ownerAuthorized)
+        XCTAssertTrue([403, 404].contains(final.peerStatus))
+        XCTAssertEqual(final.members, [.init(id: stock.recording, type: "Episode", series: stock.series, season: stock.season)])
+        expectOtherState(after)
+
+        returnToRow(stock.title)
+        press(app.buttons[stock.liveTitle].firstMatch)
+        XCTAssertTrue(app.navigationBars[stock.liveTitle].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["dvr.recording.play"].exists, app.debugDescription)
+        XCTAssertFalse(add.exists, app.debugDescription)
+        returnToRow(stock.liveTitle)
+        let finalState = try await state()
+        XCTAssertEqual(finalState.creates.count, 1)
+        expectOtherState(finalState)
     }
 
     #if os(iOS)
