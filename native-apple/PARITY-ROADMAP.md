@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Series Library Create and Add to Playlist | Audit stock private creation with exact ordered Series expansion | Verify complete episodes, one create and safe readback on iPhone and Apple TV. |
-| Jellyfin Apple TV saved DVR series navigation | Reuse exact recorded Series and Season from iPhone | Verify saved siblings and native Siri return to the originating recording. |
+| Jellyfin Apple TV completed DVR Watched | Reuse exact completed-recording viewer actions from iPhone | Verify both toggle states, same Siri focus and unchanged peer data. |
 | Jellyfin iPhone alternate Movie Details Chapters | Audit exact tagged chapter artwork and Play From Chapter | Verify the selected edition's images, exact original EDL clock and Back. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV saved recording Go to Series, `c7b7dc4ec`. Two signed stock checks verified the exact recorded Series and Season, both saved episodes, refused and delayed response handling, and one Siri Menu press per screen through the original record to Recordings. The focused run verified the nested Back repair. No writes or playback started. Dedicated resources were retired.
 
 - Jellyfin iPhone and Apple TV Movie Library and Episode Details Create and Add, `65ceaa4d9`. Signed stock verified one private create per deliberate action, exact sole membership, refused Season access without writes, and read-only Verify after interrupted accepted readback. Both returned to the original cards. No playback ran, and dedicated resources were retired.
 
