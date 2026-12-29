@@ -82,6 +82,10 @@ final class Accounts {
     private(set) var siloStartup: SiloStartupDestination?
     private var preferredStartupAccountID: String?
     private var startupAccount: ServerSession?
+    #if os(iOS)
+    private(set) var jellyfinTitleStartupAccount: ServerSession?
+    private(set) var jellyfinTitleRestoredRevision: UUID?
+    #endif
     var error: String?
     let deviceID: String
 
@@ -136,6 +140,12 @@ final class Accounts {
             let accountID = self.kidsMode.isEnabled ? self.kidsMode.lockedAccountID : preferredAccountID
             startupAccount = saved.first { $0.accountID == accountID && !requiresFreshAuthentication(for: $0) }
             isRestoring = startupAccount != nil
+            #if os(iOS)
+            if let startupAccount, startupAccount.kind == .jellyfin, !self.kidsMode.isEnabled,
+               startupAccount.accountID == defaults.string(forKey: "activeAccount") {
+                jellyfinTitleStartupAccount = startupAccount
+            }
+            #endif
             if !self.kidsMode.isEnabled, startupAccount == nil, let preferredAccountID,
                let reference = startupSiloReference(), reference.id == preferredAccountID,
                let saved = try siloStore.accounts().first(where: { $0.id == reference.savedAccountID }) {
@@ -442,9 +452,19 @@ final class Accounts {
     func restoreStartupAccount() async {
         guard let account = startupAccount else { return }
         startupAccount = nil
-        defer { isRestoring = false }
+        defer {
+            #if os(iOS)
+            jellyfinTitleStartupAccount = nil
+            #endif
+            isRestoring = false
+        }
         do {
-            _ = try await unlockSaved(account)
+            guard try await unlockSaved(account) == .accepted else { return }
+            #if os(iOS)
+            if let expected = jellyfinTitleStartupAccount, active == expected {
+                jellyfinTitleRestoredRevision = activeProfileRevision
+            }
+            #endif
         } catch where Task.isCancelled || error is CancellationError {
             return
         } catch {

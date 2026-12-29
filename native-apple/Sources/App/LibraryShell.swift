@@ -47,6 +47,7 @@ struct MoonfinLibraryShell: View {
     @State private var catalog: CatalogModel
     @State private var selectedTab: DestinationTab
     @State private var initialFederatedItem: MediaItem?
+    @State private var initialRestoredJellyfinTitle: MediaItem?
     @State private var initialFederatedGenre: GenreCategory?
     @State private var initialFederatedPlayback: NativeMediaBarActivation.Intent?
     @State private var opensInitialFederatedHomeActivityDetails = false
@@ -184,7 +185,7 @@ struct MoonfinLibraryShell: View {
         return WatchPartySource(session: session, companion: moonbaseEndpoint)
     }
 
-    init(accounts: Accounts, session: ServerSession?, demo: Bool) {
+    init(accounts: Accounts, session: ServerSession?, demo: Bool, initialRestoredJellyfinTitle: MediaItem? = nil) {
         self.accounts = accounts
         self.session = session
         self.demo = demo
@@ -192,6 +193,7 @@ struct MoonfinLibraryShell: View {
         let hit = accounts.federatedSearchDestination
         let item = hit?.session == session ? hit?.item : nil
         _initialFederatedItem = State(initialValue: item)
+        _initialRestoredJellyfinTitle = State(initialValue: initialRestoredJellyfinTitle)
         _initialFederatedPlayback = State(initialValue: session.flatMap { accounts.federatedHomePlaybackIntent(for: $0) })
         #if os(tvOS)
         _opensInitialFederatedHomeActivityDetails = State(initialValue: session.map { accounts.opensFederatedHomeActivityDetails(for: $0) } == true)
@@ -204,7 +206,7 @@ struct MoonfinLibraryShell: View {
         case .libraries: .libraries
         default: .search
         }
-        _selectedTab = State(initialValue: item == nil && genre == nil ? .home : foreignTab)
+        _selectedTab = State(initialValue: initialRestoredJellyfinTitle != nil || (item == nil && genre == nil) ? .home : foreignTab)
         _syncPlay = State(initialValue: session.flatMap { $0.kind == .jellyfin ? SyncPlayCoordinator(session: $0) : nil })
     }
 
@@ -263,6 +265,7 @@ struct MoonfinLibraryShell: View {
             .environment(\.kidsModePolicy, kidsModePolicy)
             .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
+                initialRestoredJellyfinTitle = nil
                 initialFederatedItem = nil
                 initialFederatedGenre = nil
                 initialFederatedPlayback = nil
@@ -707,9 +710,9 @@ struct MoonfinLibraryShell: View {
     private var tabs: some View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
-                CatalogNavigation(initialItem: selectedTab == .home ? initialFederatedItem : nil,
+                CatalogNavigation(initialItem: initialRestoredJellyfinTitle ?? (selectedTab == .home ? initialFederatedItem : nil),
                                   initialGenre: initialFederatedGenre, initialPlayback: initialFederatedPlayback, genreCatalog: catalog,
-                                  opensInitialHomeActivityDetails: opensInitialFederatedHomeActivityDetails,
+                                  opensInitialHomeActivityDetails: initialRestoredJellyfinTitle != nil || opensInitialFederatedHomeActivityDetails,
                                   initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: homeRemote, remoteEnabled: remoteControlActive,
                                   notifiedItem: notifiedItem(for: .home), canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
@@ -763,6 +766,7 @@ struct MoonfinLibraryShell: View {
                 }
                 .task {
                     if selectedTab == .home {
+                        initialRestoredJellyfinTitle = nil
                         initialFederatedItem = nil
                         initialFederatedGenre = nil
                         initialFederatedPlayback = nil
@@ -898,8 +902,7 @@ struct MoonfinLibraryShell: View {
               let item = try? await delivery.link.resolve(on: session), !Task.isCancelled,
               jellyfinTitleDelivery.wrappedValue?.id == delivery.id, playback == nil else { return }
         #if os(iOS)
-        guard ["Movie", "Series", "Episode"].contains(item.type), !item.isTrailer,
-              item.isVirtualItem != true, item.isMissing != true, item.isPlaceholder != true else { return }
+        guard JellyfinTitleLink.canDisplayOnIPhone(item) else { return }
         let request = NotifiedLibraryItem(item: item, session: session, companion: nil, profileRevision: revision)
         #else
         var request = NotifiedLibraryItem(item: item, session: session, companion: nil, profileRevision: revision)

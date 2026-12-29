@@ -170,6 +170,119 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(finished.opened, rejected + ["missing", "redirect", "unsupported", "movie", "series", "episode"])
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneColdTitleLinksUseOnlyTheRestoredViewer() async throws {
+        struct Stock: Decodable {
+            struct Title: Decodable { let id: String; let title: String }
+            let movie: Title
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable { let item: String; let status: Int; let authorized: Bool }
+            struct Restore: Decodable { let name: String; let authorized: Bool; let released: Bool }
+            let details: [Read]
+            let startup: [Restore]
+            let signIns: Int
+            let transport: [String]
+            let writes: [String]
+        }
+        let prefix = "MOONFIN_IPHONE_TITLE_LINK_"
+        let environment = ProcessInfo.processInfo.environment
+        guard let origin = environment[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let address = environment[prefix + "SERVER"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let raw = environment[prefix + "STOCK"],
+              let user = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run with the stock iPhone Jellyfin cold title link fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func request(_ action: String = "state", post: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/" + action))
+            if post { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let home = app.navigationBars["Home"]
+        let details = app.navigationBars["Details"]
+        defer { app.terminate() }
+
+        func launchFromLink(_ action: String) async throws {
+            if app.state != .notRunning { app.terminate() }
+            XCTAssertTrue(app.wait(for: .notRunning, timeout: 5))
+            _ = try await request("open/" + action, post: true)
+            let confirmation = springboard.alerts.containing(.button, identifier: "Open").firstMatch
+            if confirmation.waitForExistence(timeout: 2) {
+                confirmation.buttons["Open"].tap()
+                XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5), springboard.debugDescription)
+            }
+        }
+        func releaseStartup(for action: String, previousReadCount: Int = 0) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            var state = try await request()
+            while !state.startup.contains(where: { $0.name == action }), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                state = try await request()
+            }
+            let restore = try XCTUnwrap(state.startup.first { $0.name == action })
+            XCTAssertTrue(restore.authorized)
+            XCTAssertFalse(restore.released)
+            XCTAssertEqual(state.details.count, previousReadCount)
+            _ = try await request("release-startup", post: true)
+        }
+
+        // XCUITest installs the application under test on its first launch.
+        app.launch()
+        let welcome = app.buttons["setup.continue"]
+        XCTAssertTrue(welcome.waitForExistence(timeout: 15), app.debugDescription)
+        try await launchFromLink("signed-out")
+        XCTAssertTrue(welcome.waitForExistence(timeout: 15), app.debugDescription)
+        welcome.tap()
+        let skipSetup = app.buttons["setup.appearance.skip"]
+        XCTAssertTrue(skipSetup.waitForExistence(timeout: 8), app.debugDescription)
+        skipSetup.tap()
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+        XCTAssertTrue(home.waitForExistence(timeout: 12) && !details.exists, app.debugDescription)
+        let signInState = try await request()
+        XCTAssertTrue(signInState.details.isEmpty && signInState.startup.isEmpty)
+        XCTAssertEqual(signInState.signIns, 1)
+
+        for name in ["wrong-viewer", "wrong-prefix", "missing-viewer"] {
+            try await launchFromLink(name)
+            try await releaseStartup(for: name)
+            XCTAssertTrue(home.waitForExistence(timeout: 15) && !details.exists, app.debugDescription)
+            let rejected = try await request()
+            XCTAssertTrue(rejected.details.isEmpty)
+            XCTAssertEqual(rejected.signIns, 1)
+        }
+
+        try await launchFromLink("movie")
+        try await releaseStartup(for: "movie")
+        XCTAssertTrue(details.waitForExistence(timeout: 15), app.debugDescription)
+        let title = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", stock.movie.title
+        )).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+        details.buttons["BackButton"].tap()
+        XCTAssertTrue(home.waitForExistence(timeout: 8) && !details.exists, app.debugDescription)
+        let accepted = try await request()
+        XCTAssertTrue(accepted.details.contains { $0.item == stock.movie.id && $0.authorized && $0.status == 200 })
+
+        try await launchFromLink("pin-protected")
+        try await releaseStartup(for: "pin-protected", previousReadCount: accepted.details.count)
+        let savedAccount = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", user)).firstMatch
+        XCTAssertTrue(savedAccount.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(details.exists || home.exists, app.debugDescription)
+        let final = try await request()
+        XCTAssertEqual(final.details.count, accepted.details.count)
+        XCTAssertEqual(final.signIns, 1)
+        XCTAssertTrue(final.writes.isEmpty && final.transport.isEmpty)
+    }
+
     // Translates Search's context action and the Series/episode distinction in item_detail_screen.dart.
     @MainActor
     func testStockJellyfinIPhoneSearchSeriesAndEpisodesPlayTheExactAuthorizedChild() async throws {

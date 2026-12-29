@@ -59,6 +59,13 @@ struct JellyfinTitleLink: Equatable {
                 == URLComponents(url: savedURL, resolvingAgainstBaseURL: false)?.percentEncodedPath
     }
 
+    #if os(iOS)
+    static func canDisplayOnIPhone(_ item: MediaItem) -> Bool {
+        ["Movie", "Series", "Episode"].contains(item.type) && !item.isTrailer
+            && item.isVirtualItem != true && item.isMissing != true && item.isPlaceholder != true
+    }
+    #endif
+
     func resolve(on session: ServerSession) async throws -> MediaItem {
         guard permits(session) else { throw MediaServerError.invalidURL }
         var request = try MediaServer(session: session).request(for: .detail(itemID))
@@ -163,6 +170,8 @@ private struct MoonfinRootView: View {
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followEnabled = true
     @AppStorage(OfflineDownloadQuality.smartDefaultKey) private var smartDefaultQuality = OfflineDownloadQuality.original.rawValue
     @State private var hasEnteredForeground = false
+    @State private var pendingStartupTitle: JellyfinTitleLink?
+    @State private var restoredStartupTitle: (item: MediaItem, revision: UUID)?
 
     private var recoveredDownloadNoticeOwner: String? {
         guard !demo, hasEnteredForeground, !accounts.isRestoring, !accounts.kidsMode.isEnabled else { return nil }
@@ -200,6 +209,24 @@ private struct MoonfinRootView: View {
     }
     #endif
 
+    private var openingProfile: Bool {
+        #if os(iOS)
+        accounts.isRestoring || pendingStartupTitle != nil
+        #else
+        accounts.isRestoring
+        #endif
+    }
+
+    private var initialRestoredJellyfinTitle: MediaItem? {
+        #if os(iOS)
+        guard let restoredStartupTitle, restoredStartupTitle.revision == accounts.activeProfileRevision,
+              !accounts.kidsMode.isEnabled else { return nil }
+        return restoredStartupTitle.item
+        #else
+        nil
+        #endif
+    }
+
     private var canRestoreStartupAccount: Bool {
         #if os(iOS)
         hasEnteredForeground
@@ -217,10 +244,11 @@ private struct MoonfinRootView: View {
                 } else {
                     MoonfinLibraryShell(accounts: accounts, session: nil, demo: true)
                 }
-            } else if accounts.isRestoring {
+            } else if openingProfile {
                 ProgressView("Opening Profile…")
             } else if let session = accounts.active {
-                MoonfinLibraryShell(accounts: accounts, session: session, demo: false)
+                MoonfinLibraryShell(accounts: accounts, session: session, demo: false,
+                                    initialRestoredJellyfinTitle: initialRestoredJellyfinTitle)
                     .id(session.accountID)
             } else if accounts.kidsMode.isEnabled {
                 KidsModeLockedProfileView(accounts: accounts)
@@ -248,6 +276,9 @@ private struct MoonfinRootView: View {
             await accounts.restoreStartupAccount()
         }
         #if os(iOS)
+        .task(id: accounts.isRestoring ? nil : pendingStartupTitle) {
+            await resolveRestoredStartupTitle()
+        }
         .task(id: recoveredDownloadNoticeOwner) {
             guard let owner = recoveredDownloadNoticeOwner else { return }
             await downloads.deliverRecoveredDownloadNotices(for: owner)
@@ -271,6 +302,7 @@ private struct MoonfinRootView: View {
             #endif
             #if os(iOS)
             if !demo, let previous, previous != id {
+                restoredStartupTitle = nil
                 DownloadStorageAlerts.shared.closeProfile(previous)
                 DownloadActivity.shared.closeProfile(previous)
                 Task { await DownloadTerminalNotices.shared.closeProfile(previous) }
@@ -301,8 +333,15 @@ private struct MoonfinRootView: View {
                   let link = JellyfinTitleLink(url) else { return }
             #if os(iOS)
             guard UIDevice.current.userInterfaceIdiom == .phone,
-                  link.action == .display, link.server != nil,
-                  let active = accounts.active, link.permits(active) else { return }
+                  link.action == .display, link.server != nil else { return }
+            pendingStartupTitle = nil
+            guard let active = accounts.active else {
+                guard link.viewerID != nil, let expected = accounts.jellyfinTitleStartupAccount,
+                      link.permits(expected) else { return }
+                pendingStartupTitle = link
+                return
+            }
+            guard link.permits(active) else { return }
             #endif
             jellyfinTitleDelivery = .init(link: link, profileRevision: accounts.active.map { _ in accounts.activeProfileRevision })
         }
@@ -311,6 +350,23 @@ private struct MoonfinRootView: View {
         }
         #endif
     }
+
+    #if os(iOS)
+    private func resolveRestoredStartupTitle() async {
+        guard !accounts.isRestoring, let link = pendingStartupTitle else { return }
+        defer {
+            if pendingStartupTitle == link { pendingStartupTitle = nil }
+        }
+        let revision = accounts.activeProfileRevision
+        guard !demo, !accounts.kidsMode.isEnabled, !accounts.alwaysAuthenticate,
+              let active = accounts.active, accounts.jellyfinTitleRestoredRevision == revision,
+              let item = try? await link.resolve(on: active), JellyfinTitleLink.canDisplayOnIPhone(item),
+              !Task.isCancelled, pendingStartupTitle == link, accounts.active == active,
+              accounts.activeProfileRevision == revision, !accounts.kidsMode.isEnabled,
+              !accounts.alwaysAuthenticate else { return }
+        restoredStartupTitle = (item, revision)
+    }
+    #endif
 
     private func finishDemoWelcome() {
         finishedDemoWelcome = true

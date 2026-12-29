@@ -11,7 +11,7 @@ import runpy
 import secrets
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 import time
 from urllib.parse import urlencode, urlsplit
 
@@ -24,6 +24,10 @@ PREFIX = "/catalog"
 REDIRECT_ID = "5" * 32
 MISSING_ID = "6" * 32
 TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneOpensOnlyExactCurrentTitleDisplayLinks"
+
+
+COLD_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneColdTitleLinksUseOnlyTheRestoredViewer"
+COLD_HOLDS = {"wrong-viewer", "wrong-prefix", "missing-viewer", "movie", "pin-protected"}
 
 
 def prepare(root, address):
@@ -154,6 +158,67 @@ class TitleLinkRelay(BROWSE["LibraryRelay"]):
                 self.server.receipt["details"].append(dict(item=parts[3], status=status, authorized=authorized))
 
 
+class ColdTitleLinkRelay(TitleLinkRelay):
+    def dispatch(self):
+        path = urlsplit(self.path).path
+        if path.startswith("/fixture/open/") and self.command == "POST":
+            name = path.rsplit("/", 1)[-1]
+            if self.headers.get("X-Moonfin-Fixture-Key") == self.server.fixture_key and name in COLD_HOLDS:
+                with self.server.lock:
+                    self.server.startup = (name, Event())
+        if path == "/fixture/release-startup" and self.command == "POST":
+            if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            with self.server.lock:
+                name, release = self.server.startup
+                if not any(row["name"] == name for row in self.server.receipt["startup"]):
+                    return self.reply(409)
+                release.set()
+                body = json.dumps(self.server.receipt).encode()
+            return self.reply(200, body)
+        return super().dispatch()
+
+    do_GET = do_POST = do_DELETE = do_PUT = do_HEAD = dispatch
+
+    def exchange(self):
+        server = self.server
+        if self.command == "GET" and urlsplit(self.path).path == "/Moonfin/Pin":
+            with server.lock:
+                if server.startup is None:
+                    hold = None
+                else:
+                    name, release = server.startup
+                    hold = None if any(row["name"] == name for row in server.receipt["startup"]) else {
+                        "name": name, "authorized": self.authorized(), "released": False,
+                    }
+                    if hold is not None:
+                        server.receipt["startup"].append(hold)
+            if hold is not None:
+                released = release.wait(timeout=4.5)
+                with server.lock:
+                    hold["released"] = released
+                if name == "pin-protected" and hold["authorized"]:
+                    # Jellyfin stock has no Moonfin PIN plugin. Exercise its documented status shape here.
+                    return self.reply(200, b'{"enabled":true}')
+        return super().exchange()
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if self.command == "POST" and path == "/Users/AuthenticateByName" and status == 200:
+            with self.server.lock:
+                self.server.receipt["signIns"] += 1
+
+
+def assert_cold_receipt(receipt, stock):
+    assert receipt["opened"] == ["signed-out", "wrong-viewer", "wrong-prefix", "missing-viewer", "movie", "pin-protected"]
+    assert receipt["writes"] == receipt["transport"] == [] and receipt["redirectFollowed"] == 0
+    assert receipt["signIns"] == 1
+    assert [row["name"] for row in receipt["startup"]] == receipt["opened"][1:]
+    assert all(row["authorized"] and row["released"] for row in receipt["startup"])
+    assert receipt["details"] and all(row == {"item": stock["movie"]["id"], "status": 200, "authorized": True}
+                                      for row in receipt["details"])
+
+
 def assert_receipt(receipt, stock):
     assert receipt["writes"] == receipt["transport"] == [] and receipt["redirectFollowed"] == 0
     assert all(row["authorized"] for row in receipt["details"])
@@ -167,6 +232,7 @@ def assert_receipt(receipt, stock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--cold", action="store_true", help="Run only the OS cold title display link scope.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -188,13 +254,19 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             admin, (viewer, username, password, peer), stock = prepare(root, address)
             print("Stock Jellyfin " + admin.request("/System/Info/Public")["Version"], flush=True)
-            with ThreadingHTTPServer(("127.0.0.1", 0), TitleLinkRelay) as relay:
+            handler = ColdTitleLinkRelay if args.cold else TitleLinkRelay
+            with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.viewer_id, relay.device = viewer, args.device
                 relay.fixture_key, relay.lock, relay.tokens = secrets.token_urlsafe(24), Lock(), set()
                 origin = f"http://127.0.0.1:{relay.server_port}"
                 relay.links = cases(origin + PREFIX, stock, viewer, peer)
                 relay.receipt = dict(opened=[], details=[], redirectFollowed=0, transport=[], writes=[])
+                if args.cold:
+                    relay.links.update({"signed-out": relay.links["movie"], "missing-viewer": relay.links["series"],
+                                        "pin-protected": relay.links["movie"]})
+                    relay.startup = None
+                    relay.receipt.update(startup=[], signIns=0)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 env = dict(os.environ, **{"TEST_RUNNER_MOONFIN_IPHONE_TITLE_LINK_" + key: value for key, value in {
@@ -206,7 +278,7 @@ def main():
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                         "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
-                        "-only-testing:" + TEST, "-resultBundlePath", str(args.result_bundle.resolve()),
+                        "-only-testing:" + (COLD_TEST if args.cold else TEST), "-resultBundlePath", str(args.result_bundle.resolve()),
                     ], check=True, env=env)
                     summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results",
                         "summary", "--path", str(args.result_bundle.resolve())]))
@@ -215,7 +287,7 @@ def main():
                     relay.shutdown()
                     thread.join()
                     args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
-                assert_receipt(relay.receipt, stock)
+                (assert_cold_receipt if args.cold else assert_receipt)(relay.receipt, stock)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 
