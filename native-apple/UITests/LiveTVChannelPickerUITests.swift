@@ -2474,8 +2474,14 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         try await runStandaloneGuideSeriesFixture(.recordSkipped)
     }
 
+    // The pinned Guide View Model creates the selected Program's timer and refreshes the current Guide.
+    @MainActor
+    func testStockJellyfinStandaloneGuideRecordsOnlyTheExactOrdinaryFutureAiring() async throws {
+        try await runStandaloneGuideSeriesFixture(.recordOrdinary)
+    }
+
     private enum StandaloneGuideSeriesScenario {
-        case cancel, edit, recordSkipped
+        case cancel, edit, recordSkipped, recordOrdinary
     }
 
     @MainActor
@@ -2492,10 +2498,12 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let sibling: Airing
             let other: Airing
             let single: Airing
+            let ordinary: Airing?
             let rule: String
             let skipped: Bool?
             let edits: Bool?
             let recordsSkipped: Bool?
+            let recordsOrdinary: Bool?
         }
         struct Receipt: Decodable {
             struct Event: Decodable {
@@ -2550,7 +2558,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
         guard (stock.edits == true) == (scenario == .edit),
-              (stock.recordsSkipped == true) == (scenario == .recordSkipped) else {
+              (stock.recordsSkipped == true) == (scenario == .recordSkipped),
+              (stock.recordsOrdinary == true) == (scenario == .recordOrdinary) else {
             throw XCTSkip("Run with the matching standalone Jellyfin Guide series fixture scenario.")
         }
         let rulePath = "/LiveTv/SeriesTimers/" + stock.rule
@@ -2746,6 +2755,97 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             XCTAssertFalse(cancelSeries.exists || skipStatus.exists, app.debugDescription)
             let final = try await receipt()
             XCTAssertEqual(final.writes.count, 2)
+            XCTAssertTrue(final.playback.isEmpty)
+            return
+        }
+
+        if scenario == .recordOrdinary {
+            let ordinary = try XCTUnwrap(stock.ordinary)
+            let exactProgramPath = "/LiveTv/Programs/" + ordinary.program
+            let defaultsPath = "/LiveTv/Timers/Defaults"
+
+            func expectOrdinaryAiring(scheduled: Bool) {
+                if scheduled {
+                    XCTAssertTrue(cancelSingle.waitForExistence(timeout: 10), app.debugDescription)
+                    XCTAssertFalse(record.exists, app.debugDescription)
+                } else {
+                    XCTAssertTrue(record.waitForExistence(timeout: 8), app.debugDescription)
+                    XCTAssertFalse(cancelSingle.exists, app.debugDescription)
+                }
+                XCTAssertFalse(skipStatus.exists || settings.exists || cancelSeries.exists, app.debugDescription)
+            }
+
+            let initial = open(ordinary)
+            expectOrdinaryAiring(scheduled: false)
+            back(initial)
+            let passive = try await receipt()
+            XCTAssertTrue(passive.writes.isEmpty && passive.playback.isEmpty)
+            XCTAssertFalse(try XCTUnwrap(passive.recordingReads).contains { $0.path == defaultsPath })
+
+            let details = open(ordinary)
+            expectOrdinaryAiring(scheduled: false)
+            _ = try await receipt("deny-program", method: "POST")
+            tap(record)
+            let refused = app.alerts["Recording"]
+            XCTAssertTrue(refused.waitForExistence(timeout: 8), app.debugDescription)
+            tap(refused.buttons["OK"])
+            XCTAssertTrue(refused.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(details.exists, app.debugDescription)
+            expectOrdinaryAiring(scheduled: false)
+            let denied = try await receipt()
+            XCTAssertTrue(denied.writes.isEmpty && denied.playback.isEmpty)
+            XCTAssertTrue(try XCTUnwrap(denied.recordingReads).contains {
+                $0.path == exactProgramPath && $0.status == 403 && $0.authorized
+            })
+
+            _ = try await receipt("allow-program", method: "POST")
+            tap(record)
+            expectOrdinaryAiring(scheduled: true)
+            XCTAssertTrue(details.exists, app.debugDescription)
+            let scheduled = try await receipt()
+            XCTAssertEqual(scheduled.writes.count, 1)
+            XCTAssertTrue(scheduled.playback.isEmpty)
+            let write = try XCTUnwrap(scheduled.reactivations?.first)
+            XCTAssertEqual(scheduled.reactivations?.count, 1)
+            XCTAssertEqual(write.program, ordinary.program)
+            XCTAssertTrue(write.status == 204 && write.authorized)
+            let actionReads = try XCTUnwrap(scheduled.recordingReads)
+                .dropFirst(try XCTUnwrap(denied.recordingReads).count).filter { $0.authorized && $0.status == 200 }
+            let beforePaths = Set(actionReads.filter { $0.afterWrites == 0 }.map(\.path))
+            XCTAssertTrue(Set(["/Users/Me", defaultsPath, exactProgramPath]).isSubset(of: beforePaths))
+            let afterPaths = actionReads.filter { $0.afterWrites == 1 }.map(\.path)
+            XCTAssertTrue(afterPaths.contains(exactProgramPath))
+            XCTAssertEqual(afterPaths.filter { $0.hasPrefix("/LiveTv/Timers/") && $0 != defaultsPath }.count, 1)
+            XCTAssertFalse(actionReads.contains { $0.path.hasPrefix("/LiveTv/SeriesTimers/") })
+            back(details)
+
+            var refreshed = try await receipt()
+            func sawGuideRefresh(_ snapshot: Receipt) -> Bool {
+                snapshot.recordingReads?.contains {
+                    $0.path == "/LiveTv/Programs" && $0.afterWrites == 1 && $0.authorized && $0.status == 200
+                } == true
+            }
+            for _ in 0..<30 where !sawGuideRefresh(refreshed) {
+                try await Task.sleep(for: .milliseconds(200))
+                refreshed = try await receipt()
+            }
+            XCTAssertTrue(sawGuideRefresh(refreshed))
+            let reopened = open(ordinary)
+            expectOrdinaryAiring(scheduled: true)
+            back(reopened)
+
+            let unrelated = open(stock.single)
+            expectOrdinaryAiring(scheduled: true)
+            back(unrelated)
+            let sibling = open(stock.sibling)
+            XCTAssertTrue(cancelSingle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(cancelSeries.exists, app.debugDescription)
+            back(sibling)
+            let other = open(stock.other)
+            XCTAssertTrue(cancelSingle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(cancelSeries.exists, app.debugDescription)
+            let final = try await receipt()
+            XCTAssertEqual(final.writes.count, 1)
             XCTAssertTrue(final.playback.isEmpty)
             return
         }

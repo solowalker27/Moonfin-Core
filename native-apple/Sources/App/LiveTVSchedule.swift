@@ -158,14 +158,13 @@ struct LiveTVStandaloneGuideTimer: Hashable {
 
 struct LiveTVStandaloneGuideSeries: Hashable {
     enum Failure: LocalizedError {
-        case changed, notConfirmed, editNotConfirmed, recordingNotConfirmed
+        case changed, notConfirmed, editNotConfirmed
 
         var errorDescription: String? {
             switch self {
             case .changed: String(localized: "The series recording or its selected airing changed. Reopen the guide to see its latest options.")
             case .notConfirmed: String(localized: "The server didn’t confirm that the series recording was canceled.")
             case .editNotConfirmed: String(localized: "The server hasn’t confirmed the updated series settings.")
-            case .recordingNotConfirmed: String(localized: "The server hasn’t confirmed this airing is scheduled.")
             }
         }
     }
@@ -179,6 +178,45 @@ struct LiveTVStandaloneGuideSeries: Hashable {
               let seriesID = program.seriesTimerID, !seriesID.isEmpty, seriesID != program.id else { return nil }
         id = seriesID
         airing = .init(programID: program.id, channelID: channelID, start: start)
+    }
+}
+
+enum LiveTVStandaloneGuideFutureRecording: Hashable {
+    case ordinary(ScheduledLiveTVRecording.Airing)
+    case skippedSeries(LiveTVStandaloneGuideSeries)
+
+    enum Failure: LocalizedError {
+        case changed, notConfirmed
+
+        var errorDescription: String? {
+            switch self {
+            case .changed: String(localized: "The selected airing or its recording changed. Reopen the guide to see its latest options.")
+            case .notConfirmed: String(localized: "The server hasn’t confirmed this airing is scheduled.")
+            }
+        }
+    }
+
+    init?(program: LiveTVProgram, channelID: String) {
+        if program.seriesTimerID != nil {
+            guard let rule = LiveTVStandaloneGuideSeries(program: program, channelID: channelID) else { return nil }
+            self = .skippedSeries(rule)
+        } else {
+            guard program.channelID == channelID, !channelID.isEmpty, !program.id.isEmpty,
+                  let start = program.start, let end = program.end, start < end else { return nil }
+            self = .ordinary(.init(programID: program.id, channelID: channelID, start: start))
+        }
+    }
+
+    var airing: ScheduledLiveTVRecording.Airing {
+        switch self {
+        case .ordinary(let airing): airing
+        case .skippedSeries(let series): series.airing
+        }
+    }
+
+    var seriesTimerID: String? {
+        if case .skippedSeries(let series) = self { return series.id }
+        return nil
     }
 }
 
@@ -380,11 +418,11 @@ extension LiveTVClient {
 
     #if os(iOS) || os(tvOS)
     @MainActor
-    func recordStandaloneSkippedSeriesAiring(_ target: LiveTVStandaloneGuideSeries, isCurrent: () -> Bool) async throws
+    func recordStandaloneFutureAiring(_ target: LiveTVStandaloneGuideFutureRecording, isCurrent: () -> Bool) async throws
         -> LiveTVProgram {
         try Task.checkCancellation()
         guard session.kind == .jellyfin, isCurrent(), target.airing.start > .now else {
-            throw LiveTVStandaloneGuideSeries.Failure.changed
+            throw LiveTVStandaloneGuideFutureRecording.Failure.changed
         }
 
         let defaultsRequest = try MediaServer(session: session).request(path: ["LiveTv", "Timers", "Defaults"], query: [
@@ -392,11 +430,11 @@ extension LiveTVClient {
         ])
         let defaultsResult = try await scheduleResponse(for: defaultsRequest)
         let settings = try JSONDecoder().decode(ScheduledLiveTVRecording.self, from: defaultsResult.data)
-        let current = try await standaloneGuideSeriesAiring(target, isCurrent: isCurrent)
+        let current = try await authorizedFutureGuideProgram(target, isCurrent: isCurrent)
         guard current.timerID == nil, target.airing.start > .now, settings.upcomingAiring == target.airing,
               settings.end == current.end, settings.seriesTimerID == nil,
               let defaults = try JSONSerialization.jsonObject(with: defaultsResult.data) as? [String: Any] else {
-            throw LiveTVStandaloneGuideSeries.Failure.changed
+            throw LiveTVStandaloneGuideFutureRecording.Failure.changed
         }
 
         let request = try recordingRequest(programID: target.airing.programID, defaults: defaults, seriesEpisodes: nil)
@@ -411,15 +449,39 @@ extension LiveTVClient {
             try Task.checkCancellation()
         }
 
-        let fresh = try await standaloneGuideSeriesAiring(target, isCurrent: isCurrent)
+        let fresh = try await authorizedFutureGuideProgram(target, isCurrent: isCurrent)
         guard let active = LiveTVStandaloneGuideTimer(program: fresh, channelID: target.airing.channelID, at: .now),
               let timer = try await exactScheduledRecording(active.id), active.matches(timer, at: .now),
-              timer.seriesTimerID == target.id, timer.end == fresh.end else {
-            throw LiveTVStandaloneGuideSeries.Failure.recordingNotConfirmed
+              timer.seriesTimerID == target.seriesTimerID, timer.end == fresh.end else {
+            throw LiveTVStandaloneGuideFutureRecording.Failure.notConfirmed
         }
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
         return fresh
+    }
+
+    @MainActor
+    private func authorizedFutureGuideProgram(_ target: LiveTVStandaloneGuideFutureRecording, isCurrent: () -> Bool) async throws
+        -> LiveTVProgram {
+        if case .skippedSeries(let series) = target {
+            return try await standaloneGuideSeriesAiring(series, isCurrent: isCurrent)
+        }
+
+        guard isCurrent() else { throw CancellationError() }
+        try await requireScheduledRecordingManagement()
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        let request = try MediaServer(session: session).request(path: ["LiveTv", "Programs", target.airing.programID], query: [
+            URLQueryItem(name: "UserId", value: session.userID),
+        ])
+        let result = try await scheduleResponse(for: request)
+        try Task.checkCancellation()
+        guard isCurrent() else { throw CancellationError() }
+        let program = try JSONDecoder().decode(LiveTVProgram.self, from: result.data)
+        guard LiveTVStandaloneGuideFutureRecording(program: program, channelID: target.airing.channelID) == target else {
+            throw LiveTVStandaloneGuideFutureRecording.Failure.changed
+        }
+        return program
     }
     #endif
 
