@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Home Genre Library picker | Reuse the signed exact-owner Home route and native Siri scope selection | Verify stale-page isolation, separate choices and Back to the exact Home card. |
-| Jellyfin Apple TV Search activity visibility | Reuse the signed device-local iPhone Hide actions and native Siri Search scope | Verify exact Movie or Episode visibility, focus and unchanged stock bookmarks and peer. |
+| Jellyfin iPhone Live TV and DVR workflow audit | Compare pinned user-facing recording and schedule routes with signed native stock behavior | Verify the next confirmed everyday gap through the existing authorized Jellyfin recording scope. |
 | Jellyfin Apple TV Chapter Previews for Direct Play | Audit canonical stock tagged artwork outside HLS | Verify exact authorization, readable previews, original EDL Jump and first Play/Pause with no transcode. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Search activity visibility, `4ba27f903`. Signed stock verified the three explicit device-local hides, exact Siri card focus, fresh Movie or Episode and Series scope, unchanged bookmarks and peer behavior, inert cancellation and zero server writes or playback. Dedicated resources were retired.
 
 - Jellyfin iPhone Home Genre Library picker, `29e6c5cc7`. Signed stock verified actual Home Genres entry, reuse of known authorized libraries, exact typed pages, stale prior Movie response isolation, independent grouping, exact Series Details and Back to the same Home card. No playback or viewer writes. Dedicated resources were retired.
 
