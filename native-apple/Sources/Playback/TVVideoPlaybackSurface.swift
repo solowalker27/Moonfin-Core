@@ -52,6 +52,7 @@ struct TVPlaybackChapter: Equatable {
 struct TVPlaybackChapterPreview: Equatable, Identifiable {
     let chapter: TVPlaybackChapter
     let artwork: PlaybackChapterArtwork
+    var alternateEditionID: String? = nil
 
     var id: Int { artwork.index }
 }

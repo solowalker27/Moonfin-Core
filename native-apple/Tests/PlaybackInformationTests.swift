@@ -831,6 +831,89 @@ final class PlaybackInformationTests: XCTestCase {
     }
     #endif
 
+    #if os(tvOS)
+    func testTVAlternateChapterPreviewsRequireExactAuthorizedEdition() async throws {
+        let base = try XCTUnwrap(URL(string: "https://media.example.test/jellyfin"))
+        let authorization = "MediaBrowser Token=\"fixture-viewer\""
+        let client = PlaybackNavigationClient(baseURL: base, authorization: authorization, userID: "viewer",
+                                              itemID: "root", sourceID: "alternate", serverKind: .jellyfin)
+        func model(_ id: String, sources: String, chapters: String) throws -> MediaItem {
+            try JSONDecoder().decode(MediaItem.self, from: Data("""
+            {"Id":"\(id)","Name":"Edition","Type":"Movie","MediaSources":[\(sources)],"Chapters":[\(chapters)]}
+            """.utf8))
+        }
+        let root = try model("root", sources: #"{"Id":"root"},{"Id":"alternate"},{"Id":"sibling"}"#,
+                             chapters: #"{"Name":"Root card","StartPositionTicks":0,"ImageTag":"root-tag"}"#)
+        let alternate = try model("alternate", sources: #"{"Id":"alternate"}"#, chapters: """
+        {"Name":"Tagged alternate","StartPositionTicks":170000000,"ImageTag":"alternate-tag"},
+        {"Name":"Untagged alternate","StartPositionTicks":290000000}
+        """)
+        let sibling = try model("sibling", sources: #"{"Id":"sibling"}"#,
+                                chapters: #"{"Name":"Sibling card","StartPositionTicks":170000000,"ImageTag":"sibling-tag"}"#)
+        var reads: [String] = []
+        let chapters = await client.loadTVAlternateEditionChapters { request in
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), authorization)
+            XCTAssertEqual(url.host, base.host)
+            XCTAssertTrue(url.path.hasPrefix("/jellyfin/Users/viewer/Items/"))
+            reads.append(url.lastPathComponent)
+            return url.lastPathComponent == "root" ? root : alternate
+        }
+        XCTAssertEqual(reads, ["root", "alternate"])
+        XCTAssertEqual(chapters.map(\.title), ["Tagged alternate", "Untagged alternate"])
+        XCTAssertEqual(chapters.map(\.imageTag), ["alternate-tag", nil])
+        let picture = PlaybackChapterArtwork(index: 0, start: 17, tag: "alternate-tag")
+        let request = try XCTUnwrap(client.chapterArtworkRequest(picture, alternateEditionID: chapters[0].verifiedArtworkItemID))
+        XCTAssertEqual(request.url?.path, "/jellyfin/Items/alternate/Images/Chapter/0")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), authorization)
+        XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?
+            .queryItems?.first(where: { $0.name == "tag" })?.value, "alternate-tag")
+        XCTAssertNil(client.chapterArtworkRequest(picture))
+        XCTAssertNil(client.chapterArtworkRequest(picture, alternateEditionID: "sibling"))
+
+        let mismatched = await client.loadTVAlternateEditionChapters { request in
+            request.url?.lastPathComponent == "root" ? root : sibling
+        }
+        XCTAssertTrue(mismatched.isEmpty)
+        let denied = await client.loadTVAlternateEditionChapters { request in
+            if request.url?.lastPathComponent == "root" { return root }
+            throw MediaServerError.http(403)
+        }
+        XCTAssertTrue(denied.isEmpty)
+        let outsideGroup = try model("root", sources: #"{"Id":"root"},{"Id":"sibling"}"#, chapters: "")
+        let absent = await client.loadTVAlternateEditionChapters { request in
+            XCTAssertEqual(request.url?.lastPathComponent, "root", "No unapproved alternate request.")
+            return outsideGroup
+        }
+        XCTAssertTrue(absent.isEmpty)
+
+        var playback = PlaybackRequest(title: "Edition", itemID: "root", serverURL: base, userID: "viewer",
+                                       authorization: authorization, accessToken: "fixture-viewer", usesJellyfinEDL: true,
+                                       mediaSourceID: "alternate", serverKind: .jellyfin)
+        playback.isMovie = true
+        func stream(_ path: String, source: String = "alternate", method: String = "DirectPlay",
+                    usesEncoder: Bool = false) throws -> PlaybackServer.Stream {
+            let url = try XCTUnwrap(URL(string: base.absoluteString + path))
+            return .init(url: url, sourceID: source, sessionID: "play-session", liveStreamID: nil,
+                         runtime: 35, method: method, usesServerEncoder: usesEncoder)
+        }
+        let exactDirect = try stream("/Videos/root/stream?Static=true&MediaSourceId=alternate&PlaySessionId=play-session")
+        let exactHLS = try stream("/videos/root/master.m3u8?MediaSourceId=alternate&PlaySessionId=play-session",
+                                  method: "Transcode", usesEncoder: true)
+        XCTAssertTrue(PlaybackNavigationClient.matchesTVAlternateChapterStream(exactDirect, request: playback))
+        XCTAssertTrue(PlaybackNavigationClient.matchesTVAlternateChapterStream(exactHLS, request: playback))
+        let wrongRoute = try stream("/Videos/sibling/stream?Static=true&MediaSourceId=alternate&PlaySessionId=play-session")
+        let wrongSource = try stream("/Videos/root/stream?Static=true&MediaSourceId=sibling&PlaySessionId=play-session")
+        let wrongSession = try stream("/Videos/root/stream?Static=true&MediaSourceId=alternate&PlaySessionId=old-session")
+        let ambiguous = try stream("/Videos/root/stream?Static=true&MediaSourceId=alternate&mediaSourceId=sibling&PlaySessionId=play-session")
+        for stream in [wrongRoute, wrongSource, wrongSession, ambiguous] {
+            XCTAssertFalse(PlaybackNavigationClient.matchesTVAlternateChapterStream(stream, request: playback))
+        }
+        playback.mediaSourceID = nil
+        XCTAssertFalse(PlaybackNavigationClient.matchesTVAlternateChapterStream(exactDirect, request: playback))
+    }
+    #endif
+
     func testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback() throws {
         let data = Data("""
         {

@@ -74,13 +74,16 @@ struct TitleChapter: Identifiable, Equatable {
         return list(entries, runtime: runtime, sourceID: source?.id)
     }
 
+    static func isJellyfinAlternateChapterSource(_ sourceID: String, of root: MediaItem) -> Bool {
+        guard root.type == "Movie", sourceID.caseInsensitiveCompare(root.id) != .orderedSame,
+              let groupedSources = root.mediaSources else { return false }
+        return groupedSources.filter({ $0.id.caseInsensitiveCompare(root.id) == .orderedSame }).count == 1
+            && groupedSources.filter({ $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }).count == 1
+    }
+
     static func verifiedJellyfinAlternateList(root: MediaItem, edition: MediaItem, sourceID: String) -> [TitleChapter] {
-        guard root.type == "Movie", edition.type == "Movie",
-              sourceID.caseInsensitiveCompare(root.id) != .orderedSame,
+        guard isJellyfinAlternateChapterSource(sourceID, of: root), edition.type == "Movie",
               edition.id.caseInsensitiveCompare(sourceID) == .orderedSame,
-              let groupedSources = root.mediaSources,
-              groupedSources.filter({ $0.id.caseInsensitiveCompare(root.id) == .orderedSame }).count == 1,
-              groupedSources.filter({ $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }).count == 1,
               let exactSources = edition.mediaSources else { return [] }
         let matches = exactSources.filter { $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }
         guard matches.count == 1, let exact = matches.first else { return [] }
@@ -96,6 +99,10 @@ struct TitleChapter: Identifiable, Equatable {
         let request = try server.request(path: ["Users", server.session.userID, "Items", sourceID], query: [
             URLQueryItem(name: "Fields", value: "Chapters,MediaSources")
         ])
+        return try await loadAuthorizedJellyfinChapterItem(request)
+    }
+
+    static func loadAuthorizedJellyfinChapterItem(_ request: URLRequest) async throws -> MediaItem {
         let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
         guard response.statusCode == 200, response.url == request.url else { throw MediaServerError.invalidResponse }
         let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,

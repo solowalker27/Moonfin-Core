@@ -135,6 +135,9 @@ final class NativePlayerSession {
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
     private(set) var navigation = PlaybackNavigationMetadata()
+    #if os(tvOS)
+    private var tvAlternateEditionChapters: [TitleChapter] = []
+    #endif
     private var navigationLoaded = false
     private(set) var currentAudioChapter: PlaybackChapter?
     private var confirmedMusicLibrary = false
@@ -1153,8 +1156,11 @@ final class NativePlayerSession {
     private var verifiedTVPlaybackChapters: [TVPlaybackChapter] {
         guard offersVideoSteps, let sourceID = stream?.sourceID,
               navigation.verifiedChapterSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame else { return [] }
-        let chapters = navigation.chapters
-        return chapters.enumerated().compactMap { index, chapter in
+        return selectableTVChapters(navigation.chapters)
+    }
+
+    private func selectableTVChapters(_ chapters: [PlaybackChapter]) -> [TVPlaybackChapter] {
+        chapters.enumerated().compactMap { index, chapter in
             let target = timeline.resolve(mediaTime: chapter.start)
             let nextStart = index + 1 < chapters.count ? chapters[index + 1].start : nil
             guard !target.isFinished, nextStart.map({ target.mediaTime < $0 }) ?? true else { return nil }
@@ -1163,16 +1169,34 @@ final class NativePlayerSession {
     }
 
     var tvChapterPreviews: [TVPlaybackChapterPreview] {
-        guard let stream, supportsTVChapterArtwork(for: stream), !navigation.chapterArtwork.isEmpty else { return [] }
+        guard let stream else { return [] }
+        if PlaybackNavigationClient.matchesTVAlternateChapterStream(stream, request: request) {
+            return tvAlternateChapterPreviews
+        }
+        guard supportsTVChapterArtwork(for: stream), !navigation.chapterArtwork.isEmpty else { return [] }
         let artwork = Dictionary(uniqueKeysWithValues: navigation.chapterArtwork.map { ($0.start, $0) })
         return verifiedTVPlaybackChapters.compactMap { chapter in
             artwork[chapter.sourceTime].map { TVPlaybackChapterPreview(chapter: chapter, artwork: $0) }
         }
     }
 
+    private var tvAlternateChapterPreviews: [TVPlaybackChapterPreview] {
+        guard offersVideoSteps else { return [] }
+        let byTime = Dictionary(tvAlternateEditionChapters.map { (Double($0.startTicks) / 10_000_000, $0) },
+                                uniquingKeysWith: { first, _ in first })
+        let chapters = byTime.sorted { $0.key < $1.key }.map { PlaybackChapter(title: $0.value.title, start: $0.key) }
+        return selectableTVChapters(chapters).compactMap { chapter in
+            guard let editionChapter = byTime[chapter.sourceTime], let owner = editionChapter.verifiedArtworkItemID,
+                  let tag = editionChapter.imageTag, !tag.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            let picture = PlaybackChapterArtwork(index: editionChapter.imageIndex, start: chapter.sourceTime, tag: tag)
+            return TVPlaybackChapterPreview(chapter: chapter, artwork: picture, alternateEditionID: owner)
+        }
+    }
+
     func loadTVChapterPreview(_ preview: TVPlaybackChapterPreview, on item: AVPlayerItem) async -> CGImage? {
         guard player.currentItem === item, tvChapterPreviews.contains(preview),
-              let request = navigationClient?.chapterArtworkRequest(preview.artwork) else { return nil }
+              let request = navigationClient?.chapterArtworkRequest(preview.artwork,
+                                                                    alternateEditionID: preview.alternateEditionID) else { return nil }
         let image = await PlaybackNavigationImages.indexedJPEG(request)
         guard !Task.isCancelled, player.currentItem === item, tvChapterPreviews.contains(preview) else { return nil }
         return image
@@ -2212,6 +2236,9 @@ final class NativePlayerSession {
         jellyfinTimelineSheets.removeAll()
         #endif
         navigation = PlaybackNavigationMetadata()
+        #if os(tvOS)
+        tvAlternateEditionChapters = []
+        #endif
         navigationLoaded = false
         currentAudioChapter = nil
         confirmedMusicLibrary = false
@@ -4380,6 +4407,9 @@ final class NativePlayerSession {
     private func loadNavigation(for asset: AVAsset, stream: PlaybackServer.Stream, attempt: Int) {
         guard !request.isLive else { return }
         navigationLoaded = false
+        #if os(tvOS)
+        tvAlternateEditionChapters = []
+        #endif
         if request.localURL != nil, !request.offlineChapters.isEmpty {
             let saved = PlaybackNavigationMetadata(chapters: request.offlineChapters, runtime: navigationDuration)
             if !saved.chapters.isEmpty {
@@ -4427,6 +4457,13 @@ final class NativePlayerSession {
             }
             #endif
             setNavigation(metadata)
+            #if os(tvOS)
+            if PlaybackNavigationClient.matchesTVAlternateChapterStream(stream, request: request),
+               let chapters = await client?.loadTVAlternateEditionChapters(), !Task.isCancelled,
+               generation == attempt, player.currentItem?.asset === asset {
+                tvAlternateEditionChapters = chapters
+            }
+            #endif
             if includeMarkers, player.currentItem?.asset === asset {
                 segments = metadata.embyMarkers
                 timeChanged()

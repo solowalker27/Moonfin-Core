@@ -15,7 +15,7 @@ import tempfile
 import time
 from http.server import ThreadingHTTPServer
 from threading import Event, Lock, Thread
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -71,6 +71,15 @@ TV_CHAPTER_TESTS = (
     TV_TESTS[0],
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVNouveauPlaysAnExactAlternateChapter",
 )
+TV_ALTERNATE_PREVIEW_TESTS = (
+    TV_TESTS[0],
+    "MoonfinNativeTVTests/PlaybackInformationTests/testTVAlternateChapterPreviewsRequireExactAuthorizedEdition",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVAlternateDirectPlayChapterPreviews",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVAlternateHLSChapterPreviews",
+)
+HLS_CHAPTER_EDITION = "Z Incompatible Alternate"
+HLS_EDITION_CHAPTERS = ((0, "Broadcast Opening", "orange"), (18, "Broadcast Turning Point", "blue"),
+                        (29, "Broadcast Ending", "yellow"))
 EDITION_CHAPTERS = {
     "A Primary": ((0, "Primary Opening", "blue"), (12, "Primary Turning Point", "red"), (27, "Primary Ending", "yellow")),
     "M Compatible Alternate": ((0, "Alternate Opening", "green"), (17, "Alternate Turning Point", "lime"), (29, "Alternate Ending", "cyan")),
@@ -103,8 +112,7 @@ def edition_cue(edition, language):
     return f"{label} edition {language} caption"
 
 
-def edition_chapters(root, path, edition):
-    chapters = EDITION_CHAPTERS[edition]
+def edition_chapters(root, path, chapters):
     endings = [start for start, *_ in chapters[1:]] + [35]
     metadata = root / "chapters.ffmetadata"
     metadata.write_text(";FFMETADATA1\n" + "".join(
@@ -123,7 +131,7 @@ def edition_chapters(root, path, edition):
     assert [(float(row["start_time"]), row["tags"]["title"]) for row in probe] == [(start, name) for start, name, _ in chapters]
 
 
-def media(root, captions=False, chapters=False):
+def media(root, captions=False, chapters=False, alternate_previews=False):
     folder = root / "media/movies" / STEM
     (folder / "edl").mkdir(parents=True)
     (folder / f"{STEM}.nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
@@ -132,11 +140,13 @@ def media(root, captions=False, chapters=False):
     paths = {}
     for edition, encoder, color, tones, opening in EDITIONS:
         path = folder / f"{STEM} - {edition}.mp4"
-        chapter_fixture = chapters and edition in EDITION_CHAPTERS
+        authored = EDITION_CHAPTERS.get(edition) if chapters else None
+        if alternate_previews and edition == HLS_CHAPTER_EDITION:
+            authored = HLS_EDITION_CHAPTERS
         filters = []
-        if chapter_fixture:
+        if authored:
             bands = ",".join(f"drawbox=c={chapter_color}:t=fill:enable='between(t,{start},{start+2})'"
-                             for start, _, chapter_color in EDITION_CHAPTERS[edition])
+                             for start, _, chapter_color in authored)
             filters = ["-vf", bands]
         subprocess.run([
             "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", f"color={color}:640x360:24:35",
@@ -162,11 +172,13 @@ def media(root, captions=False, chapters=False):
             remuxed.replace(path)
             path.with_suffix(".spa.srt").write_text(
                 f"1\n00:00:01,000 --> 00:00:32,000\n{edition_cue(edition, 'Spanish')}\n")
-        if chapter_fixture:
-            edition_chapters(root, path, edition)
+        if authored:
+            edition_chapters(root, path, authored)
         edl = f"0 {opening} 0\n"
-        if chapter_fixture and edition == "M Compatible Alternate":
+        if authored and edition == "M Compatible Alternate":
             edl += "17 22 0\n"
+        if authored and edition == HLS_CHAPTER_EDITION:
+            edl += "18 24 0\n"
         (folder / "edl" / f"{path.stem}.edl").write_text(edl)
         paths[edition] = path
     return paths
@@ -274,7 +286,7 @@ class EditionRelay(MOVIE["NativeMovieRelay"]):
                           "ordinal": int(fields[4]), "tag": query.get("tag")}
             if record:
                 with self.server.lock:
-                    self.server.receipt["events"].append({**record, "authorized": authorized, "status": status})
+                    self.server.receipt["events"].append({**record, "session": None, "authorized": authorized, "status": status})
         super().reply(status, body, content_type, headers)
 
 
@@ -386,7 +398,7 @@ def verify_stock_sources(viewer, user, item, paths, captions=False, automatic_au
 
 
 
-def verify_stock_chapters(viewer, user, root, paths):
+def verify_stock_chapters(viewer, user, root, paths, alternate_previews=False):
     route = f"/Users/{user}/Items"
     fields = "?Fields=MediaSources,Chapters"
     grouped = viewer.request(f"{route}/{root['Id']}{fields}")
@@ -407,7 +419,10 @@ def verify_stock_chapters(viewer, user, root, paths):
         assert len(rgb) == 3
         return {"rgb": list(rgb), "sha256": hashlib.sha256(picture).hexdigest()}
 
-    for edition, authored in EDITION_CHAPTERS.items():
+    authored_chapters = dict(EDITION_CHAPTERS)
+    if alternate_previews:
+        authored_chapters[HLS_CHAPTER_EDITION] = HLS_EDITION_CHAPTERS
+    for edition, authored in authored_chapters.items():
         source, = [entry for entry in grouped["MediaSources"] if edition in entry["Path"]]
         source_id = source["Id"]
         assert (source_id == grouped["Id"]) == (edition == "A Primary")
@@ -426,27 +441,71 @@ def verify_stock_chapters(viewer, user, root, paths):
         for index, chapter in enumerate(chapters):
             images.append(read_chapter_image(source_id, index, chapter["ImageTag"]))
         mid = images[1]["rgb"]
-        channel = 0 if edition == "A Primary" else 1
+        channel = list(authored_chapters).index(edition)
         assert mid[channel] > 140 and all(mid[channel] > other + 70 for index, other in enumerate(mid) if index != channel)
         edl_query = urlencode({"mediaSourceId": source_id})
         edl = viewer.request(f"/Plugins/Edl/ByItem/{grouped['Id']}?{edl_query}").decode().splitlines()
-        expected_edl = ["0 2 0"] if edition == "A Primary" else ["0 7 0", "17 22 0"]
+        expected_edl = {"A Primary": ["0 2 0"], "M Compatible Alternate": ["0 7 0", "17 22 0"],
+                        HLS_CHAPTER_EDITION: ["0 11 0", "18 24 0"]}[edition]
         assert edl == expected_edl
         original, session = negotiate(viewer, user, grouped["Id"], source_id)
-        assert original["SupportsDirectPlay"] and original["Id"] == source_id
-        status, whole, _ = read_asset(viewer, grouped["Id"], source_id, session)
-        assert status == 200 and whole == paths[edition].read_bytes()
+        assert original["Id"] == source_id
+        if edition == HLS_CHAPTER_EDITION:
+            assert not original["SupportsDirectPlay"]
+            transport = verify_chapter_hls(viewer, original, grouped["Id"], session)
+        else:
+            assert original["SupportsDirectPlay"]
+            status, whole, _ = read_asset(viewer, grouped["Id"], source_id, session)
+            assert status == 200 and whole == paths[edition].read_bytes()
+            transport = {"method": "DirectPlay", "exactOriginalSHA256": hashlib.sha256(whole).hexdigest()}
         data["editions"].append({"edition": source["Name"], "source": source_id,
+                                 "transport": transport,
                                  "groupedSourceExposesChapters": bool(source.get("Chapters")),
                                  "chapters": chapters, "images": images, "edl": edl})
-    root_record, alternate = data["editions"]
+    root_record, *alternates = data["editions"]
     indexed_root = viewer.request(f"{route}/{grouped['Id']}{fields}")
     assert indexed_root["Id"] == grouped["Id"]
     assert [chapter["Name"] for chapter in indexed_root.get("Chapters", [])] == [row["Name"] for row in root_record["chapters"]]
-    wrong = read_chapter_image(grouped["Id"], 1, alternate["chapters"][1]["ImageTag"])
-    assert wrong == root_record["images"][1] and wrong != alternate["images"][1], wrong
+    for alternate in alternates:
+        wrong = read_chapter_image(grouped["Id"], 1, alternate["chapters"][1]["ImageTag"])
+        assert wrong == root_record["images"][1] and wrong != alternate["images"][1], wrong
     data["rootWithAlternateTagReturnsRootArtwork"] = True
+    if alternate_previews:
+        data["alternatePreviews"] = True
     return data
+
+
+def verify_chapter_hls(viewer, offered, root_id, session):
+    master = urljoin(viewer.address, offered["TranscodingUrl"])
+    route = urlsplit(master)
+    host = urlsplit(viewer.address)
+    assert (route.scheme, route.netloc) == (host.scheme, host.netloc)
+    assert route.path.casefold().replace("-", "") == f"/videos/{root_id}/master.m3u8".casefold().replace("-", ""), route.path
+    query = {key.casefold(): values for key, values in parse_qs(route.query).items()}
+    assert query["mediasourceid"] == [offered["Id"]] and query["playsessionid"] == [session]
+
+    def read(relative, parent):
+        url = urljoin(parent, relative)
+        target = urlsplit(url)
+        assert (target.scheme, target.netloc) == (host.scheme, host.netloc)
+        with urlopen(Request(url, headers={"Authorization": viewer.authorization}), timeout=25) as response:
+            assert response.status == 200 and response.geturl() == url
+            return url, response.read()
+
+    try:
+        _, playlist = read(master, master)
+        assert playlist.startswith(b"#EXTM3U")
+        rendition = next(line for line in playlist.decode().splitlines() if line and not line.startswith("#"))
+        media_url, media = read(rendition, master)
+        assert b"#EXTINF:" in media
+        segment = next(line for line in media.decode().splitlines() if line and not line.startswith("#"))
+        _, picture = read(segment, media_url)
+        assert len(picture) > 1024
+    finally:
+        device_id = re.search(r'\bDeviceId="([^"]+)"', viewer.authorization)[1]
+        viewer.request("/Videos/ActiveEncodings?" + urlencode({"deviceId": device_id, "playSessionId": session}), "DELETE")
+    return {"method": "HLS", "rootPath": route.path, "source": offered["Id"], "mediaSegmentBytes": len(picture),
+            "mediaSegmentSHA256": hashlib.sha256(picture).hexdigest(), "acceptedRelease": True}
 
 
 def run_tests(address, user_id, password, stock, device, derived_data, results, selected, apple_tv):
@@ -499,17 +558,21 @@ def main():
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Siri Remote and tvOS selectors.")
     parser.add_argument("--chapters", action="store_true", help="Verify exact grouped-edition chapter lists and tagged artwork.")
+    parser.add_argument("--alternate-previews", action="store_true", help="Verify in-player alternate artwork on stock Apple TV Direct Play and HLS.")
     parser.add_argument("--captions", action="store_true", help="Include version-specific authored embedded and external captions.")
     parser.add_argument("--automatic-audio", action="store_true", help="Leave audio Automatic for the exact caption choices.")
     parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS, *CAPTION_TESTS, *TV_CAPTION_TESTS,
                                                    *AUTOMATIC_AUDIO_CAPTION_TESTS, *TV_AUTOMATIC_AUDIO_CAPTION_TESTS,
-                                                   *CHAPTER_TESTS, *TV_CHAPTER_TESTS),
+                                                   *CHAPTER_TESTS, *TV_CHAPTER_TESTS, *TV_ALTERNATE_PREVIEW_TESTS),
                         action="append")
     args = parser.parse_args()
+    if args.alternate_previews and not (args.apple_tv and args.chapters):
+        parser.error("--alternate-previews requires --apple-tv --chapters")
     if args.chapters:
         if args.captions or args.automatic_audio:
             parser.error("--chapters has its own chapter fixture.")
-        expected = TV_CHAPTER_TESTS if args.apple_tv else CHAPTER_TESTS
+        expected = TV_ALTERNATE_PREVIEW_TESTS if args.alternate_previews else (
+            TV_CHAPTER_TESTS if args.apple_tv else CHAPTER_TESTS)
     elif args.automatic_audio:
         args.captions = True
         expected = TV_AUTOMATIC_AUDIO_CAPTION_TESTS if args.apple_tv else AUTOMATIC_AUDIO_CAPTION_TESTS
@@ -523,7 +586,7 @@ def main():
         parser.error("The simulator run requires a derived-data path and fresh result bundle")
     with tempfile.TemporaryDirectory(prefix="moonfin-stock-alternate-aac-") as path:
         root = Path(path)
-        paths = media(root, captions=args.captions, chapters=args.chapters)
+        paths = media(root, captions=args.captions, chapters=args.chapters, alternate_previews=args.alternate_previews)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         output = subprocess.check_output(
@@ -536,7 +599,7 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             viewer, user, password, item = ordinary(address, chapter_artwork=args.chapters)
-            stock = (verify_stock_chapters(viewer, user, item, paths) if args.chapters else
+            stock = (verify_stock_chapters(viewer, user, item, paths, args.alternate_previews) if args.chapters else
                      verify_stock_sources(viewer, user, item, paths, captions=args.captions, automatic_audio=args.automatic_audio))
             print(json.dumps({"stockEditionProof": stock}, sort_keys=True), flush=True)
             if args.device:

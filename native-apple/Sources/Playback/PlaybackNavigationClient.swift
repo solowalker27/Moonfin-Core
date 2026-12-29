@@ -66,10 +66,62 @@ struct PlaybackNavigationClient {
     }
 
     #if os(tvOS)
-    func chapterArtworkRequest(_ artwork: PlaybackChapterArtwork) -> URLRequest? {
+    static func matchesTVAlternateChapterStream(_ stream: PlaybackServer.Stream, request: PlaybackRequest) -> Bool {
+        guard request.serverKind == .jellyfin, request.isMovie, !request.isAudio, !request.isLive,
+              request.localURL == nil, request.cinemaPreroll == nil,
+              let base = request.serverURL, PlaybackHTTP.sameOrigin(base, stream.url),
+              let source = request.mediaSourceID, !source.isEmpty,
+              !sameJellyfinItemID(source, request.itemID), let activeSource = stream.sourceID,
+              sameJellyfinItemID(activeSource, source), let session = stream.sessionID, !session.isEmpty,
+              let route = URLComponents(url: stream.url, resolvingAgainstBaseURL: false) else { return false }
+        let videos = base.appending(component: "Videos")
+        let parent = stream.url.deletingLastPathComponent()
+        let routeVideos = parent.deletingLastPathComponent()
+        guard routeVideos.deletingLastPathComponent().path == videos.deletingLastPathComponent().path,
+              routeVideos.lastPathComponent.caseInsensitiveCompare(videos.lastPathComponent) == .orderedSame,
+              sameJellyfinItemID(parent.lastPathComponent, request.itemID) else { return false }
+        func values(_ key: String) -> [String] {
+            (route.queryItems ?? []).filter { $0.name.caseInsensitiveCompare(key) == .orderedSame }.map { $0.value ?? "" }
+        }
+        let sources = values("MediaSourceId")
+        guard sources.count == 1, sameJellyfinItemID(sources[0], source), values("PlaySessionId") == [session] else { return false }
+        if stream.method == "DirectPlay", !stream.usesServerEncoder {
+            return stream.url.lastPathComponent.caseInsensitiveCompare("stream") == .orderedSame && values("Static") == ["true"]
+        }
+        return stream.usesServerEncoder && stream.url.pathExtension.lowercased() == "m3u8"
+            && (stream.method == "DirectStream" || stream.method == "Transcode")
+    }
+
+    private static func sameJellyfinItemID(_ lhs: String, _ rhs: String) -> Bool {
+        func compact(_ value: String) -> String {
+            UUID(uuidString: value)?.uuidString.replacingOccurrences(of: "-", with: "") ?? value
+        }
+        return compact(lhs).caseInsensitiveCompare(compact(rhs)) == .orderedSame
+    }
+
+    func loadTVAlternateEditionChapters(
+        read: (URLRequest) async throws -> MediaItem = TitleChapter.loadAuthorizedJellyfinChapterItem
+    ) async -> [TitleChapter] {
         guard serverKind == .jellyfin, !authorization.isEmpty, !userID.isEmpty,
-              sourceID?.caseInsensitiveCompare(itemID) == .orderedSame else { return nil }
-        return request(path: ["Items", itemID, "Images", "Chapter", String(artwork.index)], query: [
+              let sourceID, !sourceID.isEmpty, sourceID.caseInsensitiveCompare(itemID) != .orderedSame else { return [] }
+        func itemRequest(_ id: String) -> URLRequest? {
+            request(path: ["Users", userID, "Items", id],
+                    query: [URLQueryItem(name: "Fields", value: "Chapters,MediaSources")], accept: "application/json")
+        }
+        guard let rootRequest = itemRequest(itemID), let root = try? await read(rootRequest), !Task.isCancelled,
+              root.id.caseInsensitiveCompare(itemID) == .orderedSame,
+              TitleChapter.isJellyfinAlternateChapterSource(sourceID, of: root),
+              let editionRequest = itemRequest(sourceID), let edition = try? await read(editionRequest),
+              !Task.isCancelled else { return [] }
+        return TitleChapter.verifiedJellyfinAlternateList(root: root, edition: edition, sourceID: sourceID)
+    }
+
+    func chapterArtworkRequest(_ artwork: PlaybackChapterArtwork, alternateEditionID: String? = nil) -> URLRequest? {
+        let owner = alternateEditionID ?? itemID
+        guard serverKind == .jellyfin, !authorization.isEmpty, !userID.isEmpty,
+              sourceID?.caseInsensitiveCompare(owner) == .orderedSame else { return nil }
+        if let alternateEditionID, alternateEditionID.caseInsensitiveCompare(itemID) == .orderedSame { return nil }
+        return request(path: ["Items", owner, "Images", "Chapter", String(artwork.index)], query: [
             URLQueryItem(name: "tag", value: artwork.tag), URLQueryItem(name: "maxWidth", value: "440"),
         ], accept: "image/jpeg")
     }

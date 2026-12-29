@@ -13693,6 +13693,191 @@ final class PlaybackInformationUITests: XCTestCase {
         if direct { XCTAssertFalse(ended.contains { $0.event == "hls" }) }
     }
 
+    @MainActor
+    func testStockAppleTVAlternateDirectPlayChapterPreviews() async throws {
+        try await verifyStockAppleTVAlternateChapterPreviews(direct: true)
+    }
+
+    @MainActor
+    func testStockAppleTVAlternateHLSChapterPreviews() async throws {
+        try await verifyStockAppleTVAlternateChapterPreviews(direct: false)
+    }
+
+    @MainActor
+    private func verifyStockAppleTVAlternateChapterPreviews(direct: Bool) async throws {
+        struct Stock: Decodable {
+            struct Edition: Decodable {
+                struct Chapter: Decodable {
+                    let Name: String
+                    let StartPositionTicks: Int64
+                    let ImageTag: String
+                }
+                let edition: String
+                let source: String
+                let chapters: [Chapter]
+            }
+            let library: String
+            let root: String
+            let editions: [Edition]
+            let alternatePreviews: Bool?
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let data = environment["MOONFIN_TV_ALTERNATE_CHAPTERS"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock alternate Chapter Previews fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        continueAfterFailure = false
+        XCTAssertEqual(stock.alternatePreviews, true)
+        XCTAssertEqual(stock.editions.count, 3)
+        let editionIndex = direct ? 1 : 2
+        let edition = stock.editions[editionIndex]
+        let primary = stock.editions[0]
+        XCTAssertNotEqual(edition.source, stock.root)
+        XCTAssertEqual(edition.chapters.count, 3)
+        let middle = edition.chapters[1]
+        XCTAssertEqual(middle.StartPositionTicks, direct ? 170_000_000 : 180_000_000)
+        XCTAssertNotEqual(middle.ImageTag, primary.chapters[1].ImageTag)
+        let startTicks: Int64 = direct ? 70_000_000 : 110_000_000
+        let jumpTicks: Int64 = direct ? 220_000_000 : 240_000_000
+        let mode = direct ? "Direct Play" : "HLS"
+
+        func events() async throws -> [Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        let initial = try await events().count
+        func wait(_ description: String, matching predicate: ([Event]) -> Bool) async throws -> [Event] {
+            let deadline = ContinuousClock.now + .seconds(20)
+            repeat {
+                let reports = Array(try await events().dropFirst(initial))
+                if predicate(reports) { return reports }
+                try await Task.sleep(for: .milliseconds(160))
+            } while ContinuousClock.now < deadline
+            XCTFail(description)
+            return []
+        }
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ control: XCUIElement, _ directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(control, in: app, remote: remote, moving: directions)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let library = element("catalog.library.\(stock.library)")
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(library, [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(stock.root)"), [.down, .right, .down, .down])
+        let version = app.buttons["detail.version"].firstMatch
+        let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+        select(version, down)
+        let choice = app.buttons[edition.edition].firstMatch
+        select(choice, down)
+        XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(version.value as? String, edition.edition)
+        let play = app.buttons["detail.play"].firstMatch
+        select(play, [.up, .up, .up, .left, .left, .left, .up, .left])
+
+        let close = app.playerCloseControl
+        XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+        let started = try await wait("Open the exact alternate at its own EDL opening.") { reports in
+            reports.contains { $0.event == "start" && $0.item == stock.root && $0.source == edition.source }
+        }
+        let start = try XCTUnwrap(started.first { $0.event == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertEqual(start.ticks, startTicks)
+        XCTAssertEqual(start.method, direct ? "DirectPlay" : "Transcode")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertTrue(start.authorized)
+        func owned(_ event: Event) -> Bool {
+            event.authorized && event.item == stock.root && event.source == edition.source && event.session == session
+        }
+        func progress(_ event: Event) -> Bool { event.event == "progress" && owned(event) }
+        remote.press(.playPause)
+        let held = try await wait("Native Play/Pause must hold the original alternate before opening its previews.") {
+            $0.contains { progress($0) && $0.paused == true }
+        }
+
+        let method = element("playback.information.method")
+        let tabs = app.collectionViews["AVInfoMenuCollection"].cells
+        let card = app.buttons["playback.chapterPreviews.1"].firstMatch
+        if direct {
+            XCTAssertTrue(tabs.matching(identifier: "Chapters").firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        let infoTab = tabs.containing(.staticText, identifier: "Playback Info").firstMatch
+        for _ in 0..<3 where !infoTab.exists && !method.exists { remote.press(.down) }
+        openNativeTVContentTab("Playback Info", showing: method, in: app, remote: remote)
+        XCTAssertEqual(method.value as? String, direct ? "Direct Play" : "Server Stream")
+        // Playback Info and Chapter Previews are adjacent on the native content rail.
+        remote.press(.right)
+        XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card.label.contains(middle.Name), app.debugDescription)
+        XCTAssertFalse(app.buttons.matching(identifier: "playback.chapterPreviews.1").matching(NSPredicate(
+            format: "label CONTAINS %@", primary.chapters[1].Name)).firstMatch.exists)
+        let finalCard = app.buttons["playback.chapterPreviews.2"].firstMatch
+        XCTAssertTrue(finalCard.label.contains(edition.chapters[2].Name), app.debugDescription)
+        try await assertReadableChapterPreview(card, color: editionIndex, title: "\(mode) selected alternate", in: app)
+        let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        photo.name = "Authorized alternate \(mode) Chapter Previews"
+        photo.lifetime = .keepAlways
+        add(photo)
+        let artwork = try await wait("The viewer must obtain the exact alternate indexed tag at its own item.") {
+            $0.contains { $0.event == "chapterArtwork" && $0.item == edition.source && $0.ordinal == 1
+                && $0.tag == middle.ImageTag && $0.status == 200 && $0.authorized }
+        }
+        XCTAssertFalse(artwork.contains { $0.event == "chapterArtwork" && $0.item != edition.source && $0.tag == middle.ImageTag })
+
+        select(card, [.down, .right, .left, .down, .right])
+        let jumped = try await wait("Preview Jump resolves the alternate's authored chapter through its exact EDL.") {
+            $0.dropFirst(held.count).contains { progress($0) && $0.paused == true && $0.ticks == jumpTicks }
+        }
+        XCTAssertTrue(card.exists, "Jump keeps the native preview open until one Back.")
+        remote.press(.menu)
+        XCTAssertTrue(card.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(close.exists, app.debugDescription)
+        let beforeResume = try await events().count - initial
+        remote.press(.playPause)
+        let resumed = try await wait("The first bare Play/Pause must resume the exact jumped source.") {
+            $0.dropFirst(beforeResume).contains { progress($0) && $0.paused == false }
+        }
+        let firstPlaying = try XCTUnwrap(resumed.dropFirst(beforeResume).first { progress($0) && $0.paused == false })
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(firstPlaying.ticks), jumpTicks)
+        XCTAssertFalse(jumped.contains { $0.event == "stop" })
+        for _ in 0..<3 where close.exists { remote.press(.menu) }
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let ended = try await wait("Close must stop the same source and retire its active encoder if present.") { reports in
+            reports.contains { $0.event == "stop" && owned($0) && $0.status == 204 }
+                && (direct || reports.contains { $0.event == "encoderRelease" && $0.session == session && $0.status == 204 })
+        }
+        XCTAssertEqual(ended.filter { $0.event == "start" }.count, 1)
+        XCTAssertEqual(ended.filter { $0.event == "stop" }.count, 1)
+        let edl = try XCTUnwrap(ended.first { $0.event == "edl" })
+        XCTAssertTrue(edl.authorized && edl.status == 200 && edl.item == stock.root && edl.source == edition.source)
+        let activeRoute = direct ? "stream" : "hls"
+        XCTAssertTrue(ended.contains {
+            $0.event == activeRoute && $0.item.replacingOccurrences(of: "-", with: "").lowercased() == stock.root.lowercased()
+                && $0.authorized && $0.source == edition.source && $0.session == session && [200, 206].contains($0.status)
+        })
+        XCTAssertEqual(ended.filter { $0.event == "encoderRelease" }.count, direct ? 0 : 1)
+        if direct { XCTAssertFalse(ended.contains { $0.event == "hls" }) }
+        print("Stock alternate \(mode) retained original Jump \(jumpTicks) and first bare Play/Pause.")
+    }
+
     // The pinned TV Chapters browser uses the chosen source's names and original source times.
     @MainActor
     func testStockAppleTVNamedChaptersUseTheOriginalAuthorizedSourceClock() async throws {
