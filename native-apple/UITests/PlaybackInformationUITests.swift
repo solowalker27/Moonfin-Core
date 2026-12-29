@@ -15561,6 +15561,16 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockAppleTVJellyfinEpisodeStepsCarryExplicitAudioAndPrimaryOff() async throws {
+        try await verifyStockAppleTVJellyfinEpisodeStepCarry(hls: false)
+    }
+
+    @MainActor
+    func testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff() async throws {
+        try await verifyStockAppleTVJellyfinEpisodeStepCarry(hls: true)
+    }
+
+    @MainActor
+    private func verifyStockAppleTVJellyfinEpisodeStepCarry(hls: Bool) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 let item: String
@@ -15584,12 +15594,18 @@ final class PlaybackInformationUITests: XCTestCase {
                 let method: String?
                 let status: Int
                 let authorized: Bool
+                let audioIndex: Int?
+                let subtitleIndex: Int?
+                let encodesSubtitles: Bool?
+                let alternateGroups: Int?
+                let frequency: Int?
             }
             let transport: [Event]
         }
         let fixture = ProcessInfo.processInfo.environment
+        let fixtureKey = hls ? "MOONFIN_TV_HLS_EPISODE_STEP_CARRY" : "MOONFIN_TV_EPISODE_STEP_CARRY"
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
-              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let stockData = fixture["MOONFIN_TV_EPISODE_STEP_CARRY"] else {
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let stockData = fixture[fixtureKey] else {
             throw XCTSkip("Run the disposable stock Apple TV Jellyfin Episode Direct Play Track Carry fixture.")
         }
         continueAfterFailure = false
@@ -15621,7 +15637,7 @@ final class PlaybackInformationUITests: XCTestCase {
         func assertStart(_ start: Receipt.Event, episode: Stock.Episode) throws -> String {
             XCTAssertEqual(start.item, episode.item)
             XCTAssertEqual(start.source, episode.source)
-            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.method, hls ? "Transcode" : "DirectPlay")
             XCTAssertEqual(start.position, episode.opening)
             XCTAssertEqual(start.status, 204)
             XCTAssertTrue(start.authorized)
@@ -15670,14 +15686,25 @@ final class PlaybackInformationUITests: XCTestCase {
         select(element("catalog.item.\(stock.season)"), moving: down)
         select(element("catalog.item.\(first.item)"), moving: down + [.right, .right] + up)
         let play = app.buttons["detail.play"].firstMatch
-        select(play, moving: [.up, .left, .left, .up, .down] + down)
+        if hls {
+            let captions = app.buttons["detail.subtitles"].firstMatch
+            select(captions, moving: [.down, .down, .down, .right, .down, .right] + down)
+            let off = app.buttons["Off"].firstMatch
+            select(off, moving: [.down, .down, .up, .down])
+            XCTAssertTrue(off.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(captions.value as? String, "Off")
+        }
+        let playDirections: [XCUIRemote.Button] = hls ? [.up, .up, .up, .left, .left, .left, .up, .left]
+            : [.up, .left, .left, .up, .down] + down
+        select(play, moving: playDirections)
         XCTAssertTrue(close.waitForExistence(timeout: 14), app.debugDescription)
 
         let options = app.cells["Playback Options"].firstMatch
         let speed = app.cells["Playback Speed"].firstMatch
         let transport = [options, speed, app.cells["Episodes"].firstMatch, app.cells["Playback Timeline"].firstMatch,
                          app.cells["Playback Info"].firstMatch, app.cells["Quality"].firstMatch,
-                         app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch]
+                         app.cells["AVAudibleSettings"].firstMatch, app.cells["AVLegibleSettings"].firstMatch,
+                         app.cells["Audio Track"].firstMatch, app.cells["Chapters"].firstMatch]
         func openMenu(_ target: XCUIElement) {
             if !speed.exists { remote.press(.up) }
             XCTAssertTrue(speed.waitForExistence(timeout: 8) && target.waitForExistence(timeout: 8), app.debugDescription)
@@ -15712,7 +15739,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(actions.firstMatch.waitForNonExistence(timeout: 6), app.debugDescription)
         }
         func start(_ episode: Stock.Episode, ordinal: Int) async throws -> (String, [Receipt.Event]) {
-            let state = try await wait("The exact Episode must start native Direct Play at its own EDL opening.") {
+            let state = try await wait("The exact Episode must start at its own EDL opening.") {
                 $0.filter { $0.event == "start" }.count == ordinal
             }
             return (try assertStart(try XCTUnwrap(state.last { $0.event == "start" }), episode: episode), state)
@@ -15724,7 +15751,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         func audioRow(_ language: String) -> XCUIElement {
-            openMenu(app.cells["AVAudibleSettings"].firstMatch)
+            openMenu(app.cells[hls ? "Audio Track" : "AVAudibleSettings"].firstMatch)
             let languages = app.cells.matching(identifier: "AVLanguagesMenu")
             let rows = app.cells.matching(NSPredicate(format: "label CONTAINS[c] %@", language))
             if !rows.firstMatch.waitForExistence(timeout: 2), languages.firstMatch.exists {
@@ -15751,12 +15778,27 @@ final class PlaybackInformationUITests: XCTestCase {
                           "Siri's actual native Audio menu must identify the chosen track.")
             photograph("Apple TV \(stage) native \(language) audio")
             leaveAudio(audio)
-            let off = offRow()
-            XCTAssertTrue(off.isSelected || off.label.hasPrefix("selected") || off.images["checkmark"].exists,
-                          "Siri's native Subtitles menu must keep Primary Off.")
-            photograph("Apple TV \(stage) native Primary Off")
-            remote.press(.menu)
-            XCTAssertTrue(off.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            if !hls || app.cells["AVLegibleSettings"].firstMatch.exists {
+                let off = offRow()
+                XCTAssertTrue(off.isSelected || off.label.hasPrefix("selected") || off.images["checkmark"].exists,
+                              "Siri's native Subtitles menu must keep Primary Off.")
+                photograph("Apple TV \(stage) native Primary Off")
+                remote.press(.menu)
+                XCTAssertTrue(off.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            }
+        }
+        func verifyRendition(_ episode: Stock.Episode, session: String, index: Int, tone: Int,
+                             requiresCleanFlag: Bool = true) async throws {
+            guard hls else { return }
+            let events = try await wait("Decode actual audio from the authorized active stock HLS rendition.") {
+                $0.contains { $0.event == "pcm" && exact($0, episode: episode, session: session) }
+            }
+            let signal = try XCTUnwrap(events.first { $0.event == "pcm" && exact($0, episode: episode, session: session) })
+            XCTAssertEqual(signal.audioIndex, index)
+            XCTAssertEqual(signal.subtitleIndex, -1)
+            if requiresCleanFlag { XCTAssertEqual(signal.encodesSubtitles, false) }
+            XCTAssertEqual(signal.alternateGroups, 0)
+            XCTAssertEqual(Double(try XCTUnwrap(signal.frequency)), Double(tone), accuracy: 35)
         }
         func jumpToChapter(session: String, after count: Int) async throws -> [Receipt.Event] {
             step("Next")
@@ -15766,19 +15808,38 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
 
-        let (original, opening) = try await start(first, ordinal: 1)
-        let parked = try await pause(first, session: original, after: opening.count)
+        let (initial, opening) = try await start(first, ordinal: 1)
+        let parked = try await pause(first, session: initial, after: opening.count)
+        try await verifyRendition(first, session: initial, index: 1, tone: 440, requiresCleanFlag: false)
         let japanese = audioRow("Japanese")
         select(japanese, moving: [.down, .down, .up, .down])
-        leaveAudio(japanese)
-        let off = offRow()
-        select(off, moving: [.up, .up, .down, .down])
-        if off.exists { remote.press(.menu) }
-        XCTAssertTrue(off.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+        let original: String
+        let settled: [Receipt.Event]
+        if hls {
+            settled = try await wait("Siri Audio Track adopts the selected Japanese on the same paused original.") {
+                $0.filter { $0.event == "start" && $0.item == first.item }.count == 2
+            }
+            let selected = try XCTUnwrap(settled.last { $0.event == "start" })
+            original = try XCTUnwrap(selected.session)
+            XCTAssertTrue(exact(selected, episode: first, session: original))
+            XCTAssertEqual(selected.method, "Transcode")
+            XCTAssertEqual(selected.paused, true)
+            XCTAssertNotEqual(initial, original)
+            XCTAssertTrue(japanese.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            try await verifyRendition(first, session: original, index: 2, tone: 720)
+        } else {
+            leaveAudio(japanese)
+            original = initial
+            settled = parked
+            let off = offRow()
+            select(off, moving: [.up, .up, .down, .down])
+            if off.exists { remote.press(.menu) }
+            XCTAssertTrue(off.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+        }
         verifyTracks("Japanese", stage: "explicit source")
-        let chapter = try await jumpToChapter(session: original, after: parked.count)
+        let chapter = try await jumpToChapter(session: original, after: settled.count)
         assertNoSuccessor(chapter)
-        XCTAssertFalse(chapter.contains { $0.event == "stop" || $0.event == "approval" })
+        XCTAssertFalse(chapter.dropFirst(settled.count).contains { $0.event == "stop" || $0.event == "approval" })
         photograph("Apple TV exact chapter after source EDL")
 
         step("Next")
@@ -15798,23 +15859,34 @@ final class PlaybackInformationUITests: XCTestCase {
         assertNoSuccessor(held)
         XCTAssertEqual(held.last { $0.event == "stopPending" }?.position, chapterTicks)
         _ = try await receipt("release")
-
-        let (next, nextStarted) = try await start(second, ordinal: 2)
+        if hls {
+            let encoder = try await wait("Hold the exact old encoder even after accepted Stop, before any successor request.") {
+                $0.contains { $0.event == "encoderPending" && exact($0, episode: first, session: original) }
+            }
+            assertNoSuccessor(encoder)
+            XCTAssertTrue(encoder.contains { $0.event == "stop" && $0.status == 204 && exact($0, episode: first, session: original) })
+            _ = try await receipt("release-encoder")
+        }
+        let offset = hls ? 1 : 0
+        let (next, nextStarted) = try await start(second, ordinal: 2 + offset)
         let nextParked = try await pause(second, session: next, after: nextStarted.count)
         XCTAssertLessThan(try XCTUnwrap(nextParked.last { $0.event == "progress" }?.position), 40_000_000)
         verifyTracks("Japanese", stage: "reordered successor")
+        try await verifyRendition(second, session: next, index: 3, tone: 910)
         step("Previous", photographName: "Apple TV native Previous focus")
-        let (back, returned) = try await start(first, ordinal: 3)
+        let (back, returned) = try await start(first, ordinal: 3 + offset)
         let backParked = try await pause(first, session: back, after: returned.count)
         verifyTracks("Japanese", stage: "preceding occurrence")
+        try await verifyRendition(first, session: back, index: 2, tone: 720)
         _ = try await jumpToChapter(session: back, after: backParked.count)
         step("Next", photographName: "Apple TV native Next focus")
-        let (again, againStarted) = try await start(second, ordinal: 4)
+        let (again, againStarted) = try await start(second, ordinal: 4 + offset)
         _ = try await pause(second, session: again, after: againStarted.count)
         step("Next")
-        let (last, lastStarted) = try await start(ambiguous, ordinal: 5)
+        let (last, lastStarted) = try await start(ambiguous, ordinal: 5 + offset)
         _ = try await pause(ambiguous, session: last, after: lastStarted.count)
         verifyTracks("English", stage: "ambiguous successor default")
+        try await verifyRendition(ambiguous, session: last, index: 1, tone: 520)
 
         let transportWasVisible = speed.exists
         remote.press(.menu)
@@ -15827,21 +15899,30 @@ final class PlaybackInformationUITests: XCTestCase {
         let playFocused = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(play) }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [playFocused], timeout: 8), .completed, app.debugDescription)
         photograph("Apple TV exact Episode and Play focus after native Close")
-        let final = try await wait("Native Close must stop the final exact Direct Play session.") {
-            $0.contains { $0.event == "stop" && $0.status == 204 && exact($0, episode: ambiguous, session: last) }
+        let final = try await wait("Native Close must retire the final exact stock session.") { events in
+            events.contains { $0.event == "stop" && $0.status == 204 && exact($0, episode: ambiguous, session: last) }
+                && (!hls || events.contains { $0.event == "encoderRelease" && $0.status == 204 && exact($0, episode: ambiguous, session: last) })
         }
-        XCTAssertFalse(final.contains { $0.event == "encoderPending" || $0.event == "encoderRelease" })
+        let releases = final.enumerated().filter { $0.element.event == "encoderRelease" }
+        if !hls { XCTAssertTrue(releases.isEmpty) }
         let starts = final.enumerated().filter { $0.element.event == "start" }
         let stops = final.enumerated().filter { $0.element.event == "stop" && $0.element.status == 204 }
         let approvals = final.enumerated().filter { $0.element.event == "approval" }
         XCTAssertEqual(stops.map(\.element.session), starts.map(\.element.session))
         XCTAssertEqual(approvals.map(\.element.item), [second.item, first.item, second.item, ambiguous.item])
         XCTAssertTrue(approvals.allSatisfy { $0.element.status == 200 && $0.element.authorized })
-        for (offset, approval) in approvals.enumerated() {
-            XCTAssertLessThan(stops[offset].offset, approval.offset)
-            XCTAssertLessThan(approval.offset, starts[offset + 1].offset)
+        if hls {
+            XCTAssertEqual(releases.map(\.element.session), starts.map(\.element.session))
+            XCTAssertTrue(releases.allSatisfy { $0.element.authorized && $0.element.status == 204 })
+            for (stop, release) in zip(stops, releases) { XCTAssertLessThan(stop.offset, release.offset) }
         }
-        XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), starts.map(\.element.item))
+        for (index, approval) in approvals.enumerated() {
+            XCTAssertLessThan(stops[index + offset].offset, approval.offset)
+            if hls { XCTAssertLessThan(releases[index + offset].offset, approval.offset) }
+            XCTAssertLessThan(approval.offset, starts[index + 1 + offset].offset)
+        }
+        let edlStarts = hls ? starts.dropFirst() : starts[...]
+        XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), edlStarts.map(\.element.item))
     }
 
     @MainActor

@@ -228,7 +228,7 @@ struct PlaybackServer {
         let explicitCastTrack = selectedTracks.map { ($0.audioIndex ?? -1) >= 0 || $0.subtitles.needsEncoding } ?? false
         let requiresTranscoding = forceTranscoding || (googleCast ? explicitCastTrack : selectedTracks != nil)
         let isJellyfinVideo = request.serverKind == .jellyfin && !request.isAudio && !request.isLive
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let verifiedEpisodeStep = !forceTranscoding && quality == nil ? selectedTracks?.jellyfinEpisodeStepHLS : nil
         let stripsUnusedSubtitleEncode = jellyfinBitmapSelection == .off || verifiedEpisodeStep != nil
         #else
@@ -396,7 +396,7 @@ struct PlaybackServer {
             do {
                 try Self.apply(selectedTracks, source: source.id, to: &query)
             } catch {
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 if verifiedEpisodeStep != nil, usesServerEncoder {
                     let rejected = Stream(url: urlAndMethod.0, sourceID: source.id, sessionID: info.sessionID,
                                           liveStreamID: nil, runtime: nil, method: urlAndMethod.1, usesServerEncoder: true)
@@ -467,7 +467,7 @@ struct PlaybackServer {
             jellyfinBitmapTracks: bitmapTracks,
             jellyfinBitmapSelection: selectedBitmap
         )
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let verifiedEpisodeStep, info.sources.count != 1 || !matchesJellyfinHLSEpisodeStep(verifiedEpisodeStep, in: resolved) {
             try await releaseRejectedJellyfinHLSEpisodeStep(resolved)
             throw Self.selectedTrackFailure
@@ -622,7 +622,7 @@ struct PlaybackServer {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func cleanJellyfinHLSEpisodeStepMenu(in stream: Stream) -> JellyfinHLSAudioMenu? {
         guard request.isEpisode, request.trackSelection?.subtitles == .off,
               stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,

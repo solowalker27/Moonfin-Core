@@ -60,7 +60,7 @@ struct QueuePlayerView: View {
     #if os(tvOS)
     @State private var resolvedEpisodeCast: (playbackID: UUID, people: [MediaItem.Person])?
     #endif
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var hlsEpisodeStepStartup: (playbackID: UUID, tracks: PlaybackTrackSelection)?
     #endif
     @State private var episodeSeriesStartup: (playbackID: UUID, subtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?,
@@ -216,11 +216,13 @@ struct QueuePlayerView: View {
 
     private var currentPlaybackRequest: PlaybackRequest {
         var request = queue.current
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let hlsEpisodeStepStartup, hlsEpisodeStepStartup.playbackID == queue.playbackID {
             request.mediaSourceID = hlsEpisodeStepStartup.tracks.sourceID
             request.trackSelection = hlsEpisodeStepStartup.tracks
+            #if os(iOS)
             request.iPhoneEpisodeAllowsHLSAudio = true
+            #endif
             return request
         }
         #endif
@@ -680,7 +682,7 @@ struct QueuePlayerView: View {
         .onChange(of: queue.playbackID) { previous, current in
             titleFavoriteUpdates[previous]?.isCurrent = false
             if episodeSeriesStartup?.playbackID != current { episodeSeriesStartup = nil }
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if hlsEpisodeStepStartup?.playbackID != current { hlsEpisodeStepStartup = nil }
             #endif
             if finishedStopReport?.playbackID != current { finishedStopReport = nil }
@@ -1143,12 +1145,10 @@ struct QueuePlayerView: View {
                         let startup = await JellyfinEpisodeStepStartup.approve(selection, from: request, to: target.request, viewer: viewer)
                         guard advance() else { return false }
                         if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
-                    #if os(iOS)
                     case .hlsOff(let audio):
                         let tracks = await JellyfinEpisodeStepStartup.approveHLS(audio, from: request, to: target.request, viewer: viewer)
                         guard advance() else { return false }
                         if let tracks { hlsEpisodeStepStartup = (queue.playbackID, tracks) }
-                    #endif
                     }
                     return true
                 }

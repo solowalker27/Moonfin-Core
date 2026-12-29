@@ -22,7 +22,8 @@ from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 NATIVE = Path(__file__).resolve().parents[1]
 STEPS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-episode-steps.py"))
 DVR = STEPS["DVR"]
-HLS_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
+IPHONE_HLS_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
+APPLE_TV_HLS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
 SERIES = "Carried Signals"
 LIBRARY = "Episode Track Carry"
 VIEWER = "episode-track-viewer"
@@ -306,10 +307,13 @@ def verify(args, address, stock, password):
         relay.receipt = {"transport": [], "meter": [], "stock": {key: value for key, value in stock.items() if key != "viewer"}}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
-        selectors = [HLS_SELECTOR] if args.hls else (APPLE_TV_SELECTORS if args.apple_tv else IPHONE_SELECTORS)
+        if args.apple_tv:
+            selectors = [STEPS["TV_SEED"], APPLE_TV_HLS_SELECTOR] if args.hls else APPLE_TV_SELECTORS
+            fixture_key = "MOONFIN_TV_HLS_EPISODE_STEP_CARRY" if args.hls else "MOONFIN_TV_EPISODE_STEP_CARRY"
+        else:
+            selectors = [IPHONE_HLS_SELECTOR] if args.hls else IPHONE_SELECTORS
+            fixture_key = "MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" if args.hls else "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
         scheme = "MoonfinNativeTV" if args.apple_tv else "MoonfinNative"
-        fixture_key = ("MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" if args.hls else
-                       "MOONFIN_TV_EPISODE_STEP_CARRY" if args.apple_tv else "MOONFIN_IPHONE_EPISODE_STEP_CARRY")
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
@@ -341,9 +345,8 @@ def verify(args, address, stock, password):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
-    platform = parser.add_mutually_exclusive_group()
-    platform.add_argument("--apple-tv", action="store_true")
-    platform.add_argument("--hls", action="store_true")
+    parser.add_argument("--apple-tv", action="store_true")
+    parser.add_argument("--hls", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)

@@ -1180,7 +1180,9 @@ final class NativePlayerSession {
 
     func jellyfinEpisodeStepIntent() -> JellyfinEpisodeStepIntent {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone, permitsEpisodeTracks, hasExactJellyfinEpisodeChapters,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return .direct(PlaybackEpisodeTrackSelection()) }
+        #endif
+        if permitsEpisodeTracks, hasExactJellyfinEpisodeChapters,
            startedReporting, streamingQuality == .automatic, qualityOverride == nil, !forceTranscoding,
            request.maxStreamingBitrate == nil, request.trackSelection?.subtitles == .off,
            let stream, let item = player.currentItem, let server,
@@ -1202,7 +1204,6 @@ final class NativePlayerSession {
                 }
             }
         }
-        #endif
         return .direct(directJellyfinEpisodeStepTrackSelection())
     }
 

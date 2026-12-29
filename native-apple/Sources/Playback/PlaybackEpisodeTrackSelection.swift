@@ -400,18 +400,14 @@ struct JellyfinSeriesAudioChoices {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 struct JellyfinEpisodeStepHLS: Hashable, Sendable {
     let audio: JellyfinMovieNativeAudio?
 }
-#endif
 
-#if os(iOS) || os(tvOS)
 enum JellyfinEpisodeStepIntent {
     case direct(PlaybackEpisodeTrackSelection)
-    #if os(iOS)
     case hlsOff(PlaybackEpisodeTrackIdentity?)
-    #endif
 }
 
 struct JellyfinEpisodeStepStartup {
@@ -436,7 +432,6 @@ struct JellyfinEpisodeStepStartup {
         return primarySubtitle == nil && audio == nil ? nil : Self(primarySubtitle: primarySubtitle, audio: audio)
     }
 
-    #if os(iOS)
     static func approveHLS(_ audio: PlaybackEpisodeTrackIdentity?, from current: PlaybackRequest,
                            to next: PlaybackRequest, viewer: ServerSession) async -> PlaybackTrackSelection? {
         guard current.maxStreamingBitrate == nil, next.maxStreamingBitrate == nil,
@@ -452,7 +447,6 @@ struct JellyfinEpisodeStepStartup {
         selection.jellyfinEpisodeStepHLS = JellyfinEpisodeStepHLS(audio: descriptor)
         return selection
     }
-    #endif
 
     private static func exactAudio(_ identity: PlaybackEpisodeTrackIdentity?, in source: MediaItem.Source)
         -> JellyfinMovieNativeAudio? {
