@@ -109,12 +109,8 @@ struct LibrariesView: View {
                         }
                     }
                     Section("Browse") {
-                        NavigationLink {
-                            LibraryGenresView(catalog: catalog, library: nil, initialScope: .moviesAndShows, open: open)
-                        } label: {
-                            Label("All Genres", systemImage: "square.grid.2x2")
-                        }
-                        .accessibilityIdentifier("catalog.genres.all")
+                        allGenresLink
+                            .accessibilityIdentifier("catalog.genres.all")
                         if let discoverContext, !charts.isEmpty {
                             NavigationLink {
                                 ExternalChartDirectory(charts: charts,
@@ -200,6 +196,7 @@ struct LibrariesView: View {
             }
         }
         .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
+        .navigationDestination(for: LocalGenreLibraryRoute.self, destination: localGenreDestination)
         .navigationDestination(for: FederatedLibrary.Kind.self) { kind in
             if let group = discovery?.groups.first(where: { $0.kind == kind }) {
                 FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
@@ -212,6 +209,31 @@ struct LibrariesView: View {
             if let server = catalog.server, usesTypedSavedList(kind, server: server),
                accounts.active == server.session, kidsModePolicy.allows(.libraries) {
                 LibraryListsView(client: LibraryListsClient(server: server), kind: kind)
+            }
+        }
+    }
+
+    @ViewBuilder private var allGenresLink: some View {
+        let label = Label("All Genres", systemImage: "square.grid.2x2")
+        if GenreLibraryFilterView.isAvailable(catalog: catalog, accounts: accounts, policy: kidsModePolicy) {
+            NavigationLink(value: LocalGenreLibraryRoute.genres) { label }
+        } else {
+            NavigationLink {
+                LibraryGenresView(catalog: catalog, library: nil, initialScope: .moviesAndShows, open: open)
+            } label: {
+                label
+            }
+        }
+    }
+
+    @ViewBuilder private func localGenreDestination(_ route: LocalGenreLibraryRoute) -> some View {
+        if GenreLibraryFilterView.isAvailable(catalog: catalog, accounts: accounts, policy: kidsModePolicy) {
+            switch route {
+            case .genres:
+                LibraryGenresView(catalog: catalog, library: nil, initialScope: .moviesAndShows, open: open,
+                                  offersLibraryFilter: true)
+            case .titles(let genre):
+                GenreLibraryFilterView(catalog: catalog, accounts: accounts, genre: genre, open: open)
             }
         }
     }
@@ -1665,12 +1687,79 @@ struct LibraryPlayedFilterMenu: View {
     }
 }
 
+private enum LocalGenreLibraryRoute: Hashable {
+    case genres
+    case titles(GenreCategory)
+}
+
+private struct GenreLibraryFilterView: View {
+    let catalog: CatalogModel
+    let accounts: Accounts
+    let genre: GenreCategory
+    let open: (MediaItem) -> Void
+
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @State private var selectedLibraryID: String?
+
+    static func isAvailable(catalog: CatalogModel, accounts: Accounts, policy: KidsModePolicy) -> Bool {
+        #if os(iOS)
+        guard let session = catalog.server?.session else { return false }
+        return UIDevice.current.userInterfaceIdiom == .phone && session.kind == .jellyfin &&
+            accounts.active == session && !policy.enabled
+        #else
+        return false
+        #endif
+    }
+
+    private var libraries: [MediaItem] {
+        catalog.libraries.filter {
+            $0.type == "CollectionFolder" && !$0.id.isEmpty &&
+                ($0.collectionType == "movies" || $0.collectionType == "tvshows")
+        }
+    }
+
+    var body: some View {
+        let available = Self.isAvailable(catalog: catalog, accounts: accounts, policy: kidsModePolicy)
+        let library = libraries.first { $0.id == selectedLibraryID }
+        Group {
+            if available && (selectedLibraryID == nil || library != nil) {
+                LibraryItemsView(catalog: catalog, library: library, open: open, genre: genre,
+                                 genreScope: library.flatMap { GenreScope.library($0.collectionType) } ?? .moviesAndShows,
+                                 usesTypedGenreGrouping: library != nil)
+                    .id(selectedLibraryID)
+            } else {
+                ContentUnavailableView("Libraries Unavailable", systemImage: "rectangle.stack")
+                    .navigationTitle(genre.name)
+            }
+        }
+        .toolbar {
+            if available, !libraries.isEmpty || selectedLibraryID != nil {
+                ToolbarItem {
+                    Menu {
+                        Picker("Library", selection: $selectedLibraryID) {
+                            Text("All Libraries").tag(nil as String?)
+                            ForEach(libraries) { library in
+                                Text(library.name).tag(Optional(library.id))
+                            }
+                        }
+                        .pickerStyle(.inline)
+                    } label: {
+                        Label(library?.name ?? String(localized: "All Libraries"), systemImage: "rectangle.stack")
+                    }
+                    .accessibilityIdentifier("catalog.genre.library-filter")
+                }
+            }
+        }
+    }
+}
+
 private struct LibraryGenresView: View {
     let catalog: CatalogModel
     let library: MediaItem?
     let initialScope: GenreScope
     let open: (MediaItem) -> Void
     var usesTypedRoutes = false
+    var offersLibraryFilter = false
 
     @State private var selection: GenreScope?
     @State private var genres: [GenreCategory]?
@@ -1687,7 +1776,9 @@ private struct LibraryGenresView: View {
     @ViewBuilder
     private func genreLink(_ genre: GenreCategory) -> some View {
         let label = LabeledContent(genre.name, value: genre.count.map { $0.formatted() } ?? "")
-        if usesTypedRoutes {
+        if offersLibraryFilter {
+            NavigationLink(value: LocalGenreLibraryRoute.titles(genre)) { label }
+        } else if usesTypedRoutes {
             NavigationLink(value: TypedLibraryGenreRoute.titles(genre)) { label }
         } else {
             NavigationLink {
