@@ -11,11 +11,11 @@ struct SearchView: View {
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage("resumePlayback") private var resumePlayback = true
     @State private var contextPlaybackTask: Task<Void, Never>?
+    @State private var movieMutationTask: Task<Void, Never>?
+    @State private var movieMutationError: String?
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
-    @State private var movieMutationTask: Task<Void, Never>?
-    @State private var movieMutationError: String?
     @State private var voiceSearch = NativeVoiceSearch.make()
     #endif
     #if os(tvOS)
@@ -364,7 +364,9 @@ struct SearchView: View {
         }
         .onDisappear { contextPlaybackTask?.cancel() }
         .onChange(of: accounts.activeProfileRevision) { contextPlaybackTask?.cancel() }
-        #if os(iOS)
+        #if os(tvOS)
+        .onChange(of: contextPlaybackIsAtSearchRoot) { movieMutationTask?.cancel() }
+        #endif
         .onDisappear { movieMutationTask?.cancel() }
         .onChange(of: searchQuery) { movieMutationTask?.cancel() }
         .onChange(of: categorySelection) { movieMutationTask?.cancel() }
@@ -376,6 +378,7 @@ struct SearchView: View {
         } message: {
             Text(movieMutationError ?? "")
         }
+        #if os(iOS)
         .onDisappear { voiceSearch.cancel() }
         .onChange(of: accounts.active) { _, _ in
             if voiceSearch.phase.isRunning { query = "" }
@@ -589,11 +592,9 @@ struct SearchView: View {
             .contentShape(playbackSource != nil ? .interaction : [], Rectangle())
             .contextMenu {
                 if let playbackSource { contextPlaybackAction(for: match, source: playbackSource) }
-                #if os(iOS)
                 if playbackSource == .libraryMovie, offersMovieMutations(for: match) {
                     movieMutationActions(for: match)
                 }
-                #endif
             }
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
@@ -656,14 +657,13 @@ struct SearchView: View {
         }
     }
 
-    #if os(iOS)
     private enum MovieMutation {
         case watched(Bool)
         case favorite(Bool)
     }
 
     private func offersMovieMutations(for match: NativeSearchSections.Match) -> Bool {
-        requestsFirstScope == nil && searchQuery.library == nil && searchQuery.sources.isEmpty
+        contextPlaybackIsAtSearchRoot && requestsFirstScope == nil && searchQuery.library == nil && searchQuery.sources.isEmpty
             && !accounts.kidsMode.isEnabled
             && match.offersMovieContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
     }
@@ -711,7 +711,6 @@ struct SearchView: View {
             }
         }
     }
-    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {

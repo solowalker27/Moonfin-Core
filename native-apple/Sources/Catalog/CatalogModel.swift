@@ -750,7 +750,6 @@ final class CatalogModel {
         favorites[itemID] = enabled
     }
 
-    #if os(iOS)
     func updateJellyfinMovieWatched(itemID: String, enabled: Bool, isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readMovie() async throws -> MediaItem.UserData {
@@ -774,7 +773,6 @@ final class CatalogModel {
         guard isCurrent() else { throw CancellationError() }
         playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: enabled)
     }
-    #endif
 
     #if os(tvOS)
     func markJellyfinEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {
