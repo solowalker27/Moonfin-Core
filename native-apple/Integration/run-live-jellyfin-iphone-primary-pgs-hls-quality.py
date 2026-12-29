@@ -48,7 +48,7 @@ def write_fixture(root):
                        EDL, None, seconds=80, bitmaps=bitmaps)
 
 
-def prove_quality(viewer, user, address, item, source, audio, bitmap, forced):
+def prove_quality(viewer, user, address, item, source, audio, subtitles, *, external_codecs=()):
     cap_trials = (None, 2_000_000, None)
     common = {
         "UserId": user, "MediaSourceId": source, "SubtitleStreamIndex": -1, "AudioStreamIndex": audio["Index"],
@@ -65,6 +65,8 @@ def prove_quality(viewer, user, address, item, source, audio, bitmap, forced):
                                     "VideoCodec": "h264", "AudioCodec": "aac", "MaxAudioChannels": "2",
                                     "SegmentLength": 3, "MinSegments": 1, "BreakOnNonKeyFrames": True}],
         }
+        if external_codecs:
+            profile["SubtitleProfiles"] = [{"Format": codec, "Method": "External"} for codec in external_codecs]
         body = dict(common, DeviceProfile=profile)
         query = {"userId": user, "mediaSourceId": source, "startTimeTicks": common["StartTimeTicks"]}
         if cap:
@@ -76,7 +78,7 @@ def prove_quality(viewer, user, address, item, source, audio, bitmap, forced):
         assert edition["Id"] == source and session
         identity = ("Index", "Type", "Codec", "Title", "Language", "Profile", "Channels", "IsExternal", "IsDefault", "IsForced")
         advertised = []
-        for descriptor in (audio, bitmap, forced):
+        for descriptor in (audio, *subtitles):
             track, = [row for row in edition["MediaStreams"] if row.get("Index") == descriptor["Index"]]
             assert all(track.get(key) == descriptor.get(key) for key in identity), identity
             advertised.append(track)
@@ -176,7 +178,7 @@ def prepare(address):
     assert all(later - earlier == round(CUE_DURATION * 10_000_000)
                for earlier, later in zip(cue_ticks, cue_ticks[1:])), (cue_ticks[:6], cue_ticks[-6:])
     assert viewer.request(f"/Plugins/Edl/ByItem/{item}?mediaSourceId={item}").decode().splitlines() == EDL.splitlines()
-    plans = prove_quality(viewer, user, address, item, item, audio[1], bitmap, forced)
+    plans = prove_quality(viewer, user, address, item, item, audio[1], (bitmap, forced))
     library, = [row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == LIBRARY]
     return {
         "owner": user, "item": item, "source": item, "series": show["Id"], "seriesTitle": SERIES,

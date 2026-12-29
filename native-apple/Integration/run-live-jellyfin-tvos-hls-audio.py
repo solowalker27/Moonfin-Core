@@ -492,7 +492,7 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
             if exact := next((row for row in plan.get("MediaSources", []) if row["Id"] == server.stock["source"]), None):
                 if getattr(self, "mismatches_caption", False):
                     bitmap = server.stock["bitmap"]
-                    selected = bitmap or server.stock["caption"]
+                    selected = bitmap or getattr(self, "mismatched_caption_track", None) or server.stock["caption"]
                     caption, = [row for row in exact["MediaStreams"] if row.get("Type") == "Subtitle"
                                 and row["Index"] == selected["index"] and row.get("IsExternal") == (bitmap is None)]
                     if bitmap:

@@ -199,6 +199,24 @@ class SecondaryQualityRelay(AUDIO["AudioRelay"]):
         return None
 
 
+
+class PrimarySubRipQualityRelay(SecondaryQualityRelay):
+    def request_rejection(self, path, query, body):
+        rejection = super().request_rejection(path, query, body)
+        if rejection is not None or not self.authorized(query):
+            return rejection
+        server = self.server
+        if self.command == "POST" and path == f"/Items/{server.fixture_item}/PlaybackInfo":
+            settings = json.loads(body)
+            if settings.get("StartTimeTicks") is not None and settings.get("MaxStreamingBitrate") is None:
+                with server.lock:
+                    if sum(row["event"] == "start" for row in server.receipt["events"]) == 2:
+                        server.automatic_candidates += 1
+                        self.mismatches_caption = server.automatic_candidates == 1
+                        self.mismatched_caption_track = server.stock["secondary"]
+        return None
+
+
 def write_quality_caption(root):
     name = SECONDARY["SERIES"]
     path = root / "media" / name / "Season 01" / f"{name} S01E02.spa.srt"
@@ -217,10 +235,13 @@ def write_quality_caption(root):
 
 
 
-def verify(args, address, stock, password, *, primary_pgs_quality=False):
+def verify(args, address, stock, password, *, primary_pgs_quality=False, primary_subrip_quality=False):
     is_tv = args.apple_tv or args.apple_tv_quality
     quality = args.iphone_quality or args.apple_tv_quality or primary_pgs_quality
-    handler = SecondaryQualityRelay if quality else SecondaryAudioRelay
+    if primary_subrip_quality:
+        handler = PrimarySubRipQualityRelay
+    else:
+        handler = SecondaryQualityRelay if quality else SecondaryAudioRelay
     with (ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay,
           ThreadPoolExecutor(max_workers=3) as samples):
         relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
@@ -232,6 +253,7 @@ def verify(args, address, stock, password, *, primary_pgs_quality=False):
         relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
                          "audioIndices": stock["audio"], "mismatchedCaptions": 0, "viewerConfigurationWrites": 0}
         relay.tokens, relay.closing, relay.candidate_count = set(), False, 0
+        relay.automatic_candidates = 0
         relay.refused_candidate = 1 if args.apple_tv else 2
         relay.next_stop_session = None
         relay.quality_stop = relay.inline_scrub = relay.inline_capture = None
@@ -256,6 +278,11 @@ def verify(args, address, stock, password, *, primary_pgs_quality=False):
                 selectors = [f"MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhone{test}"]
                 fixture_variable = "MOONFIN_IPHONE_PRIMARY_PGS_HLS_QUALITY"
             fixture.update({key: stock[key] for key in ("seriesTitle", "audioName", "bitmap")})
+        if primary_subrip_quality:
+            selectors = ["MoonfinNativeUITests/PlaybackInformationUITests/"
+                         "testStockIPhoneHLSQualityRetainsExactPrimaryAndIndependentSecondarySubRip"]
+            fixture_variable = "MOONFIN_IPHONE_PRIMARY_SUBRIP_HLS_QUALITY"
+            fixture.update({key: stock[key] for key in ("audioName", "secondary", "captionStartTicks", "captionPeriodTicks")})
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": SECONDARY["VIEWER"],

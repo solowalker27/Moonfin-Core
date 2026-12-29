@@ -7068,6 +7068,335 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockIPhoneHLSQualityRetainsExactPrimaryAndIndependentSecondarySubRip() async throws {
+        struct Stock: Decodable {
+            struct Caption: Decodable { let id: Int; let name: String; let cue: String }
+            let item: String
+            let source: String
+            let series: String
+            let season: String
+            let title: String
+            let startTicks: Int64
+            let audio: [Int]
+            let audioName: String
+            let caption: Caption
+            let secondary: Caption
+            let captionStartTicks: Int64
+            let captionPeriodTicks: Int64
+        }
+        struct Receipt: Decodable {
+            struct Signal: Decodable { let session: String; let source: String; let frequency: Int; let authorized: Bool }
+            struct Playlist: Decodable { let session: String; let source: String?; let audioIndex: String?; let subtitleIndex: String? }
+            let events: [SubtitleReport]
+            let signals: [Signal]
+            let playlists: [Playlist]
+            let mismatchedCaptions: Int
+            let viewerConfigurationWrites: Int
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"], let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let data = environment["MOONFIN_IPHONE_PRIMARY_SUBRIP_HLS_QUALITY"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock iPhone canonical Episode primary and secondary SubRip Quality fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        XCTAssertEqual(stock.item, stock.source)
+        XCTAssertEqual(stock.audio.count, 2)
+        XCTAssertNotEqual(stock.caption.id, stock.secondary.id)
+        continueAfterFailure = false
+
+        func receipt(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: bytes)
+        }
+        func wait(_ message: String, for condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(20)
+            var state = try await receipt()
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt()
+            }
+            XCTAssertTrue(condition(state), message)
+            return state
+        }
+        func exact(_ event: SubtitleReport, _ session: String) -> Bool {
+            event.authorized && event.item == stock.item && event.source == stock.source && event.session == session
+        }
+        func hearsJapanese(_ receipt: Receipt, session: String) -> Bool {
+            receipt.signals.contains {
+                $0.session == session && $0.source == stock.source && $0.authorized && abs($0.frequency - 690) <= 30
+            }
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-autoplayNextEpisode", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Settings", in: app)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+        search.tap()
+        search.typeText("secondary subtitles")
+        app.buttons["settings.search.result.secondary-subtitles"].firstMatch.tap()
+        let enabled = app.switches["settings.playback.secondarySubtitles.enabled"].firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout: 8), app.debugDescription)
+        if enabled.value as? String == "0" { enabled.switches.firstMatch.tap() }
+        openStockResultFromSearch("Secondary Choice Series", item: stock.series, in: app)
+        for id in [stock.season, stock.item] {
+            let card = app.buttons["catalog.item." + id].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+            card.tap()
+        }
+
+        let detailsSubtitles = app.buttons["detail.subtitles"].firstMatch
+        for _ in 0..<5 where !detailsSubtitles.isHittable { app.swipeUp() }
+        XCTAssertTrue(detailsSubtitles.isHittable, app.debugDescription)
+        detailsSubtitles.tap()
+        let subtitleSheet = app.navigationBars["Subtitle Track"]
+        XCTAssertTrue(subtitleSheet.waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["Off"].firstMatch.tap()
+        XCTAssertTrue(subtitleSheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(detailsSubtitles.value as? String, "Off")
+        let detailsAudio = app.buttons["detail.audio"].firstMatch
+        XCTAssertTrue(detailsAudio.isHittable, app.debugDescription)
+        detailsAudio.tap()
+        let audioSheet = app.navigationBars["Audio Track"]
+        XCTAssertTrue(audioSheet.waitForExistence(timeout: 8), app.debugDescription)
+        let japanese = app.buttons[stock.audioName].firstMatch
+        XCTAssertTrue(japanese.waitForExistence(timeout: 6), app.debugDescription)
+        japanese.tap()
+        XCTAssertTrue(audioSheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        let play = app.buttons["detail.play"].firstMatch
+        for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+
+        let opened = try await wait("Start the exact original HLS Episode with the authored EDL opening.") {
+            $0.events.contains { $0.event == "start" && $0.item == stock.item && $0.source == stock.source && $0.authorized }
+        }
+        let first = try XCTUnwrap(opened.events.first { $0.event == "start" })
+        let original = try XCTUnwrap(first.session)
+        XCTAssertEqual(first.ticks, stock.startTicks)
+        XCTAssertEqual(first.status, 204)
+        XCTAssertEqual(first.method, "Transcode")
+        let playing = try await wait("Decode the selected exact Japanese audio from the original stock rendition.") {
+            hearsJapanese($0, session: original)
+        }
+        tapIPhonePGSNativeTransport(in: app)
+        let parked = try await wait("Hold the exact source with native Pause.") {
+            $0.events.dropFirst(playing.events.count).contains {
+                $0.event == "progress" && $0.paused == true && exact($0, original)
+            }
+        }
+        let clock = try XCTUnwrap(parked.events.last { $0.event == "progress" && $0.paused == true && exact($0, original) }?.ticks)
+        XCTAssertGreaterThanOrEqual(clock, stock.startTicks)
+        let primaryCue = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondaryCue = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        XCTAssertFalse(primaryCue.exists || secondaryCue.exists)
+
+        func playerButton(_ id: String) -> XCUIElement {
+            let control = app.buttons[id].firstMatch
+            if !control.isHittable { tapPicture(in: app) }
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            return control
+        }
+        func chooseMenuOption(_ option: XCUIElement) {
+            XCTAssertTrue(option.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<3 where option.isHittable {
+                option.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if option.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertFalse(option.exists, app.debugDescription)
+        }
+        func chooseQuality(_ label: String, currently: String) {
+            let quality = playerButton("playback.streamingQuality")
+            XCTAssertEqual(quality.value as? String, currently)
+            quality.tap()
+            let option = app.buttons[label].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 6), app.debugDescription)
+            let collection = app.collectionViews.containing(NSPredicate(format: "label == %@", label)).firstMatch
+            for _ in 0..<4 where !option.isHittable && collection.exists { collection.swipeUp(velocity: .slow) }
+            chooseMenuOption(option)
+        }
+        func openSecondary() {
+            playerButton("playback.externalSubtitles").tap()
+            let secondary = app.buttons["playback.secondarySubtitle"].firstMatch
+            XCTAssertTrue(secondary.waitForExistence(timeout: 6), app.debugDescription)
+            secondary.tap()
+        }
+        let primaryDelay = "playback.primarySubtitleDelay"
+        let secondaryDelay = "playback.secondarySubtitleDelay"
+        func openDelay(secondary: Bool) {
+            let prefix = secondary ? secondaryDelay : primaryDelay
+            if secondary { openSecondary() }
+            else { playerButton("playback.externalSubtitles").tap() }
+            let action = app.buttons[secondary ? "Subtitle Delay" : prefix + ".open"].firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+            action.tap()
+            XCTAssertTrue(app.staticTexts[prefix + ".value"].firstMatch.waitForExistence(timeout: 6))
+        }
+        func verifyDelay(_ prefix: String, value: String) {
+            XCTAssertEqual(app.staticTexts[prefix + ".value"].firstMatch.label, value)
+            app.buttons[prefix + ".done"].firstMatch.tap()
+        }
+        func text(_ caption: Stock.Caption, delay: Int64) -> String {
+            let slot = (clock - stock.captionStartTicks - delay) / stock.captionPeriodTicks
+            return caption.cue + " " + String(format: "%03d", Int(slot))
+        }
+        let delayedPrimary = text(stock.caption, delay: 5_000_000)
+        let delayedSecondary = text(stock.secondary, delay: -3_000_000)
+        XCTAssertNotEqual(delayedPrimary, text(stock.caption, delay: 0))
+        XCTAssertNotEqual(delayedSecondary, text(stock.secondary, delay: 0))
+        func verifyCues(_ stage: String, includesSecondary: Bool) throws {
+            try captureVisibleSecondaryCue(delayedPrimary, cue: primaryCue, in: app, named: "Primary SubRip " + stage)
+            if includesSecondary {
+                try captureVisibleSecondaryCue(delayedSecondary, cue: secondaryCue, in: app, named: "Secondary SubRip " + stage)
+            } else {
+                XCTAssertFalse(secondaryCue.exists, app.debugDescription)
+            }
+        }
+
+        XCTAssertEqual(playerButton("playback.externalSubtitles").value as? String, "Off")
+        playerButton("playback.externalSubtitles").tap()
+        chooseMenuOption(app.buttons[stock.caption.name].firstMatch)
+        try captureVisibleSecondaryCue(text(stock.caption, delay: 0), cue: primaryCue, in: app, named: "Primary SubRip zero delay")
+        openDelay(secondary: false)
+        let later = app.buttons[primaryDelay + ".later"].firstMatch
+        for _ in 0..<5 { later.tap() }
+        verifyDelay(primaryDelay, value: "+500 ms")
+        try verifyCues("original +500 ms", includesSecondary: false)
+
+        func rejectChangedDescriptor(quality: String, currently: String, count: Int, active: String,
+                                     originalStarts: Int, includesSecondary: Bool) async throws {
+            let before = try await receipt()
+            chooseQuality(quality, currently: currently)
+            let rejected = try await wait("A mismatched exact caption descriptor retires only the unused candidate.") {
+                $0.mismatchedCaptions == count && $0.events.dropFirst(before.events.count).contains {
+                    $0.event == "encoderRelease" && $0.session != active && $0.authorized && $0.status == 204
+                }
+            }
+            XCTAssertEqual(rejected.events.filter { $0.event == "start" }.count, originalStarts)
+            XCTAssertFalse(rejected.events.dropFirst(before.events.count).contains {
+                $0.event == "stop" || $0.event == "stopPending" || $0.event == "encoderRelease" && $0.session == active
+            })
+            let alert = app.alerts["Streaming Quality Unavailable"].firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            alert.buttons["OK"].tap()
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
+            try verifyCues("after descriptor rejection \(count)", includesSecondary: includesSecondary)
+        }
+        try await rejectChangedDescriptor(quality: "2 Mbps", currently: "Automatic", count: 1, active: original,
+                                          originalStarts: 1, includesSecondary: false)
+        chooseQuality("2 Mbps", currently: "Automatic")
+        let stopPending = try await wait("Keep the original rendition while its exact Stop is held.") {
+            $0.events.contains { $0.event == "stopPending" && exact($0, original) }
+        }
+        XCTAssertEqual(stopPending.events.filter { $0.event == "start" }.compactMap(\.session), [original])
+        let stopClock = try XCTUnwrap(stopPending.events.first { $0.event == "stopPending" && exact($0, original) }?.ticks)
+        XCTAssertLessThanOrEqual(abs(stopClock - clock), 416_667)
+        try verifyCues("during held Stop", includesSecondary: false)
+        _ = try await receipt("release")
+        let encoderPending = try await wait("Keep the original rendition while its encoder release is held.") {
+            $0.events.contains { $0.event == "encoderPending" && exact($0, original) }
+        }
+        XCTAssertEqual(encoderPending.events.filter { $0.event == "start" }.compactMap(\.session), [original])
+        XCTAssertTrue(encoderPending.events.contains { $0.event == "stop" && $0.status == 204 && exact($0, original) })
+        try verifyCues("during held encoder release", includesSecondary: false)
+        _ = try await receipt("release-next-encoder")
+
+        func adoptedQuality(previous: String, ordinal: Int, name: String, includesSecondary: Bool) async throws -> String {
+            let adopted = try await wait("Adopt the exact rendition after its old accepted Stop and encoder release.") {
+                $0.events.filter { $0.event == "start" }.count == ordinal
+            }
+            let replacement = try XCTUnwrap(adopted.events.last { $0.event == "start" })
+            let session = try XCTUnwrap(replacement.session)
+            XCTAssertNotEqual(session, previous)
+            XCTAssertTrue(exact(replacement, session))
+            XCTAssertEqual(replacement.status, 204)
+            XCTAssertEqual(replacement.method, "Transcode")
+            XCTAssertEqual(replacement.paused, true)
+            let stop = try XCTUnwrap(adopted.events.firstIndex { $0.event == "stop" && $0.status == 204 && exact($0, previous) })
+            let previousClock = try XCTUnwrap(adopted.events[stop].ticks)
+            XCTAssertLessThanOrEqual(abs(previousClock - stopClock), 10)
+            XCTAssertLessThanOrEqual(abs(try XCTUnwrap(replacement.ticks) - previousClock), 10)
+            let release = try XCTUnwrap(adopted.events.firstIndex {
+                $0.event == "encoderRelease" && $0.session == previous && $0.authorized && $0.status == 204
+            })
+            let start = try XCTUnwrap(adopted.events.firstIndex { $0.event == "start" && exact($0, session) })
+            XCTAssertLessThan(stop, release)
+            XCTAssertLessThan(release, start)
+            _ = try await wait("Decode the same exact Japanese stock PCM at the new quality.") { hearsJapanese($0, session: session) }
+            XCTAssertEqual(playerButton("playback.streamingQuality").value as? String, name)
+            XCTAssertEqual(playerButton("playback.externalSubtitles").value as? String, stock.caption.name)
+            try verifyCues("after adopting " + name, includesSecondary: includesSecondary)
+            openDelay(secondary: false)
+            verifyDelay(primaryDelay, value: "+500 ms")
+            return session
+        }
+        let capped = try await adoptedQuality(previous: original, ordinal: 2, name: "2 Mbps", includesSecondary: false)
+        let capState = try await receipt()
+        XCTAssertTrue(capState.events.contains {
+            $0.event == "hls" && $0.item.replacingOccurrences(of: "-", with: "").lowercased() == stock.item.lowercased()
+                && $0.source == stock.source && $0.session == capped && $0.authorized && $0.status == 200
+                && ($0.videoBitrate ?? Int.max) <= 2_000_000
+        })
+
+        openSecondary()
+        chooseMenuOption(app.buttons[stock.secondary.name].firstMatch)
+        try captureVisibleSecondaryCue(text(stock.secondary, delay: 0), cue: secondaryCue, in: app, named: "Secondary SubRip zero delay")
+        openDelay(secondary: true)
+        let earlier = app.buttons[secondaryDelay + ".earlier"].firstMatch
+        for _ in 0..<3 { earlier.tap() }
+        verifyDelay(secondaryDelay, value: "-300 ms")
+        try verifyCues("before bilingual quality change", includesSecondary: true)
+
+        try await rejectChangedDescriptor(quality: "Automatic", currently: "2 Mbps", count: 2, active: capped,
+                                          originalStarts: 2, includesSecondary: true)
+        chooseQuality("Automatic", currently: "2 Mbps")
+        let automatic = try await adoptedQuality(previous: capped, ordinal: 3, name: "Automatic", includesSecondary: true)
+        openDelay(secondary: true)
+        verifyDelay(secondaryDelay, value: "-300 ms")
+        try verifyCues("after confirming both numeric delays", includesSecondary: true)
+        let beforeResume = try await receipt().events.count
+        tapIPhonePGSNativeTransport(in: app)
+        _ = try await wait("Native Play resumes the exact last Automatic session.") {
+            $0.events.dropFirst(beforeResume).contains { $0.event == "progress" && $0.paused == false && exact($0, automatic) }
+        }
+        await closeNativePlayer(in: app, returningTo: stock.title, scrollsToReturnedTitle: true)
+        let final = try await wait("Native Close stops and releases the exact last session once.") {
+            $0.events.contains { $0.event == "stop" && exact($0, automatic) && $0.status == 204 }
+                && $0.events.contains { $0.event == "encoderRelease" && $0.session == automatic && $0.authorized && $0.status == 204 }
+        }
+        XCTAssertEqual(final.events.filter { $0.event == "start" }.compactMap(\.session), [original, capped, automatic])
+        XCTAssertEqual(final.events.filter { $0.event == "stop" && $0.status == 204 }.compactMap(\.session), [original, capped, automatic])
+        let releases = final.events.filter { $0.event == "encoderRelease" }
+        XCTAssertEqual(releases.count, 5)
+        XCTAssertEqual(Set(releases.compactMap(\.session)).count, 5)
+        XCTAssertTrue(releases.allSatisfy { $0.status == 204 && $0.authorized })
+        let reads = final.events.filter { $0.event == "subtitle" }
+        XCTAssertEqual(reads.compactMap(\.subtitleIndex), [stock.caption.id, stock.secondary.id])
+        XCTAssertTrue(reads.allSatisfy { $0.item == stock.item && $0.source == stock.source && $0.authorized && $0.status == 200 })
+        XCTAssertEqual(final.events.filter { $0.event == "edl" && $0.authorized && $0.item == stock.item && $0.source == stock.source }.count, 1)
+        for session in [original, capped, automatic] {
+            let playlists = final.playlists.filter { $0.session == session }
+            XCTAssertFalse(playlists.isEmpty)
+            XCTAssertTrue(playlists.allSatisfy {
+                $0.source == stock.source && $0.audioIndex == String(stock.audio[1]) && $0.subtitleIndex == "-1"
+            })
+        }
+        XCTAssertEqual(final.viewerConfigurationWrites, 0)
+    }
+
+    @MainActor
     func testStockIPhoneHLSQualityRetainsExactSecondarySubtitleAndDelay() async throws {
         struct Stock: Decodable {
             struct Caption: Decodable { let id: Int; let name: String; let cue: String }

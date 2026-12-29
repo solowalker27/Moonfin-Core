@@ -40,6 +40,15 @@ struct PlaybackServer {
         var jellyfinBitmapTracks: [ServerRenderedSubtitleTrack] = []
         var jellyfinBitmapSelection: PlaybackSubtitleChoice?
 
+        #if os(iOS) || os(tvOS)
+        func matchesJellyfinHLSPrimarySubRip(_ track: PlaybackSubtitleTrack) -> Bool {
+            guard externalSubtitles.filter({ $0.id == track.id }) == [track] else { return false }
+            var verified = track
+            verified.supportsSecondary = true
+            return verifiedJellyfinHLSSecondarySubRip.filter { $0.id == track.id } == [verified]
+        }
+        #endif
+
         func jellyfinEmbeddedPGSTrack(_ id: Int) -> PlaybackInformation.Track? {
             guard !hasEncodedJellyfinSubtitle, jellyfinBitmapTracks.contains(where: { $0.id == id }) else { return nil }
             return information?.subtitles.first { $0.id == id && $0.codec == "PGS" && $0.isExternal == false }
@@ -675,12 +684,17 @@ struct PlaybackServer {
     #if os(iOS) || os(tvOS)
     enum JellyfinHLSQualitySubtitle: Equatable {
         case secondarySubRip(PlaybackSubtitleTrack)
+        case primarySubRip(PlaybackSubtitleTrack, secondary: PlaybackSubtitleTrack?)
         case primaryEmbeddedPGS(PlaybackInformation.Track)
 
         func matches(_ stream: Stream) -> Bool {
             switch self {
             case .secondarySubRip(let track):
                 return stream.verifiedJellyfinHLSSecondarySubRip.filter { $0.id == track.id } == [track]
+            case .primarySubRip(let track, let secondary):
+                guard stream.matchesJellyfinHLSPrimarySubRip(track) else { return false }
+                guard let secondary else { return true }
+                return secondary.id != track.id && Self.secondarySubRip(secondary).matches(stream)
             case .primaryEmbeddedPGS(let track):
                 return stream.jellyfinEmbeddedPGSTrack(track.id) == track
             }
