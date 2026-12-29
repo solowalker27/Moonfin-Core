@@ -220,6 +220,7 @@ struct MediaShelf: View {
     var openSeries: ((MediaItem) -> Void)? = nil
     var markActivityWatched: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
+    var scrollReturn: Binding<String?>? = nil
     var detailEpisodeActivity: ((MediaItem) -> DetailEpisodeActivityMenu?)? = nil
     var detailEpisodeReturnFocus: Binding<String?>? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -268,7 +269,8 @@ struct MediaShelf: View {
             } else {
                 NativeHomeMediaRow(items: shelf.items, style: rowStyle, prefersWide: shelf.wide,
                     identifier: shelf.id.replacingOccurrences(of: "builtin:", with: ""), media: catalog.resolved,
-                    imageType: imageType, returnFocus: returnFocus, onItemFocused: rowItemFocused, seeAll: seeAllCard) { item, wide, artwork in
+                    imageType: imageType, returnFocus: returnFocus, onItemFocused: rowItemFocused,
+                    seeAll: seeAllCard, scrollReturn: scrollReturn) { item, wide, artwork in
                     tileWithMenu(item, wide: wide, artwork: artwork)
                 }
             }

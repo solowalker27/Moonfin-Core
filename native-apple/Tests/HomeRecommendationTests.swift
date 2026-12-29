@@ -36,6 +36,29 @@ final class HomeRecommendationTests: XCTestCase {
         XCTAssertEqual(Set(ids), ["sequel", "filler", "adult", "watched", "unrated"])
     }
 
+    // row_data_source.dart keeps the full ordered Since You Watched pool beyond its 15-item preview.
+    func testExpandedMovieShelfPreservesItsPreviewOrderForBothSources() {
+        let anchor = MediaItem(id: "anchor", name: "Atlas", type: "Movie", genres: ["Drama"])
+        let titles = (0..<30).map { index in
+            MediaItem(id: "movie-\(index)", name: index.isMultiple(of: 2) ? "Atlas Entry \(index)" : "Orchard \(index)",
+                      type: "Movie", genres: ["Drama"])
+        }
+        var watched = MediaItem(id: "watched", name: "Atlas Rewatch", type: "Movie")
+        watched.userData = .init(played: true)
+        let candidates = [anchor, watched] + titles + [titles[0]]
+        for provider in HomeRecommendationOptions.Provider.allCases {
+            var options = HomeRecommendationOptions()
+            options.provider = provider
+            let preview = HomeRecommendationScoring.select(candidates, anchoredOn: anchor, options: options)
+            let expanded = HomeRecommendationScoring.select(candidates, anchoredOn: anchor, options: options, limit: 100)
+            XCTAssertEqual(preview.count, 15)
+            XCTAssertEqual(preview.map(\.id), Array(expanded.prefix(15)).map(\.id))
+            XCTAssertEqual(Set(expanded.map(\.id)), Set(titles.map(\.id)))
+            XCTAssertEqual(expanded.count, titles.count)
+            if provider == .server { XCTAssertEqual(expanded.map(\.id), titles.map(\.id)) }
+        }
+    }
+
     func testRecommendationPreferencesAndRowsStayScopedToAnAccount() {
         var layout = HomeLayout()
         var options = HomeRecommendationOptions()

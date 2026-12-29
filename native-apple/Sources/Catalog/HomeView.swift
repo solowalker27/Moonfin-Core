@@ -7,6 +7,14 @@ struct HomeView: View {
         let options: HomeRecommendationOptions
         let revision: Int
         let enabled: Bool
+        let extendedViewerRevision: UUID?
+    }
+
+    private struct RecommendationReturn {
+        let load: RecommendationLoad
+        let row: String
+        let itemID: String
+        var ready = false
     }
 
     private struct RewatchLoad: Hashable {
@@ -315,7 +323,11 @@ struct HomeView: View {
     @State private var linkedFavoritePages: [HomeSupplement: Task<Void, Never>] = [:]
     @State private var linkedFavoriteFocus: [HomeSupplement: FederatedSearch.Hit.ID] = [:]
     @State private var sortedLibraryListShelves: [LibraryListKind: (load: LibraryListShelfLoad, items: [MediaItem])] = [:]
-    @State private var recommendations: [HomeRecommendationShelf] = []
+    @State private var recommendationSnapshot: (load: RecommendationLoad, rows: [HomeRecommendationShelf])?
+    @State private var recommendationReturn: RecommendationReturn?
+    #if os(iOS)
+    @State private var recommendationHomePosition = ScrollPosition(idType: String.self)
+    #endif
     @State private var rewatchItems: [MediaItem] = []
     @State private var customItems: [String: (owner: ServerSession, source: HomeCustomRow.Source, items: [MediaItem])] = [:]
     @State private var genreShelfPaging: [String: HomeGenreShelfPaging] = [:]
@@ -1099,9 +1111,61 @@ struct HomeView: View {
     }
 
     private var recommendationLoad: RecommendationLoad {
-        RecommendationLoad(options: recommendationOptions, revision: catalog.homeRevision,
-                           enabled: !kidsModePolicy.enabled && (catalog.isDemo || catalog.homeRevision > 0))
+        let options = recommendationOptions
+        let extendedViewerRevision: UUID?
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, options.scope == .movies,
+           let owner = catalog.server?.session, owner.kind == .jellyfin, !owner.token.isEmpty,
+           accounts.active == owner, !kidsModePolicy.enabled {
+            extendedViewerRevision = accounts.activeProfileRevision
+        } else {
+            extendedViewerRevision = nil
+        }
+        #else
+        extendedViewerRevision = nil
+        #endif
+        return RecommendationLoad(options: options, revision: catalog.homeRevision,
+                                  enabled: !kidsModePolicy.enabled && (catalog.isDemo || catalog.homeRevision > 0),
+                                  extendedViewerRevision: extendedViewerRevision)
     }
+
+    #if os(iOS)
+    private func isExtendedRecommendationRow(_ row: String) -> Bool {
+        guard let snapshot = recommendationSnapshot, snapshot.load.extendedViewerRevision != nil,
+              snapshot.load == recommendationLoad else { return false }
+        return snapshot.rows.contains { $0.id == row }
+    }
+
+    private func openRecommendation(_ item: MediaItem, in row: String) {
+        guard atCatalogRoot, isExtendedRecommendationRow(row), item.type == "Movie",
+              visibleShelves[row]?.items.contains(where: { $0.id == item.id }) == true else { return }
+        recommendationReturn = .init(load: recommendationLoad, row: row, itemID: item.id)
+        open(item)
+    }
+
+    private func restoreRecommendationRow() {
+        guard var target = recommendationReturn, target.load == recommendationLoad,
+              isExtendedRecommendationRow(target.row),
+              visibleShelves[target.row]?.items.contains(where: { $0.id == target.itemID }) == true else {
+            recommendationReturn = nil
+            return
+        }
+        recommendationHomePosition.scrollTo(id: target.row, anchor: .center)
+        target.ready = true
+        recommendationReturn = target
+    }
+
+    private func recommendationCardReturn(in row: String) -> Binding<String?>? {
+        guard isExtendedRecommendationRow(row) else { return nil }
+        return Binding {
+            guard atCatalogRoot, let target = recommendationReturn, target.ready, target.row == row,
+                  target.load == recommendationLoad else { return nil }
+            return target.itemID
+        } set: { value in
+            if value == nil, recommendationReturn?.row == row { recommendationReturn = nil }
+        }
+    }
+    #endif
 
     private var rewatchLoad: RewatchLoad {
         RewatchLoad(options: layout.rewatch(accountID: accountID), revision: catalog.homeRevision,
@@ -1285,8 +1349,9 @@ struct HomeView: View {
                 shelves[section.id] = CatalogModel.Shelf(title: section.title, items: items, stableID: section.id)
             }
         }
-        if !kidsModePolicy.enabled {
-            for recommendation in recommendations where recommendationOptions.rowIDs.contains(recommendation.id) {
+        if !kidsModePolicy.enabled, let snapshot = recommendationSnapshot,
+           snapshot.load.extendedViewerRevision == nil || snapshot.load == recommendationLoad {
+            for recommendation in snapshot.rows where recommendationOptions.rowIDs.contains(recommendation.id) {
                 let items = recommendation.items.map(catalog.resolved).filter { item in
                     recommendationOptions.includeWatched || item.userData?.played != true
                 }
@@ -1502,8 +1567,13 @@ struct HomeView: View {
                         #endif
                     }
                     .padding(.vertical, 8)
+                    #if os(iOS)
+                    .scrollTargetLayout()
+                    #endif
                 }
                 #if os(iOS)
+                .scrollPosition(recommendationLoad.extendedViewerRevision != nil
+                                ? $recommendationHomePosition : .constant(ScrollPosition()))
                 .refreshable { await refreshHome() }
                 #endif
             }
@@ -1624,6 +1694,9 @@ struct HomeView: View {
             if atRoot {
                 studioFocusReturn?.ready = true
                 latestLibraryFocusReturn?.ready = true
+                #if os(iOS)
+                if recommendationReturn != nil { restoreRecommendationRow() }
+                #endif
                 #if os(tvOS)
                 localHomeCardReturn?.ready = true
                 if let target = homeCardPlaybackReturn {
@@ -1709,10 +1782,12 @@ struct HomeView: View {
         }
         .task(id: recommendationLoad) {
             let load = recommendationLoad
-            recommendations = []
+            if load.extendedViewerRevision != nil, recommendationSnapshot?.load == load { return }
+            recommendationReturn = nil
+            recommendationSnapshot = nil
             guard load.enabled, !load.options.rowIDs.isEmpty else { return }
-            let rows = await catalog.recommendationShelves(load.options)
-            if !Task.isCancelled, load == recommendationLoad { recommendations = rows }
+            let rows = await catalog.recommendationShelves(load.options, extendsMovieRail: load.extendedViewerRevision != nil)
+            if !Task.isCancelled, load == recommendationLoad { recommendationSnapshot = (load, rows) }
         }
     }
 
@@ -2677,8 +2752,22 @@ struct HomeView: View {
         markActivityWatched = nil
         returnFocus = nil
         #endif
+        let openCard: (MediaItem) -> Void
+        let scrollReturn: Binding<String?>?
+        #if os(iOS)
+        if let recommendationReturn = recommendationCardReturn(in: row) {
+            openCard = { openRecommendation($0, in: row) }
+            scrollReturn = recommendationReturn
+        } else {
+            openCard = playsOnSelect ? playActivityItem : open
+            scrollReturn = nil
+        }
+        #else
+        openCard = playsOnSelect ? playActivityItem : open
+        scrollReturn = nil
+        #endif
         return MediaShelf(
-            catalog: catalog, shelf: shelf, open: playsOnSelect ? playActivityItem : open,
+            catalog: catalog, shelf: shelf, open: openCard,
             openDetails: playsOnSelect ? openActivityDetails : nil,
             playFromMenu: offersAlternatePlayback ? playActivityItem : nil,
             hideFromContinueWatching: row == HomeLayout.resume && !kidsModePolicy.enabled ? hideVideoActivity : nil,
@@ -2693,7 +2782,7 @@ struct HomeView: View {
             loadMoreIdentifier: activityRow == .standaloneResume ? "home.resume.loadMore" : "home.activity.loadMore",
             seeAllCard: localLatestSeeAll(for: row), changeLatestFavorite: changeLatestFavorite, playHomeItem: playHomeItem,
             openSeries: openSeries,
-            markActivityWatched: markActivityWatched, returnFocus: returnFocus
+            markActivityWatched: markActivityWatched, returnFocus: returnFocus, scrollReturn: scrollReturn
         )
     }
 

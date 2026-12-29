@@ -52,6 +52,8 @@ struct HomeRecommendationOptions: Codable, Hashable, Sendable {
 }
 
 enum HomeRecommendationScoring {
+    static let previewLimit = 15
+
     static func score(_ candidate: MediaItem, anchoredOn base: MediaItem) -> Double {
         let genre = min(35, 7 * overlap(candidate.genres ?? [], base.genres ?? []))
         let tag = min(20, 4 * overlap(candidate.tags ?? [], base.tags ?? []))
@@ -75,7 +77,9 @@ enum HomeRecommendationScoring {
         return score
     }
 
-    static func select(_ items: [MediaItem], anchoredOn base: MediaItem, options: HomeRecommendationOptions) -> [MediaItem] {
+    static func select(_ items: [MediaItem], anchoredOn base: MediaItem, options: HomeRecommendationOptions,
+                       limit: Int = previewLimit) -> [MediaItem] {
+        let count = max(0, limit)
         var seen = Set([base.id])
         let types = Set(options.scope.itemTypes())
         let maximum = options.limitRating ? ParentalRatingSeverity.rankedValue(for: base.officialRating) : nil
@@ -87,11 +91,11 @@ enum HomeRecommendationScoring {
             }
             return seen.insert(item.id).inserted
         }
-        guard options.provider == .local else { return Array(eligible.prefix(15)) }
+        guard options.provider == .local else { return Array(eligible.prefix(count)) }
         return eligible.map { ($0, score($0, anchoredOn: base)) }.sorted { first, second in
             if first.1 != second.1 { return first.1 > second.1 }
             return (first.0.premiereDate ?? "") > (second.0.premiereDate ?? "")
-        }.prefix(15).map(\.0)
+        }.prefix(count).map(\.0)
     }
 
     static func relatedTitles(_ lhs: String, _ rhs: String) -> Bool {
@@ -161,7 +165,8 @@ struct HomeRecommendationShelf: Sendable {
 struct HomeRecommendationClient: Sendable {
     let server: MediaServer
 
-    func rows(_ options: HomeRecommendationOptions) async -> [HomeRecommendationShelf] {
+    func rows(_ options: HomeRecommendationOptions, extendsMovieRail: Bool) async -> [HomeRecommendationShelf] {
+        let limit = extendsMovieRail ? 100 : HomeRecommendationScoring.previewLimit
         let rowIDs = options.rowIDs
         guard !rowIDs.isEmpty, let watched = try? await server.page(.recommendationSeeds(options)).items else { return [] }
         var anchors: [MediaItem] = []
@@ -178,7 +183,7 @@ struct HomeRecommendationClient: Sendable {
         }
         return await withTaskGroup(of: (Int, HomeRecommendationShelf?).self) { group in
             for (index, anchor) in anchors.enumerated() {
-                group.addTask { (index, await shelf(id: rowIDs[index], anchor: anchor, options: options)) }
+                group.addTask { (index, await shelf(id: rowIDs[index], anchor: anchor, options: options, limit: limit)) }
             }
             var result: [(Int, HomeRecommendationShelf)] = []
             for await (index, shelf) in group {
@@ -188,15 +193,16 @@ struct HomeRecommendationClient: Sendable {
         }
     }
 
-    private func shelf(id: String, anchor: MediaItem, options: HomeRecommendationOptions) async -> HomeRecommendationShelf? {
+    private func shelf(id: String, anchor: MediaItem, options: HomeRecommendationOptions,
+                       limit: Int) async -> HomeRecommendationShelf? {
         async let similar = items(.similar(anchor.id, limit: 100, bypassPlugin: options.provider == .server))
         async let candidates = options.provider == .local
             ? items(.recommendationCandidates(options.scope, genres: anchor.genres ?? [])) : []
         var pool = await similar + candidates
-        var selected = HomeRecommendationScoring.select(pool, anchoredOn: anchor, options: options)
-        if options.provider == .local, selected.count < 15, !(anchor.genres ?? []).isEmpty {
+        var selected = HomeRecommendationScoring.select(pool, anchoredOn: anchor, options: options, limit: limit)
+        if options.provider == .local, selected.count < HomeRecommendationScoring.previewLimit, !(anchor.genres ?? []).isEmpty {
             pool += await items(.recommendationCandidates(options.scope, genres: []))
-            selected = HomeRecommendationScoring.select(pool, anchoredOn: anchor, options: options)
+            selected = HomeRecommendationScoring.select(pool, anchoredOn: anchor, options: options, limit: limit)
         }
         guard !selected.isEmpty else { return nil }
         return HomeRecommendationShelf(id: id, anchor: anchor, items: selected)

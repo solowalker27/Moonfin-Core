@@ -61,6 +61,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
     var returnFocus: Binding<Item.ID?>? = nil
     var onItemFocused: ((Item.ID) -> Void)? = nil
     var seeAll: NativeHomeRowSeeAll? = nil
+    var scrollReturn: Binding<Item.ID?>? = nil
     @ViewBuilder let tile: (Item, Bool, NativeHomeRowImageType?) -> Tile
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var visible: Item.ID?
@@ -75,12 +76,19 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
         let artwork = style.effectiveImageType(imageType, isAudio: isAudio)
         let presentation = style.presentation(prefersWide: artwork.map { $0 != .poster } ?? prefersWide, isAudio: isAudio)
         VStack(alignment: .leading, spacing: 12) {
-            if let seeAll {
+            if seeAll != nil || scrollReturn != nil {
                 ScrollViewReader { scroll in
                     rail(presentation: presentation, artwork: artwork)
-                    #if os(tvOS)
-                    .task(id: seeAll.returnFocus.wrappedValue) {
-                        guard seeAll.returnFocus.wrappedValue else { return }
+                    #if os(iOS)
+                    .task(id: scrollReturn?.wrappedValue) {
+                        guard let target = scrollReturn?.wrappedValue,
+                              items.contains(where: { $0.id == target }) else { return }
+                        scroll.scrollTo(target, anchor: .center)
+                        scrollReturn?.wrappedValue = nil
+                    }
+                    #elseif os(tvOS)
+                    .task(id: seeAll?.returnFocus.wrappedValue) {
+                        guard let seeAll, seeAll.returnFocus.wrappedValue else { return }
                         scroll.scrollTo(seeAll.identifier, anchor: .trailing)
                         await Task.yield()
                         guard !Task.isCancelled, seeAll.returnFocus.wrappedValue else { return }
