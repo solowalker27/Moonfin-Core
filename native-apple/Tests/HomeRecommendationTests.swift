@@ -59,6 +59,33 @@ final class HomeRecommendationTests: XCTestCase {
         }
     }
 
+    // The pinned mixed scope ranks Movie and Series together in the full shelf and its first 15.
+    func testMixedRecommendationSourcesKeepBothTypesAndTheirPreviewOrder() {
+        let anchor = MediaItem(id: "movie-anchor", name: "Atlas", type: "Movie", genres: ["Drama"])
+        let late = MediaItem(id: "series-tail", name: "Orchard Signal", type: "Series", genres: ["Drama"])
+        let earlier = (0..<16).map { index in
+            MediaItem(id: "title-\(index)", name: "Atlas Entry \(index)",
+                      type: index.isMultiple(of: 2) ? "Movie" : "Series", genres: ["Drama"])
+        }
+        let episode = MediaItem(id: "episode", name: "Atlas", type: "Episode", genres: ["Drama"])
+        var watched = MediaItem(id: "watched", name: "Atlas", type: "Series", genres: ["Drama"])
+        watched.userData = .init(played: true)
+        let candidates = [anchor, episode, watched] + earlier + [late, earlier[0]]
+        for provider in HomeRecommendationOptions.Provider.allCases {
+            var options = HomeRecommendationOptions()
+            options.scope = .both
+            options.provider = provider
+            let preview = HomeRecommendationScoring.select(candidates, anchoredOn: anchor, options: options)
+            let expanded = HomeRecommendationScoring.select(candidates, anchoredOn: anchor, options: options, limit: 100)
+            XCTAssertEqual(preview.map(\.id), Array(expanded.prefix(15)).map(\.id))
+            XCTAssertEqual(Set(preview.map(\.type)), ["Movie", "Series"])
+            XCTAssertEqual(Set(expanded.map(\.id)), Set(earlier.map(\.id) + [late.id]))
+            XCTAssertEqual(expanded.count, 17)
+            XCTAssertEqual(expanded.last?.id, late.id)
+            if provider == .server { XCTAssertEqual(expanded.map(\.id), earlier.map(\.id) + [late.id]) }
+        }
+    }
+
     func testRecommendationPreferencesAndRowsStayScopedToAnAccount() {
         var layout = HomeLayout()
         var options = HomeRecommendationOptions()

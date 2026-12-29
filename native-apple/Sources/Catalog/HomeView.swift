@@ -1114,7 +1114,7 @@ struct HomeView: View {
         let options = recommendationOptions
         let supportsExtendedRecommendations: Bool
         #if os(iOS)
-        supportsExtendedRecommendations = UIDevice.current.userInterfaceIdiom == .phone && options.scope != .both
+        supportsExtendedRecommendations = UIDevice.current.userInterfaceIdiom == .phone
         #elseif os(tvOS)
         supportsExtendedRecommendations = federatedActivitySources.isEmpty && options.scope != .both
         #else

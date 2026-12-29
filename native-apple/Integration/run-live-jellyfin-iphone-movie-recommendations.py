@@ -22,6 +22,8 @@ BROWSE = SERIES["BROWSE"]
 DVR = SERIES["DVR"]
 UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieRecommendationsContinuePastFifteen"
 SERIES_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSeriesRecommendationsUseTheWatchedEpisodesParent"
+MIXED_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMixedRecommendationsPreserveBothAnchorsAndLateCard"
+MIXED_ORDER = "MoonfinNativeTests/HomeRecommendationTests/testMixedRecommendationSourcesKeepBothTypesAndTheirPreviewOrder"
 ORDER = "MoonfinNativeTests/HomeRecommendationTests/testExpandedMovieShelfPreservesItsPreviewOrderForBothSources"
 TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
 TV_SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack"
@@ -34,14 +36,14 @@ LIBRARY = "Atlas Archive"
 RESTRICTED_LIBRARY = "Restricted Atlas Archive"
 
 
-def create_title(filename, template, series):
+def create_title(filename, template, series, *, multi_episode_anchor=ANCHOR):
     filename.mkdir(parents=True)
     name = filename.name.removesuffix(" (2005)")
     if series:
         (filename / "tvshow.nfo").write_text(f"<tvshow><title>{name}</title><year>2005</year><genre>Drama</genre></tvshow>\n")
         season = filename / "Season 01"
         season.mkdir()
-        for number in range(1, 3 if name == ANCHOR else 2):
+        for number in range(1, 3 if name == multi_episode_anchor else 2):
             episode = season / f"{name} S01E{number:02d}"
             os.link(template, episode.with_suffix(".mp4"))
             episode.with_suffix(".nfo").write_text(
@@ -124,6 +126,84 @@ def prepare(root, origin, series):
     return viewer, username, password, stock
 
 
+def prepare_mixed(root, origin):
+    administrator = DVR["Jellyfin"](origin)
+    DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+    username = "atlas-viewer-" + secrets.token_hex(4)
+    owner, viewer, password = SERIES["sign_in"](origin, administrator, username, "atlas-recommendations-stock-setup")
+    template = BROWSE["create_template"](root)
+    series_anchor = "Atlas Observatory"
+    hidden_series = "Atlas Restricted Series"
+    locations = [
+        ("movies", LIBRARY, "movies", [ANCHOR, WATCHED, *VISIBLE[2:10]]),
+        ("shows", "Atlas TV Archive", "tvshows", [series_anchor, *VISIBLE[10:18], TAIL]),
+        ("restricted-movies", RESTRICTED_LIBRARY, "movies", [HIDDEN]),
+        ("restricted-shows", "Restricted Atlas TV Archive", "tvshows", [hidden_series]),
+    ]
+    for location, library, kind, titles in locations:
+        for name in titles:
+            create_title(root / "media" / location / (name + " (2005)"), template, kind == "tvshows",
+                         multi_episode_anchor=series_anchor)
+        administrator.add_library(library, kind, "/media/" + location)
+    administrator.request("/Library/Refresh", "POST")
+    items = f"/Users/{viewer}/Items"
+    views = f"/Users/{viewer}/Views"
+    content = "Movie,Series"
+    params = dict(Recursive="true", IncludeItemTypes=content, Fields="Genres,UserData,ProductionYear,SeriesId")
+    expected_visible = {name for entry in locations[:2] for name in entry[3]}
+    for _ in range(65):
+        indexed = {row["Name"]: row for row in owner.request(items + "?" + urlencode(params))["Items"]}
+        libraries = {row["Name"]: row["Id"] for row in owner.request(views)["Items"]}
+        if (indexed.keys() == expected_visible | {HIDDEN, hidden_series}
+                and all(library in libraries for _, library, _, _ in locations)
+                and all(indexed[name].get("Genres") == ["Drama"] for name in expected_visible)):
+            episodes = owner.request(items + "?" + urlencode(params | dict(IncludeItemTypes="Episode")))["Items"]
+            seeds = sorted((item for item in episodes if item.get("SeriesId") == indexed[series_anchor]["Id"]),
+                           key=lambda item: item["IndexNumber"])
+            if len(seeds) == 2 and len(episodes) == 12:
+                break
+        time.sleep(1)
+    else:
+        raise RuntimeError("Stock Jellyfin did not index the exact mixed recommendation fixture.")
+
+    def title(name):
+        item = indexed[name]
+        return {"id": item["Id"], "title": name, "type": item["Type"]}
+
+    allowed_libraries = [libraries[library] for _, library, _, _ in locations[:2]]
+    policy = administrator.request(f"/Users/{viewer}")["Policy"]
+    policy.update(EnableAllFolders=False, EnabledFolders=allowed_libraries)
+    administrator.request(f"/Users/{viewer}/Policy", "POST", policy)
+    assert {row["Id"] for row in owner.request(views)["Items"]} == set(allowed_libraries)
+    visible = owner.request(items + "?" + urlencode(params))["Items"]
+    assert {row["Name"] for row in visible} == expected_visible
+    hidden_status = {}
+    for name in (HIDDEN, hidden_series):
+        restricted = title(name)["id"]
+        try:
+            owner.request(items + "/" + restricted)
+        except RuntimeError as refusal:
+            assert str(refusal).endswith("returned HTTP 404")
+            hidden_status[restricted] = 404
+        else:
+            raise RuntimeError("The ordinary viewer can still read a restricted fixture title.")
+
+    owner.request("/UserPlayedItems/" + title(WATCHED)["id"], "POST")
+    for seed in [*seeds, indexed[ANCHOR]]:
+        time.sleep(1)
+        owner.request("/UserPlayedItems/" + seed["Id"], "POST")
+    seeds_query = params | dict(IncludeItemTypes="Movie,Episode", Filters="IsPlayed",
+                               SortBy="DatePlayed", SortOrder="Descending")
+    watched = owner.request(items + "?" + urlencode(seeds_query))["Items"]
+    assert [item["Id"] for item in watched] == [title(ANCHOR)["id"], seeds[1]["Id"], seeds[0]["Id"], title(WATCHED)["id"]]
+    assert all(item["SeriesId"] == title(series_anchor)["id"] for item in watched[1:3])
+    stock = dict(anchor=title(ANCHOR), secondAnchor=title(series_anchor), tail=title(TAIL), watched=title(WATCHED),
+                 hidden=title(HIDDEN), hiddenIDs=list(hidden_status), hiddenStatuses=hidden_status,
+                 seedEpisodes=[seeds[1]["Id"], seeds[0]["Id"]], allowedLibraries=allowed_libraries,
+                 content=content, visibleIDs=sorted(item["Id"] for item in visible))
+    return viewer, username, password, stock
+
+
 class RecommendationRelay(BROWSE["LibraryRelay"]):
     do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = BROWSE["LibraryRelay"].exchange
 
@@ -166,14 +246,29 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
         if entry is not None:
             key, row = entry
             with server.lock:
-                server.receipt[key].append(dict(row, authorized=self.authorized() and (
-                    row.get("kind") != "similar" or query.get("userid") == server.viewer_id), status=status))
+                authorized = self.authorized() and (row.get("kind") != "similar" or query.get("userid") == server.viewer_id)
+                if (key == "playedSeeds" and row["types"] == "Movie,Episode" and authorized and status == 200
+                        and server.stock["content"] == "Movie,Series"):
+                    server.receipt.setdefault("mixedRecommendationOffset", len(server.receipt["recommendations"]))
+                server.receipt[key].append(dict(row, authorized=authorized, status=status))
 
 
 def assert_receipt(receipt, stock):
     assert receipt["playback"] == receipt["writes"] == []
     assert {item["kind"] for item in receipt["recommendations"]} == {"candidates", "similar"}
     content = stock["content"]
+    if content == "Movie,Series":
+        exact_reads = receipt["recommendations"][receipt["mixedRecommendationOffset"]:]
+        assert len(exact_reads) == 4 and all(row["authorized"] and row["status"] == 200 for row in exact_reads)
+        assert [row["types"] for row in exact_reads if row["kind"] == "candidates"] == [content, content]
+        assert sorted(row["anchor"] for row in exact_reads if row["kind"] == "similar") == sorted(
+            stock[name]["id"] for name in ("anchor", "secondAnchor"))
+        assert any(row["types"] == "Movie,Episode" and row["authorized"] and row["status"] == 200
+                   for row in receipt["playedSeeds"])
+        assert {stock[name]["id"] for name in ("secondAnchor", "tail")} <= {
+            row["item"] for row in receipt["details"] if row["authorized"] and row["status"] == 200}
+        assert all(row["item"] in stock["visibleIDs"] and row["authorized"] for row in receipt["details"])
+        return
     assert any(item["types"] == ("Episode" if content == "Series" else "Movie") for item in receipt["playedSeeds"])
     assert all(item["authorized"] and item["status"] == 200 for item in receipt["recommendations"] + receipt["playedSeeds"])
     assert all(item["types"] == content for item in receipt["recommendations"] if item["kind"] == "candidates")
@@ -188,7 +283,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
-    parser.add_argument("--series", action="store_true", help="Run only the TV Shows recommendation case for the selected platform.")
+    media_options = parser.add_mutually_exclusive_group()
+    media_options.add_argument("--series", action="store_true", help="Run only the TV Shows recommendation case for the selected platform.")
+    media_options.add_argument("--mixed", action="store_true", help="Run the iPhone Movies and TV Shows recommendation case.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -196,7 +293,9 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    media = "series" if args.series else "movie"
+    if args.mixed and args.platform != "iphone":
+        parser.error("The mixed recommendation fixture requires iPhone.")
+    media = "mixed" if args.mixed else ("series" if args.series else "movie")
     with TemporaryDirectory(prefix=f"stock-{args.platform}-{media}-recommendations-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
@@ -210,7 +309,9 @@ def main():
         ], text=True).strip()
         try:
             origin = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            viewer, username, password, stock = prepare(root, origin, args.series)
+            viewer, username, password, stock = (
+                prepare_mixed(root, origin) if args.mixed else prepare(root, origin, args.series)
+            )
             print("Stock Jellyfin " + DVR["Jellyfin"](origin).request("/System/Info/Public")["Version"], flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), RecommendationRelay) as relay:
                 relay.upstream = urlsplit(origin)
@@ -231,6 +332,8 @@ def main():
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
                                 f"TEST_RUNNER_MOONFIN_TV_{media.upper()}_RECOMMENDATION_ROW": "1"})
+                elif args.mixed:
+                    scheme, tests = "MoonfinNative", (MIXED_UI,) if args.ui_only else (MIXED_ORDER, MIXED_UI)
                 elif args.series:
                     scheme, tests = "MoonfinNative", (SERIES_UI,)
                 else:

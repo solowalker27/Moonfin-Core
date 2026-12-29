@@ -93,24 +93,36 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneMovieRecommendationsContinuePastFifteen() async throws {
-        try await verifyStockJellyfinIPhoneRecommendationRail(series: false)
+        try await verifyStockJellyfinIPhoneRecommendationRail(scope: .movie)
     }
 
     // The pinned TV Shows row derives its recommendation anchor from a recently watched Episode's parent Series.
     @MainActor
     func testStockJellyfinIPhoneSeriesRecommendationsUseTheWatchedEpisodesParent() async throws {
-        try await verifyStockJellyfinIPhoneRecommendationRail(series: true)
+        try await verifyStockJellyfinIPhoneRecommendationRail(scope: .series)
     }
 
     @MainActor
-    private func verifyStockJellyfinIPhoneRecommendationRail(series: Bool) async throws {
+    func testStockJellyfinIPhoneMixedRecommendationsPreserveBothAnchorsAndLateCard() async throws {
+        try await verifyStockJellyfinIPhoneRecommendationRail(scope: .mixed)
+    }
+
+    private enum StockRecommendationScope: String {
+        case movie, series, mixed
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneRecommendationRail(scope: StockRecommendationScope) async throws {
         struct Stock: Decodable {
-            struct Title: Decodable { let id: String; let title: String }
+            struct Title: Decodable { let id: String; let title: String; let type: String? }
             let anchor: Title
+            let secondAnchor: Title?
             let tail: Title
             let watched: Title
             let hidden: Title
             let seedEpisodes: [String]?
+            let hiddenIDs: [String]?
+            let hiddenStatuses: [String: Int]?
         }
         struct Receipt: Decodable {
             struct Recommendation: Decodable {
@@ -122,13 +134,14 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
             let recommendations: [Recommendation]
+            let mixedRecommendationOffset: Int?
             let playedSeeds: [Recommendation]
             let details: [Detail]
             let playback: [String]
             let writes: [String]
         }
         let env = ProcessInfo.processInfo.environment
-        let prefix = series ? "MOONFIN_IPHONE_SERIES_RECOMMENDATIONS_" : "MOONFIN_IPHONE_MOVIE_RECOMMENDATIONS_"
+        let prefix = "MOONFIN_IPHONE_\(scope.rawValue.uppercased())_RECOMMENDATIONS_"
         guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
               let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
               let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
@@ -158,15 +171,17 @@ final class PlaybackInformationUITests: XCTestCase {
         for _ in 0..<12 where !picker.isHittable { app.swipeUp() }
         XCTAssertTrue(picker.isHittable, app.debugDescription)
         picker.tap()
-        let one = app.buttons["1"].firstMatch
-        if one.waitForExistence(timeout: 3) { one.tap() } else { app.staticTexts["1"].firstMatch.tap() }
-        if series {
+        let count = scope == .mixed ? "2" : "1"
+        let countOption = app.buttons[count].firstMatch
+        if countOption.waitForExistence(timeout: 3) { countOption.tap() } else { app.staticTexts[count].firstMatch.tap() }
+        if scope != .movie {
             let media = app.descendants(matching: .any)["home.recommendations.media"].firstMatch
             for _ in 0..<3 where !media.isHittable { app.swipeUp() }
             XCTAssertTrue(media.isHittable, app.debugDescription)
             media.tap()
-            let shows = app.buttons["TV Shows"].firstMatch
-            if shows.waitForExistence(timeout: 3) { shows.tap() } else { app.staticTexts["TV Shows"].firstMatch.tap() }
+            let label = scope == .mixed ? "Movies and TV Shows" : "TV Shows"
+            let mediaOption = app.buttons[label].firstMatch
+            if mediaOption.waitForExistence(timeout: 3) { mediaOption.tap() } else { app.staticTexts[label].firstMatch.tap() }
         }
         app.buttons["Done"].tap()
 
@@ -206,14 +221,36 @@ final class PlaybackInformationUITests: XCTestCase {
         let before = try await receipt()
         XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
         XCTAssertTrue(before.recommendations.allSatisfy { $0.authorized && $0.status == 200 })
-        let seedType = series ? "Episode" : "Movie"
+        let seedType: String
+        switch scope {
+        case .movie: seedType = "Movie"
+        case .series: seedType = "Episode"
+        case .mixed: seedType = "Movie,Episode"
+        }
         XCTAssertTrue(before.playedSeeds.contains { $0.types == seedType && $0.authorized && $0.status == 200 })
-        if series {
+        if scope == .series {
             let seeds = try XCTUnwrap(stock.seedEpisodes)
             XCTAssertEqual(seeds.count, 2)
             XCTAssertTrue(before.details.contains { $0.item == stock.anchor.id && $0.authorized && $0.status == 200 })
             XCTAssertTrue(before.recommendations.contains { $0.kind == "similar" && $0.anchor == stock.anchor.id })
             XCTAssertTrue(before.recommendations.contains { $0.kind == "candidates" && $0.types == "Series" })
+            XCTAssertTrue(seeds.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
+        }
+        if scope == .mixed {
+            let series = try XCTUnwrap(stock.secondAnchor)
+            let seeds = try XCTUnwrap(stock.seedEpisodes)
+            XCTAssertEqual(stock.anchor.type, "Movie")
+            XCTAssertEqual(series.type, "Series")
+            XCTAssertEqual(stock.tail.type, "Series")
+            XCTAssertEqual(seeds.count, 2)
+            XCTAssertTrue(before.details.contains { $0.item == series.id && $0.authorized && $0.status == 200 })
+            // The real picker briefly enables the previous scope before the mixed selection.
+            let mixedReads = before.recommendations.dropFirst(try XCTUnwrap(before.mixedRecommendationOffset))
+            XCTAssertEqual(mixedReads.filter { $0.kind == "candidates" }.map(\.types), ["Movie,Series", "Movie,Series"])
+            XCTAssertEqual(Set(mixedReads.compactMap(\.anchor)), Set([stock.anchor.id, series.id]))
+            XCTAssertEqual(mixedReads.count, 4)
+            XCTAssertEqual(Set(try XCTUnwrap(stock.hiddenIDs)), Set(try XCTUnwrap(stock.hiddenStatuses).keys))
+            XCTAssertEqual(try XCTUnwrap(stock.hiddenStatuses).values.sorted(), [404, 404])
             XCTAssertTrue(seeds.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
         }
         XCTAssertFalse(visible(tail, in: viewport), "The low-ranked title should be beyond the initial viewport.")
@@ -230,7 +267,9 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(visible(tail, in: viewport) && tail.isHittable,
                       "A title ranked after the initial 15 stays reachable. " + app.debugDescription)
         XCTAssertFalse(rail.buttons["catalog.item." + stock.watched.id].exists)
-        XCTAssertFalse(rail.buttons["catalog.item." + stock.hidden.id].exists)
+        for hidden in stock.hiddenIDs ?? [stock.hidden.id] {
+            XCTAssertFalse(rail.buttons["catalog.item." + hidden].exists)
+        }
         let scrolled = try await receipt()
         XCTAssertEqual(scrolled.recommendations.count, before.recommendations.count)
 
@@ -247,6 +286,13 @@ final class PlaybackInformationUITests: XCTestCase {
         let returnedRail = try XCTUnwrap(recommendationRail(), app.debugDescription)
         let returnedTail = returnedRail.buttons["catalog.item." + stock.tail.id].firstMatch
         XCTAssertTrue(visible(returnedTail, in: visibleFrame(of: returnedRail)) && returnedTail.isHittable, app.debugDescription)
+        if scope == .mixed {
+            let series = try XCTUnwrap(stock.secondAnchor)
+            let secondHeading = app.staticTexts["catalog.shelf.heading.recommendations:2"].firstMatch
+            for _ in 0..<6 where !secondHeading.isHittable { app.swipeUp() }
+            XCTAssertTrue(secondHeading.isHittable, app.debugDescription)
+            XCTAssertTrue(secondHeading.label.contains(series.title))
+        }
         let final = try await receipt()
         XCTAssertEqual(final.recommendations.count, before.recommendations.count)
         XCTAssertTrue(final.details.contains { $0.item == stock.tail.id && $0.authorized && $0.status == 200 })

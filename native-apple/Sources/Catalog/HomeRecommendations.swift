@@ -167,7 +167,7 @@ struct HomeRecommendationClient: Sendable {
 
     func rows(_ options: HomeRecommendationOptions, extendsRail: Bool) async -> [HomeRecommendationShelf] {
         let limit = extendsRail ? 100 : HomeRecommendationScoring.previewLimit
-        let requiresMatchingParentID = extendsRail && options.scope == .shows
+        let requiresMatchingParentID = extendsRail && options.scope != .movies
         let rowIDs = options.rowIDs
         guard !rowIDs.isEmpty, let watched = try? await server.page(.recommendationSeeds(options)).items else { return [] }
         var anchors: [MediaItem] = []
