@@ -46,6 +46,10 @@ TV_LIBRARY_GROUPED_FAVORITE_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                     "testAppleTVJellyfinGroupedFavoriteRemovalKeepsTheNewBrowseFocus")
 TV_LIBRARY_GROUPED_FAVORITE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                                     "testSeedAppleTVJellyfinGroupedFavoritesViewer")
+IPHONE_LIBRARY_COLLECTIONS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                                  "testStockIPhoneJellyfinFlatLibraryCollections")
+IPHONE_LIBRARY_COLLECTIONS_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                                      "testIPhoneCollectionGroupingKeepsExactFlatRequestAndSavedScope")
 IPHONE_LIBRARY_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                               "testStockIPhoneJellyfinGroupsMoviesAndSeriesAndReturnsToTheExactCategory")
 IPHONE_LIBRARY_GENRE_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
@@ -775,6 +779,58 @@ def arrange_playlist_row_play(viewer, viewer_id, movies, only_finale=False):
     return dict(PLAYBACK_PLAYLIST=playlist, PLAYBACK_FINALE_SOURCE=finale), order
 
 
+def arrange_library_collections(administrator, viewer, viewer_id, values):
+    library_scopes = (
+        ("MOVIE", values["OWNED"], "Movie", "AA Movie Collection", [values["NEWEST"], values["MIDDLE"]]),
+        ("SERIES", values["SERIES"], "Series", "AA Series Collection", [values["SERIES_NEWEST"], values["SERIES_LATE"]]),
+    )
+    specs = [(label, members) for _, _, _, label, members in library_scopes]
+    specs.append(("Outside Collection", [values["DECOY"]]))
+    collections = {}
+    for label, members in specs:
+        collection = administrator.request("/Collections?" + urlencode(dict(Name=label, Ids=members[0])), "POST")["Id"]
+        collections[label] = (collection, members)
+    administrator.request("/Library/Refresh", "POST")
+
+    scope = f"/Users/{viewer_id}/Items?"
+    for _ in range(25):
+        views = viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+        if any(view.get("CollectionType") == "boxsets" for view in views):
+            break
+        time.sleep(1)
+    else:
+        raise RuntimeError("The seeded stock Jellyfin Collections library was not available.")
+
+    for collection, members in collections.values():
+        administrator.request(f"/Collections/{collection}/Items?" + urlencode(dict(Ids=",".join(members))), "POST")
+        for _ in range(25):
+            result = viewer.request(scope + urlencode(dict(ParentId=collection, Recursive="false")))
+            if {item["Id"] for item in result["Items"]} == set(members):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError("The seeded stock Jellyfin Collection did not expose its exact member IDs.")
+
+    result = {"OUTSIDE_COLLECTION": collections["Outside Collection"][0]}
+    for label, parent, kind, name, members in library_scopes:
+        collection = collections[name][0]
+        base = dict(ParentId=parent, Recursive="true", SortBy="SortName", SortOrder="Ascending", Limit=60)
+        off = viewer.request(scope + urlencode(base | dict(IncludeItemTypes=kind, ExcludeItemTypes="BoxSet",
+                                                            CollapseBoxSetItems="false")))
+        on = [viewer.request(scope + urlencode(base | dict(IncludeItemTypes=kind + ",BoxSet",
+                            CollapseBoxSetItems="true", StartIndex=offset))) for offset in (0, 60)]
+        ids = [item["Id"] for page in on for item in page["Items"]]
+        assert off["TotalRecordCount"] == 62 and off["Items"][0]["Id"] in members
+        assert [len(page["Items"]) for page in on] == [60, 1]
+        assert [page["TotalRecordCount"] for page in on] == [61, 61] and len(ids) == len(set(ids))
+        assert on[0]["Items"][0]["Id"] == collection
+        assert [item["Id"] for page in on for item in page["Items"] if item["Type"] == "BoxSet"] == [collection]
+        assert not set(ids).intersection(members)
+        result[f"{label}_COLLECTION"] = collection
+        result[f"{label}_COLLECTION_TAIL"] = ids[-1]
+    return result
+
+
 class LibraryRelay(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -994,6 +1050,37 @@ class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
         if self.command in {"POST", "DELETE"} and path.startswith(("/UserFavoriteItems/", "/UserPlayedItems/", "/UserItems/")):
             with self.server.lock:
                 self.server.receipt["writes"].append(self.command)
+
+
+class IPhoneLibraryCollectionBrowseRelay(TVLibraryDecadeRelay):
+    def catalog_rejection(self, path, query):
+        parent = query.get("parentid")
+        if path.endswith("/Items") and parent in self.server.collection_members:
+            if path != f"/Users/{self.server.viewer_id}/Items" or self.request_viewer() != self.server.viewer_id:
+                return 403
+        return super().catalog_rejection(path, query)
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        route = urlsplit(self.path)
+        query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+        server = self.server
+        if route.path.endswith("/Items"):
+            parent = query.get("parentid")
+            authorized = self.request_viewer() == server.viewer_id and route.path == f"/Users/{server.viewer_id}/Items"
+            if parent in server.collection_members or (parent in server.collection_libraries and "collapseboxsetitems" in query):
+                response = json.loads(body) if status == 200 else {}
+                items = response.get("Items", [])
+                with server.lock:
+                    if parent in server.collection_members:
+                        server.receipt["collectionMembers"].append(dict(parent=parent, status=status, authorized=authorized,
+                            ids=[item["Id"] for item in items]))
+                    else:
+                        server.receipt["collectionPages"].append(dict(parent=parent, status=status, authorized=authorized,
+                            collapse=query["collapseboxsetitems"], filters=query.get("filters", ""),
+                            offset=int(query.get("startindex", "0")), count=len(items), total=response.get("TotalRecordCount"),
+                            types=query.get("includeitemtypes", ""), excluded=query.get("excludeitemtypes", ""),
+                            recursive=query.get("recursive", ""), boxes=[item["Id"] for item in items if item["Type"] == "BoxSet"]))
+        return super().reply(status, body, content_type, headers)
 
 
 class TypedLibraryGenreGroupingRelay(TVLibraryDecadeRelay):
@@ -1278,6 +1365,8 @@ def main():
                       help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
                       help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
+    mode.add_argument("--iphone-library-collections", action="store_true",
+                      help="Exercise opt-in, stock Collection collapsing for local iPhone Movie and Series Browse.")
     mode.add_argument("--iphone-library-groups", action="store_true", help="Exercise iPhone Movie and Series grouping by all stock metadata.")
     mode.add_argument("--tv-library-series-groups", action="store_true", help="Exercise Apple TV Series grouping by all stock metadata.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
@@ -1299,7 +1388,8 @@ def main():
     home_genre_library_filter = options.iphone_home_genre_library_filter or options.tv_home_genre_library_filter
     genre_library_filter = iphone_genre_library_filter or tv_genre_library_filter
     genre_groups = options.iphone_library_genre_groups or options.tv_library_genre_groups or genre_library_filter
-    iphone_groups = options.iphone_library_groups or options.iphone_library_genre_groups or iphone_genre_library_filter
+    iphone_groups = (options.iphone_library_groups or options.iphone_library_genre_groups or
+                     iphone_genre_library_filter or options.iphone_library_collections)
     series_groups = iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups or tv_genre_library_filter
     grouped_favorite = options.tv_library_grouped_favorite_focus
     grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
@@ -1340,6 +1430,9 @@ def main():
         fixture = "tv-library-genre-groups" if options.tv_library_genre_groups else "iphone-library-genre-groups"
         test = TV_LIBRARY_GENRE_GROUPS_TEST if options.tv_library_genre_groups else IPHONE_LIBRARY_GENRE_GROUPS_TEST
         handler = TypedLibraryGenreGroupingRelay
+    elif options.iphone_library_collections:
+        fixture, test, handler = ("iphone-library-collections", IPHONE_LIBRARY_COLLECTIONS_TEST,
+                                  IPhoneLibraryCollectionBrowseRelay)
     elif options.iphone_library_groups:
         fixture, test, handler = "iphone-library-groups", IPHONE_LIBRARY_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_library_series_groups:
@@ -1426,6 +1519,8 @@ def main():
                     stable_favorite_focus=grouped_favorite, filter_genre=genre_groups)
                 if series_groups:
                     fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id, filter_genre=genre_groups))
+                if options.iphone_library_collections:
+                    fixture_values.update(arrange_library_collections(administrator, viewer, viewer_id, fixture_values))
                 if genre_groups:
                     for key, parent, kind, first, excluded, tail in (
                         ("MOVIE_GENRE", "OWNED", "Movie", "NEWEST", "UNKNOWN", "RESUME"),
@@ -1563,6 +1658,10 @@ def main():
                     if series_groups:
                         relay.parents[fixture_values["SERIES"]] = "series"
                     relay.receipt.update(transport=[], details=[], writes=[], facets=[], initial=decade_initial)
+                    if options.iphone_library_collections:
+                        relay.collection_libraries = {fixture_values["OWNED"], fixture_values["SERIES"]}
+                        relay.collection_members = {fixture_values["MOVIE_COLLECTION"], fixture_values["SERIES_COLLECTION"]}
+                        relay.receipt.update(collectionPages=[], collectionMembers=[])
                     if genre_groups:
                         relay.grouping_genres = {fixture_values["OWNED"]: (fixture_values["MOVIE_GENRE"], "Movie"),
                                                 fixture_values["SERIES"]: (fixture_values["SERIES_GENRE"], "Series")}
@@ -1692,7 +1791,10 @@ def main():
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
                 if grouped_movies and not iphone_groups:
                     tests.append(TV_LIBRARY_GROUPED_FAVORITE_SEED if grouped_favorite else TV_LIBRARY_DECADE_SEED)
-                if genre_groups:
+                if options.iphone_library_collections:
+                    tests.extend(("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers",
+                                  IPHONE_LIBRARY_COLLECTIONS_CONTRACT))
+                elif genre_groups:
                     if not tv:
                         preferences = "MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
                         tests.append(preferences + "testSeedStockIPhoneLibraryGroupingViewers")
@@ -1746,6 +1848,20 @@ def main():
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
+                    if options.iphone_library_collections:
+                        for key, parent, kind in (("MOVIE", fixture_values["OWNED"], "Movie"),
+                                                  ("SERIES", fixture_values["SERIES"], "Series")):
+                            collection = fixture_values[f"{key}_COLLECTION"]
+                            collapsed = [page for page in relay.receipt["collectionPages"]
+                                         if page["parent"] == parent and page["collapse"] == "true"]
+                            assert [page["offset"] for page in collapsed] == [0, 60]
+                            assert [page["count"] for page in collapsed] == [60, 1]
+                            assert all(page["authorized"] and page["status"] == 200 and page["total"] == 61 and
+                                       page["types"] == kind + ",BoxSet" and not page["excluded"] for page in collapsed)
+                            assert [box for page in collapsed for box in page["boxes"]] == [collection]
+                            assert any(read["parent"] == collection and read["status"] == 200 and read["authorized"]
+                                       for read in relay.receipt["collectionMembers"])
+                        assert not relay.receipt["writes"] and not relay.receipt["transport"]
                     if genre_groups:
                         for parent in relay.grouping_genres:
                             pages = [page for page in relay.receipt["genrePages"] if page["parent"] == parent]

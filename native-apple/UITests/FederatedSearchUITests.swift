@@ -4,6 +4,176 @@ import XCTest
 final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
+    func testStockIPhoneJellyfinFlatLibraryCollections() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard let url = environment[prefix + "URL"].flatMap(URL.init(string:)), url.host() == "127.0.0.1",
+              let key = environment[prefix + "KEY"], environment[prefix + "MOVIE_COLLECTION"] != nil else {
+            throw XCTSkip("Run the stock iPhone Library Collections fixture.")
+        }
+        func id(_ suffix: String) throws -> String { try XCTUnwrap(environment[prefix + suffix]) }
+        let movieLibrary = try id("OWNED")
+        let seriesLibrary = try id("SERIES")
+        let movieBox = try id("MOVIE_COLLECTION")
+        let seriesBox = try id("SERIES_COLLECTION")
+        let movieMember = try id("NEWEST")
+        let seriesMember = try id("SERIES_NEWEST")
+        let outsideBox = try id("OUTSIDE_COLLECTION")
+        continueAfterFailure = false
+
+        struct Receipt: Decodable {
+            struct Page: Decodable, Equatable {
+                let parent: String
+                let offset: Int
+                let count: Int
+                let total: Int?
+                let status: Int
+                let authorized: Bool
+                let collapse: String
+                let types: String
+                let recursive: String
+                let boxes: [String]
+            }
+            struct Detail: Decodable {
+                let item: String
+                let role: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Members: Decodable {
+                let parent: String
+                let status: Int
+                let authorized: Bool
+                let ids: [String]
+            }
+            struct Event: Decodable {}
+            let collectionPages: [Page]
+            let details: [Detail]
+            let collectionMembers: [Members]
+            let writes: [String]
+            let transport: [Event]
+        }
+        func read() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ message: String, _ ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var value = try await read()
+            while !ready(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                value = try await read()
+            }
+            XCTAssertTrue(ready(value), message)
+            return value
+        }
+        func collapsed(_ parent: String, offsets: [Int]) async throws -> [Receipt.Page] {
+            let receipt = try await received("Jellyfin must return the exact occupied collection cursor.") {
+                $0.collectionPages.filter { $0.parent == parent && $0.collapse == "true" }.count >= offsets.count
+            }
+            let pages = receipt.collectionPages.filter { $0.parent == parent && $0.collapse == "true" }
+            XCTAssertEqual(pages.map(\.offset), offsets)
+            let type = parent == movieLibrary ? "Movie,BoxSet" : "Series,BoxSet"
+            XCTAssertTrue(pages.allSatisfy { $0.authorized && $0.status == 200 && $0.recursive == "true" &&
+                $0.types == type && $0.total == 61 })
+            XCTAssertEqual(pages.map(\.count), Array([60, 1].prefix(offsets.count)))
+            XCTAssertEqual(pages.flatMap(\.boxes), [parent == movieLibrary ? movieBox : seriesBox])
+            return pages
+        }
+
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let collections = app.buttons["catalog.library.group-collections"].firstMatch
+        let group = app.buttons["catalog.library.group"].firstMatch
+        let category = app.buttons["catalog.library.category"].firstMatch
+        let details = app.navigationBars["Details"]
+        let loadMore = app.buttons["Load More"].firstMatch
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func back(_ bar: XCUIElement) { tap(bar.buttons["BackButton"]) }
+        func chooseCollections() {
+            tap(options)
+            tap(collections)
+        }
+        func verifyLibrary(_ name: String, parent: String, collection: String, member: String,
+                           otherCollection: String, members: [String], tail: String, verifiesGrouping: Bool) async throws {
+            let bar = app.navigationBars[name]
+            tap(app.buttons["catalog.library." + parent])
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(member).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(card(collection).exists)
+            _ = try await received("The exact flat library begins with uncollapsed titles.") {
+                $0.collectionPages.contains { $0.parent == parent && $0.offset == 0 && $0.collapse == "false" &&
+                    $0.recursive == "true" && $0.total == 62 && $0.authorized && $0.boxes.isEmpty }
+            }
+
+            if verifiesGrouping {
+                tap(options)
+                tap(group)
+                tap(app.buttons["Decade (Year)"].firstMatch)
+                XCTAssertTrue(category.waitForExistence(timeout: 8), app.debugDescription)
+            }
+            chooseCollections()
+            XCTAssertTrue(card(collection).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(card(member).exists || card(otherCollection).exists || card(outsideBox).exists || category.exists)
+            let before = try await collapsed(parent, offsets: [0])
+            tap(card(collection))
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+            _ = try await received("Details must use the exact authorized Collection and member links.") {
+                $0.details.contains { $0.item == collection && $0.authorized && $0.role == "owner" && $0.status == 200 } &&
+                    $0.collectionMembers.contains { $0.parent == collection && $0.authorized && $0.status == 200 &&
+                        Set($0.ids) == Set(members) }
+            }
+            back(details)
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(collection).isHittable, app.debugDescription)
+            let returned = try await collapsed(parent, offsets: [0])
+            XCTAssertEqual(returned, before)
+
+            scrollTo(loadMore, in: app)
+            tap(loadMore)
+            _ = try await collapsed(parent, offsets: [0, 60])
+            XCTAssertTrue(card(tail).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(loadMore.exists)
+
+            chooseCollections()
+            if verifiesGrouping {
+                XCTAssertTrue(category.waitForExistence(timeout: 8), app.debugDescription)
+                tap(options)
+                tap(app.buttons["Folder View"].firstMatch)
+                XCTAssertTrue(category.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertFalse(card(collection).exists)
+                _ = try await received("Folder View keeps a direct uncollapsed cursor.") {
+                    $0.collectionPages.contains { $0.parent == parent && $0.recursive == "false" &&
+                        $0.collapse == "false" && $0.authorized }
+                }
+                tap(options)
+                XCTAssertFalse(collections.exists)
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.75)).tap()
+            } else {
+                XCTAssertTrue(card(member).waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertFalse(card(collection).exists)
+            }
+            back(bar)
+        }
+
+        tap(app.tabBars.buttons["Libraries"].firstMatch)
+        try await verifyLibrary("Metadata Archive", parent: movieLibrary, collection: movieBox, member: movieMember,
+                                otherCollection: seriesBox, members: [movieMember, id("MIDDLE")],
+                                tail: id("MOVIE_COLLECTION_TAIL"), verifiesGrouping: true)
+        try await verifyLibrary("Series Archive", parent: seriesLibrary, collection: seriesBox, member: seriesMember,
+                                otherCollection: movieBox, members: [seriesMember, id("SERIES_LATE")],
+                                tail: id("SERIES_COLLECTION_TAIL"), verifiesGrouping: false)
+
+        let final = try await read()
+        XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty)
+    }
+
+    @MainActor
     func testStockIPhoneJellyfinGenreLibraryPickerKeepsExactScopedResults() async throws {
         try await verifyStockIPhoneJellyfinGenreLibraryPicker(fromHome: false)
     }

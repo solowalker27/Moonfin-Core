@@ -35,6 +35,7 @@ struct LibraryBrowsingPreferences {
         var folderView: Bool?
         var folderOrder: FolderOrder?
         var grouping: Grouping = .none
+        var groupsItemsIntoCollections = false
 
         var filter: LibraryFilter {
             get { filters.legacy }
@@ -53,6 +54,7 @@ struct LibraryBrowsingPreferences {
         let folderOrder: FolderOrder?
         let groupsByDecade: Bool?
         let grouping: String?
+        let groupsItemsIntoCollections: Bool?
     }
 
     private var libraryOptions: [String: Saved]
@@ -73,7 +75,8 @@ struct LibraryBrowsingPreferences {
                        showsAlphabet: saved?.showsAlphabet ?? false, siloFacets: saved?.siloFacets ?? .init(),
                        folderView: saved?.folderView, folderOrder: saved?.folderOrder,
                        grouping: saved?.grouping.flatMap(Grouping.init(rawValue:))
-                           ?? (saved?.groupsByDecade == true ? .decade : .none))
+                           ?? (saved?.groupsByDecade == true ? .decade : .none),
+                       groupsItemsIntoCollections: saved?.groupsItemsIntoCollections ?? false)
     }
 
     mutating func save(_ options: Options, scope: Scope) {
@@ -84,7 +87,8 @@ struct LibraryBrowsingPreferences {
                                      siloFacets: options.siloFacets.isEmpty ? nil : options.siloFacets,
                                      folderView: options.folderView, folderOrder: options.folderOrder,
                                      groupsByDecade: options.grouping == .decade ? true : nil,
-                                     grouping: options.grouping == .none ? nil : options.grouping.rawValue)
+                                     grouping: options.grouping == .none ? nil : options.grouping.rawValue,
+                                     groupsItemsIntoCollections: options.groupsItemsIntoCollections ? true : nil)
     }
 
     private func key(_ scope: Scope) -> String? {

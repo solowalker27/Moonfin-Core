@@ -222,6 +222,59 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
             XCTAssertEqual(groups.last?.items.map(\.id), ["other"])
         }
     }
+    #if os(iOS)
+    func testIPhoneCollectionGroupingKeepsExactFlatRequestAndSavedScope() throws {
+        let library = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: "movies", genreID: nil)
+        let series = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: "series", genreID: nil)
+        let peer = LibraryBrowsingPreferences.Scope(accountID: "peer", libraryID: "movies", genreID: nil)
+        var prefs = LibraryBrowsingPreferences()
+        var choice = prefs.options(scope: library, initialFilter: .all)
+        XCTAssertFalse(choice.groupsItemsIntoCollections)
+        choice.groupsItemsIntoCollections = true
+        choice.grouping = .decade
+        prefs.save(choice, scope: library)
+        let reopened = LibraryBrowsingPreferences(data: prefs.data)
+        XCTAssertEqual(reopened.options(scope: library, initialFilter: .all), choice)
+        XCTAssertFalse(reopened.options(scope: series, initialFilter: .all).groupsItemsIntoCollections)
+        XCTAssertFalse(reopened.options(scope: peer, initialFilter: .all).groupsItemsIntoCollections)
+
+        let session = ServerSession(baseURL: URL(string: "https://jellyfin.example")!, serverName: "Library",
+                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "catalog")
+        let browse = JellyfinFolderBrowse(server: MediaServer(session: session))
+        func parameters(_ mode: JellyfinFolderBrowse.LibraryMode) throws -> [String: String] {
+            let request = try browse.request(folderID: "exact-library", group: .media(offset: 60),
+                                             library: .init(mode: mode, sort: .title, filters: .init()))
+            let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+        }
+
+        for (kind, type): (JellyfinFolderBrowse.LibraryKind, String) in [(.movies, "Movie"), (.series, "Series")] {
+            let enabled = try parameters(.init(kind: kind, options: choice, allowsCollectionGrouping: true))
+            XCTAssertEqual(enabled["ParentId"], "exact-library")
+            XCTAssertEqual(enabled["StartIndex"], "60")
+            XCTAssertEqual(enabled["Limit"], String(MediaServer.pageSize))
+            XCTAssertEqual(enabled["Recursive"], "true")
+            XCTAssertEqual(enabled["IncludeItemTypes"], type + ",BoxSet")
+            XCTAssertNil(enabled["ExcludeItemTypes"])
+            XCTAssertEqual(enabled["CollapseBoxSetItems"], "true")
+
+            let otherContext = try parameters(.init(kind: kind, options: choice))
+            XCTAssertEqual(otherContext["IncludeItemTypes"], type)
+            XCTAssertEqual(otherContext["ExcludeItemTypes"], "BoxSet")
+            XCTAssertEqual(otherContext["CollapseBoxSetItems"], "false")
+        }
+
+        var folderChoice = choice
+        folderChoice.folderView = true
+        let folder = try parameters(.init(kind: .movies, options: folderChoice, allowsCollectionGrouping: true))
+        XCTAssertEqual(folder["Recursive"], "false")
+        XCTAssertEqual(folder["CollapseBoxSetItems"], "false")
+        XCTAssertFalse(folder["IncludeItemTypes"]?.contains("BoxSet") == true)
+        let unsupported = try parameters(.init(kind: .mixed, options: choice, allowsCollectionGrouping: true))
+        XCTAssertEqual(unsupported["CollapseBoxSetItems"], "false")
+    }
+    #endif
+
     #if os(iOS) && targetEnvironment(simulator)
     @MainActor
     func testSeedStockIPhoneLibraryGroupingViewers() async throws {

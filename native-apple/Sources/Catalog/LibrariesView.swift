@@ -369,11 +369,14 @@ struct JellyfinFolderBrowse {
         let kind: LibraryKind
         let folderView: Bool
         let directoriesFirst: Bool
+        let groupsItemsIntoCollections: Bool
 
-        init(kind: LibraryKind, options: LibraryBrowsingPreferences.Options) {
+        init(kind: LibraryKind, options: LibraryBrowsingPreferences.Options, allowsCollectionGrouping: Bool = false) {
             self.kind = kind
             folderView = options.folderView ?? (kind.titleItemType == nil)
             directoriesFirst = folderView && (options.folderOrder.map { $0 == .directoriesFirst } ?? (options.sort == .title))
+            groupsItemsIntoCollections = allowsCollectionGrouping && !folderView &&
+                kind.titleItemType != nil && options.groupsItemsIntoCollections
         }
     }
 
@@ -418,14 +421,18 @@ struct JellyfinFolderBrowse {
         let cardFields = sort.browseCardFields
         var fields = cardFields.contains("SortName") ? cardFields : cardFields + ",SortName"
         let flatTitleType = library.flatMap { $0.mode.folderView ? nil : $0.mode.kind.titleItemType }
+        let groupCollections: Bool
         if case .media = group, flatTitleType != nil {
             fields += ",Studios"
+            groupCollections = library?.mode.groupsItemsIntoCollections == true
+        } else {
+            groupCollections = false
         }
         var parameters = [
             ("ParentId", folderID), ("Recursive", library?.mode.folderView == false ? "true" : "false"),
             ("SortBy", sortBy), ("SortOrder", sort.mediaSortOrder), ("Fields", fields),
         ]
-        if library != nil { parameters.append(("CollapseBoxSetItems", "false")) }
+        if library != nil { parameters.append(("CollapseBoxSetItems", groupCollections ? "true" : "false")) }
         let filters: LibraryBrowseFilters?
         switch group {
         case .directories:
@@ -438,7 +445,8 @@ struct JellyfinFolderBrowse {
             parameters += [("EnableTotalRecordCount", "true"), ("StartIndex", String(offset)),
                            ("Limit", String(MediaServer.pageSize))]
             if let flatTitleType {
-                parameters += [("IncludeItemTypes", flatTitleType), ("ExcludeItemTypes", "BoxSet")]
+                parameters.append(("IncludeItemTypes", groupCollections ? flatTitleType + ",BoxSet" : flatTitleType))
+                if !groupCollections { parameters.append(("ExcludeItemTypes", "BoxSet")) }
             } else if library?.mode.folderView != true || library?.mode.directoriesFirst == true {
                 parameters.append(("ExcludeItemTypes", directoryTypes))
             }
@@ -712,7 +720,16 @@ struct LibraryItemsView: View {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         #endif
-        return .init(kind: kind, options: options)
+        return .init(kind: kind, options: options, allowsCollectionGrouping: allowsCollectionGrouping)
+    }
+
+    private var allowsCollectionGrouping: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && options.filters == LibraryBrowseFilters() &&
+            searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        #else
+        false
+        #endif
     }
 
     private var folderProfileRevision: UUID? {
@@ -811,7 +828,10 @@ struct LibraryItemsView: View {
             (folderProfileRevision != nil && folderMode?.kind.titleItemType != nil && folderMode?.folderView == false)
     }
 
-    private var activeGrouping: LibraryBrowsingPreferences.Grouping { canGroupLibrary ? options.grouping : .none }
+    private var groupsItemsIntoCollections: Bool { folderMode?.groupsItemsIntoCollections == true }
+    private var activeGrouping: LibraryBrowsingPreferences.Grouping {
+        canGroupLibrary && !groupsItemsIntoCollections ? options.grouping : .none
+    }
     private var showsGroupedResults: Bool { activeGrouping != .none }
 
     private var groupedFillScope: LibraryBrowseTextQuery.Scope? {
@@ -1013,9 +1033,17 @@ struct LibraryItemsView: View {
             #endif
             if canGroupLibrary {
                 LibraryGroupByMenu(grouping: option(\.grouping))
+                    .disabled(groupsItemsIntoCollections)
             }
             if folderProfileRevision != nil {
                 Toggle("Folder View", isOn: folderViewSelection)
+                #if os(iOS)
+                if folderMode?.folderView == false, folderMode?.kind.titleItemType != nil {
+                    Toggle("Group Items into Collections", isOn: option(\.groupsItemsIntoCollections))
+                        .disabled(!allowsCollectionGrouping)
+                        .accessibilityIdentifier("catalog.library.group-collections")
+                }
+                #endif
             }
             LibrarySortMenu(selection: browseSortSelection, supportsCriticRating: supportsCriticRating,
                             folderOrdering: folderMode?.folderView == true
@@ -1241,12 +1269,13 @@ struct LibraryItemsView: View {
     #endif
 
     @ViewBuilder private func flatResults(_ items: [MediaItem], groupID: String? = nil) -> some View {
+        let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
         switch options.layout {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
                 ForEach(items) { item in
                     browseTile(item, groupID: groupID) { _ in
-                        MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: usesTypedGenreGrouping,
+                        MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: boundsArtworkInteraction,
                                   accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" }, open: open)
                     }
                 }
@@ -1261,7 +1290,7 @@ struct LibraryItemsView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 MediaArtwork(catalog: catalog, item: current, wide: false)
-                                    .allowsHitTesting(!usesTypedGenreGrouping)
+                                    .allowsHitTesting(!boundsArtworkInteraction)
                                     .frame(width: rowArtworkWidth, height: rowArtworkWidth * 1.35)
                                     .clipShape(.rect(cornerRadius: 7))
                                 VStack(alignment: .leading, spacing: 4) {
