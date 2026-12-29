@@ -130,8 +130,10 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         fileprivate let carried: Choice?
         fileprivate var carriedExternalPGS: PlaybackEpisodeTrackIdentity? = nil
         fileprivate var verifiedEpisodeStepItemID: String?
+        fileprivate var verifiedEpisodeStepEmbeddedText: JellyfinMovieEmbeddedText?
 
         var isVerifiedEpisodeStep: Bool { verifiedEpisodeStepItemID != nil }
+        var verifiesEpisodeStepEmbeddedText: Bool { verifiedEpisodeStepEmbeddedText != nil }
 
         func resolve(for request: PlaybackRequest, in stream: PlaybackServer.Stream) -> Resolution? {
             guard request.serverKind == .jellyfin, request.isEpisode, request.localURL == nil,
@@ -146,6 +148,13 @@ struct JellyfinSeriesPrimarySubtitleChoices {
                 guard request.itemID == item,
                       PlaybackEpisodeTrackSelection.matchesCanonicalJellyfinDirectOffer(stream, itemID: item)
                 else { return nil }
+                if let caption = verifiedEpisodeStepEmbeddedText {
+                    guard request.trackSelection?.subtitles.serverIndex == nil,
+                          JellyfinSeriesPrimarySubtitleChoices.exactEpisodeStepEmbeddedText(
+                            caption.identity, in: stream.information?.subtitles ?? []
+                          ) == caption else { return nil }
+                    return Resolution(selection: .embedded(caption.identity), carriesChoice: true)
+                }
             }
             if let requested = request.trackSelection?.subtitles.serverIndex {
                 guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
@@ -254,6 +263,15 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         case .track(let identity): return identity.match(in: Self.candidates(in: tracks)).map(PlaybackSubtitleChoice.track)
         case nil: return nil
         }
+    }
+
+    static func exactEpisodeStepEmbeddedText(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track])
+        -> JellyfinMovieEmbeddedText? {
+        guard let id = matchingEmbeddedTrack(identity, in: tracks) else { return nil }
+        let matching = tracks.filter { $0.id == id }
+        guard matching.count == 1, let track = matching.first, let caption = JellyfinMovieEmbeddedText(track),
+              caption.hasUniqueNativeIdentity(in: tracks) else { return nil }
+        return caption
     }
 
     static func matchingEmbeddedTrack(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> Int? {
@@ -420,8 +438,21 @@ struct JellyfinEpisodeStepStartup {
               let (scope, source) = await exactSuccessor(from: current, to: next, viewer: viewer),
               source.container?.caseInsensitiveCompare("mp4") == .orderedSame else { return nil }
 
-        let primarySubtitle: JellyfinSeriesPrimarySubtitleChoices.Startup? = selection.subtitle == .off
-            ? .init(scope: scope, saved: nil, carried: .off, verifiedEpisodeStepItemID: next.itemID) : nil
+        let primarySubtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?
+        switch selection.subtitle {
+        case .off:
+            primarySubtitle = .init(scope: scope, saved: nil, carried: .off, verifiedEpisodeStepItemID: next.itemID)
+        #if os(iOS)
+        case .track(let identity):
+            let tracks = source.mediaInformation?.tracks.filter { $0.kind == .subtitle } ?? []
+            primarySubtitle = JellyfinSeriesPrimarySubtitleChoices.exactEpisodeStepEmbeddedText(identity, in: tracks).map { caption in
+                .init(scope: scope, saved: nil, carried: nil, verifiedEpisodeStepItemID: next.itemID,
+                      verifiedEpisodeStepEmbeddedText: caption)
+            }
+        #endif
+        default:
+            primarySubtitle = nil
+        }
         let audio: JellyfinSeriesAudioChoices.Startup?
         if let descriptor = exactAudio(selection.audio, in: source) {
             audio = .init(scope: scope, itemID: next.itemID, sourceID: next.mediaSourceID,

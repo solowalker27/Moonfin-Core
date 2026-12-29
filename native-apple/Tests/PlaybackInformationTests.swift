@@ -268,6 +268,13 @@ final class PlaybackInformationTests: XCTestCase {
         try await verifyStockJellyfinEpisodeStepCarry(platform: "iPhone", deviceID: "iphone-episode-step-pcm",
                                                      fixtureKey: "MOONFIN_IPHONE_EPISODE_STEP_CARRY")
     }
+
+    @available(iOS 27, *)
+    @MainActor
+    func testStockIPhoneJellyfinNativeTextEpisodeStepCarryRendersExactNativeAAC() async throws {
+        try await verifyStockJellyfinEpisodeStepCarry(platform: "iPhone", deviceID: "iphone-episode-step-pcm",
+                                                     fixtureKey: "MOONFIN_IPHONE_NATIVE_TEXT_EPISODE_STEP_CARRY", nativeText: true)
+    }
     #else
     @available(tvOS 27, *)
     @MainActor
@@ -279,7 +286,8 @@ final class PlaybackInformationTests: XCTestCase {
 
     @available(iOS 27, tvOS 27, *)
     @MainActor
-    private func verifyStockJellyfinEpisodeStepCarry(platform: String, deviceID: String, fixtureKey: String) async throws {
+    private func verifyStockJellyfinEpisodeStepCarry(platform: String, deviceID: String, fixtureKey: String,
+                                                    nativeText: Bool = false) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 struct Audio: Decodable { let index: Int; let language: String; let tone: Double }
@@ -317,8 +325,8 @@ final class PlaybackInformationTests: XCTestCase {
         await original.start()
         original.player.pause()
         let metadataDeadline = ContinuousClock.now + .seconds(8)
-        while (!original.hasExactJellyfinEpisodeChapters || original.audioTracks.isEmpty)
-                && ContinuousClock.now < metadataDeadline {
+        while (!original.hasExactJellyfinEpisodeChapters || original.audioTracks.isEmpty
+               || (nativeText && original.embeddedSubtitleTracks.isEmpty)) && ContinuousClock.now < metadataDeadline {
             try await Task.sleep(for: .milliseconds(120))
         }
         XCTAssertTrue(original.hasExactJellyfinEpisodeChapters)
@@ -328,7 +336,14 @@ final class PlaybackInformationTests: XCTestCase {
                        "Stock Jellyfin offers the canonical MP4 original as MOV to this native profile.")
         let selected = try XCTUnwrap(original.audioTracks.first { $0.episodeIdentity?.language == "ja" })
         original.selectAudioTrack(selected.id)
-        original.selectEmbeddedSubtitle(nil)
+        if nativeText {
+            let spanish = try XCTUnwrap(original.embeddedSubtitleTracks.first {
+                $0.episodeIdentity?.language == "es" && $0.episodeIdentity?.isForced == false
+            })
+            original.selectEmbeddedSubtitle(spanish.id)
+        } else {
+            original.selectEmbeddedSubtitle(nil)
+        }
         #else
         XCTAssertTrue(["MOV", "MP4"].contains(original.playbackInformation?.container ?? ""))
         let sourceItem = try XCTUnwrap(original.player.currentItem)
@@ -348,7 +363,13 @@ final class PlaybackInformationTests: XCTestCase {
         #endif
         let chosen = original.directJellyfinEpisodeStepTrackSelection()
         XCTAssertEqual(chosen.audio?.language, "ja")
-        XCTAssertEqual(chosen.subtitle, .off)
+        if nativeText {
+            guard case .track(let caption) = chosen.subtitle else { return XCTFail("Carry a verified native text identity.") }
+            XCTAssertEqual(caption.language, "es")
+            XCTAssertFalse(caption.isForced)
+        } else {
+            XCTAssertEqual(chosen.subtitle, .off)
+        }
         let old = await original.retireJellyfinPlaybackForEpisodeStep()
         XCTAssertEqual(old, .stopped)
 
@@ -357,7 +378,11 @@ final class PlaybackInformationTests: XCTestCase {
             var target = try request(entry)
             let loaded = await JellyfinEpisodeStepStartup.approve(carrying, from: previous, to: target, viewer: viewer)
             let approved = try XCTUnwrap(loaded)
-            XCTAssertNotNil(approved.primarySubtitle)
+            if nativeText && entry.item == ambiguous.item {
+                XCTAssertNil(approved.primarySubtitle)
+            } else {
+                XCTAssertNotNil(approved.primarySubtitle)
+            }
             if language == "ja" {
                 XCTAssertNotNil(approved.audio)
             } else {
@@ -380,19 +405,51 @@ final class PlaybackInformationTests: XCTestCase {
             let legibleGroup = try await item.asset.loadMediaSelectionGroup(for: .legible)
             let legible = try XCTUnwrap(legibleGroup)
             XCTAssertFalse(legible.options.isEmpty)
-            XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: legible))
+            func verifyPrimary() {
+                let option = item.currentMediaSelection.selectedMediaOption(in: legible)
+                if nativeText && entry.item != ambiguous.item {
+                    XCTAssertEqual(PlaybackEpisodeTrackIdentity(language: option?.extendedLanguageTag, title: nil)?.language, "es")
+                    XCTAssertFalse(option?.hasMediaCharacteristic(.containsOnlyForcedSubtitles) == true)
+                } else if nativeText {
+                    XCTAssertNotEqual(PlaybackEpisodeTrackIdentity(language: option?.extendedLanguageTag, title: nil)?.language, "es")
+                } else {
+                    XCTAssertNil(option)
+                }
+            }
+            verifyPrimary()
             let tone = try await stockMovieNativeAudioFrequency(session, item: item, language: language,
                                                                platform: platform, subject: "Episode step")
             XCTAssertEqual(tone, expectedTone, accuracy: 45)
-            XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: legible))
+            verifyPrimary()
             XCTAssertNil(session.selectedExternalSubtitle)
             let captured = session.directJellyfinEpisodeStepTrackSelection()
-            XCTAssertEqual(captured.subtitle, .off)
+            if nativeText && entry.item != ambiguous.item {
+                guard case .track(let caption) = captured.subtitle else {
+                    throw PlaybackFailure("The test expected the captured intrinsic subtitle.")
+                }
+                XCTAssertEqual(caption.language, "es")
+                XCTAssertFalse(caption.isForced)
+            } else {
+                XCTAssertEqual(captured.subtitle, nativeText ? nil : .off)
+            }
             XCTAssertEqual(captured.audio?.language, language == "ja" ? "ja" : nil)
             #if os(tvOS)
             XCTAssertNil(session.episodeTrackSelection.audio, "A signed step does not change the Episodes browser's fallback.")
             #endif
-            print("Stock \(platform) Episode step actual native PCM \(language): \(tone) Hz at original EDL \(entry.opening), primary Off.")
+            #if os(iOS)
+            if nativeText && entry.item == ambiguous.item {
+                let competing = session.embeddedSubtitleTracks.filter { $0.episodeIdentity?.language == "es" && $0.episodeIdentity?.isForced == false }
+                XCTAssertEqual(competing.count, 2)
+                if let candidate = competing.first {
+                    session.selectEmbeddedSubtitle(candidate.id)
+                    let denied = session.directJellyfinEpisodeStepTrackSelection()
+                    XCTAssertNil(denied.subtitle)
+                    XCTAssertEqual(denied.audio?.language, "ja")
+                }
+            }
+            #endif
+            let primary = nativeText ? "intrinsic primary \(entry.item == ambiguous.item ? "Automatic" : "Spanish")" : "primary Off"
+            print("Stock \(platform) Episode step actual native PCM \(language): \(tone) Hz at original EDL \(entry.opening), \(primary).")
             let stopped = await session.retireJellyfinPlaybackForEpisodeStep()
             XCTAssertEqual(stopped, .stopped)
             return (target, captured)
@@ -402,8 +459,9 @@ final class PlaybackInformationTests: XCTestCase {
         XCTAssertNotEqual(first.audio.first { $0.language == "jpn" }?.index, selectedTone.index)
         let (previous, carried) = try await verify(second, after: originalRequest, carrying: chosen,
                                                    language: "ja", expectedTone: selectedTone.tone)
-        let defaultTone = try XCTUnwrap(ambiguous.audio.first { $0.language == "eng" })
-        _ = try await verify(ambiguous, after: previous, carrying: carried, language: "en", expectedTone: defaultTone.tone)
+        let fallback = try XCTUnwrap(ambiguous.audio.first { $0.language == (nativeText ? "jpn" : "eng") })
+        _ = try await verify(ambiguous, after: previous, carrying: carried,
+                             language: nativeText ? "ja" : "en", expectedTone: fallback.tone)
     }
     #endif
 

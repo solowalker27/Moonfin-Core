@@ -7420,7 +7420,12 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool) async throws {
+    func testStockIPhoneJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, nativeText: true)
+    }
+
+    @MainActor
+    private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool, nativeText: Bool = false) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 let item: String
@@ -7452,7 +7457,8 @@ final class PlaybackInformationUITests: XCTestCase {
             let transport: [Event]
         }
         let fixture = ProcessInfo.processInfo.environment
-        let fixtureKey = hls ? "MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" : "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
+        let fixtureKey = nativeText ? "MOONFIN_IPHONE_NATIVE_TEXT_EPISODE_STEP_CARRY"
+            : hls ? "MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" : "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let user = fixture["MOONFIN_BROWSE_SEARCH_USER"], let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
               let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let payload = fixture[fixtureKey] else {
@@ -7531,6 +7537,30 @@ final class PlaybackInformationUITests: XCTestCase {
                 attach(photo, named: "iPhone manual Episode step \(language) audio and primary Off")
             }
         }
+        func nativeCue(_ expected: String?, rejecting decoys: [String], stage: String) async throws {
+            let transport = app.buttons["Play/Pause"].firstMatch
+            if transport.exists {
+                // The native glass scrubber can blur the already-rendered intrinsic caption in portrait.
+                tapPicture(in: app)
+                XCTAssertTrue(transport.waitForNonExistence(timeout: 6), app.debugDescription)
+            }
+            let deadline = ContinuousClock.now + .seconds(8)
+            repeat {
+                let photo = XCUIScreen.main.screenshot()
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(data: photo.pngRepresentation).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if expected.map({ text.localizedCaseInsensitiveContains($0) }) ?? true {
+                    XCTAssertFalse(decoys.contains { text.localizedCaseInsensitiveContains($0) })
+                    XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists, "The cue must be intrinsic AVKit text.")
+                    attach(photo, named: "iPhone native Episode cue \(stage)")
+                    return
+                }
+                try await Task.sleep(for: .milliseconds(170))
+            } while ContinuousClock.now < deadline
+            attach(XCUIScreen.main.screenshot(), named: "Missing exact iPhone intrinsic cue \(stage)")
+            XCTFail("Expected the exact intrinsic primary cue on the original \(stage).")
+        }
         func verifyRendition(_ episode: Stock.Episode, session: String, index: Int, tone: Int,
                              requiresCleanFlag: Bool = true) async throws {
             guard hls else { return }
@@ -7597,12 +7627,26 @@ final class PlaybackInformationUITests: XCTestCase {
             try await verifyRendition(first, session: original, index: 2, tone: 720)
         } else {
             original = initial
-            settled = paused
-            choose("playback.externalSubtitles", label: "Off")
+            if nativeText {
+                reveal("playback.externalSubtitles").tap()
+                let spanish = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@ AND NOT (label CONTAINS[c] %@)",
+                                                                "Spanish", "Forced")).firstMatch
+                XCTAssertTrue(spanish.waitForExistence(timeout: 8), app.debugDescription)
+                spanish.tap()
+                XCTAssertTrue(spanish.waitForNonExistence(timeout: 8), app.debugDescription)
+                settled = paused
+            } else {
+                settled = paused
+                choose("playback.externalSubtitles", label: "Off")
+            }
         }
-        try verifyTracks("Japanese")
+        try verifyTracks("Japanese", primaryOff: !nativeText)
         let chapter = try await moveToFinalChapter(original, after: settled.count)
         XCTAssertFalse(chapter.dropFirst(settled.count).contains { $0.event == "stop" || $0.event == "approval" })
+        if nativeText {
+            try await nativeCue("AUTHORIZED SPANISH FIRST", rejecting: ["FORCED FRENCH FIRST", "DEFAULT ENGLISH FIRST"],
+                                stage: "selected source")
+        }
 
         step("Next")
         let refused = try await wait("Refusal leaves the explicit tracks and exact original active.") {
@@ -7613,7 +7657,10 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
         alert.buttons["OK"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
-        try verifyTracks("Japanese")
+        try verifyTracks("Japanese", primaryOff: !nativeText)
+        if nativeText {
+            try await nativeCue("AUTHORIZED SPANISH FIRST", rejecting: ["FORCED FRENCH FIRST"], stage: "refused source")
+        }
 
         step("Next")
         let held = try await wait("No successor metadata or playback precedes the held original Stop.") {
@@ -7633,22 +7680,38 @@ final class PlaybackInformationUITests: XCTestCase {
         let (next, nextStarted) = try await start(second, ordinal: 2 + offset)
         let nextPaused = try await pause(second, next, after: nextStarted.count)
         XCTAssertLessThan(try XCTUnwrap(nextPaused.last { $0.event == "progress" }?.position), 40_000_000)
-        try verifyTracks("Japanese")
+        try verifyTracks("Japanese", primaryOff: !nativeText)
+        if nativeText {
+            XCTAssertTrue((reveal("playback.externalSubtitles").value as? String)?.contains("Spanish") == true,
+                          "The actual native track label must still be Spanish on the next source.")
+            try await nativeCue("AUTHORIZED SPANISH SECOND", rejecting: ["AUTHORIZED SPANISH FIRST", "FORCED FRENCH SECOND"],
+                                stage: "reordered successor")
+        }
         try await verifyRendition(second, session: next, index: 3, tone: 910)
         step("Previous")
         let (back, backStarted) = try await start(first, ordinal: 3 + offset)
         let backPaused = try await pause(first, back, after: backStarted.count)
-        try verifyTracks("Japanese")
+        try verifyTracks("Japanese", primaryOff: !nativeText)
+        if nativeText {
+            try await nativeCue("AUTHORIZED SPANISH FIRST", rejecting: ["AUTHORIZED SPANISH SECOND", "FORCED FRENCH FIRST"],
+                                stage: "preceding occurrence")
+        }
         try await verifyRendition(first, session: back, index: 2, tone: 720)
         _ = try await moveToFinalChapter(back, after: backPaused.count)
         step("Next")
         let (secondAgain, again) = try await start(second, ordinal: 4 + offset)
         _ = try await pause(second, secondAgain, after: again.count)
-        try verifyTracks("Japanese")
+        try verifyTracks("Japanese", primaryOff: !nativeText)
         step("Next")
         let (last, fallback) = try await start(ambiguous, ordinal: 5 + offset)
         _ = try await pause(ambiguous, last, after: fallback.count)
-        try verifyTracks("English")
+        try verifyTracks(nativeText ? "Japanese" : "English", primaryOff: !nativeText)
+        if nativeText {
+            XCTAssertFalse((reveal("playback.externalSubtitles").value as? String)?.contains("Spanish") == true,
+                           "Ambiguous text is not applied and cannot disturb the independent Japanese audio choice.")
+            try await nativeCue(nil, rejecting: ["AUTHORIZED SPANISH", "FORCED FRENCH", "AMBIGUOUS SPANISH"],
+                                stage: "ambiguous native default")
+        }
         try await verifyRendition(ambiguous, session: last, index: 1, tone: 520)
         await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
         let final = try await wait("Native Close retires the final exact session.") { events in
@@ -7657,6 +7720,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let releases = final.enumerated().filter { $0.element.event == "encoderRelease" }
         if !hls { XCTAssertTrue(releases.isEmpty) }
+        if nativeText { XCTAssertFalse(final.contains { $0.event == "subtitleRead" }) }
         let starts = final.enumerated().filter { $0.element.event == "start" }
         let stops = final.enumerated().filter { $0.element.event == "stop" && $0.element.status == 204 }
         let approvals = final.enumerated().filter { $0.element.event == "approval" }

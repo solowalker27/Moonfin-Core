@@ -23,6 +23,10 @@ NATIVE = Path(__file__).resolve().parents[1]
 STEPS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-episode-steps.py"))
 DVR = STEPS["DVR"]
 IPHONE_HLS_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
+IPHONE_TEXT_SELECTORS = [
+    "MoonfinNativeTests/PlaybackInformationTests/testStockIPhoneJellyfinNativeTextEpisodeStepCarryRendersExactNativeAAC",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle",
+]
 APPLE_TV_HLS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
 SERIES = "Carried Signals"
 LIBRARY = "Episode Track Carry"
@@ -44,7 +48,23 @@ EPISODES = (
 )
 
 
-def write_media(root, *, hls=False):
+NATIVE_TEXT_EPISODES = EPISODES[:2] + (
+    ("Carrier Three", 9, (("eng", 520, "English"), ("jpn", 980, "Japanese"), ("nld", 1150, "Dutch")), False),
+)
+NATIVE_TEXT = (
+    (("eng", "English Story", "default", "DEFAULT ENGLISH FIRST"),
+     ("fra", "French Forced", "forced", "FORCED FRENCH FIRST"),
+     ("spa", "Spanish Coverage", "0", "AUTHORIZED SPANISH FIRST")),
+    (("spa", "Spanish Coverage", "0", "AUTHORIZED SPANISH SECOND"),
+     ("eng", "English Story", "default", "DEFAULT ENGLISH SECOND"),
+     ("fra", "French Forced", "forced", "FORCED FRENCH SECOND")),
+    (("eng", "English Story", "default", "DEFAULT ENGLISH THIRD"),
+     ("spa", "Spanish Coverage One", "0", "AMBIGUOUS SPANISH ONE"),
+     ("spa", "Spanish Coverage Two", "0", "AMBIGUOUS SPANISH TWO")),
+)
+
+
+def write_media(root, *, hls=False, native_text=False):
     series = root / "media" / SERIES
     season = series / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -56,7 +76,8 @@ def write_media(root, *, hls=False):
     )
     caption = root / "forced.srt"
     caption.write_text("1\n00:00:00,200 --> 00:01:27,000\nAUTOMATIC CARRIER CAPTION\n")
-    for ordinal, (title, opening, audio, has_chapters) in enumerate(EPISODES, 1):
+    episodes = NATIVE_TEXT_EPISODES if native_text else EPISODES
+    for ordinal, (title, opening, audio, has_chapters) in enumerate(episodes, 1):
         stem = season / f"{SERIES} S01E{ordinal:02}"
         source = ["-f", "lavfi", "-i", f"color=c=0x{(23 * ordinal):02x}262f:size=320x180:rate=24:duration=90"]
         mapping = ["-map", "0:v"]
@@ -69,16 +90,30 @@ def write_media(root, *, hls=False):
             if hls:
                 tracks += [f"-metadata:s:a:{offset}", f"title={name}"]
         caption_input = len(audio) + 1
-        source += ["-i", str(caption)]
-        mapping += ["-map", f"{caption_input}:s"]
+        caption_options = []
+        if native_text:
+            rows = NATIVE_TEXT[ordinal - 1]
+            for index, (language, name, disposition, cue) in enumerate(rows):
+                native_caption = root / f"episode-{ordinal}-caption-{index}.srt"
+                native_caption.write_text(f"1\n00:00:00,200 --> 00:01:27,000\n{cue}\n")
+                source += ["-i", str(native_caption)]
+                mapping += ["-map", f"{caption_input + index}:s"]
+                caption_options += [f"-metadata:s:s:{index}", f"language={language}", f"-metadata:s:s:{index}",
+                                    f"handler_name={name}", f"-disposition:s:{index}", disposition]
+            chapter_input = caption_input + len(rows)
+        else:
+            source += ["-i", str(caption)]
+            mapping += ["-map", f"{caption_input}:s"]
+            caption_options = ["-metadata:s:s:0", "language=eng", "-metadata:s:s:0", "handler_name=Automatic English",
+                               "-disposition:s:0", "default+forced"]
+            chapter_input = caption_input + 1
         if has_chapters:
             source += ["-f", "ffmetadata", "-i", str(chapters)]
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *source, *mapping,
-            "-map_chapters", str(caption_input + 1) if has_chapters else "-1",
+            "-map_chapters", str(chapter_input) if has_chapters else "-1",
             "-c:v", "mpeg4" if hls else "libx264", *([] if hls else ["-preset", "ultrafast"]), "-g", "24", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-c:s", "srt" if hls else "mov_text", *tracks, "-metadata:s:s:0", "language=eng",
-            "-metadata:s:s:0", "handler_name=Automatic English", "-disposition:s:0", "default+forced",
+            "-c:a", "aac", "-c:s", "srt" if hls else "mov_text", *tracks, *caption_options,
             *([] if hls else ["-movflags", "+faststart"]), str(stem.with_suffix(".mkv" if hls else ".mp4")),
         ], check=True)
         stem.with_suffix(".nfo").write_text(
@@ -87,7 +122,7 @@ def write_media(root, *, hls=False):
         (season / "edl" / f"{stem.name}.edl").write_text(f"0 {opening} 0\n" + ("14 19 0\n" if has_chapters else ""))
 
 
-def prepare(address, *, hls=False):
+def prepare(address, *, hls=False, native_text=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     version = administrator.request("/System/Info/Public")["Version"]
@@ -107,14 +142,16 @@ def prepare(address, *, hls=False):
     administrator.request("/Library/Refresh", "POST")
     for _ in range(45):
         indexed = viewer.request(f"/Users/{owner}/Items?Recursive=true&IncludeItemTypes=Episode&Fields=MediaSources")
-        episodes = {row["IndexNumber"]: row for row in indexed["Items"] if row.get("SeriesName") == SERIES}
+        episodes = {row["IndexNumber"]: row for row in indexed["Items"]
+                    if row.get("SeriesName") == SERIES and isinstance(row.get("IndexNumber"), int)}
         if set(episodes) == {1, 2, 3} and all(row.get("MediaSources") for row in episodes.values()):
             break
         sleep(1)
     else:
         raise RuntimeError("Stock Jellyfin did not index all three authored episodes.")
     records = []
-    for ordinal, (title, opening, audio, has_chapters) in enumerate(EPISODES, 1):
+    fixture_episodes = NATIVE_TEXT_EPISODES if native_text else EPISODES
+    for ordinal, (title, opening, audio, has_chapters) in enumerate(fixture_episodes, 1):
         item = episodes[ordinal]["Id"]
         detail = viewer.request(f"/Users/{owner}/Items/{item}?Fields=MediaSources,Chapters")
         source, = detail["MediaSources"]
@@ -125,8 +162,16 @@ def prepare(address, *, hls=False):
         assert all(row["Codec"] == "aac" and row["Profile"] == "LC" and row.get("IsExternal") is False for row in tracks)
         subtitle_codecs = {"srt", "subrip"} if hls else {"mov_text"}
         captions = [row for row in source["MediaStreams"] if row.get("Type") == "Subtitle" and row.get("Codec") in subtitle_codecs]
-        caption, = captions
-        assert caption.get("IsExternal") is False and caption.get("IsDefault") is True
+        if native_text:
+            assert all(caption.get("IsExternal") is False for caption in captions)
+            expected = NATIVE_TEXT[ordinal - 1]
+            assert [(caption.get("Language"), caption.get("Title"), caption.get("IsForced")) for caption in captions] == [
+                (language, name, disposition == "forced") for language, name, disposition, _ in expected
+            ]
+            caption = next(row for row in captions if row["IsDefault"] is True)
+        else:
+            caption, = captions
+            assert caption.get("IsExternal") is False and caption.get("IsDefault") is True
         assert [row["StartPositionTicks"] for row in (detail.get("Chapters") or [])] == ([0, 200_000_000] if has_chapters else [])
         edl = viewer.request(f"/Plugins/Edl/ByItem/{item}?" + urlencode({"mediaSourceId": source["Id"]}))
         assert edl.decode().splitlines() == [f"0 {opening} 0"] + (["14 19 0"] if has_chapters else [])
@@ -180,6 +225,17 @@ class CarryRelay(STEPS["EpisodeStepRelay"]):
                     dict(entry, authorized=self.authenticated(query), status=status))
         if not meter and entry is None:
             super().observe_response(path, query, body, status)
+
+
+class NativeTextCarryRelay(CarryRelay):
+    def observe_response(self, path, query, body, status):
+        parts = path.strip("/").split("/")
+        if self.command == "GET" and parts[0].lower() == "videos" and any(part.lower() == "subtitles" for part in parts):
+            with self.server.lock:
+                self.server.receipt["transport"].append(dict(event="subtitleRead", item=parts[1], status=status,
+                                                             authorized=self.authenticated(query)))
+            return
+        super().observe_response(path, query, body, status)
 
 
 class HLSCarryRelay(CarryRelay):
@@ -292,7 +348,7 @@ class HLSCarryRelay(CarryRelay):
 
 
 def verify(args, address, stock, password):
-    relay_type = HLSCarryRelay if args.hls else CarryRelay
+    relay_type = HLSCarryRelay if args.hls else NativeTextCarryRelay if args.native_text else CarryRelay
     with ExitStack() as cleanup:
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), relay_type))
         if args.hls:
@@ -310,6 +366,9 @@ def verify(args, address, stock, password):
         if args.apple_tv:
             selectors = [STEPS["TV_SEED"], APPLE_TV_HLS_SELECTOR] if args.hls else APPLE_TV_SELECTORS
             fixture_key = "MOONFIN_TV_HLS_EPISODE_STEP_CARRY" if args.hls else "MOONFIN_TV_EPISODE_STEP_CARRY"
+        elif args.native_text:
+            selectors = IPHONE_TEXT_SELECTORS
+            fixture_key = "MOONFIN_IPHONE_NATIVE_TEXT_EPISODE_STEP_CARRY"
         else:
             selectors = [IPHONE_HLS_SELECTOR] if args.hls else IPHONE_SELECTORS
             fixture_key = "MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" if args.hls else "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
@@ -347,17 +406,20 @@ def main():
     parser.add_argument("device", nargs="?")
     parser.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--hls", action="store_true")
+    parser.add_argument("--native-text", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
+    if args.native_text and (args.hls or args.apple_tv):
+        parser.error("Native text step carry uses iPhone Direct Play.")
     if args.device and (not args.derived_data or not args.result_bundle or args.result_bundle.exists()
                         or not args.receipt or args.receipt.exists()):
         parser.error("The simulator requires DerivedData and fresh result and receipt paths.")
     with TemporaryDirectory(prefix="moonfin-stock-iphone-episode-step-tracks-") as temporary:
         root = Path(temporary)
-        write_media(root, hls=args.hls)
+        write_media(root, hls=args.hls, native_text=args.native_text)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         container = subprocess.check_output([
@@ -368,7 +430,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, hls=args.hls)
+            stock, password = prepare(address, hls=args.hls, native_text=args.native_text)
             print(json.dumps({key: stock[key] for key in ("series", "version", "episodes")}, sort_keys=True), flush=True)
             if args.device:
                 verify(args, address, stock, password)

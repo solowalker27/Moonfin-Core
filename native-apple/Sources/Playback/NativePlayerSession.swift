@@ -1227,8 +1227,23 @@ final class NativePlayerSession {
            let descriptor = JellyfinMovieNativeAudio(track), descriptor.hasUniqueNativeLanguage(in: tracks) {
             selection.audio = descriptor.identity
         }
-        if activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: false) == .off {
+        switch activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: false) {
+        case .off:
             selection.subtitle = .off
+        #if os(iOS)
+        case .track(let identity) where selectedExternalSubtitle == nil:
+            let nativeMatches = embeddedSubtitleTracks.filter {
+                $0.episodeIdentity?.language == identity.language && $0.episodeIdentity?.isForced == identity.isForced
+            }
+            if let selectedEmbeddedSubtitle, nativeMatches.map(\.id) == [selectedEmbeddedSubtitle],
+               let caption = JellyfinSeriesPrimarySubtitleChoices.exactEpisodeStepEmbeddedText(
+                identity, in: stream.information?.subtitles ?? []
+               ) {
+                selection.subtitle = .track(caption.identity)
+            }
+        #endif
+        default:
+            break
         }
         return selection
     }
@@ -3114,10 +3129,12 @@ final class NativePlayerSession {
         }
         let resolvedSeriesSubtitle = restoresSeriesPrimarySubtitle && prepared.jellyfinEmbeddedPGS == nil
             ? request.jellyfinSeriesPrimarySubtitleStartup?.resolve(for: request, in: stream) : nil
+        let verifiesEpisodeStepEmbeddedText = request.jellyfinSeriesPrimarySubtitleStartup?.verifiesEpisodeStepEmbeddedText == true
         let seriesSubtitle: PreparedSeriesPrimarySubtitle? = if let selected = prepared.jellyfinExternalPGS?.subtitle {
             selected
         } else {
-            await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset)
+            await PreparedSeriesPrimarySubtitle(resolvedSeriesSubtitle?.selection, asset: prepared.playerItem.asset,
+                                                requiresUniqueLanguage: verifiesEpisodeStepEmbeddedText)
         }
         let carriesEpisodeStepOff = resolvedSeriesSubtitle?.selection == .off
             && request.jellyfinSeriesPrimarySubtitleStartup?.isVerifiedEpisodeStep == true
@@ -3159,9 +3176,11 @@ final class NativePlayerSession {
         let item = prepared.playerItem
         let appliesRememberedNativeSubtitle = request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true
         var restoreAutomaticSubtitleSelection = false
-        if appliesRememberedNativeSubtitle, case .embedded(let track) = seriesSubtitle {
+        if appliesRememberedNativeSubtitle || verifiesEpisodeStepEmbeddedText,
+           case .embedded(let track) = seriesSubtitle {
+            // Load the intrinsic option before attaching the item so its first EDL seek can decode the cue.
             item.select(track.option, in: track.group)
-            if player.appliesMediaSelectionCriteriaAutomatically {
+            if appliesRememberedNativeSubtitle, player.appliesMediaSelectionCriteriaAutomatically {
                 restoreAutomaticSubtitleSelection = true
             }
         }
@@ -3274,15 +3293,28 @@ final class NativePlayerSession {
                     mediaTracks.synchronizeSelection(for: item)
                 }
             case .embedded(let track):
+                if verifiesEpisodeStepEmbeddedText, player.appliesMediaSelectionCriteriaAutomatically {
+                    // The startup seek has resolved Automatic audio before applying the verified caption.
+                    disablesAutomaticMediaSelectionForJellyfinStartupSubtitle = true
+                    player.appliesMediaSelectionCriteriaAutomatically = false
+                }
                 item.select(track.option, in: track.group)
                 if carriesChoice, item.currentMediaSelection.selectedMediaOption(in: track.group) == track.option {
                     rememberEpisodeSubtitle(.track(track.identity))
                 }
                 mediaTracks.synchronizeSelection(for: item)
-                if restoreAutomaticSubtitleSelection {
+                if restoreAutomaticSubtitleSelection || verifiesEpisodeStepEmbeddedText {
                     let clock = item.currentTime()
-                    await item.seek(to: clock, toleranceBefore: .zero, toleranceAfter: .zero)
+                    _ = await item.seek(to: clock, toleranceBefore: .zero, toleranceAfter: .zero)
                     guard attempt == generation, player.currentItem === item, !Task.isCancelled else { return }
+                    if verifiesEpisodeStepEmbeddedText, item.currentMediaSelection.selectedMediaOption(in: track.group) != track.option {
+                        rememberEpisodeSubtitle(nil)
+                        if disablesAutomaticMediaSelectionForJellyfinStartupSubtitle {
+                            disablesAutomaticMediaSelectionForJellyfinStartupSubtitle = false
+                            player.appliesMediaSelectionCriteriaAutomatically = true
+                        }
+                        mediaTracks.synchronizeSelection(for: item)
+                    }
                 }
             case .external(let id):
                 selectExternalSubtitle(id, explicitly: carriesChoice || prepared.jellyfinExternalPGS != nil)
@@ -3424,7 +3456,8 @@ final class NativePlayerSession {
         case external(Int)
         case embedded(NativeMediaTracks.EpisodeTrackMatch)
 
-        init?(_ selection: JellyfinSeriesPrimarySubtitleChoices.Startup.Selection?, asset: AVAsset) async {
+        init?(_ selection: JellyfinSeriesPrimarySubtitleChoices.Startup.Selection?, asset: AVAsset,
+              requiresUniqueLanguage: Bool = false) async {
             switch selection {
             case .off:
                 guard let off = await PreparedNativeSubtitleOff(asset: asset) else { return nil }
@@ -3432,7 +3465,8 @@ final class NativePlayerSession {
             case .external(let id):
                 self = .external(id)
             case .embedded(let identity):
-                guard let track = await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .legible, in: asset)
+                guard let track = await NativeMediaTracks.matchingEpisodeTrack(identity, kind: .legible, in: asset,
+                                                                             requiresUniqueLanguage: requiresUniqueLanguage)
                 else { return nil }
                 self = .embedded(track)
             case nil:

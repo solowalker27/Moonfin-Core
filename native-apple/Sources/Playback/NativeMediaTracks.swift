@@ -76,7 +76,10 @@ final class NativeMediaTracks {
                                      in asset: AVAsset, requiresUniqueLanguage: Bool = false) async -> EpisodeTrackMatch? {
         guard let group = await Group.load(from: asset, kind: kind) else { return nil }
         let candidates = group.tracks.compactMap { track in track.episodeIdentity.map { (id: track.id, track: $0) } }
-        if requiresUniqueLanguage, candidates.filter({ $0.track.language == identity.language }).count != 1 { return nil }
+        if requiresUniqueLanguage, candidates.filter({ candidate in
+            candidate.track.language == identity.language
+                && (kind != .legible || candidate.track.isForced == identity.isForced)
+        }).count != 1 { return nil }
         guard let id = identity.match(in: candidates), let option = group.option(for: id),
               let match = candidates.first(where: { $0.id == id })?.track else { return nil }
         return EpisodeTrackMatch(group: group.selection, option: option, identity: match)
