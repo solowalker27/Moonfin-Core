@@ -104,9 +104,9 @@ def prepare_media(media):
     ET.ElementTree(guide).write(media / "guide.xml", encoding="utf-8", xml_declaration=True)
 
 
-def configure_guide(administrator):
+def configure_guide(administrator, *, tuner_count=1):
     administrator.request("/LiveTv/TunerHosts", "POST", {
-        "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
+        "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": tuner_count,
     })
     administrator.request("/LiveTv/ListingProviders?ValidateListings=true&ValidateLogin=false", "POST", {
         "Type": "xmltv", "Path": "/media/guide.xml", "Name": "Synthetic guide", "EnableAllTuners": True,
@@ -335,7 +335,7 @@ def run_current_cancellation(options, cleanup, root, address, tuner, viewer, use
                           "finalTunerOpens": docker("logs", tuner).count("Opened tuner channel")}), flush=True)
 
 
-def stock_dvr_server(cleanup, prepare):
+def stock_dvr_server(cleanup, prepare, *, tuner_script=TUNER):
     network = "moonfin-active-dvr-" + secrets.token_hex(6)
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-active-dvr-")))
     for folder in ("media", "config", "cache"):
@@ -345,7 +345,7 @@ def stock_dvr_server(cleanup, prepare):
     cleanup.callback(docker, "network", "rm", network)
     tuner = docker("run", "--detach", "--rm", "--network", network, "--network-alias", "tuner",
                    "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
-                   "python:3.11-slim", "python", "-c", TUNER)
+                   "python:3.11-slim", "python", "-c", tuner_script)
     cleanup.callback(docker, "stop", tuner)
     jellyfin = docker("run", "--detach", "--rm", "--network", network, "--publish", "127.0.0.1::8096",
                       "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",

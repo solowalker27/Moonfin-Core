@@ -2486,12 +2486,18 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         try await runStandaloneGuideSeriesFixture(.createSeries)
     }
 
+    // The same pinned chooser also creates a rule while the selected episode is airing.
+    @MainActor
+    func testStockJellyfinStandaloneGuideCreatesOnlyTheChosenCurrentSeriesRules() async throws {
+        try await runStandaloneGuideSeriesFixture(.createSeries, forCurrentAiring: true)
+    }
+
     private enum StandaloneGuideSeriesScenario {
         case cancel, edit, recordSkipped, recordOrdinary, createSeries
     }
 
     @MainActor
-    private func runStandaloneGuideSeriesFixture(_ scenario: StandaloneGuideSeriesScenario) async throws {
+    private func runStandaloneGuideSeriesFixture(_ scenario: StandaloneGuideSeriesScenario, forCurrentAiring: Bool = false) async throws {
         struct Stock: Decodable {
             struct Airing: Decodable {
                 let title: String
@@ -2514,6 +2520,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let recordsSkipped: Bool?
             let recordsOrdinary: Bool?
             let createsSeries: Bool?
+            let createsCurrentSeries: Bool?
         }
         struct Receipt: Decodable {
             struct Event: Decodable {
@@ -2580,7 +2587,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         guard (stock.edits == true) == (scenario == .edit),
               (stock.recordsSkipped == true) == (scenario == .recordSkipped),
               (stock.recordsOrdinary == true) == (scenario == .recordOrdinary),
-              (stock.createsSeries == true) == (scenario == .createSeries) else {
+              (stock.createsSeries == true) == (scenario == .createSeries),
+              (stock.createsCurrentSeries == true) == forCurrentAiring else {
             throw XCTSkip("Run with the matching standalone Jellyfin Guide series fixture scenario.")
         }
         let rulePath = "/LiveTv/SeriesTimers/" + stock.rule
@@ -2803,6 +2811,10 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 if scheduled {
                     XCTAssertTrue(cancelSingle.exists, app.debugDescription)
                     XCTAssertFalse(skipStatus.exists, app.debugDescription)
+                    if forCurrentAiring {
+                        XCTAssertTrue(app.staticTexts["Recording in Progress"].waitForExistence(timeout: 10),
+                                      app.debugDescription)
+                    }
                 } else {
                     XCTAssertTrue(skipStatus.waitForExistence(timeout: 8), app.debugDescription)
                     XCTAssertTrue(record.exists, app.debugDescription)

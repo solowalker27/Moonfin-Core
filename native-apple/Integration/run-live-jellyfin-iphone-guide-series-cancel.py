@@ -338,7 +338,11 @@ class FutureAiringRecordingRelay(SeriesCancellationRelay):
                                                                             server.current_timer, "/LiveTv/Programs", "/LiveTv/Timers/Defaults"}):
                 authorized = self.authorized()
                 if path == "/LiveTv/Programs":
-                    authorized = authorized and query.get("userid") == server.viewer_id and server.channel in query.get("channelids", "").split(",")
+                    channels = getattr(server, "creation_channels", {server.channel})
+                    authorized = (authorized and query.get("userid") == server.viewer_id
+                                  and bool(channels.intersection(query.get("channelids", "").split(","))))
+                if path.startswith("/LiveTv/Programs/") and getattr(server, "creation_channels", None):
+                    authorized = authorized and query.get("userid") == server.viewer_id
                 if path == "/LiveTv/Timers/Defaults":
                     authorized = authorized and query.get("programid") == server.program
                 server.receipt["recordingReads"].append(dict(path=path, status=status, authorized=authorized,

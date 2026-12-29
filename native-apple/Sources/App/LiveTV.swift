@@ -29,6 +29,7 @@ struct LiveTVProgram: Decodable, Identifiable {
     let isNews: Bool?
     let isKids: Bool?
     let isPremiere: Bool?
+    let isRepeat: Bool?
     let imageTags: [String: String]?
     let backdropImageTags: LiveTVBackdropImageTags?
 
@@ -38,7 +39,7 @@ struct LiveTVProgram: Decodable, Identifiable {
         case timerID = "TimerId", recordingStatus = "Status", seriesTimerID = "SeriesTimerId", channelID = "ChannelId"
         case isMovie = "IsMovie", isSeries = "IsSeries", isSports = "IsSports"
         case isNews = "IsNews", isKids = "IsKids", isPremiere = "IsPremiere", imageTags = "ImageTags"
-        case backdropImageTags = "BackdropImageTags"
+        case backdropImageTags = "BackdropImageTags", isRepeat = "IsRepeat"
     }
 
     var episodeLine: String {
@@ -1088,13 +1089,20 @@ struct LiveTVProgramView: View {
     @State private var scheduledSeries = false
     @State private var chooseSeries = false
     #if os(iOS) || os(tvOS)
-    private struct FutureSeriesCreation: Hashable {
-        let airing: ScheduledLiveTVRecording.Airing
+    private enum GuideSeriesTarget: Hashable {
+        case future(ScheduledLiveTVRecording.Airing)
+        #if os(iOS)
+        case current(LiveTVStandaloneGuideCurrentSeries)
+        #endif
+    }
+
+    private struct GuideSeriesCreation: Hashable {
+        let target: GuideSeriesTarget
         let episodes: SeriesRecordingEpisodes
     }
 
-    @State private var futureSeriesChoice: ScheduledLiveTVRecording.Airing?
-    @State private var futureSeriesCreation: FutureSeriesCreation?
+    @State private var guideSeriesChoice: GuideSeriesTarget?
+    @State private var guideSeriesCreation: GuideSeriesCreation?
     #endif
     @State private var saving = false
     @State private var message: String?
@@ -1228,8 +1236,8 @@ struct LiveTVProgramView: View {
         }
         #endif
         #if os(iOS) || os(tvOS)
-        .task(id: futureSeriesCreation) { [creation = futureSeriesCreation] in
-            if let creation { await createFutureSeries(creation) }
+        .task(id: guideSeriesCreation) { [creation = guideSeriesCreation] in
+            if let creation { await createGuideSeries(creation) }
         }
         #endif
         .confirmationDialog("Record Series", isPresented: $chooseSeries, titleVisibility: .visible) {
@@ -1527,15 +1535,28 @@ struct LiveTVProgramView: View {
 
     private func chooseSeriesForAiring(_ airing: LiveTVProgram) {
         #if os(iOS) || os(tvOS)
-        futureSeriesChoice = nil
-        if let scope = standaloneRecordingScope, !airing.isAiring(at: .now) {
-            guard scope.authorized(), let start = airing.start, start > .now,
-                  let target = LiveTVStandaloneGuideFutureRecording(program: airing, channelID: scope.channelID),
-                  case .ordinary(let selected) = target else {
-                message = LiveTVStandaloneGuideSeries.Failure.changed.localizedDescription
-                return
+        guideSeriesChoice = nil
+        if let scope = standaloneRecordingScope {
+            let now = Date.now
+            #if os(iOS)
+            if airing.isAiring(at: now) {
+                guard scope.authorized(),
+                      let target = LiveTVStandaloneGuideCurrentSeries(program: airing, channelID: scope.channelID, at: now) else {
+                    message = LiveTVStandaloneGuideSeries.Failure.changed.localizedDescription
+                    return
+                }
+                guideSeriesChoice = .current(target)
             }
-            futureSeriesChoice = selected
+            #endif
+            if !airing.isAiring(at: now) {
+                guard scope.authorized(), let start = airing.start, start > now,
+                      let target = LiveTVStandaloneGuideFutureRecording(program: airing, channelID: scope.channelID),
+                      case .ordinary(let selected) = target else {
+                    message = LiveTVStandaloneGuideSeries.Failure.changed.localizedDescription
+                    return
+                }
+                guideSeriesChoice = .future(selected)
+            }
         }
         #endif
         chooseSeries = true
@@ -1543,10 +1564,10 @@ struct LiveTVProgramView: View {
 
     private func recordChosenSeries(_ episodes: SeriesRecordingEpisodes) {
         #if os(iOS) || os(tvOS)
-        if let airing = futureSeriesChoice {
-            guard !saving, futureSeriesCreation == nil else { return }
-            futureSeriesChoice = nil
-            futureSeriesCreation = .init(airing: airing, episodes: episodes)
+        if let target = guideSeriesChoice {
+            guard !saving, guideSeriesCreation == nil else { return }
+            guideSeriesChoice = nil
+            guideSeriesCreation = .init(target: target, episodes: episodes)
             return
         }
         #endif
@@ -1554,21 +1575,36 @@ struct LiveTVProgramView: View {
     }
 
     #if os(iOS) || os(tvOS)
-    private func createFutureSeries(_ creation: FutureSeriesCreation) async {
+    private func createGuideSeries(_ creation: GuideSeriesCreation) async {
         saving = true
         defer {
             saving = false
-            futureSeriesCreation = nil
+            guideSeriesCreation = nil
         }
         guard let scope = standaloneRecordingScope else { return }
         func isCurrent() -> Bool {
+            guard guideSeriesCreation == creation, scope.authorized() else { return false }
             let current = updatedGuideProgram ?? program
-            return futureSeriesCreation == creation && scope.authorized() && current.isSeries == true
-                && current.seriesTimerID == nil && creation.airing.matches(current)
+            switch creation.target {
+            case .future(let airing):
+                return current.isSeries == true && current.seriesTimerID == nil && airing.matches(current)
+            #if os(iOS)
+            case .current(let target):
+                return LiveTVStandaloneGuideCurrentSeries(program: current, channelID: scope.channelID, at: .now) == target
+            #endif
+            }
         }
 
         do {
-            let fresh = try await client.createStandaloneFutureSeries(creation.airing, episodes: creation.episodes, isCurrent: isCurrent)
+            let fresh: LiveTVProgram
+            switch creation.target {
+            case .future(let airing):
+                fresh = try await client.createStandaloneFutureSeries(airing, episodes: creation.episodes, isCurrent: isCurrent)
+            #if os(iOS)
+            case .current(let target):
+                fresh = try await client.createStandaloneCurrentSeries(target, episodes: creation.episodes, isCurrent: isCurrent)
+            #endif
+            }
             try Task.checkCancellation()
             guard isCurrent() else { return }
             updatedGuideProgram = fresh
