@@ -2517,12 +2517,16 @@ final class NativePlayerSession {
                audio?.hasUniqueNativeLanguage(in: resolved.information?.audio ?? []) != false,
                var item = try? await prepareItem(for: resolved) {
                 if let audio {
+                    let turnsSubtitlesOff = selection.subtitles == .off
+                    let off = turnsSubtitlesOff ? await PreparedNativeSubtitleOff(asset: item.playerItem.asset) : nil
                     if let match = await NativeMediaTracks.matchingEpisodeTrack(audio.identity, kind: .audible,
                                                                                 in: item.playerItem.asset, requiresUniqueLanguage: true),
                        attempt == generation, !Task.isCancelled {
                         item.playerItem.select(match.option, in: match.group)
-                        if item.playerItem.currentMediaSelection.selectedMediaOption(in: match.group) == match.option {
+                        if !turnsSubtitlesOff || off?.apply(to: item.playerItem) == true,
+                           item.playerItem.currentMediaSelection.selectedMediaOption(in: match.group) == match.option {
                             item.jellyfinNativeMovieAudio = match
+                            item.jellyfinNativeMovieSubtitleOff = off
                             return (resolved, item)
                         }
                     }

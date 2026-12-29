@@ -101,7 +101,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     }
 
     var nativeJellyfinMovieAudio: JellyfinMovieNativeAudio? {
-        guard let track = jellyfinMovieNativeAudio, audioIndex == track.index, subtitles == .automatic else { return nil }
+        guard let track = jellyfinMovieNativeAudio, audioIndex == track.index,
+              subtitles == .automatic || (subtitles == .off && prefersNativeJellyfinMovieSubtitleOff) else { return nil }
         return track
     }
 

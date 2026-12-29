@@ -266,18 +266,30 @@ final class PlaybackInformationTests: XCTestCase {
         guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
         try await verifyStockJellyfinMovieNativeAudio(platform: "IPHONE")
     }
+
+    @MainActor
+    func testStockJellyfinIPhoneMovieAACAndOffDeliverExactNativeAudioWithoutCaptions() async throws {
+        guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
+        try await verifyStockJellyfinMovieNativeAudio(platform: "IPHONE", subtitlesOff: true)
+    }
     #elseif os(tvOS)
     @MainActor
     func testStockJellyfinAppleTVMovieAACDeliversTheExactNativeAudio() async throws {
         guard #available(tvOS 27, *) else { throw XCTSkip("The live PCM meter requires tvOS 27.") }
         try await verifyStockJellyfinMovieNativeAudio(platform: "TV")
     }
+
+    @MainActor
+    func testStockJellyfinAppleTVMovieAACAndOffDeliverExactNativeAudioWithoutCaptions() async throws {
+        guard #available(tvOS 27, *) else { throw XCTSkip("The live PCM meter requires tvOS 27.") }
+        try await verifyStockJellyfinMovieNativeAudio(platform: "TV", subtitlesOff: true)
+    }
     #endif
 
     #if os(iOS) || os(tvOS)
     @available(iOS 27, tvOS 27, *)
     @MainActor
-    private func verifyStockJellyfinMovieNativeAudio(platform: String) async throws {
+    private func verifyStockJellyfinMovieNativeAudio(platform: String, subtitlesOff: Bool = false) async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
@@ -350,6 +362,10 @@ final class PlaybackInformationTests: XCTestCase {
         selection.changeSource(to: movie.source)
         selection.audioIndex = movie.track
         selection.jellyfinMovieNativeAudio = expected
+        if subtitlesOff {
+            selection.subtitles = .off
+            selection.prefersNativeJellyfinMovieSubtitleOff = true
+        }
         request.trackSelection = selection
         var ticks: [Int64] = []
         let explicit = NativePlayerSession(request: request, onPosition: { ticks.append($0) })
@@ -360,14 +376,20 @@ final class PlaybackInformationTests: XCTestCase {
         XCTAssertEqual(ticks.first, movie.startTicks)
         XCTAssertEqual(explicit.playbackInformation?.methodTitle, "Direct Play")
         XCTAssertEqual(explicit.remoteSubtitleTarget?.sourceID, movie.source)
-        XCTAssertTrue(explicit.player.appliesMediaSelectionCriteriaAutomatically)
+        XCTAssertEqual(explicit.player.appliesMediaSelectionCriteriaAutomatically, !subtitlesOff)
         let item = try XCTUnwrap(explicit.player.currentItem)
         let audio = try await selectedOption(item, .audible)
-        let subtitle = try await selectedOption(item, .legible)
+        let legible = try await item.asset.loadMediaSelectionGroup(for: .legible)
+        let subtitleGroup = try XCTUnwrap(legible)
+        let subtitle = item.currentMediaSelection.selectedMediaOption(in: subtitleGroup)
         let nativeMatch = await NativeMediaTracks.matchingEpisodeTrack(expected.identity, kind: .audible, in: item.asset)
         XCTAssertEqual(audio, try XCTUnwrap(nativeMatch).option)
-        XCTAssertEqual(subtitle.displayName, defaultSubtitle.displayName)
-        XCTAssertEqual(subtitle.extendedLanguageTag, defaultSubtitle.extendedLanguageTag)
+        if subtitlesOff {
+            XCTAssertNil(subtitle, "An available forced subtitle must stay deselected on the exact original.")
+        } else {
+            XCTAssertEqual(subtitle?.displayName, defaultSubtitle.displayName)
+            XCTAssertEqual(subtitle?.extendedLanguageTag, defaultSubtitle.extendedLanguageTag)
+        }
         XCTAssertNil(explicit.selectedExternalSubtitle)
         let selectedTone = try await meter(explicit, item: item, language: "ja")
         XCTAssertEqual(selectedTone, movie.selectedTone, accuracy: 65)
@@ -378,6 +400,11 @@ final class PlaybackInformationTests: XCTestCase {
         XCTAssertEqual(selectedFileTone, movie.selectedTone, accuracy: 35)
         let stillSelected = try await selectedOption(item, .audible)
         XCTAssertEqual(stillSelected, audio)
+        if subtitlesOff {
+            XCTAssertNil(item.currentMediaSelection.selectedMediaOption(in: subtitleGroup))
+            XCTAssertNil(explicit.selectedExternalSubtitle)
+            print("Stock \(platform) Movie forced subtitle stayed Off after the live PCM clock advanced.")
+        }
         print("Stock \(platform) Movie actual native PCM: Automatic \(originalTone) Hz and explicit Japanese \(selectedTone) Hz.")
         await explicit.stopAndWaitForReporting()
     }

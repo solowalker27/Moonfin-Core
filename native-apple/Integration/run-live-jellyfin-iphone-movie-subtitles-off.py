@@ -6,6 +6,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import shutil
@@ -277,6 +278,29 @@ def prepare(address, forced, external_subrip=False, embedded_text=False, embedde
     return user_id, password, library, candidates
 
 
+
+def verify_aac_off_fallback(root, events):
+    selections = {
+        (entry["item"].replace("-", "").lower(), entry["requestedAudioIndex"])
+        for entry in events if entry["event"] == "negotiate" and entry.get("requestedAudioIndex") is not None
+        and entry.get("requestedSubtitleIndex") == -1
+        and any(row["event"] == "hls" and row["session"] == entry["session"] and row["status"] == 200 for row in events)
+    }
+    for item, index in sorted(selections):
+        logs = list((root / "config/log").glob(f"FFmpeg.*_{item}_*.log"))
+        assert logs, f"Expected stock FFmpeg output for selected AAC track {index}"
+        for path in logs:
+            lines = path.read_text(errors="replace").splitlines()
+            mappings = [line.strip() for line in lines if re.match(r"^\s*Stream #\d+:\d+.* -> #\d+:\d+", line)]
+            assert len(mappings) == 2 and any(re.match(rf"^Stream #0:{index}\b.* -> #0:1 \(copy\)$", line)
+                                              for line in mappings), mappings
+            # Stock may retain SubtitleMethod=Encode with index -1, but it must not render a subtitle.
+            commands = [line for line in lines if line.startswith("/usr/lib/jellyfin-ffmpeg/ffmpeg ")]
+            assert commands and not any(re.search(r"\b(?:subtitles|ass|overlay)\s*=", command)
+                                        for command in commands), "Stock FFmpeg received a subtitle filter"
+            print(f"Stock AAC + Off FFmpeg selected {index} with no subtitle mapping or filter: {mappings}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
@@ -287,6 +311,8 @@ def main():
     parser.add_argument("--external-subrip", action="store_true", help="Verify exact external SubRip startup and redirect refusal.")
     parser.add_argument("--embedded-text", action="store_true", help="Verify embedded MOV_TEXT startup and exact fallbacks.")
     parser.add_argument("--embedded-aac", action="store_true", help="Verify explicit AAC startup and exact fallbacks.")
+    parser.add_argument("--aac-subtitles-off", action="store_true",
+                        help="Verify one explicit AAC selection together with explicit Subtitles Off.")
     parser.add_argument("--only-testing", action="append", metavar="SELECTOR",
                         help="Run a named selector from the selected fixture batch. Repeat for multiple selectors.")
     parser.add_argument("--fallback-only", action="store_true",
@@ -294,6 +320,8 @@ def main():
     args = parser.parse_args()
     if sum((args.embedded_text, args.embedded_aac, args.external_subrip)) > 1:
         parser.error("Choose one track fixture per run")
+    if args.aac_subtitles_off and (not args.embedded_aac or args.fallback_only):
+        parser.error("--aac-subtitles-off requires the embedded AAC fixture and its combined selectors")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
@@ -352,6 +380,12 @@ def main():
                         host, *(f"{ui}{case}" for case in
                                 ("KeepsExactDirectPlay", "UsesExactIncompatibleFallback", "UsesExactAmbiguousFallback"))
                     )
+                    if args.aac_subtitles_off:
+                        combined_host = host.replace("AACDeliversTheExactNativeAudio",
+                                                     "AACAndOffDeliverExactNativeAudioWithoutCaptions")
+                        fallback = "Incompatible" if args.apple_tv else "Ambiguous"
+                        tests = (combined_host, f"{ui}AndOffKeepExactDirectPlay",
+                                 f"{ui}AndOffUseExact{fallback}Fallback")
                     if args.apple_tv:
                         tests = (TV_SEED, *tests)
                 elif args.embedded_text:
@@ -399,6 +433,8 @@ def main():
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
                     ]))
                     assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
+                    if args.aac_subtitles_off:
+                        verify_aac_off_fallback(root, relay.receipt["events"])
                 finally:
                     relay.shutdown()
                     thread.join()
