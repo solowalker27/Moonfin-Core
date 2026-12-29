@@ -203,7 +203,7 @@ final class PlexMultipartTests: XCTestCase {
         for path in ["fixture/redirect", "fixture/unauthorized"] {
             var request = URLRequest(url: inspector.appending(path: path))
             PlexLinkClient.configure(&request, deviceID: "preview-denial-fixture", token: "disposable-sidecar-token")
-            let image = await PlaybackNavigationImages.indexedPlex(request)
+            let image = await PlaybackNavigationImages.indexedJPEG(request)
             XCTAssertNil(image)
         }
         let (receipt, _) = try await URLSession.shared.data(from: inspector.appending(path: "fixture/denied-receipt"))
