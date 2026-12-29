@@ -568,14 +568,16 @@ struct LibraryListsClient {
     }
 
     @MainActor
-    private func orderedPlaylistPageItems(path: [String], whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+    private func orderedPlaylistPageItems(path: [String], fields: String? = nil,
+                                          whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
         var items: [MediaItem] = []
         var total: Int?
         repeat {
             try checkPlaylistScope(whileCurrent)
             let offset = items.count
-            let request = try server.request(path: path, query: query(("UserId", server.session.userID),
-                ("StartIndex", String(offset)), ("Limit", String(MediaServer.pageSize)), ("EnableTotalRecordCount", "true")))
+            let paging = query(("UserId", server.session.userID), ("StartIndex", String(offset)),
+                               ("Limit", String(MediaServer.pageSize)), ("EnableTotalRecordCount", "true"))
+            let request = try server.request(path: path, query: paging + (fields.map { query(("Fields", $0)) } ?? []))
             let page = try JSONDecoder().decode(OrderedPlaylistPage.self, from: try await server.send(request))
             try checkPlaylistScope(whileCurrent)
             guard total == nil || page.total == total, page.start == offset, page.total >= offset,
@@ -785,21 +787,49 @@ struct LibraryListsClient {
     }
     #endif
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     @MainActor
-    func isCompleteOwnedPlaylistOrder(in list: MediaItem, visible: [MediaItem],
-                                      whileCurrent: @MainActor () -> Bool) async throws -> Bool {
+    private func storedPrivatePlaylistOrder(in list: MediaItem, whileCurrent: @MainActor () -> Bool) async throws -> [String]? {
         struct StoredOrder: Decodable {
             let itemIDs: [String]?
             enum CodingKeys: String, CodingKey { case itemIDs = "ItemIds" }
         }
 
         try checkPlaylistScope(whileCurrent)
-        guard let details = try await ownedPrivatePlaylistDetails(list) else { return false }
+        guard let details = try await ownedPrivatePlaylistDetails(list) else { return nil }
         try checkPlaylistScope(whileCurrent)
         let stored = try JSONDecoder().decode(StoredOrder.self, from: details.metadata)
+        return stored.itemIDs?.map { $0.lowercased() }
+    }
+    #endif
+
+    #if os(iOS)
+    @MainActor
+    func ownedPrivateMusicPlaylistEntries(in list: MediaItem, whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem]? {
+        try checkPlaylistScope(whileCurrent)
+        guard server.session.kind == .jellyfin, list.type == "Playlist", !list.id.isEmpty else { return nil }
+        let fresh = try await server.item(list.id)
+        try checkPlaylistScope(whileCurrent)
+        guard fresh.type == "Playlist", fresh.id.caseInsensitiveCompare(list.id) == .orderedSame,
+              let stored = try await storedPrivatePlaylistOrder(in: fresh, whileCurrent: whileCurrent), !stored.isEmpty else { return nil }
+        let entries = try await orderedPlaylistPageItems(path: ["Playlists", fresh.id, "Items"], fields: "MediaSources,UserData",
+                                                         whileCurrent: whileCurrent)
+        // The stored order includes hidden members and Jellyfin can repeat an entry ID. Keep every exact ordinal.
+        guard entries.map({ $0.id.lowercased() }) == stored, entries.allSatisfy({
+            !$0.id.isEmpty && $0.playlistEntryID?.isEmpty == false && $0.type == "Audio" && $0.mediaType == "Audio"
+                && !$0.hasChildren && !$0.isAudiobook && $0.locationType == "FileSystem"
+                && $0.mediaSources?.contains(where: { !$0.id.isEmpty }) == true && EpisodeQueuePlanner.hasAvailableMedia($0)
+        }) else { return nil }
+        return entries
+    }
+    #endif
+
+    #if os(tvOS)
+    @MainActor
+    func isCompleteOwnedPlaylistOrder(in list: MediaItem, visible: [MediaItem],
+                                      whileCurrent: @MainActor () -> Bool) async throws -> Bool {
         // Jellyfin's numeric move index uses the stored order even when the viewer cannot see an entry.
-        return stored.itemIDs?.map { $0.lowercased() } == visible.map { $0.id.lowercased() }
+        try await storedPrivatePlaylistOrder(in: list, whileCurrent: whileCurrent) == visible.map { $0.id.lowercased() }
     }
 
     @MainActor

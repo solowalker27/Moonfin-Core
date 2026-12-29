@@ -5,6 +5,11 @@ enum JellyfinCollectionPlaylistSort: String, CaseIterable {
 }
 
 struct ContainerPlaybackPlan {
+    struct MusicPlaylistScope {
+        let owner: ServerSession
+        let profileRevision: UUID
+    }
+
     enum Kind: Equatable {
         case episodic, album, playlist, collection
 
@@ -26,13 +31,16 @@ struct ContainerPlaybackPlan {
     let preceding: [MediaItem]
     let upcoming: [MediaItem]
     let resumeTicks: Int64
+    let musicPlaylistScope: MusicPlaylistScope?
 
-    init(kind: Kind, first: MediaItem, preceding: [MediaItem] = [], upcoming: [MediaItem], resumeTicks: Int64) {
+    init(kind: Kind, first: MediaItem, preceding: [MediaItem] = [], upcoming: [MediaItem], resumeTicks: Int64,
+         musicPlaylistScope: MusicPlaylistScope? = nil) {
         self.kind = kind
         self.first = first
         self.preceding = preceding
         self.upcoming = upcoming
         self.resumeTicks = resumeTicks
+        self.musicPlaylistScope = musicPlaylistScope
     }
 }
 

@@ -1333,6 +1333,10 @@ struct MoonfinLibraryShell: View {
 
     private func play(_ plan: ContainerPlaybackPlan) {
         guard kidsModePolicy.allows(plan.first), kidsModePolicy.allows(.play) else { return }
+        if let scope = plan.musicPlaylistScope {
+            guard session == scope.owner, accounts.active == scope.owner,
+                  accounts.activeProfileRevision == scope.profileRevision, syncPlay?.group == nil else { return }
+        }
         let startsInGroup = syncPlay?.group != nil
         let request = makeRequest(for: plan.first, startAtBeginning: plan.resumeTicks == 0, synchronized: startsInGroup)
         if let syncPlay, startsInGroup {
@@ -1346,7 +1350,8 @@ struct MoonfinLibraryShell: View {
             request,
             episode: plan.kind == .episodic ? plan.first : nil,
             plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), plannedPreceding: plan.preceding, containerKind: plan.kind,
-            cinemaMode: cinemaMode(for: plan.first, request: request, openingTicks: plan.resumeTicks)
+            cinemaMode: cinemaMode(for: plan.first, request: request, openingTicks: plan.resumeTicks),
+            retainsMusicPlaylist: plan.musicPlaylistScope != nil
         )
     }
 
@@ -1470,7 +1475,7 @@ struct MoonfinLibraryShell: View {
         _ request: PlaybackRequest, episode: MediaItem? = nil, jellyfinAudiobookLeaf: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], plannedPreceding: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
         cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil,
-        savedSeason: SavedSeasonPlayback? = nil
+        savedSeason: SavedSeasonPlayback? = nil, retainsMusicPlaylist: Bool = false
     ) {
         guard (!request.isLive || kidsModePolicy.allows(.liveTV)),
               let automationSelection = accounts.playbackAutomationSelection(for: session) else { return }
@@ -1488,7 +1493,8 @@ struct MoonfinLibraryShell: View {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
            accounts.active == session, request.matchesServerSession(session), request.serverURL != nil, request.localURL == nil,
-           containerKind == .album, request.isAudio, !request.isAudiobook, !request.isLive, !kidsModePolicy.enabled,
+           containerKind == .album || (containerKind == .playlist && retainsMusicPlaylist),
+           request.isAudio, !request.isAudiobook, !request.isLive, !kidsModePolicy.enabled,
            syncPlay == nil, watchParty == nil, self.syncPlay?.group == nil, quickLook == nil, guideRecordingsHandoff == nil {
             albumBrowsing = AlbumBrowsing(presentationID: presented.phonePresentationID, owner: session,
                                           revision: accounts.activeProfileRevision)

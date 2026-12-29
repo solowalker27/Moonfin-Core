@@ -1471,7 +1471,7 @@ struct MediaDetailView: View {
         if current.isPlayable {
             play(itemForPlayback)
         } else if let playContainer, containerPlaybackKind != nil {
-            prepareContainerPlayback(onReady: playContainer)
+            prepareContainerPlayback(offersMusicPlaylistBrowsing: true, onReady: playContainer)
         }
     }
 
@@ -1975,6 +1975,7 @@ struct MediaDetailView: View {
 
     @discardableResult
     private func prepareContainerPlayback(shuffle: Bool = false, startingAtCollectionMember member: MediaItem? = nil,
+                                          offersMusicPlaylistBrowsing: Bool = false,
                                           onReady: @escaping (ContainerPlaybackPlan) -> Void) -> Bool {
         guard playbackPreparation == nil else { return false }
         #if os(tvOS)
@@ -1991,6 +1992,34 @@ struct MediaDetailView: View {
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
+                #if os(iOS)
+                if offersMusicPlaylistBrowsing, UIDevice.current.userInterfaceIdiom == .phone, container.type == "Playlist",
+                   loadedChildren.allSatisfy({ $0.type == "Audio" && !$0.isAudiobook }),
+                   let accounts, let profileRevision, let server = catalog.server, server.session.kind == .jellyfin,
+                   !kidsModePolicy.enabled, syncPlay?.group == nil {
+                    @MainActor func scopeIsCurrent() -> Bool {
+                        accounts.active == server.session && accounts.activeProfileRevision == profileRevision
+                            && catalog.server?.session == server.session && current.id == container.id
+                            && !kidsModePolicy.enabled && kidsModePolicy.allows(.play) && syncPlay?.group == nil
+                    }
+                    guard scopeIsCurrent() else { return }
+                    let authorized = try? await LibraryListsClient(server: server)
+                        .ownedPrivateMusicPlaylistEntries(in: container, whileCurrent: scopeIsCurrent)
+                    try Task.checkCancellation()
+                    guard scopeIsCurrent() else { return }
+                    if let authorized {
+                        let entries = authorized.map(catalog.resolved)
+                        if let plan = ContainerPlaybackPlanner.plan(for: container, entries: entries, resume: resumePlayback) {
+                            let start = entries.count - plan.upcoming.count - 1
+                            let scope = ContainerPlaybackPlan.MusicPlaylistScope(owner: server.session, profileRevision: profileRevision)
+                            onReady(ContainerPlaybackPlan(kind: .playlist, first: plan.first, preceding: Array(entries.prefix(start)),
+                                                          upcoming: plan.upcoming, resumeTicks: plan.resumeTicks,
+                                                          musicPlaylistScope: scope))
+                            return
+                        }
+                    }
+                }
+                #endif
                 let plan: ContainerPlaybackPlan?
                 if let collectionScope {
                     guard collectionScope == playableMovieGenreCollection, member == nil,
