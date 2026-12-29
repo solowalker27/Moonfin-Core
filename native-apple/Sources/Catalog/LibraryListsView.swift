@@ -143,7 +143,8 @@ struct AddToLibraryListView: View {
                 .accessibilityIdentifier("library-list.name")
             Button(privateCreateAccepted ? "Verify Playlist" : "Create and Add",
                    systemImage: privateCreateAccepted ? "arrow.clockwise" : "plus", action: createPlaylist)
-                .disabled(saving || (privateCreateAccepted ? pendingPrivateCreation == nil : trimmedName.isEmpty))
+                .disabled(saving || pendingSeriesAddition != nil
+                          || (privateCreateAccepted ? pendingPrivateCreation == nil : trimmedName.isEmpty))
                 .accessibilityIdentifier("library-list.create")
         }
     }
@@ -177,6 +178,7 @@ struct AddToLibraryListView: View {
                     guard !privateCreateAccepted else { throw MediaServerError.invalidResponse }
                     creation = try await client.createOwnedPrivatePlaylist(name: name, item: item,
                                                                            episodeSeasonID: privatePlaylistEpisodeSeasonID,
+                                                                           allowsSeries: addsSeriesToPrivatePlaylist,
                                                                            whileCurrent: privatePlaylistIsCurrent) {
                         privateCreateAccepted = true
                     }

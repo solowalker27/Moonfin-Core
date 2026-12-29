@@ -618,6 +618,109 @@ final class PlaybackInformationUITests: XCTestCase {
 
     // The pinned Series card supplies context actions in the standard Library grid, list and grouped view.
     @MainActor
+    func testStockJellyfinIPhoneLibrarySeriesCreatesExactPrivatePlaylist() async throws {
+        struct Stock: Decodable {
+            let library: String
+            let target: String
+            let playlist: String
+        }
+        struct Receipt: Decodable {
+            struct Write: Decodable { let items: [String]; let authorized: Bool }
+            let writes: [Write]
+            let stalePages: Int
+            let withheldVerification: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_SERIES_LIBRARY_CREATE_"
+        guard let address = environment[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let username = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"],
+              let key = environment[prefix + "KEY"], let raw = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Run the disposable stock iPhone Series Library private creation fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Libraries", in: app)
+        let library = app.buttons["catalog.library." + stock.library].firstMatch
+        XCTAssertTrue(library.waitForExistence(timeout: 8), app.debugDescription)
+        library.tap()
+        let browse = app.navigationBars["Series Playlist Archive"]
+        XCTAssertTrue(browse.waitForExistence(timeout: 8), app.debugDescription)
+        let card = app.buttons["catalog.item." + stock.target].firstMatch
+        let add = app.buttons["catalog.library.series.playlist." + stock.target].firstMatch
+        let picker = app.navigationBars["Add to Playlist"]
+        let name = app.textFields["library-list.name"].firstMatch
+        let button = app.buttons["library-list.create"].firstMatch
+        let existing = app.buttons["library-list.item." + stock.playlist].firstMatch
+        func openPicker() {
+            XCTAssertTrue(card.waitForExistence(timeout: 8) && card.isHittable, app.debugDescription)
+            card.press(forDuration: 0.9)
+            XCTAssertTrue(add.waitForExistence(timeout: 8), app.debugDescription)
+            add.tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 8) && name.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(app.staticTexts["library-list.seed-title"].firstMatch.label, "Quill Expansion")
+            XCTAssertTrue(existing.waitForExistence(timeout: 8) && !button.isEnabled, app.debugDescription)
+        }
+        func enterName(_ text: String) {
+            name.tap()
+            name.typeText(text)
+            XCTAssertTrue(button.isEnabled, app.debugDescription)
+        }
+        func expectReturn() {
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(browse.exists && card.exists && card.isHittable, app.debugDescription)
+        }
+
+        openPicker()
+        enterName("Discard Series Queue")
+        picker.buttons["Cancel"].tap()
+        expectReturn()
+        let discarded = try await control()
+        XCTAssertTrue(discarded.writes.isEmpty)
+
+        openPicker()
+        enterName(" Exact Series Queue ")
+        _ = try await control("deny-series-page")
+        button.tap()
+        let denied = app.staticTexts["The server couldn’t find the requested item or endpoint."].firstMatch
+        XCTAssertTrue(denied.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await control()
+        XCTAssertEqual(stale.stalePages, 1)
+        XCTAssertTrue(stale.writes.isEmpty && picker.exists)
+
+        _ = try await control("allow-series-page")
+        _ = try await control("pause-create-verification")
+        button.tap()
+        XCTAssertTrue(app.buttons["Verify Playlist"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(button.label, "Verify Playlist")
+        XCTAssertFalse(name.isEnabled)
+        XCTAssertFalse(existing.isEnabled)
+        let accepted = try await control()
+        XCTAssertEqual(accepted.withheldVerification, 1)
+        XCTAssertEqual(accepted.writes.map(\.items), [[stock.target]])
+        XCTAssertTrue(accepted.writes.allSatisfy(\.authorized))
+        _ = try await control("allow-create-verification")
+        button.tap()
+        expectReturn()
+        let verified = try await control()
+        XCTAssertEqual(verified.writes.count, 1)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneLibrarySeriesContextActionsAndPrivatePlaylist() async throws {
         struct Stock: Decodable {
             struct Episode: Decodable { let item: String; let source: String }

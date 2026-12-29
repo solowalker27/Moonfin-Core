@@ -303,17 +303,20 @@ struct LibraryListsClient {
         return eligible
     }
 
+    fileprivate enum PrivatePlaylistSeed {
+        case single(id: String, type: String, seriesID: String?, seasonID: String?)
+        case series(id: String, episodeIDs: [String])
+    }
+
     struct PrivatePlaylistCreation {
         fileprivate let id: String
         fileprivate let name: String
-        fileprivate let seedID: String
-        fileprivate let seedType: String
-        fileprivate let seedSeriesID: String?
-        fileprivate let seedSeasonID: String?
+        fileprivate let seed: PrivatePlaylistSeed
     }
 
     @MainActor
     func createOwnedPrivatePlaylist(name: String, item: MediaItem, episodeSeasonID: String? = nil,
+                                   allowsSeries: Bool = false,
                                    whileCurrent: @MainActor () -> Bool,
                                    didAccept: @MainActor () -> Void) async throws -> PrivatePlaylistCreation {
         struct Reply: Decodable {
@@ -322,9 +325,18 @@ struct LibraryListsClient {
         }
         guard server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         let name = try validatedName(name)
-        let exact = try await exactPlaylistSeed(item, allowsEpisode: true, seasonID: episodeSeasonID,
+        let exact: MediaItem
+        let seed: PrivatePlaylistSeed
+        if allowsSeries {
+            exact = try await exactSeriesPlaylistSeed(item, whileCurrent: whileCurrent)
+            let episodes = try await orderedSeriesPlaylistEpisodeIDs(for: exact, whileCurrent: whileCurrent)
+            seed = .series(id: exact.id.lowercased(), episodeIDs: episodes)
+        } else {
+            exact = try await exactPlaylistSeed(item, allowsEpisode: true, seasonID: episodeSeasonID,
                                                 whileCurrent: whileCurrent)
-        guard !exact.isTrailer else { throw MediaServerError.invalidResponse }
+            guard !exact.isTrailer else { throw MediaServerError.invalidResponse }
+            seed = .single(id: exact.id, type: exact.type, seriesID: exact.seriesID, seasonID: episodeSeasonID)
+        }
         let mutation = try request(.createPlaylist(name: name, item: exact))
         let (bytes, response) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
         didAccept()
@@ -332,8 +344,7 @@ struct LibraryListsClient {
                                                         limit: 32 * 1024, oversizedError: MediaServerError.invalidResponse)
         let reply = try JSONDecoder().decode(Reply.self, from: data)
         guard !reply.id.isEmpty else { throw MediaServerError.invalidResponse }
-        return PrivatePlaylistCreation(id: reply.id, name: name, seedID: exact.id, seedType: exact.type,
-                                       seedSeriesID: exact.seriesID, seedSeasonID: episodeSeasonID)
+        return PrivatePlaylistCreation(id: reply.id, name: name, seed: seed)
     }
 
     @MainActor
@@ -349,14 +360,21 @@ struct LibraryListsClient {
               try await isOwnedPrivatePlaylist(playlist) else { throw MediaServerError.invalidResponse }
         try Task.checkCancellation()
         guard whileCurrent() else { throw CancellationError() }
-        let page = try await server.page(.playlist(playlist.id))
-        try Task.checkCancellation()
-        guard whileCurrent() else { throw CancellationError() }
-        guard page.items.count == 1, page.total == nil || page.total == 1,
-              let seed = page.items.first, seed.type == creation.seedType,
-              seed.id.caseInsensitiveCompare(creation.seedID) == .orderedSame else { throw MediaServerError.invalidResponse }
-        if let seasonID = creation.seedSeasonID {
-            guard seed.seasonID == seasonID, seed.seriesID == creation.seedSeriesID else {
+        switch creation.seed {
+        case .single(let id, let type, let seriesID, let seasonID):
+            let page = try await server.page(.playlist(playlist.id))
+            try checkPlaylistScope(whileCurrent)
+            guard page.items.count == 1, page.total == nil || page.total == 1,
+                  let seed = page.items.first, seed.type == type,
+                  seed.id.caseInsensitiveCompare(id) == .orderedSame else { throw MediaServerError.invalidResponse }
+            if let seasonID, seed.seasonID != seasonID || seed.seriesID != seriesID {
+                throw MediaServerError.invalidResponse
+            }
+        case .series(let id, let episodeIDs):
+            let entries = try await orderedPlaylistPageItems(path: ["Playlists", playlist.id, "Items"], whileCurrent: whileCurrent)
+                .map(PlaylistMembership.init)
+            guard entries.map(\.id) == episodeIDs,
+                  entries.allSatisfy({ $0.type == "Episode" && $0.seriesID == id }) else {
                 throw MediaServerError.invalidResponse
             }
         }
@@ -413,6 +431,17 @@ struct LibraryListsClient {
     @MainActor
     func prepareOwnedPrivateSeriesPlaylistAddition(_ item: MediaItem, list: MediaItem,
                                                     whileCurrent: @MainActor () -> Bool) async throws -> SeriesPlaylistAddition {
+        let series = try await exactSeriesPlaylistSeed(item, whileCurrent: whileCurrent)
+        guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
+        let episodeIDs = try await orderedSeriesPlaylistEpisodeIDs(for: series, whileCurrent: whileCurrent)
+        let existing = try await orderedPlaylistPageItems(path: ["Playlists", list.id, "Items"], whileCurrent: whileCurrent)
+        guard existing.allSatisfy({ !$0.id.isEmpty && !$0.type.isEmpty }) else { throw MediaServerError.invalidResponse }
+        return SeriesPlaylistAddition(list: list, seriesID: series.id, episodeIDs: episodeIDs,
+                                      previousEntries: existing.map(PlaylistMembership.init))
+    }
+
+    @MainActor
+    private func exactSeriesPlaylistSeed(_ item: MediaItem, whileCurrent: @MainActor () -> Bool) async throws -> MediaItem {
         guard server.session.kind == .jellyfin, item.type == "Series", !item.id.isEmpty else {
             throw MediaServerError.invalidResponse
         }
@@ -422,7 +451,12 @@ struct LibraryListsClient {
         guard series.type == "Series", series.id.caseInsensitiveCompare(item.id) == .orderedSame else {
             throw MediaServerError.invalidResponse
         }
-        guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
+        return series
+    }
+
+    @MainActor
+    private func orderedSeriesPlaylistEpisodeIDs(for series: MediaItem,
+                                                 whileCurrent: @MainActor () -> Bool) async throws -> [String] {
         let episodes = try await orderedPlaylistPageItems(path: ["Shows", series.id, "Episodes"], whileCurrent: whileCurrent)
         guard !episodes.isEmpty, episodes.allSatisfy({ episode in
             episode.type == "Episode" && !episode.id.isEmpty && episode.seriesID?.caseInsensitiveCompare(series.id) == .orderedSame
@@ -431,10 +465,7 @@ struct LibraryListsClient {
         }) else { throw MediaServerError.invalidResponse }
         let episodeIDs = episodes.map { $0.id.lowercased() }
         guard Set(episodeIDs).count == episodeIDs.count else { throw MediaServerError.invalidResponse }
-        let existing = try await orderedPlaylistPageItems(path: ["Playlists", list.id, "Items"], whileCurrent: whileCurrent)
-        guard existing.allSatisfy({ !$0.id.isEmpty && !$0.type.isEmpty }) else { throw MediaServerError.invalidResponse }
-        return SeriesPlaylistAddition(list: list, seriesID: series.id, episodeIDs: episodeIDs,
-                                      previousEntries: existing.map(PlaylistMembership.init))
+        return episodeIDs
     }
 
     @MainActor

@@ -1584,6 +1584,7 @@ struct LibraryItemsView: View {
         if let server = catalog.server, authorizesSeriesPlaylist(selection) {
             AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.series,
                                  privatePlaylistIsCurrent: { authorizesSeriesPlaylist(selection) },
+                                 allowsPrivatePlaylistCreation: true,
                                  addsSeriesToPrivatePlaylist: true)
         }
     }
