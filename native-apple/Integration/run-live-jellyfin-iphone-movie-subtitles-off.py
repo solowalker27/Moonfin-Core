@@ -47,6 +47,14 @@ EMBEDDED_HOST = ("MoonfinNativeTests/PlaybackInformationTests/"
 EMBEDDED_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieEmbeddedText"
 AUDIO_HOST = "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneMovieAACDeliversTheExactNativeAudio"
 AUDIO_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieDetailsAAC"
+AAC_TEXT_MOVIES = (
+    dict(MOVIES[0], text="embedded", variant="direct"),
+    dict(MOVIES[1], text="subrip", variant="incompatible"),
+    {"title": "East Signal Test Feature", "codec": "h264", "encoder": "libx264", "start": 12,
+     "text": "subrip", "variant": "direct"},
+    {"title": "South Signal Test Feature", "codec": "h264", "encoder": "libx264", "start": 13,
+     "text": "embedded", "variant": "ambiguous"},
+)
 TV_AUDIO_HOST = "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVMovieAACDeliversTheExactNativeAudio"
 TV_AUDIO_UI = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsAAC"
 AUDIO_TONES = (("eng", "English Dialogue", 440), ("jpn", "Japanese Dialogue", 880))
@@ -114,7 +122,7 @@ class NativeMovieRelay(DIAGNOSTICS["DiagnosticRelay"]):
         super().reply(status, body, content_type, headers)
 
 
-def write_embedded_movie(root, plain, output, ambiguous):
+def write_embedded_movie(root, plain, output, ambiguous, replace_subtitles=False):
     captions = [("fra", "Selected French", EMBEDDED_CUE, "0"), ("deu", "Default German", EMBEDDED_GERMAN, "default"),
                 ("eng", "Forced English", EMBEDDED_FORCED, "forced")]
     if ambiguous:
@@ -127,8 +135,9 @@ def write_embedded_movie(root, plain, output, ambiguous):
         maps += ["-map", f"{index + 1}:0"]
         metadata += [f"-metadata:s:s:{index}", f"language={language}", f"-metadata:s:s:{index}", f"handler_name={title}",
                      f"-disposition:s:{index}", disposition]
+    base_tracks = ["-map", "0:v", "-map", "0:a"] if replace_subtitles else ["-map", "0"]
     subprocess.run([
-        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(plain), *inputs, "-map", "0", *maps,
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(plain), *inputs, *base_tracks, *maps,
         "-c", "copy", "-c:s", "mov_text", *metadata, "-movflags", "+faststart", str(output),
     ], check=True)
     actual = subprocess.check_output([
@@ -148,7 +157,7 @@ def write_aac_movie(root, movie, output):
         metadata += [f"-metadata:s:a:{index}", f"language={language}", f"-metadata:s:a:{index}", f"handler_name={role}",
                      f"-disposition:a:{index}", "default" if index == 0 else "0"]
     # The compatible fallback can copy video. Give it seekable segment boundaries.
-    segment_keyframes = ["-g", "24", "-keyint_min", "24", "-sc_threshold", "0"] if movie.get("ambiguous") else []
+    segment_keyframes = ["-g", "24", "-keyint_min", "24", "-sc_threshold", "0"] if movie.get("ambiguous") or movie.get("variant") == "ambiguous" else []
     subprocess.run([
         "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=navy:s=640x360:r=24:d=42",
         *inputs, "-i", str(captions), "-map", "0:v:0", *maps, "-map", f"{len(tracks) + 1}:s:0",
@@ -158,9 +167,11 @@ def write_aac_movie(root, movie, output):
     captions.unlink()
 
 
-def write_movies(root, forced, external_subrip=False, embedded_text=False, embedded_audio=False):
+def write_movies(root, forced, external_subrip=False, embedded_text=False, embedded_audio=False, combined_text=False):
     media = root / "media"
-    movies = EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
+    movies = AAC_TEXT_MOVIES if combined_text else (
+        EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
+    )
     for movie in movies:
         folder = media / f"{movie['title']} (2025)"
         (folder / "edl").mkdir(parents=True)
@@ -170,7 +181,10 @@ def write_movies(root, forced, external_subrip=False, embedded_text=False, embed
         output = folder / f"{stem}.mp4"
         if not embedded_audio:
             DIAGNOSTICS["write_movie"](plain, movie["encoder"], "640x360", duration=42, color="navy", dual_audio=True)
-        if embedded_audio:
+        if combined_text and movie["text"] == "embedded":
+            write_aac_movie(root, movie, plain)
+            write_embedded_movie(root, plain, output, movie["variant"] == "ambiguous", replace_subtitles=True)
+        elif embedded_audio:
             write_aac_movie(root, movie, output)
         elif embedded_text:
             write_embedded_movie(root, plain, output, movie.get("ambiguous", False))
@@ -186,13 +200,17 @@ def write_movies(root, forced, external_subrip=False, embedded_text=False, embed
             (folder / f"{stem}.de.srt").write_text("1\n00:00:03,000 --> 00:00:35,000\nExternal decoy cue\n")
         plain.unlink(missing_ok=True)
         (folder / f"{stem}.nfo").write_text(f"<movie><title>{movie['title']}</title><year>2025</year></movie>\n")
-        if external_subrip:
+        if external_subrip or (combined_text and movie["text"] == "subrip"):
+            if combined_text:
+                (folder / f"{stem}.de.srt").write_text("1\n00:00:03,000 --> 00:00:35,000\nExternal decoy cue\n")
             (folder / f"{stem}.fr.srt").write_text(f"1\n00:00:03,000 --> 00:00:35,000\n{SRT_CUE}\n")
         (folder / "edl" / f"{stem}.edl").write_text(f"0 {movie['start']} 0\n")
 
 
-def prepare(address, forced, external_subrip=False, embedded_text=False, embedded_audio=False):
-    movies = EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
+def prepare(address, forced, external_subrip=False, embedded_text=False, embedded_audio=False, combined_text=False):
+    movies = AAC_TEXT_MOVIES if combined_text else (
+        EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
+    )
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -224,7 +242,9 @@ def prepare(address, forced, external_subrip=False, embedded_text=False, embedde
         assert source["Container"] == "mp4"
         assert any(track["Codec"] == movie["codec"] and track["Type"] == "Video" for track in source["MediaStreams"])
         embedded = [track for track in source["MediaStreams"] if track["Codec"] == "mov_text" and not track["IsExternal"]]
-        if not embedded_text:
+        selects_embedded = embedded_text or (combined_text and movie["text"] == "embedded")
+        selects_subrip = external_subrip or (combined_text and movie["text"] == "subrip")
+        if not selects_embedded:
             original_subtitle, = embedded
             if forced:
                 assert original_subtitle["Language"] in ("eng", "en") and original_subtitle["IsForced"]
@@ -243,10 +263,10 @@ def prepare(address, forced, external_subrip=False, embedded_text=False, embedde
             assert not selected["IsDefault"]
             candidate.update(track=selected["Index"], audioName=selected["DisplayTitle"],
                              defaultTone=AUDIO_TONES[0][2], selectedTone=AUDIO_TONES[1][2])
-        if embedded_text:
+        if selects_embedded:
             french = [track for track in embedded if track["Language"] in {"fra", "fre", "fr"}]
             full = sorted((track for track in french if not track["IsForced"]), key=lambda track: track["Index"])
-            assert len(full) == (2 if movie.get("ambiguous", False) else 1)
+            assert len(full) == (2 if movie.get("ambiguous", False) or movie.get("variant") == "ambiguous" else 1)
             assert len([track for track in embedded if track["Language"] in {"eng", "en"} and track["IsForced"]]) == 1
             assert any(track["Language"] in {"deu", "ger", "de"} and track["IsDefault"] for track in embedded)
             assert len(embedded) == len(full) + 2 and not any(track["IsExternal"] for track in source["MediaStreams"])
@@ -254,9 +274,11 @@ def prepare(address, forced, external_subrip=False, embedded_text=False, embedde
             name = selected["DisplayTitle"]
             if sum(track["DisplayTitle"] == name for track in embedded) > 1:
                 name += f" (Track {selected['Index']})"
-            candidate.update(track=selected["Index"], captionName=name, cue=EMBEDDED_CUE,
-                             decoys=[EMBEDDED_GERMAN, EMBEDDED_FORCED, "French competing line"])
-        if external_subrip:
+            caption = dict(captionName=name, cue=EMBEDDED_CUE,
+                           decoys=[EMBEDDED_GERMAN, EMBEDDED_FORCED, "French competing line"])
+            caption["captionTrack" if combined_text else "track"] = selected["Index"]
+            candidate.update(caption)
+        if selects_subrip:
             sidecar, = [track for track in source["MediaStreams"] if track["IsExternal"]
                         and track["Codec"] in {"srt", "subrip"} and track["Language"] in {"fra", "fre", "fr"}]
             assert sidecar["Path"].endswith(".fr.srt") and sidecar["DisplayTitle"]
@@ -265,7 +287,13 @@ def prepare(address, forced, external_subrip=False, embedded_text=False, embedde
             subtitle = viewer.request(path)
             subtitle_text = subtitle.decode() if isinstance(subtitle, bytes) else json.dumps(subtitle)
             assert SRT_CUE in subtitle_text
-            candidate.update(track=sidecar["Index"], captionName=sidecar["DisplayTitle"], cue=SRT_CUE)
+            caption = dict(captionName=sidecar["DisplayTitle"], cue=SRT_CUE)
+            caption["captionTrack" if combined_text else "track"] = sidecar["Index"]
+            if combined_text:
+                caption["decoys"] = ["Automatic English caption", "External decoy cue"]
+            candidate.update(caption)
+        if combined_text:
+            candidate.update(textFormat=movie["text"], variant=movie["variant"])
         candidates.append(candidate)
     library, = [row["Id"] for row in viewer.request(f"/Users/{user_id}/Views")["Items"] if row["Name"] == LIBRARY]
     caption = "embedded English forced MOV_TEXT" if forced else "embedded MOV_TEXT"
@@ -311,6 +339,8 @@ def main():
     parser.add_argument("--external-subrip", action="store_true", help="Verify exact external SubRip startup and redirect refusal.")
     parser.add_argument("--embedded-text", action="store_true", help="Verify embedded MOV_TEXT startup and exact fallbacks.")
     parser.add_argument("--embedded-aac", action="store_true", help="Verify explicit AAC startup and exact fallbacks.")
+    parser.add_argument("--aac-text", action="store_true",
+                        help="Verify explicit AAC with embedded MOV_TEXT or external SubRip.")
     parser.add_argument("--aac-subtitles-off", action="store_true",
                         help="Verify one explicit AAC selection together with explicit Subtitles Off.")
     parser.add_argument("--only-testing", action="append", metavar="SELECTOR",
@@ -322,12 +352,14 @@ def main():
         parser.error("Choose one track fixture per run")
     if args.aac_subtitles_off and (not args.embedded_aac or args.fallback_only):
         parser.error("--aac-subtitles-off requires the embedded AAC fixture and its combined selectors")
+    if args.aac_text and (not args.embedded_aac or args.aac_subtitles_off or args.fallback_only):
+        parser.error("--aac-text requires the embedded AAC fixture and its two caption formats")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
         root = Path(temp)
         write_movies(root, forced=args.apple_tv or args.external_subrip or args.embedded_aac, external_subrip=args.external_subrip,
-                     embedded_text=args.embedded_text, embedded_audio=args.embedded_aac)
+                     embedded_text=args.embedded_text, embedded_audio=args.embedded_aac, combined_text=args.aac_text)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -341,7 +373,7 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             viewer, password, library, candidates = prepare(
                 address, forced=args.apple_tv or args.external_subrip or args.embedded_aac, external_subrip=args.external_subrip,
-                embedded_text=args.embedded_text, embedded_audio=args.embedded_aac,
+                embedded_text=args.embedded_text, embedded_audio=args.embedded_aac, combined_text=args.aac_text,
             )
             with ThreadingHTTPServer(("127.0.0.1", 0), NativeMovieRelay) as relay:
                 relay.upstream = urlsplit(address)
@@ -386,6 +418,11 @@ def main():
                         fallback = "Incompatible" if args.apple_tv else "Ambiguous"
                         tests = (combined_host, f"{ui}AndOffKeepExactDirectPlay",
                                  f"{ui}AndOffUseExact{fallback}Fallback")
+                    if args.aac_text:
+                        combined_host = host.replace("AACDeliversTheExactNativeAudio", "AACWithTextDeliversExactNativeTracks")
+                        fallback = "SubRipUsesExactIncompatibleFallback" if args.apple_tv else "EmbeddedUsesExactAmbiguousFallback"
+                        tests = (combined_host, f"{ui}WithEmbeddedKeepsExactDirectPlay",
+                                 f"{ui}WithSubRipKeepsExactDirectPlay", f"{ui}With{fallback}")
                     if args.apple_tv:
                         tests = (TV_SEED, *tests)
                 elif args.embedded_text:

@@ -81,6 +81,8 @@ Pass `--embedded-aac` with a dedicated iPhone simulator, or combine it with `--a
 
 Add `--aac-subtitles-off` to select both the exact AAC track and Subtitles Off. Both platforms check sustained native audio and the same forced legible option staying Off after the original EDL seek. The iPhone ambiguous-source case and Apple TV incompatible-source case verify the exact audio index and subtitle index `-1` in stock fallback.
 
+Instead, add `--aac-text` to select both exact AAC audio and either a non-forced embedded MOV_TEXT track or a verified external SubRip. Each platform measures live native AAC and opens the exact authored cue at the original EDL position. The iPhone verifies the exact ambiguous embedded-text fallback, and Apple TV verifies the exact incompatible SubRip fallback.
+
 Pass `--apple-tv` to the same runner with a dedicated Apple TV simulator. The stock Movies carry an embedded English forced caption and two native audio options. The signed tests check Off from Details and in the native player, retained Automatic audio, Direct Play diagnostics, and the first Siri Remote Play/Pause after returning from Playback Info. The incompatible Movie still uses the exact server Off fallback and retires the unused encoder before playback.
 
 Combine `--apple-tv --embedded-text` for Apple TV Details with a deliberate full MOV_TEXT choice and Automatic audio. The stock batch checks the exact visible native cue and the first Siri Remote Play/Pause after closing Playback Info. Two originals exercise the exact server fallback after a compatible probe with ambiguous embedded tracks and after releasing an incompatible probe’s unused encoder.

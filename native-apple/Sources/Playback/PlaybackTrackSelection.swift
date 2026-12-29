@@ -91,18 +91,23 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
     var nativeJellyfinMovieSubRip: PlaybackSubtitleTrack? {
         guard let track = jellyfinExternalSubRip, track.isJellyfinExternalSubRip,
-              subtitles == .track(track.id), audioIndex == nil else { return nil }
+              subtitles == .track(track.id), audioIndex == nil || exactJellyfinMovieAudio != nil else { return nil }
         return track
     }
 
     var nativeJellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText? {
-        guard let track = jellyfinMovieEmbeddedText, subtitles == .track(track.index), audioIndex == nil else { return nil }
+        guard let track = jellyfinMovieEmbeddedText, subtitles == .track(track.index), audioIndex == nil || exactJellyfinMovieAudio != nil else { return nil }
         return track
     }
 
     var nativeJellyfinMovieAudio: JellyfinMovieNativeAudio? {
-        guard let track = jellyfinMovieNativeAudio, audioIndex == track.index,
-              subtitles == .automatic || (subtitles == .off && prefersNativeJellyfinMovieSubtitleOff) else { return nil }
+        guard subtitles == .automatic || (subtitles == .off && prefersNativeJellyfinMovieSubtitleOff)
+                || nativeJellyfinMovieSubRip != nil || nativeJellyfinMovieEmbeddedText != nil else { return nil }
+        return exactJellyfinMovieAudio
+    }
+
+    private var exactJellyfinMovieAudio: JellyfinMovieNativeAudio? {
+        guard let track = jellyfinMovieNativeAudio, audioIndex == track.index else { return nil }
         return track
     }
 

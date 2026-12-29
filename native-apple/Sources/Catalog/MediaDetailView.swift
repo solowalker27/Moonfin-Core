@@ -1357,37 +1357,33 @@ struct MediaDetailView: View {
                     }
                 }
                 #if os(iOS) || os(tvOS)
-                if current.type == "Movie", let scope = preplaySubtitleScope, explicitPrimarySubtitleScope == scope,
-                   scope.sourceID == choices.sourceID,
+                if current.type == "Movie", let scope = preplaySubtitleScope, scope.sourceID == choices.sourceID,
                    scope.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,
-                   details.container == "MP4", choices.audioIndex == nil,
-                   !choices.prefersNativeJellyfinExternalPGS {
-                    switch choices.subtitles {
-                    case .off:
-                        choices.prefersNativeJellyfinMovieSubtitleOff = true
-                    case .track(let index):
-                        let sources = current.mediaSources?.filter { $0.id == scope.sourceID }
-                        let selectedTracks = details.tracks.filter { $0.id == index }
-                        if let sources, sources.count == 1, selectedTracks.count == 1 {
-                            choices.jellyfinExternalSubRip = sources.first?.subtitleStreams?.tracks.first {
-                                $0.id == index && $0.isJellyfinExternalSubRip
-                            }
-                            choices.jellyfinMovieEmbeddedText = selectedTracks.first.flatMap(JellyfinMovieEmbeddedText.init)
-                        }
-                    case .automatic:
-                        break
+                   details.container == "MP4", !choices.prefersNativeJellyfinExternalPGS {
+                    let sources = current.mediaSources?.filter { $0.id == scope.sourceID }
+                    let exactSource = sources?.count == 1 ? sources?.first : nil
+                    if explicitMovieAudioScope == scope, let index = choices.audioIndex,
+                       choices.subtitles == .automatic || explicitPrimarySubtitleScope == scope,
+                       let tracks = exactSource?.mediaInformation?.tracks.filter({ $0.id == index }), tracks.count == 1 {
+                        choices.jellyfinMovieNativeAudio = tracks.first.flatMap(JellyfinMovieNativeAudio.init)
                     }
-                }
-                if current.type == "Movie", let scope = preplaySubtitleScope, explicitMovieAudioScope == scope,
-                   scope.sourceID == choices.sourceID, scope.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,
-                   details.container == "MP4", !choices.prefersNativeJellyfinExternalPGS,
-                   choices.subtitles == .automatic || (choices.subtitles == .off && explicitPrimarySubtitleScope == scope),
-                   let index = choices.audioIndex,
-                   let sources = current.mediaSources?.filter({ $0.id == scope.sourceID }), sources.count == 1,
-                   let tracks = sources.first?.mediaInformation?.tracks.filter({ $0.id == index }), tracks.count == 1,
-                   let nativeAudio = tracks.first.flatMap(JellyfinMovieNativeAudio.init) {
-                    choices.jellyfinMovieNativeAudio = nativeAudio
-                    if choices.subtitles == .off { choices.prefersNativeJellyfinMovieSubtitleOff = true }
+                    if explicitPrimarySubtitleScope == scope,
+                       choices.audioIndex == nil || choices.jellyfinMovieNativeAudio != nil {
+                        switch choices.subtitles {
+                        case .off:
+                            choices.prefersNativeJellyfinMovieSubtitleOff = true
+                        case .track(let index):
+                            let selected = details.tracks.filter { $0.id == index }
+                            if let exactSource, selected.count == 1 {
+                                choices.jellyfinExternalSubRip = exactSource.subtitleStreams?.tracks.first {
+                                    $0.id == index && $0.isJellyfinExternalSubRip
+                                }
+                                choices.jellyfinMovieEmbeddedText = selected.first.flatMap(JellyfinMovieEmbeddedText.init)
+                            }
+                        case .automatic:
+                            break
+                        }
+                    }
                 }
                 #endif
                 selected.preferredMediaSourceID = choices.sourceID

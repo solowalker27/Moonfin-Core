@@ -6370,16 +6370,37 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinIPhoneMovieDetailsAAC(.ambiguous, subtitlesOff: true)
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneMovieDetailsAACWithEmbeddedKeepsExactDirectPlay() async throws {
+        try await verifyStockJellyfinIPhoneMovieDetailsAAC(.direct, captionFormat: "embedded")
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneMovieDetailsAACWithSubRipKeepsExactDirectPlay() async throws {
+        try await verifyStockJellyfinIPhoneMovieDetailsAAC(.direct, captionFormat: "subrip")
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneMovieDetailsAACWithEmbeddedUsesExactAmbiguousFallback() async throws {
+        try await verifyStockJellyfinIPhoneMovieDetailsAAC(.ambiguous, captionFormat: "embedded")
+    }
+
     private enum MovieAACMode: Int { case direct, incompatible, ambiguous }
 
     @MainActor
-    private func verifyStockJellyfinIPhoneMovieDetailsAAC(_ mode: MovieAACMode, subtitlesOff: Bool = false) async throws {
+    private func verifyStockJellyfinIPhoneMovieDetailsAAC(_ mode: MovieAACMode, subtitlesOff: Bool = false, captionFormat: String? = nil) async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
             let source: String
             let track: Int
             let audioName: String
+            let captionName: String?
+            let captionTrack: Int?
+            let cue: String?
+            let decoys: [String]?
+            let textFormat: String?
+            let variant: String?
             let startTicks: Int64
         }
         let env = ProcessInfo.processInfo.environment
@@ -6391,8 +6412,22 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let movies = try JSONDecoder().decode([Movie].self, from: data)
         continueAfterFailure = false
-        XCTAssertEqual(movies.count, 3)
-        let movie = movies[mode.rawValue]
+        let movie: Movie
+        if let captionFormat {
+            let variant: String = switch mode {
+                case .direct: "direct"
+                case .ambiguous: "ambiguous"
+                case .incompatible: "incompatible"
+            }
+            movie = try XCTUnwrap(movies.first { $0.textFormat == captionFormat && $0.variant == variant })
+            XCTAssertNotNil(movie.captionTrack)
+            XCTAssertNotNil(movie.cue)
+        } else {
+            XCTAssertEqual(movies.count, 3)
+            movie = movies[mode.rawValue]
+        }
+        let expectedSubtitle = movie.captionName ?? (subtitlesOff ? "Off" : "Automatic")
+        let subtitleIndex = subtitlesOff ? -1 : movie.captionTrack
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
@@ -6430,19 +6465,20 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue((row.value as? String)?.contains("AAC") == true)
         row.tap()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 6))
-        if subtitlesOff {
+        if subtitlesOff || captionFormat != nil {
             for _ in 0..<5 where !subtitles.isHittable { app.swipeUp() }
             XCTAssertTrue(subtitles.isHittable, app.debugDescription)
             subtitles.tap()
             let subtitleSheet = app.navigationBars["Subtitle Track"]
             XCTAssertTrue(subtitleSheet.waitForExistence(timeout: 6))
-            let off = app.buttons["Off"].firstMatch
-            XCTAssertTrue(off.waitForExistence(timeout: 6))
-            off.tap()
+            let caption = app.buttons[expectedSubtitle].firstMatch
+            for _ in 0..<4 where !caption.isHittable { app.swipeUp() }
+            XCTAssertTrue(caption.isHittable, app.debugDescription)
+            caption.tap()
             XCTAssertTrue(subtitleSheet.waitForNonExistence(timeout: 6))
         }
         XCTAssertEqual(audio.value as? String, movie.audioName)
-        XCTAssertEqual(subtitles.value as? String, subtitlesOff ? "Off" : "Automatic")
+        XCTAssertEqual(subtitles.value as? String, expectedSubtitle)
         let beforePlay = try await reports()
         XCTAssertTrue(beforePlay.isEmpty)
         let play = app.buttons["detail.play"].firstMatch
@@ -6462,7 +6498,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let negotiations = opened.filter { $0.event == "negotiate" }
         XCTAssertEqual(negotiations.map(\.allowsDirectPlay), direct ? [true] : [true, false])
         XCTAssertEqual(negotiations.map(\.requestedAudioIndex), direct ? [nil] : [nil, movie.track])
-        XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, subtitlesOff ? -1 : nil])
+        XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, subtitleIndex])
         XCTAssertTrue(negotiations.allSatisfy {
             $0.item == movie.item && $0.source == movie.source && $0.authorized
         })
@@ -6477,6 +6513,27 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(opened.contains { $0.event == "encoderRelease" })
         }
 
+        if let cue = movie.cue {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var authoredFrame: XCUIScreenshot?
+            while ContinuousClock.now < deadline {
+                let screenshot = XCUIScreen.main.screenshot()
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if text.localizedCaseInsensitiveContains(cue) {
+                    XCTAssertFalse((movie.decoys ?? []).contains { text.localizedCaseInsensitiveContains($0) })
+                    authoredFrame = screenshot
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            let photo = XCTAttachment(screenshot: try XCTUnwrap(authoredFrame, "The exact authored text cue must be visible."))
+            photo.name = "Exact selected AAC and \(movie.textFormat ?? "") cue on the original Movie"
+            photo.lifetime = .keepAlways
+            add(photo)
+        }
+
         let anchor: SubtitleReport
         if direct {
             let selected = app.buttons["playback.audioTracks"].firstMatch
@@ -6484,9 +6541,16 @@ final class PlaybackInformationUITests: XCTestCase {
             let japanese = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS[c] %@", "Japanese"), object: selected)
             let visible = await XCTWaiter().fulfillment(of: [japanese], timeout: 8)
             XCTAssertEqual(visible, .completed, app.debugDescription)
-            let pause = nativeTransport(in: app, paused: false).firstMatch
-            let resume = nativeTransport(in: app, paused: true).firstMatch
-            PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            if captionFormat == "subrip" {
+                let transport = app.buttons.matching(identifier: "Play/Pause").firstMatch
+                if !transport.exists || !app.showsPlaybackControl(in: transport.frame) { tapPicture(in: app) }
+                XCTAssertTrue(transport.waitForExistence(timeout: 6), app.debugDescription)
+                tap(transport.frame, in: app)
+            } else {
+                let pause = nativeTransport(in: app, paused: false).firstMatch
+                let resume = nativeTransport(in: app, paused: true).firstMatch
+                PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+            }
             let paused = try await wait("Native Pause must report the original source.") {
                 $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true }
             }
@@ -6532,14 +6596,22 @@ final class PlaybackInformationUITests: XCTestCase {
         func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(movie.item)
             && ($0.source == nil || $0.source == movie.source) })
+        let subtitleReads = ended.filter { $0.event == "subtitle" }
+        if direct && captionFormat == "subrip" {
+            XCTAssertEqual(subtitleReads.map(\.subtitleIndex), [movie.captionTrack])
+            XCTAssertTrue(subtitleReads.allSatisfy { $0.authorized && $0.source == movie.source && $0.status == 200 })
+        } else {
+            XCTAssertTrue(subtitleReads.isEmpty)
+        }
         if direct {
             XCTAssertTrue(ended.contains { $0.event == "stream" && $0.session == session && [200, 206].contains($0.status) })
-            XCTAssertFalse(ended.contains { $0.event == "hls" || $0.event == "subtitle" })
+            XCTAssertFalse(ended.contains { $0.event == "hls" })
         } else {
             XCTAssertFalse(ended.contains { $0.event == "stream" })
             XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200
                 && $0.hlsAudioIndex == movie.track
-                && (!subtitlesOff || $0.hlsSubtitleIndex == -1) })
+                && (subtitleIndex == nil || $0.hlsSubtitleIndex == subtitleIndex)
+                && (captionFormat == nil || $0.hlsSubtitleMethod?.lowercased() == "encode") })
         }
     }
 
@@ -10122,15 +10194,36 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinAppleTVMovieDetailsAAC(.incompatible, subtitlesOff: true)
     }
 
+    @MainActor
+    func testStockJellyfinAppleTVMovieDetailsAACWithEmbeddedKeepsExactDirectPlay() async throws {
+        try await verifyStockJellyfinAppleTVMovieDetailsAAC(.direct, captionFormat: "embedded")
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVMovieDetailsAACWithSubRipKeepsExactDirectPlay() async throws {
+        try await verifyStockJellyfinAppleTVMovieDetailsAAC(.direct, captionFormat: "subrip")
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVMovieDetailsAACWithSubRipUsesExactIncompatibleFallback() async throws {
+        try await verifyStockJellyfinAppleTVMovieDetailsAAC(.incompatible, captionFormat: "subrip")
+    }
+
     private enum MovieAACMode: Int { case direct, incompatible, ambiguous }
 
     @MainActor
-    private func verifyStockJellyfinAppleTVMovieDetailsAAC(_ mode: MovieAACMode, subtitlesOff: Bool = false) async throws {
+    private func verifyStockJellyfinAppleTVMovieDetailsAAC(_ mode: MovieAACMode, subtitlesOff: Bool = false, captionFormat: String? = nil) async throws {
         struct Movie: Decodable {
             let item: String
             let source: String
             let track: Int
             let audioName: String
+            let captionName: String?
+            let captionTrack: Int?
+            let cue: String?
+            let decoys: [String]?
+            let textFormat: String?
+            let variant: String?
             let startTicks: Int64
         }
         struct Receipt: Decodable { let events: [Event] }
@@ -10142,8 +10235,22 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let movies = try JSONDecoder().decode([Movie].self, from: data)
         continueAfterFailure = false
-        XCTAssertEqual(movies.count, 3)
-        let movie = movies[mode.rawValue]
+        let movie: Movie
+        if let captionFormat {
+            let variant: String = switch mode {
+                case .direct: "direct"
+                case .ambiguous: "ambiguous"
+                case .incompatible: "incompatible"
+            }
+            movie = try XCTUnwrap(movies.first { $0.textFormat == captionFormat && $0.variant == variant })
+            XCTAssertNotNil(movie.captionTrack)
+            XCTAssertNotNil(movie.cue)
+        } else {
+            XCTAssertEqual(movies.count, 3)
+            movie = movies[mode.rawValue]
+        }
+        let expectedSubtitle = movie.captionName ?? (subtitlesOff ? "Off" : "Automatic")
+        let subtitleIndex = subtitlesOff ? -1 : movie.captionTrack
         XCTAssertEqual(movie.item, movie.source)
         func events() async throws -> [Event] {
             var request = URLRequest(url: address.appending(path: "fixture/state"))
@@ -10209,14 +10316,14 @@ final class PlaybackInformationUITests: XCTestCase {
         let track = app.buttons[movie.audioName].firstMatch
         select(track, moving: Array(repeating: .down, count: 7))
         XCTAssertTrue(track.waitForNonExistence(timeout: 8))
-        if subtitlesOff {
+        if subtitlesOff || captionFormat != nil {
             select(subtitles, moving: [.right, .down, .right, .down])
-            let off = app.buttons["Off"].firstMatch
-            select(off, moving: [.down, .down, .up, .down])
-            XCTAssertTrue(off.waitForNonExistence(timeout: 8))
+            let caption = app.buttons[expectedSubtitle].firstMatch
+            select(caption, moving: Array(repeating: .down, count: 7))
+            XCTAssertTrue(caption.waitForNonExistence(timeout: 8))
         }
         XCTAssertEqual(audio.value as? String, movie.audioName)
-        XCTAssertEqual(subtitles.value as? String, subtitlesOff ? "Off" : "Automatic")
+        XCTAssertEqual(subtitles.value as? String, expectedSubtitle)
         let beforePlay = try await reports()
         XCTAssertTrue(beforePlay.isEmpty)
         let play = app.buttons["detail.play"].firstMatch
@@ -10236,7 +10343,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let negotiations = opened.filter { $0.event == "negotiate" }
         XCTAssertEqual(negotiations.map(\.allowsDirectPlay), direct ? [true] : [true, false])
         XCTAssertEqual(negotiations.map(\.requestedAudioIndex), direct ? [nil] : [nil, movie.track])
-        XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, subtitlesOff ? -1 : nil])
+        XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, subtitleIndex])
         XCTAssertTrue(negotiations.allSatisfy {
             $0.item == movie.item && $0.source == movie.source && $0.authorized
         })
@@ -10249,6 +10356,27 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertLessThan(retired, fallback)
         } else {
             XCTAssertFalse(opened.contains { $0.event == "encoderRelease" })
+        }
+
+        if let cue = movie.cue {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var authoredFrame: XCUIScreenshot?
+            while ContinuousClock.now < deadline {
+                let screenshot = XCUIScreen.main.screenshot()
+                let recognition = VNRecognizeTextRequest()
+                try VNImageRequestHandler(data: screenshot.pngRepresentation).perform([recognition])
+                let text = (recognition.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
+                if text.localizedCaseInsensitiveContains(cue) {
+                    XCTAssertFalse((movie.decoys ?? []).contains { text.localizedCaseInsensitiveContains($0) })
+                    authoredFrame = screenshot
+                    break
+                }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            let photo = XCTAttachment(screenshot: try XCTUnwrap(authoredFrame, "The exact authored text cue must be visible."))
+            photo.name = "Exact selected AAC and \(movie.textFormat ?? "") cue on the original Movie"
+            photo.lifetime = .keepAlways
+            add(photo)
         }
 
         func original(_ event: Event) -> Bool {
@@ -10343,11 +10471,18 @@ final class PlaybackInformationUITests: XCTestCase {
         else { XCTAssertGreaterThanOrEqual(try XCTUnwrap(stop.ticks), try XCTUnwrap(anchor.ticks)) }
         XCTAssertEqual(ended.filter { $0.event == "start" }.map(\.session), [session])
         XCTAssertEqual(ended.filter { $0.event == "edl" }.map(\.source), [movie.source])
-        XCTAssertFalse(ended.contains { $0.event == "subtitle" || (300..<400).contains($0.status) })
+        XCTAssertFalse(ended.contains { (300..<400).contains($0.status) })
         XCTAssertEqual(ended.filter { $0.event == "encoderRelease" }.count, mode == .incompatible ? 2 : direct ? 0 : 1)
         func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(movie.item)
             && ($0.source == nil || $0.source == movie.source) })
+        let subtitleReads = ended.filter { $0.event == "subtitle" }
+        if direct && captionFormat == "subrip" {
+            XCTAssertEqual(subtitleReads.map(\.subtitleIndex), [movie.captionTrack])
+            XCTAssertTrue(subtitleReads.allSatisfy { $0.authorized && $0.source == movie.source && $0.status == 200 })
+        } else {
+            XCTAssertTrue(subtitleReads.isEmpty)
+        }
         if direct {
             XCTAssertTrue(ended.contains { $0.event == "stream" && original($0) && [200, 206].contains($0.status) })
             XCTAssertFalse(ended.contains { $0.event == "hls" })
@@ -10355,7 +10490,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(ended.contains { $0.event == "stream" })
             XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200
                 && $0.hlsAudioIndex == movie.track
-                && (!subtitlesOff || $0.hlsSubtitleIndex == -1) })
+                && (subtitleIndex == nil || $0.hlsSubtitleIndex == subtitleIndex)
+                && (captionFormat == nil || $0.hlsSubtitleMethod?.lowercased() == "encode") })
         }
     }
 

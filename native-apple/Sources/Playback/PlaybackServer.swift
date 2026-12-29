@@ -188,9 +188,9 @@ struct PlaybackServer {
         let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
         let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
         let movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
-        let nativeMovieTrackIndex = movieSubRip?.id ?? movieEmbedded?.index ?? movieAudio?.index
-        let unavailableMovieTrack: JellyfinMovieTrackFailure = movieAudio == nil ? .subtitleUnavailable : .audioUnavailable
-        if nativeMovieTrackIndex != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {
+        let nativeMovieCaptionIndex = movieSubRip?.id ?? movieEmbedded?.index
+        let selectsNativeMovieTracks = nativeMovieCaptionIndex != nil || movieAudio != nil
+        if selectsNativeMovieTracks, preferringNativeJellyfinSubtitle, !forceTranscoding {
             selectedTracks = nil
         }
         #endif
@@ -280,7 +280,9 @@ struct PlaybackServer {
         }
         guard let source = candidate else {
             #if os(iOS) || os(tvOS)
-            if nativeMovieTrackIndex != nil { throw unavailableMovieTrack }
+            if selectsNativeMovieTracks {
+                throw nativeMovieCaptionIndex != nil ? JellyfinMovieTrackFailure.subtitleUnavailable : .audioUnavailable
+            }
             #endif
             throw PlaybackFailure("The server did not provide the selected media source.")
         }
@@ -311,26 +313,37 @@ struct PlaybackServer {
         }
 
         #if os(iOS) || os(tvOS)
-        if let nativeMovieTrackIndex {
-            let tracks = source.information.tracks.filter { $0.id == nativeMovieTrackIndex }
-            let matches: Bool
-            if let movieSubRip {
-                matches = source.mediaStreams?.tracks.filter { $0.id == movieSubRip.id } == [movieSubRip]
-            } else if let movieEmbedded, let track = tracks.first {
-                matches = JellyfinMovieEmbeddedText(track) == movieEmbedded
-            } else if let movieAudio, let track = tracks.first {
-                matches = JellyfinMovieNativeAudio(track) == movieAudio
+        if selectsNativeMovieTracks {
+            let captionMatches: Bool
+            if let index = nativeMovieCaptionIndex {
+                let tracks = source.information.tracks.filter { $0.id == index }
+                if tracks.count != 1 {
+                    captionMatches = false
+                } else if let movieSubRip {
+                    captionMatches = source.mediaStreams?.tracks.filter { $0.id == index } == [movieSubRip]
+                } else {
+                    captionMatches = tracks.first.flatMap(JellyfinMovieEmbeddedText.init) == movieEmbedded
+                }
             } else {
-                matches = false
+                captionMatches = true
+            }
+            let audioMatches: Bool
+            if let movieAudio {
+                let tracks = source.information.tracks.filter { $0.id == movieAudio.index }
+                audioMatches = tracks.count == 1 && tracks.first.flatMap(JellyfinMovieNativeAudio.init) == movieAudio
+            } else {
+                audioMatches = true
             }
             if info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count != 1
-                || tracks.count != 1 || !matches {
+                || !captionMatches || !audioMatches {
                 let rejected = Stream(url: urlAndMethod.0, sourceID: source.id, sessionID: info.sessionID,
                                       liveStreamID: source.liveStreamID, runtime: nil, method: urlAndMethod.1,
                                       usesServerEncoder: usesServerEncoder)
                 let released = await Task { await release(rejected, requiresAcceptedEncoderRelease: true) }.value
                 try Task.checkCancellation()
-                throw released ? unavailableMovieTrack : JellyfinMovieTrackFailure.unusedEncoder
+                let failure: JellyfinMovieTrackFailure = audioMatches && nativeMovieCaptionIndex != nil
+                    ? .subtitleUnavailable : .audioUnavailable
+                throw released ? failure : JellyfinMovieTrackFailure.unusedEncoder
             }
         }
         #endif
