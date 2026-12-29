@@ -132,6 +132,11 @@ final class LiveTVChannelPickerTests: XCTestCase {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        if fixture["MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT"] == "1" {
+            defaults.removeObject(forKey: LibraryBrowsingPreferences.storageKey)
+            defaults.removeObject(forKey: LibraryCollectionGroupingDefaults.storageKey)
+            defaults.set(false, forKey: "mergeOpenServerLibraries")
+        }
         let accounts = Accounts(demo: false, defaults: defaults)
         let viewer = try await MediaServer.signIn(baseURL: baseURL, kind: .jellyfin, username: username,
                                                   password: password, deviceID: accounts.deviceID)

@@ -10100,9 +10100,17 @@ final class MoonfinUITests: XCTestCase {
         try await verifyAppleTVJellyfinGroupedLibrary(.flatCollections)
     }
 
+    @MainActor
+    func testAppleTVJellyfinLibraryCollectionDefaultIsProfileScoped() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT"] == "1" else {
+            throw XCTSkip("Run the stock Apple TV Library Collection default fixture.")
+        }
+        try await verifyAppleTVJellyfinGroupedLibrary(.collectionDefault)
+    }
+
     private enum StockLibraryGrouping {
         case decade, rating, metadata, series, favoriteFocus, typedGenre, genreLibraryFilter, homeGenreLibraryFilter
-        case flatCollections
+        case flatCollections, collectionDefault
     }
 
     @MainActor
@@ -10368,6 +10376,93 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(focused(account) || focused(profileRow), app.debugDescription)
             remote.press(.select)
             XCTAssertTrue(account.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+
+        if grouping == .collectionDefault {
+            let movies = try id("OWNED")
+            let series = try id("SERIES")
+            let movie = try id("NEWEST")
+            let movieBox = card(try id("MOVIE_COLLECTION"))
+            let seriesBox = card(try id("SERIES_COLLECTION"))
+            let owner = try id("USER")
+            let movieLibrary = "Metadata Archive"
+            let seriesLibrary = "Series Archive"
+
+            func leaveLibrary(_ title: String) {
+                openOptions()
+                closeOptions()
+                returnToLibraries(title)
+            }
+            func selectBrowseOption(_ name: String, identifier: String) {
+                openOptions()
+                XCTAssertTrue(element(identifier, in: app).waitForExistence(timeout: timeout), app.debugDescription)
+                menuReach(name)
+                remote.press(.select)
+                closeOptions()
+            }
+            func setProfileDefaultFromSearch() {
+                focusTopTab(settings)
+                if !app.navigationBars["Settings"].exists { remote.press(.select) }
+                let finder = app.searchFields.firstMatch
+                XCTAssertTrue(finder.waitForExistence(timeout: timeout), app.debugDescription)
+                remote.press(.down)
+                XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: timeout), app.debugDescription)
+                finder.typeText("Group Items into Collections")
+                let result = element("settings.search.result.library-group-collections", in: app)
+                XCTAssertTrue(result.waitForExistence(timeout: timeout), app.debugDescription)
+                for _ in 0..<6 where !focused(result) && !menuFocused("Group Items into Collections") { remote.press(.down) }
+                XCTAssertTrue(focused(result) || menuFocused("Group Items into Collections"), app.debugDescription)
+                remote.press(.select)
+                let settingsBar = app.navigationBars["Libraries"]
+                let choice = element("settings.library.group-collections", in: app)
+                XCTAssertTrue(settingsBar.waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertTrue(choice.waitForExistence(timeout: timeout), app.debugDescription)
+                if !focused(choice) { menuReach("Group Items into Collections", moves: 6) }
+                remote.press(.select)
+                remote.press(.menu)
+                XCTAssertTrue(settingsBar.waitForNonExistence(timeout: timeout), app.debugDescription)
+                XCTAssertTrue(finder.waitForExistence(timeout: timeout), app.debugDescription)
+            }
+
+            openLibrary(movieLibrary, id: movies)
+            XCTAssertTrue(card(movie).waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(movieBox.exists)
+            leaveLibrary(movieLibrary)
+            setProfileDefaultFromSearch()
+
+            openLibrary(movieLibrary, id: movies)
+            XCTAssertTrue(movieBox.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(card(movie).exists || seriesBox.exists)
+            selectBrowseOption("Group Items into Collections", identifier: "catalog.library.group-collections")
+            XCTAssertTrue(card(movie).waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(movieBox.exists)
+            returnToLibraries(movieLibrary)
+
+            openLibrary(seriesLibrary, id: series)
+            XCTAssertTrue(seriesBox.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(movieBox.exists)
+            leaveLibrary(seriesLibrary)
+
+            switchViewer(peerName)
+            openLibrary(movieLibrary, id: movies)
+            XCTAssertTrue(card(movie).waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(movieBox.exists)
+            leaveLibrary(movieLibrary)
+            switchViewer(owner)
+
+            openLibrary(movieLibrary, id: movies)
+            XCTAssertTrue(card(movie).waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(movieBox.exists)
+            selectBrowseOption("Use Libraries Default", identifier: "catalog.library.group-collections-default")
+            XCTAssertTrue(movieBox.waitForExistence(timeout: timeout), app.debugDescription)
+            toggleFolder()
+            XCTAssertFalse(movieBox.exists)
+            _ = try await received("Folder View uses the same exact uncollapsed direct browse paths.") {
+                let pages = ($0.collectionPages ?? []).filter { $0.parent == movies && $0.recursive == "false" }
+                return pages.contains { $0.authorized && $0.status == 200 && $0.collapse == "false" && $0.types.isEmpty } &&
+                    pages.contains { $0.authorized && $0.status == 200 && $0.collapse == "false" && $0.types.hasPrefix("Folder,") }
+            }
+            return
         }
 
         if grouping == .flatCollections {
@@ -10774,7 +10869,7 @@ final class MoonfinUITests: XCTestCase {
         let libraryName = switch grouping {
         case .decade: "Decade Archive"
         case .rating: "Rating Archive"
-        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter, .flatCollections:
+        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter, .flatCollections, .collectionDefault:
             "Metadata Archive"
         case .series: "Series Archive"
         }

@@ -70,7 +70,7 @@ enum SettingsSearchIndex {
             case .administration: return kind != nil && kind != .plex && verified.contains(.administration)
             case .family: return demo || kind != nil
             case .libraryCollectionGrouping:
-                return platform == .mobile && kind == .jellyfin && !demo && verified.contains(.libraryCollectionGrouping)
+                return kind == .jellyfin && !demo && verified.contains(.libraryCollectionGrouping)
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
             case .topShelf, .playerZoomMode, .clickpadSeeking: return platform == .tv && kind == .jellyfin && !demo

@@ -30,8 +30,8 @@ struct MoonfinSettingsView: View {
     @AppStorage(PlaybackRewindPreferences.resumeStorageKey) private var resumeRewindData = Data()
     @AppStorage(PlaybackRewindPreferences.unpauseStorageKey) private var unpauseRewindData = Data()
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
-    #if os(iOS)
     @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
+    #if os(iOS)
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
     @AppStorage(IPhonePlayerButtonPreferences.storageKey) private var iPhonePlayerButtonsData = Data()
     #endif
@@ -511,12 +511,14 @@ struct MoonfinSettingsView: View {
     }
 
     private var offersLibraryCollectionGrouping: Bool {
-        isPhone && !demo && !kidsModePolicy.enabled && !accounts.kidsMode.isEnabled &&
+        #if os(iOS)
+        guard isPhone else { return false }
+        #endif
+        return !demo && !kidsModePolicy.enabled && !accounts.kidsMode.isEnabled &&
             accounts.active?.kind == .jellyfin && accounts.active?.token.isEmpty == false
     }
 
     @ViewBuilder private func librarySettings(showHeader: Bool = true) -> some View {
-        #if os(iOS)
         if offersLibraryCollectionGrouping, let viewer = accounts.active {
             let revision = accounts.activeProfileRevision
             Section {
@@ -536,7 +538,6 @@ struct MoonfinSettingsView: View {
                 Text("Use View Options to override this default in a movie or TV show library.")
             }
         }
-        #endif
     }
 
     @ViewBuilder private var accountSettings: some View {

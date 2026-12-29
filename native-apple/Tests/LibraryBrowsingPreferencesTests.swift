@@ -3,7 +3,7 @@ import XCTest
 @testable import MoonfinNative
 
 final class LibraryBrowsingPreferencesTests: XCTestCase {
-    func testIPhoneCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides() throws {
+    func testCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides() throws {
         let movies = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "movies", genreID: nil)
         let series = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "series", genreID: nil)
         let peer = LibraryBrowsingPreferences.Scope(accountID: "peer", libraryID: "movies", genreID: nil)

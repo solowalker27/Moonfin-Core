@@ -668,9 +668,7 @@ struct LibraryItemsView: View {
     #endif
     @State private var groupedPageRequest: UUID?
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
-    #if os(iOS)
     @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
-    #endif
 
     @State private var items: [MediaItem] = []
     @State private var loading = false
@@ -729,12 +727,8 @@ struct LibraryItemsView: View {
     }
 
     private var collectionGroupingDefault: Bool {
-        #if os(iOS)
-        if let viewer = accounts?.active, viewer.kind == .jellyfin, viewer == catalog.server?.session {
-            return LibraryCollectionGroupingDefaults(data: collectionGroupingDefaultData).isEnabled(for: viewer.accountID)
-        }
-        #endif
-        return false
+        guard let viewer = accounts?.active, viewer.kind == .jellyfin, viewer == catalog.server?.session else { return false }
+        return LibraryCollectionGroupingDefaults(data: collectionGroupingDefaultData).isEnabled(for: viewer.accountID)
     }
 
     private var collectionGroupingSelection: Binding<Bool> {
@@ -1061,7 +1055,6 @@ struct LibraryItemsView: View {
                     Toggle("Group Items into Collections", isOn: collectionGroupingSelection)
                         .disabled(!allowsCollectionGrouping)
                         .accessibilityIdentifier("catalog.library.group-collections")
-                    #if os(iOS)
                     if options.collectionGroupingOverride != nil, allowsCollectionGrouping {
                         Button("Use Libraries Default", systemImage: "arrow.uturn.backward") {
                             guard folderProfileRevision != nil, allowsCollectionGrouping else { return }
@@ -1069,7 +1062,6 @@ struct LibraryItemsView: View {
                         }
                         .accessibilityIdentifier("catalog.library.group-collections-default")
                     }
-                    #endif
                 }
             }
             LibrarySortMenu(selection: browseSortSelection, supportsCriticRating: supportsCriticRating,
