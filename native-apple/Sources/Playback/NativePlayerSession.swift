@@ -1142,6 +1142,22 @@ final class NativePlayerSession {
         }
     }
 
+    var tvChapterPreviews: [TVPlaybackChapterPreview] {
+        guard !navigation.chapterArtwork.isEmpty else { return [] }
+        let artwork = Dictionary(uniqueKeysWithValues: navigation.chapterArtwork.map { ($0.start, $0) })
+        return tvPlaybackChapters.compactMap { chapter in
+            artwork[chapter.sourceTime].map { TVPlaybackChapterPreview(chapter: chapter, artwork: $0) }
+        }
+    }
+
+    func loadTVChapterPreview(_ preview: TVPlaybackChapterPreview, on item: AVPlayerItem) async -> CGImage? {
+        guard player.currentItem === item, tvChapterPreviews.contains(preview),
+              let request = navigationClient?.chapterArtworkRequest(preview.artwork) else { return nil }
+        let image = await PlaybackNavigationImages.indexedJPEG(request)
+        guard !Task.isCancelled, player.currentItem === item, tvChapterPreviews.contains(preview) else { return nil }
+        return image
+    }
+
     func selectTVChapter(_ chapter: TVPlaybackChapter, on item: AVPlayerItem) async {
         guard player.currentItem === item, tvPlaybackChapters.contains(chapter) else { return }
         await seekFromNavigation(to: chapter.sourceTime)
@@ -2006,7 +2022,7 @@ final class NativePlayerSession {
         var imageRequest = URLRequest(url: address, timeoutInterval: 15)
         PlexLinkClient.configure(&imageRequest, deviceID: deviceID, token: request.accessToken)
         imageRequest.setValue("image/jpeg", forHTTPHeaderField: "Accept")
-        let image = await PlaybackNavigationImages.indexedPlex(imageRequest)
+        let image = await PlaybackNavigationImages.indexedJPEG(imageRequest)
         guard !Task.isCancelled, generation == attempt, isCurrentProfile(), self.server?.baseURL == server.baseURL,
               self.stream?.sessionID == sessionID, self.stream?.sourceID == sourceID,
               self.stream?.plexMedia?.indexedPreviewPath(itemID: request.itemID, sourcePosition: position) == path else { return nil }
@@ -4156,9 +4172,15 @@ final class NativePlayerSession {
         #endif
         navigationTask?.cancel()
         let includeMarkers = allowsMarkers && request.serverKind == .emby
+        #if os(tvOS)
+        let includeChapterArtwork = request.serverKind == .jellyfin && !request.isAudio && request.cinemaPreroll == nil
+            && stream.url.pathExtension.lowercased() == "m3u8"
+        #else
+        let includeChapterArtwork = false
+        #endif
         navigationTask = Task {
             let metadata = await client?.load(runtime: stream.runtime, includePreviews: !request.isAudio,
-                                              includeMarkers: includeMarkers)
+                                              includeMarkers: includeMarkers, includeChapterArtwork: includeChapterArtwork)
                 ?? PlaybackNavigationMetadata()
             guard generation == attempt, !Task.isCancelled else { return }
             #if os(iOS)

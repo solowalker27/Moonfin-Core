@@ -8741,6 +8741,52 @@ final class PlaybackInformationUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    private func assertReadableChapterPreview(_ card: XCUIElement, color channel: Int, title: String, in app: XCUIApplication) async throws {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while ContinuousClock.now < deadline {
+            let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+            let sx = CGFloat(image.width) / app.frame.width
+            let sy = CGFloat(image.height) / app.frame.height
+            let frame = card.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+            let framePixels = CGRect(x: frame.minX * sx, y: frame.minY * sy, width: frame.width * sx, height: frame.height * sy)
+            let crop = framePixels.integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            if let region = image.cropping(to: crop) {
+                var pixels = [UInt8](repeating: 0, count: region.width * region.height * 4)
+                let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+                    guard let context = CGContext(data: buffer.baseAddress, width: region.width, height: region.height,
+                                                  bitsPerComponent: 8, bytesPerRow: region.width * 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(),
+                                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                    context.draw(region, in: CGRect(x: 0, y: 0, width: region.width, height: region.height))
+                    return true
+                }
+                XCTAssertTrue(drawn)
+                var pixelCount = 0
+                var left = region.width, right = 0, top = region.height, bottom = 0
+                for y in 0..<region.height {
+                    for x in 0..<region.width {
+                        let offset = (y * region.width + x) * 4
+                        let color = Int(pixels[offset + channel])
+                        if color > 145 && (0...2).allSatisfy({ $0 == channel || color > Int(pixels[offset + $0]) + 65 }) {
+                            pixelCount += 1
+                            left = min(left, x)
+                            right = max(right, x)
+                            top = min(top, y)
+                            bottom = max(bottom, y)
+                        }
+                    }
+                }
+                if right - left >= 160, bottom - top >= 80, pixelCount > 9_000 {
+                    print("Stock chapter preview \(title) rendered \(right - left + 1)×\(bottom - top + 1) pixels with \(pixelCount) authored-color pixels.")
+                    return
+                }
+            }
+            try await Task.sleep(for: .milliseconds(350))
+        }
+        XCTFail("The tagged \(title) artwork must occupy a readable 160×80 pixels in its own visible card.")
+    }
+
     // The pinned TV Chapters browser uses the chosen source's names and original source times.
     @MainActor
     func testStockAppleTVNamedChaptersUseTheOriginalAuthorizedSourceClock() async throws {
@@ -8754,6 +8800,7 @@ final class PlaybackInformationUITests: XCTestCase {
             struct Chapter: Decodable {
                 let startTicks: Int64
                 let name: String
+                let tag: String?
             }
             let library: String
             let item: String
@@ -8762,6 +8809,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let neutral: Bool
             let pausedOnly: Bool
             let scrubAfterChapter: Bool
+            let chapterPreviews: Bool
         }
         struct Receipt: Decodable {
             struct Manifest: Decodable {
@@ -8769,8 +8817,16 @@ final class PlaybackInformationUITests: XCTestCase {
                 let hasOriginalChapterNames: Bool
                 let containsDateRanges: Bool
             }
+            struct ArtworkRequest: Decodable {
+                let item: String
+                let index: Int
+                let tag: String?
+                let status: Int
+                let authorized: Bool
+            }
             let events: [Event]
             let manifests: [Manifest]
+            let artworkRequests: [ArtworkRequest]
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: address.appending(path: "fixture/state"))
@@ -8818,7 +8874,17 @@ final class PlaybackInformationUITests: XCTestCase {
         if !library.waitForExistence(timeout: 2) { remote.press(.select) }
         select(library, [.down, .down, .right, .down, .right])
         select(element("catalog.item.\(stock.item)"), [.down, .right, .down, .down])
-        select(app.buttons["detail.play"].firstMatch, [.up, .left, .up])
+        if stock.chapterPreviews {
+            let subtitles = app.buttons["detail.subtitles"].firstMatch
+            select(subtitles, [.down, .down, .down, .right, .down, .right])
+            let off = app.buttons["Off"].firstMatch
+            select(off, [.down, .down, .up, .down])
+            XCTAssertTrue(off.waitForNonExistence(timeout: 8))
+            XCTAssertEqual(subtitles.value as? String, "Off")
+            select(app.buttons["detail.play"].firstMatch, [.up, .up, .up, .left, .left, .left, .up, .left])
+        } else {
+            select(app.buttons["detail.play"].firstMatch, [.up, .left, .up])
+        }
         let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
         let started = try await wait("The original authorized source must open on real HLS.") {
@@ -8853,7 +8919,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let chapters = app.cells["Chapters"].firstMatch
         let speed = app.cells["Playback Speed"].firstMatch
         func revealChaptersMenu() {
-            let transport = [app.cells["Playback Options"].firstMatch, chapters, speed,
+            let transport = [app.cells["Playback Options"].firstMatch, app.cells["Audio Track"].firstMatch, chapters, speed,
                              app.cells["AVLegibleSettings"].firstMatch, app.cells["AVAudibleSettings"].firstMatch]
             if !speed.exists { remote.press(.up) }
             XCTAssertTrue(speed.waitForExistence(timeout: 8), app.debugDescription)
@@ -8901,14 +8967,47 @@ final class PlaybackInformationUITests: XCTestCase {
             $0.events.dropFirst(resumed.events.count).contains { progress($0) && $0.paused == true }
         }
 
-        openChapters()
-        try await captureNeutralChapterMenu(named: "Native title-only Chapters before Select")
-        let finalChapter = chapterAction(farTitle)
-        select(finalChapter, [.down, .down, .down, .down])
+        let finalPreview = app.buttons["playback.chapterPreviews.2"].firstMatch
+        if stock.chapterPreviews {
+            app.openTVExternalSubtitles(with: remote)
+            let tabs = app.collectionViews["AVInfoMenuCollection"].firstMatch
+            let subtitles = tabs.cells.containing(.staticText, identifier: "External Subtitles").firstMatch
+            let previews = tabs.cells.containing(.staticText, identifier: "Chapter Previews").firstMatch
+            XCTAssertTrue(subtitles.exists && previews.exists, "The native content bar must keep both tabs.")
+            func focusedTab(_ tab: XCUIElement) -> Bool {
+                tab.hasFocus || tab.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+            }
+            for _ in 0..<3 where !focusedTab(subtitles) && !focusedTab(previews) && !finalPreview.exists { remote.press(.up) }
+            for _ in 0..<3 where !focusedTab(previews) && !finalPreview.exists { remote.press(.right) }
+            if !finalPreview.exists && focusedTab(previews) { remote.press(.select) }
+            XCTAssertTrue(finalPreview.waitForExistence(timeout: 8), app.debugDescription)
+            let relayPreview = app.buttons["playback.chapterPreviews.1"].firstMatch
+            XCTAssertTrue(relayPreview.exists, app.debugDescription)
+            _ = try await wait("The ordinary viewer must retrieve two distinctly tagged real stock preview images.") {
+                $0.artworkRequests.contains { $0.index == 1 && $0.status == 200 && $0.authorized }
+                    && $0.artworkRequests.contains { $0.index == 2 && $0.status == 200 && $0.authorized }
+            }
+            try await assertReadableChapterPreview(relayPreview, color: 1, title: stock.chapters[1].name, in: app)
+            try await assertReadableChapterPreview(finalPreview, color: 2, title: farTitle, in: app)
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "Authorized Apple TV Chapter Previews"
+            shot.lifetime = .keepAlways
+            add(shot)
+            select(finalPreview, [.down, .right, .right, .down, .right])
+        } else {
+            openChapters()
+            try await captureNeutralChapterMenu(named: "Native title-only Chapters before Select")
+            select(chapterAction(farTitle), [.down, .down, .down, .down])
+        }
         let jumped = try await wait("One chapter Select seeks to original source second 58 on the existing HLS session.") {
             $0.events.dropFirst(held.events.count).contains {
                 progress($0) && $0.paused == true && (chapterStart...chapterStart + 1_000_000).contains($0.ticks ?? 0)
             }
+        }
+        if stock.chapterPreviews {
+            XCTAssertTrue(finalPreview.exists, "Jump keeps the same preview tab until Back.")
+            remote.press(.menu)
+            XCTAssertTrue(finalPreview.waitForNonExistence(timeout: 8), app.debugDescription)
         }
         XCTAssertTrue(close.exists && !chapterAction(farTitle).exists, app.debugDescription)
         XCTAssertEqual(jumped.events.filter { $0.event == "start" }.count, 1)
@@ -8968,6 +9067,14 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(stops.first).ticks, lastPaused.ticks)
         XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, 1)
         XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 1)
+        let artwork = finished.artworkRequests.sorted { $0.index < $1.index }
+        if stock.chapterPreviews {
+            XCTAssertEqual(artwork.map(\.index), Array(stock.chapters.indices))
+            XCTAssertEqual(artwork.map(\.tag), stock.chapters.map(\.tag))
+            XCTAssertTrue(artwork.allSatisfy { $0.item == stock.item && $0.status == 200 && $0.authorized })
+        } else {
+            XCTAssertTrue(artwork.isEmpty)
+        }
         XCTAssertTrue(finished.events.dropFirst(jumped.events.count).filter(progress).allSatisfy {
             ($0.ticks ?? 0) >= resumeFloor
         }, "AVKit must never recommit the pre-chapter scrub position.")

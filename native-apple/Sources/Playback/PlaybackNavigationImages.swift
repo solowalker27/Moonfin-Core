@@ -17,7 +17,7 @@ enum PlaybackNavigationImages {
         return image(from: data)
     }
 
-    static func indexedPlex(_ request: URLRequest) async -> CGImage? {
+    static func indexedJPEG(_ request: URLRequest) async -> CGImage? {
         guard let (bytes, response) = try? await MediaServer.stream(for: request, allowsRedirects: false),
               response.statusCode == 200, response.mimeType == "image/jpeg",
               let data = try? await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,

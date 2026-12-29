@@ -49,6 +49,13 @@ struct TVPlaybackChapter: Equatable {
     let sourceTime: Double
 }
 
+struct TVPlaybackChapterPreview: Equatable, Identifiable {
+    let chapter: TVPlaybackChapter
+    let artwork: PlaybackChapterArtwork
+
+    var id: Int { artwork.index }
+}
+
 // SwiftUI's VideoPlayer does not expose the Apple TV transport menu.
 struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     let player: AVPlayer
@@ -59,6 +66,8 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
     var onOpenTimeline: (() -> Void)?
     var chapters: [TVPlaybackChapter] = []
     var onSelectChapter: ((TVPlaybackChapter, AVPlayerItem) async -> Void)?
+    var chapterPreviews: [TVPlaybackChapterPreview] = []
+    var loadChapterPreview: ((TVPlaybackChapterPreview, AVPlayerItem) async -> CGImage?)?
     var jellyfinHLSAudio: JellyfinHLSAudioMenu? = nil
     var onSelectJellyfinHLSAudio: ((Int, AVPlayerItem) async -> Void)? = nil
     var videoFit: PlaybackVideoFit? = nil
@@ -366,7 +375,27 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         } else {
             coordinator.castTab = nil
         }
-        let tabs = [coordinator.externalSubtitleTab as UIViewController?, coordinator.castTab].compactMap { $0 }
+        if let item = coordinator.chapterItem, !chapterPreviews.isEmpty {
+            let content = TVChapterPreviews(itemID: ObjectIdentifier(item), previews: chapterPreviews, load: { [weak item] preview in
+                guard let item else { return nil }
+                return await loadChapterPreview?(preview, item)
+            }, select: { [weak controller, weak coordinator, weak item] chapter in
+                guard let controller, let coordinator, let item else { return }
+                Task { await coordinator.selectChapter(chapter, on: item, controller: controller) }
+            })
+            if let tab = coordinator.chapterPreviewTab {
+                tab.rootView = content
+            } else {
+                let tab = UIHostingController(rootView: content)
+                tab.title = String(localized: "Chapter Previews")
+                tab.preferredContentSize = CGSize(width: 1500, height: 380)
+                coordinator.chapterPreviewTab = tab
+            }
+        } else {
+            coordinator.chapterPreviewTab = nil
+        }
+        let tabs = [coordinator.externalSubtitleTab as UIViewController?, coordinator.castTab, coordinator.chapterPreviewTab]
+            .compactMap { $0 }
         if tabs.map(ObjectIdentifier.init) != controller.customInfoViewControllers.map(ObjectIdentifier.init) {
             controller.customInfoViewControllers = tabs
         }
@@ -497,6 +526,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         var liveChannels: LiveChannels?
         var externalSubtitleTab: ExternalSubtitlesTabController?
         var castTab: UIHostingController<TVPlaybackCastCredits>?
+        fileprivate var chapterPreviewTab: UIHostingController<TVChapterPreviews>?
         var onOpenEpisodes: (() -> Void)?
         var onOpenTimeline: (() -> Void)?
         var onCycleVideoFit: (() -> Void)?
@@ -573,6 +603,68 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         }
     }
 }
+private struct TVChapterPreviews: View {
+    let itemID: ObjectIdentifier
+    let previews: [TVPlaybackChapterPreview]
+    let load: (TVPlaybackChapterPreview) async -> CGImage?
+    let select: (TVPlaybackChapter) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            LazyHStack(alignment: .top, spacing: 32) {
+                ForEach(previews) { preview in
+                    TVChapterPreviewCard(preview: preview, load: load) { select(preview.chapter) }
+                }
+            }
+            .padding(.horizontal, 40)
+            .padding(.vertical, 28)
+        }
+        .scrollIndicators(.hidden)
+        .focusSection()
+        .id(itemID)
+    }
+}
+
+private struct TVChapterPreviewCard: View {
+    let preview: TVPlaybackChapterPreview
+    let load: (TVPlaybackChapterPreview) async -> CGImage?
+    let select: () -> Void
+    @State private var image: CGImage?
+    private let width: CGFloat = 256
+
+    var body: some View {
+        Button(action: select) {
+            VStack(alignment: .leading, spacing: 8) {
+                Group {
+                    if let image {
+                        Image(decorative: image, scale: 1).resizable().scaledToFill()
+                    } else {
+                        Color.secondary.opacity(0.24)
+                    }
+                }
+                .frame(width: width, height: width * 9 / 16)
+                .clipped()
+                Text(preview.chapter.title)
+                    .font(.callout)
+                    .lineLimit(1)
+                Text(Duration.seconds(preview.chapter.sourceTime), format: .time(
+                    pattern: preview.chapter.sourceTime >= 3600 ? .hourMinuteSecond : .minuteSecond))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: width, alignment: .leading)
+            .padding(10)
+        }
+        .buttonStyle(.card)
+        .accessibilityIdentifier("playback.chapterPreviews.\(preview.id)")
+        .task(id: preview.artwork) {
+            image = nil
+            let loaded = await load(preview)
+            if !Task.isCancelled { image = loaded }
+        }
+    }
+}
+
 @MainActor
 final class ExternalSubtitlesTabController: UIHostingController<TVExternalSubtitleControls> {
     private var containsFocusedContent = false

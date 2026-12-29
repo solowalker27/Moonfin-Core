@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import re
 import secrets
 import shutil
 import subprocess
@@ -29,7 +30,7 @@ TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVNamedC
 EDITION_TEST = "MoonfinNativeTVTests/PlaybackInformationTests/testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback"
 
 
-def create_media(root, neutral):
+def create_media(root, neutral, artwork=False):
     folder = root / "media" / f"{TITLE} (2025)"
     (folder / "edl").mkdir(parents=True)
     original = root / "synthetic.mkv"
@@ -37,11 +38,14 @@ def create_media(root, neutral):
         # Retain the authored HLS source that reproduced the native old-cursor rollback.
         bands = ",".join(f"drawbox=c={color}:t=fill:enable='between(t,{start},{start + 3})'"
                          for (start, _), color in zip(CHAPTERS, ("gray", "lime", "blue")))
+        extra_audio = ["-f", "lavfi", "-i", f"sine=frequency=880:duration={RUNTIME}",
+                       "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0",
+                       "-metadata:s:a:0", "language=eng", "-metadata:s:a:1", "language=jpn"] if artwork else []
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
             "-f", "lavfi", "-i", f"color=c=gray:s=640x360:r=24:d={RUNTIME}",
             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-            "-vf", bands, "-shortest", "-pix_fmt", "yuv420p", "-c:v", "libx264",
+            *extra_audio, "-vf", bands, "-shortest", "-pix_fmt", "yuv420p", "-c:v", "libx264",
             "-preset", "ultrafast", "-c:a", "aac", str(original),
         ], check=True)
     else:
@@ -55,7 +59,7 @@ def create_media(root, neutral):
     rendition = folder / (folder.name + ".mkv")
     subprocess.run([
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(original), "-i", str(metadata),
-        "-map", "0:v:0", "-map", "0:a:0", "-map_chapters", "1", "-c", "copy", str(rendition),
+        "-map", "0:v:0", "-map", "0:a", "-map_chapters", "1", "-c", "copy", str(rendition),
     ], check=True)
     original.unlink()
     metadata.unlink()
@@ -68,11 +72,20 @@ def create_media(root, neutral):
     (folder / "edl" / (folder.name + ".edl")).write_text(EDL)
 
 
-def prepare(address):
+def prepare(address, artwork):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
-    admin.add_library(LIBRARY, "movies", "/media")
+    if artwork:
+        query = urlencode({"name": LIBRARY, "collectionType": "movies", "refreshLibrary": "false"})
+        admin.request("/Library/VirtualFolders?" + query, "POST", {
+            "LibraryOptions": {
+                "PathInfos": [{"Path": "/media"}], "EnableInternetProviders": False, "EnableRealtimeMonitor": False,
+                "EnableChapterImageExtraction": True, "ExtractChapterImagesDuringLibraryScan": True,
+            },
+        })
+    else:
+        admin.add_library(LIBRARY, "movies", "/media")
     password = secrets.token_urlsafe(18)
     admin.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
     client = DVR["Jellyfin"](address)
@@ -92,7 +105,9 @@ def prepare(address):
                 source = item["MediaSources"][0]
                 names = [(chapter["StartPositionTicks"], chapter["Name"])
                          for chapter in source.get("Chapters") or item.get("Chapters") or []]
-                if names == [(start * 10_000_000, name) for start, name in CHAPTERS]:
+                tags = [chapter.get("ImageTag") for chapter in item.get("Chapters", [])]
+                exact_names = names == [(start * 10_000_000, name) for start, name in CHAPTERS]
+                if exact_names and (not artwork or len(tags) == 3 and all(tags)):
                     break
         sleep(1)
     else:
@@ -101,12 +116,41 @@ def prepare(address):
     assert any(track["Type"] == "Video" and track["Codec"] == "h264" for track in source["MediaStreams"])
     assert client.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().splitlines() == EDL.splitlines()
     library, = [row["Id"] for row in client.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
-    return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"], "chapters": [
-        {"startTicks": ticks, "name": name} for ticks, name in names
-    ]}, password
+    if artwork:
+        assert len([track for track in source["MediaStreams"] if track["Type"] == "Audio"]) == 2
+        assert item["Id"].lower() == source["Id"].lower() and len(set(tags)) == 3
+        for ordinal, tag in enumerate(tags):
+            query = urlencode({"tag": tag, "maxWidth": 440})
+            image = client.request(f"/Items/{item['Id']}/Images/Chapter/{ordinal}?{query}")
+            rgb = subprocess.check_output([
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:",
+                "-vf", "scale=1:1", "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:",
+            ], input=image)
+            assert len(rgb) == 3
+            if ordinal == 0:
+                assert max(rgb) - min(rgb) < 8
+            else:
+                assert rgb[ordinal] > 140 and all(rgb[ordinal] > other + 65 for index, other in enumerate(rgb) if index != ordinal)
+            print(f"Authorized stock chapter artwork {ordinal} has authored RGB {tuple(rgb)}.", flush=True)
+    return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"], "chapterPreviews": artwork,
+            "chapters": [{"startTicks": ticks, "name": name, "tag": tags[index] if artwork else None}
+                         for index, (ticks, name) in enumerate(names)]}, password
 
 
 class NamedChaptersRelay(DIAGNOSTICS["DiagnosticRelay"]):
+    def observe_response(self, path, query, body, status):
+        fields = path.split("/")
+        if (self.command == "GET" and len(fields) == 6 and fields[1] == "Items" and fields[3:5] == ["Images", "Chapter"]
+                and fields[5].isdigit() and "apikey" not in query and "api_key" not in query):
+            # Existing Details cards use their own key in the query. Playback artwork uses the active viewer header.
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            with self.server.lock:
+                self.server.receipt["artworkRequests"].append({
+                    "item": fields[2], "index": int(fields[5]), "tag": query.get("tag"), "status": status,
+                    "authorized": bool(token and token[1] in self.server.tokens),
+                })
+        return super().observe_response(path, query, body, status)
+
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         path = urlsplit(self.path).path
         if status == 200 and path.endswith(".m3u8") and body.startswith(b"#EXTM3U"):
@@ -127,6 +171,7 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--neutral", action="store_true", help="Use the source that reproduces the old-cursor rollback.")
+    parser.add_argument("--chapter-previews", action="store_true", help="Verify readable stock chapter artwork in the native content tab.")
     parser.add_argument("--paused-only", action="store_true", help="Use the native paused-only clickpad policy.")
     parser.add_argument("--scrub-after-chapter", action="store_true", help="Select a different native seek after the chapter.")
     args = parser.parse_args()
@@ -134,7 +179,7 @@ def main():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-named-chapters-") as temp:
         root = Path(temp)
-        create_media(root, args.neutral)
+        create_media(root, args.neutral or args.chapter_previews, artwork=args.chapter_previews)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -146,7 +191,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address)
+            stock, password = prepare(address, args.chapter_previews)
             stock.update(neutral=args.neutral, pausedOnly=args.paused_only, scrubAfterChapter=args.scrub_after_chapter)
             print("Stock authorized MKV and exact named Chapters verified with real EDL.", flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), NamedChaptersRelay) as relay:
@@ -155,7 +200,7 @@ def main():
                 relay.fixture_item = stock["item"]
                 relay.fixture_key = secrets.token_urlsafe(24)
                 relay.lock, relay.released = Lock(), Event()
-                relay.receipt = {"events": [], "manifests": []}
+                relay.receipt = {"events": [], "manifests": [], "artworkRequests": []}
                 relay.tokens = set()
                 relay.quality_stop = None
                 relay.inline_scrub = None

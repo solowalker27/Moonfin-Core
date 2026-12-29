@@ -26,14 +26,17 @@ struct PlaybackNavigationClient {
         }
     }
 
-    func load(runtime: Double?, includePreviews: Bool, includeMarkers: Bool = false) async -> PlaybackNavigationMetadata {
+    func load(runtime: Double?, includePreviews: Bool, includeMarkers: Bool = false,
+              includeChapterArtwork: Bool = false) async -> PlaybackNavigationMetadata {
         guard serverKind == .jellyfin || serverKind == .emby else { return PlaybackNavigationMetadata() }
-        async let item = loadItem(runtime: runtime, includePreviews: includePreviews, includeMarkers: includeMarkers)
+        async let item = loadItem(runtime: runtime, includePreviews: includePreviews, includeMarkers: includeMarkers,
+                                  includeChapterArtwork: includeChapterArtwork)
         async let frameManifest = loadEmbyFrames(includePreviews: includePreviews)
         let (metadata, frames) = await (item, frameManifest)
         return PlaybackNavigationMetadata(chapters: metadata.chapters, previewManifest: metadata.previewManifest ?? frames,
                                           runtime: runtime, embyMarkers: metadata.embyMarkers,
-                                          verifiedChapterSourceID: metadata.verifiedChapterSourceID)
+                                          verifiedChapterSourceID: metadata.verifiedChapterSourceID,
+                                          chapterArtwork: metadata.chapterArtwork)
     }
 
     func isInMusicLibrary() async -> Bool {
@@ -62,7 +65,18 @@ struct PlaybackNavigationClient {
         }
     }
 
-    private func loadItem(runtime: Double?, includePreviews: Bool, includeMarkers: Bool) async -> PlaybackNavigationMetadata {
+    #if os(tvOS)
+    func chapterArtworkRequest(_ artwork: PlaybackChapterArtwork) -> URLRequest? {
+        guard serverKind == .jellyfin, !authorization.isEmpty, !userID.isEmpty,
+              sourceID?.caseInsensitiveCompare(itemID) == .orderedSame else { return nil }
+        return request(path: ["Items", itemID, "Images", "Chapter", String(artwork.index)], query: [
+            URLQueryItem(name: "tag", value: artwork.tag), URLQueryItem(name: "maxWidth", value: "440"),
+        ], accept: "image/jpeg")
+    }
+    #endif
+
+    private func loadItem(runtime: Double?, includePreviews: Bool, includeMarkers: Bool,
+                          includeChapterArtwork: Bool) async -> PlaybackNavigationMetadata {
         var fields = "Chapters,MediaSources"
         if includePreviews && serverKind == .jellyfin { fields += ",Trickplay" }
         let path = ["Users", userID, "Items", itemID]
@@ -71,7 +85,8 @@ struct PlaybackNavigationClient {
               let data = await metadataData(for: request),
               let metadata = try? PlaybackNavigationMetadata.decodeItem(
                 data, sourceID: sourceID, runtime: runtime, includePreviews: includePreviews,
-                embyMarkerItemID: includeMarkers && serverKind == .emby ? itemID : nil
+                embyMarkerItemID: includeMarkers && serverKind == .emby ? itemID : nil,
+                jellyfinArtworkItemID: includeChapterArtwork && serverKind == .jellyfin ? itemID : nil
               ) else { return PlaybackNavigationMetadata() }
         return metadata
     }

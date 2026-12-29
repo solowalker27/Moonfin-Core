@@ -1811,6 +1811,12 @@ struct NativePlayerView: View {
                                           && session.request.cinemaPreroll == nil && session.request.activeRecording == nil
                                           ? session.tvPlaybackChapters : [],
                                       onSelectChapter: session.selectTVChapter,
+                                      chapterPreviews: usesTVJellyfinVideoPreferences ? session.tvChapterPreviews : [],
+                                      loadChapterPreview: { preview, item in
+                                          guard let viewer = accounts?.active, session.request.matchesServerSession(viewer) else { return nil }
+                                          let image = await session.loadTVChapterPreview(preview, on: item)
+                                          return accounts?.active == viewer ? image : nil
+                                      },
                                       jellyfinHLSAudio: usesTVJellyfinVideoPreferences
                                         && TVPlayerButtons.audio.isShown(in: hiddenTVPlayerButtons)
                                         ? session.jellyfinHLSAudioMenu : nil,

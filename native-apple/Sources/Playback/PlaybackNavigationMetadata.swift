@@ -6,6 +6,12 @@ struct PlaybackChapter: Identifiable, Equatable, Codable, Sendable {
     var id: Double { start }
 }
 
+struct PlaybackChapterArtwork: Hashable, Sendable {
+    let index: Int
+    let start: Double
+    let tag: String
+}
+
 enum PlaybackPreviewImage: Hashable {
     case sprite(width: Int, index: Int)
     case frame(width: Int, ticks: Int64, tag: String)
@@ -29,17 +35,20 @@ struct PlaybackNavigationMetadata {
 
     let chapters: [PlaybackChapter]
     let verifiedChapterSourceID: String?
+    let chapterArtwork: [PlaybackChapterArtwork]
     let previewManifest: PlaybackPreviewManifest?
     let embyMarkers: [PlaybackServer.Segment]
 
     init(chapters: [PlaybackChapter] = [], previewManifest: PlaybackPreviewManifest? = nil, runtime: Double? = nil,
-         embyMarkers: [PlaybackServer.Segment] = [], verifiedChapterSourceID: String? = nil) {
+         embyMarkers: [PlaybackServer.Segment] = [], verifiedChapterSourceID: String? = nil,
+         chapterArtwork: [PlaybackChapterArtwork] = []) {
         var starts = Set<Double>()
         self.chapters = chapters.filter { chapter in
             chapter.start.isFinite && chapter.start >= 0 && (runtime.map { chapter.start < $0 } ?? true)
                 && starts.insert(chapter.start).inserted
         }.sorted { $0.start < $1.start }
         self.verifiedChapterSourceID = verifiedChapterSourceID
+        self.chapterArtwork = chapterArtwork
         self.previewManifest = previewManifest
         self.embyMarkers = embyMarkers
     }
@@ -121,7 +130,7 @@ struct PlaybackNavigationMetadata {
 
     static func decodeItem(
         _ data: Data, sourceID: String?, runtime: Double?, includePreviews: Bool = true,
-        embyMarkerItemID: String? = nil
+        embyMarkerItemID: String? = nil, jellyfinArtworkItemID: String? = nil
     ) throws -> Self {
         let item = try JSONDecoder().decode(NavigationItem.self, from: data)
         let source = sourceID.flatMap { id in
@@ -174,8 +183,26 @@ struct PlaybackNavigationMetadata {
         } else {
             verifiedSource = nil
         }
-        return Self(chapters: selectedChapters.isEmpty ? defaultChapters : selectedChapters, previewManifest: manifest,
-                    runtime: runtime, embyMarkers: markers, verifiedChapterSourceID: verifiedSource)
+        let chapters = selectedChapters.isEmpty ? defaultChapters : selectedChapters
+        let artwork: [PlaybackChapterArtwork]
+        if let expected = jellyfinArtworkItemID, item.id?.caseInsensitiveCompare(expected) == .orderedSame,
+           source?.id.caseInsensitiveCompare(expected) == .orderedSame,
+           item.sources.filter({ $0.id.caseInsensitiveCompare(expected) == .orderedSame }).count == 1 {
+            // The indexed image is item-wide. Only canonical, matching chapter metadata authorizes a request.
+            let titles = Dictionary(chapters.map { ($0.start, $0.title) }, uniquingKeysWith: { first, _ in first })
+            var starts = Set<Double>()
+            artwork = item.chapters.enumerated().compactMap { index, entry in
+                guard let ticks = entry.ticks, ticks >= 0 else { return nil }
+                let start = Double(ticks) / 10_000_000
+                guard starts.insert(start).inserted, titles[start] == entry.title(index: index),
+                      let tag = entry.imageTag, !tag.isEmpty else { return nil }
+                return PlaybackChapterArtwork(index: index, start: start, tag: tag)
+            }
+        } else {
+            artwork = []
+        }
+        return Self(chapters: chapters, previewManifest: manifest, runtime: runtime, embyMarkers: markers,
+                    verifiedChapterSourceID: verifiedSource, chapterArtwork: artwork)
     }
 }
 
