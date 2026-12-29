@@ -18,8 +18,8 @@ struct PlaybackServer {
         let runtime: Double?
         let method: String
         var externalSubtitles: [PlaybackSubtitleTrack] = []
-        #if os(iOS)
-        var verifiedIPhoneHLSSecondarySubRip: [PlaybackSubtitleTrack] = []
+        #if os(iOS) || os(tvOS)
+        var verifiedJellyfinHLSSecondarySubRip: [PlaybackSubtitleTrack] = []
         #endif
         var preferredExternalSubtitle: Int? = nil
         var usesPlexPreplaySubtitle = false
@@ -436,7 +436,7 @@ struct PlaybackServer {
             jellyfinBitmapTracks: bitmapTracks,
             jellyfinBitmapSelection: selectedBitmap
         )
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if !googleCast, request.isEpisode, request.episodeContext != nil,
            source.id.caseInsensitiveCompare(request.itemID) == .orderedSame,
            info.sources.filter({ $0.id.caseInsensitiveCompare(source.id) == .orderedSame }).count == 1,
@@ -444,14 +444,12 @@ struct PlaybackServer {
             let captions = Self.jellyfinSubtitleQuery(in: hlsQuery)
             if captions.indices == ["-1"], captions.methods.isEmpty || captions.methods == ["encode"] {
                 let sidecars = source.mediaStreams?.tracks ?? []
-                resolved.verifiedIPhoneHLSSecondarySubRip = sidecars.filter { track in
+                resolved.verifiedJellyfinHLSSecondarySubRip = sidecars.filter { track in
                     track.supportsSecondary && track.isJellyfinExternalSubRip
                         && source.information.tracks.filter { $0.id == track.id }.count == 1
                 }
             }
         }
-        #endif
-        #if os(iOS) || os(tvOS)
         if !googleCast, selectedTracks?.subtitles == .off, subtitleIndices == ["-1"],
            jellyfinHLSAudio(in: resolved) != nil {
             // The server leaves captions out of this HLS rendition. Offer only authenticated external SubRip for primary rendering.

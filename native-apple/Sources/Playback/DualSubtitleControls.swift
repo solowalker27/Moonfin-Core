@@ -381,7 +381,7 @@ struct TVSecondarySubtitlePreferences: DynamicProperty {
     }
 
     @MainActor func tracks(for session: NativePlayerSession) -> [PlaybackSubtitleTrack] {
-        SecondarySubtitleRules.offeredTracks(session.externalSubtitleTracks, primary: session.selectedExternalSubtitle,
+        SecondarySubtitleRules.offeredTracks(session.secondarySubtitleTracks, primary: session.selectedExternalSubtitle,
                                               secondary: session.selectedSecondaryExternalSubtitle, enabled: isEnabled,
                                               preferredLanguage: language(for: session.request.accountID))
     }

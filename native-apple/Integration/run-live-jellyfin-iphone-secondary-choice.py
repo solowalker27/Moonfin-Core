@@ -30,6 +30,7 @@ TESTS = {
     "restore": "testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode",
     "settings": "testStockJellyfinIPhoneSecondarySettingsRankWithoutSelectingAndPreserveChoice",
     "hls-settings": "testStockJellyfinIPhoneSecondaryHLSSettingsAndExactEpisodeChoice",
+    "tv-hls-settings": "testStockAppleTVSecondaryHLSEpisodeRestoresOnlyItsOwnChoice",
 }
 
 
@@ -148,8 +149,13 @@ class SecondaryChoiceRelay(DIAGNOSTICS["DiagnosticRelay"]):
 
 
 def run_suite(args, address, stock, user, password):
-    selector = "MoonfinNativeUITests/PlaybackInformationUITests/" + TESTS[args.scenario]
-    if args.scenario in {"settings", "hls-settings"}:
+    is_tv = args.scenario == "tv-hls-settings"
+    scheme = "MoonfinNativeTV" if is_tv else "MoonfinNative"
+    target = "MoonfinNativeTVUITests" if is_tv else "MoonfinNativeUITests"
+    selectors = [f"{target}/PlaybackInformationUITests/{TESTS[args.scenario]}"]
+    if is_tv:
+        selectors.insert(0, "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinSecondaryHLSViewer")
+    if args.scenario in {"settings", "hls-settings", "tv-hls-settings"}:
         tracks = stock["episodes"][1]["tracks"]
         assert tracks["fra"]["id"] < tracks["spa"]["id"], "The stock source must list the nonpreferred track first."
     with ThreadingHTTPServer(("127.0.0.1", 0), SecondaryChoiceRelay) as relay:
@@ -168,20 +174,22 @@ def run_suite(args, address, stock, user, password):
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-            "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_EPISODE_CHOICE": json.dumps(stock),
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
+            ("TEST_RUNNER_MOONFIN_TV_SECONDARY_EPISODE_CHOICE" if is_tv else
+             "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_EPISODE_CHOICE"): json.dumps(stock),
         })
         try:
             subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", f"id={args.device}", "-jobs", "3",
+                "-scheme", scheme, "-destination", f"id={args.device}", "-jobs", "3",
                 "-parallel-testing-enabled", "NO", "-derivedDataPath", str(args.derived_data),
                 "-resultBundlePath", str(args.result_bundle), "CODE_SIGN_IDENTITY=-",
-                "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{selector}",
+                "COMPILER_INDEX_STORE_ENABLE=NO", *(f"-only-testing:{selector}" for selector in selectors),
             ], env=env, check=True)
             result = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
             ]))
-            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (1, 0, 0)
+            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(selectors), 0, 0)
         finally:
             relay.shutdown()
             thread.join()
@@ -201,7 +209,7 @@ def main():
     with TemporaryDirectory(prefix="moonfin-stock-iphone-secondary-choice-") as name:
         root = Path(name)
         authored_episodes = EPISODES
-        if args.scenario == "hls-settings":
+        if args.scenario in {"hls-settings", "tv-hls-settings"}:
             title, cut, captions = EPISODES[0]
             authored_episodes = ((title, cut, dict(captions, spa="UNSELECTED SPANISH FIRST EPISODE")), EPISODES[1])
         write_episodes(root, authored_episodes)

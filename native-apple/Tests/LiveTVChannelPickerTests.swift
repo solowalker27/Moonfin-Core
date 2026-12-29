@@ -85,6 +85,20 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinSecondaryHLSViewer() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_SECONDARY_EPISODE_CHOICE"] != nil else {
+            throw XCTSkip("Seed only the disposable Apple TV Jellyfin secondary HLS fixture.")
+        }
+        try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED")
+        let defaults = UserDefaults.standard
+        let active = try XCTUnwrap(defaults.string(forKey: "activeAccount"))
+        var preferred = SecondarySubtitleLanguagePreferences(data: Data())
+        preferred.setLanguage("spa", for: active)
+        defaults.set(preferred.data, forKey: SecondarySubtitleLanguagePreferences.storageKey)
+        defaults.set(true, forKey: SecondarySubtitleRules.enabledPreferenceKey)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinLetterIndexViewer() async throws {
         try await seedAppleTVStockLibraryPreferences(libraryKey: "MOONFIN_BROWSE_SEARCH_OWNED", year: 2025)
     }

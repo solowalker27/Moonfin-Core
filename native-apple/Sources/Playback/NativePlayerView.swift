@@ -337,7 +337,7 @@ struct NativePlayerView: View {
         onFinish: @escaping (PlaybackFinishReport?) -> Void = { _ in },
         onNextUpPreview: ((PlaybackNextUpPreview) -> Void)? = nil,
         canCarryJellyfinNextUpTracks: @escaping () -> Bool = { false },
-        authorizesIPhoneSecondaryEpisodeChoice: @escaping () -> Bool = { false },
+        authorizesJellyfinSecondaryEpisodeChoice: @escaping () -> Bool = { false },
         isPresentingNextUp: Bool = false,
         allowsCreditsNextUp: Bool = false,
         dismissedNextUpPreview: Bool = false,
@@ -388,7 +388,7 @@ struct NativePlayerView: View {
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
             canCarryJellyfinNextUpTracks: canCarryJellyfinNextUpTracks,
             episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults,
-            authorizesIPhoneSecondaryEpisodeChoice: authorizesIPhoneSecondaryEpisodeChoice
+            authorizesJellyfinSecondaryEpisodeChoice: authorizesJellyfinSecondaryEpisodeChoice
         ))
         self.onFinish = onFinish
         self.onNextUpPreview = onNextUpPreview
@@ -2328,7 +2328,8 @@ struct NativePlayerView: View {
     private var canOpenTVExternalSubtitles: Bool {
         isStandaloneJellyfinVideo && !session.request.accessToken.isEmpty && !session.isLoading && !session.isFinished
             && !isPresentingNextUp && session.prompt == nil && !session.isSwitchingBurnedSubtitle
-            && (!session.externalSubtitleTracks.isEmpty || !session.streamedJellyfinEmbeddedPGSTracks.isEmpty || canDownloadSubtitles)
+            && (!session.externalSubtitleTracks.isEmpty || !session.streamedJellyfinEmbeddedPGSTracks.isEmpty
+                || !offeredSecondarySubtitles.isEmpty || canDownloadSubtitles)
     }
 
     private func rememberTVPrimarySeriesSubtitle(_ action: PrimarySeriesSubtitleAction) {

@@ -379,7 +379,7 @@ struct QueuePlayerView: View {
         }, canCarryJellyfinNextUpTracks: {
             guard queue.playbackID == playbackID, let successor = queue.upcoming.first else { return false }
             return jellyfinNextUpTrackScope(for: successor) != nil
-        }, authorizesIPhoneSecondaryEpisodeChoice: {
+        }, authorizesJellyfinSecondaryEpisodeChoice: {
             queue.playbackID == playbackID && !isClosing && !kidsModePolicy.enabled && authorizesAutomation()
                 && episodeBrowserProfile.map(request.matchesServerSession) == true
         }, isPresentingNextUp: displayedNextUp != nil || displayedUpcomingEpisode != nil,

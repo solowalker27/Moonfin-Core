@@ -12232,6 +12232,233 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockAppleTVSecondaryHLSEpisodeRestoresOnlyItsOwnChoice() async throws {
+        struct Stock: Decodable {
+            struct Episode: Decodable {
+                struct Track: Decodable { let id: Int; let name: String; let cue: String }
+                let item: String
+                let source: String
+                let title: String
+                let startTicks: Int64
+                let primaryAudio: Int
+                let tracks: [String: Track]
+            }
+            let library: String
+            let series: String
+            let season: String
+            let episodes: [Episode]
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let stockData = fixture["MOONFIN_TV_SECONDARY_EPISODE_CHOICE"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the disposable Apple TV Jellyfin secondary HLS fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        XCTAssertEqual(stock.episodes.count, 2)
+        let first = stock.episodes[0]
+        let second = stock.episodes[1]
+        let spanish = try XCTUnwrap(second.tracks["spa"])
+        let french = try XCTUnwrap(second.tracks["fra"])
+        let sameLanguage = try XCTUnwrap(first.tracks["spa"])
+        XCTAssertEqual(sameLanguage.name, spanish.name)
+        XCTAssertNotEqual(sameLanguage.cue, spanish.cue)
+        continueAfterFailure = false
+
+        func events() async throws -> [Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func wait(_ message: String, after count: Int = 0, for condition: (Event) -> Bool) async throws -> Event {
+            let deadline = ContinuousClock.now + .seconds(20)
+            repeat {
+                if let event = try await events().dropFirst(count).first(where: condition) { return event }
+                try await Task.sleep(for: .milliseconds(170))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Event?, message)
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-autoplayNextEpisode", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        let close = app.playerCloseControl
+        let secondaryText = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        let down = Array(repeating: XCUIRemote.Button.down, count: 7)
+        let up = Array(repeating: XCUIRemote.Button.up, count: 7)
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ control: XCUIElement, _ directions: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(control, in: app, remote: remote, moving: directions)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let libraryCard = element("catalog.library.\(stock.library)")
+        if !libraryCard.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(libraryCard, [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(stock.series)"), down)
+        select(element("catalog.item.\(stock.season)"), down)
+        select(element("catalog.item.\(second.item)"), down + [.right, .right] + up)
+
+        var sessions: [String] = []
+        func start(_ episode: Stock.Episode, primary: String, encodedIndex: Int = -1) async throws -> String {
+            let subtitles = app.buttons["detail.subtitles"].firstMatch
+            XCTAssertTrue(subtitles.waitForExistence(timeout: 8), app.debugDescription)
+            if subtitles.value as? String != primary {
+                select(subtitles, [.down, .down, .down, .right, .down, .right] + up + down)
+                let option = app.buttons[primary].firstMatch
+                select(option, [.down, .down, .up] + down)
+                XCTAssertTrue(option.waitForNonExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(subtitles.value as? String, primary)
+            }
+            let before = try await events().count
+            select(app.buttons["detail.play"].firstMatch, [.up, .up, .up, .left, .left, .left, .up, .left])
+            XCTAssertTrue(close.waitForExistence(timeout: 14), app.debugDescription)
+            let opened = try await wait("The exact authorized Episode HLS original must start.", after: before) {
+                $0.event == "start" && $0.item == episode.item && $0.source == episode.source && $0.authorized
+            }
+            let session = try XCTUnwrap(opened.session)
+            sessions.append(session)
+            XCTAssertEqual(opened.status, 204)
+            XCTAssertEqual(opened.method, "Transcode")
+            XCTAssertEqual(opened.ticks, episode.startTicks)
+            _ = try await wait("Use the original Episode's exact EDL.", after: before) {
+                $0.event == "edl" && $0.item == episode.item && $0.source == episode.source && $0.status == 200 && $0.authorized
+            }
+            let manifest = try await wait("Open the authorized exact Episode master manifest.", after: before) {
+                $0.event == "secondaryHLSRoot" && $0.session == session && $0.status == 200
+            }
+            XCTAssertEqual(manifest.item, episode.item)
+            XCTAssertEqual(manifest.source, episode.source)
+            XCTAssertEqual(manifest.hlsAudioIndex, episode.primaryAudio)
+            XCTAssertEqual(manifest.hlsSubtitleIndex, encodedIndex)
+            XCTAssertTrue(manifest.authorized)
+            if encodedIndex >= 0 { XCTAssertEqual(manifest.hlsSubtitleMethod, "encode") }
+            remote.press(.playPause)
+            let paused = try await wait("One Siri Play/Pause parks this source on its original clock.", after: before) {
+                $0.event == "progress" && $0.session == session && $0.paused == true && $0.authorized
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(paused.ticks), episode.startTicks)
+            return session
+        }
+
+        func finish(_ episode: Stock.Episode, session: String) async throws {
+            XCTAssertTrue(close.exists, app.debugDescription)
+            for _ in 0..<3 where close.exists { remote.press(.menu) }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            _ = try await wait("Accept the original Episode's exact Stop.") {
+                $0.event == "stop" && $0.session == session && $0.item == episode.item
+                    && $0.source == episode.source && $0.authorized && $0.status == 204
+            }
+            _ = try await wait("Retire that exact old encoder.") {
+                $0.event == "encoderRelease" && $0.session == session && $0.authorized && $0.status == 204
+            }
+            XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        let secondary = element("playback.captions.secondary")
+        let primary = element("playback.captions.primary")
+        func chooseSecondary(_ track: Stock.Episode.Track?) {
+            app.openTVExternalSubtitles(with: remote)
+            select(secondary, down + up)
+            let choice = track.map { element("playback.captions.secondary.\($0.id)") }
+                ?? element("playback.captions.secondary.off")
+            if track != nil {
+                let frenchOption = element("playback.captions.secondary.\(french.id)")
+                XCTAssertTrue(frenchOption.waitForExistence(timeout: 6), app.debugDescription)
+                XCTAssertLessThan(choice.frame.midY, frenchOption.frame.midY, "The preferred language ranks the stock choices.")
+            }
+            select(choice, down + up)
+            if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+            XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(primary.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+        }
+
+        func saveCapture(_ screenshot: XCUIScreenshot, name: String) {
+            let attachment = XCTAttachment(screenshot: screenshot)
+            attachment.name = name
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        func verifyVisible(_ name: String) throws {
+            XCTAssertTrue(secondaryText.wait(for: \.label, toEqual: spanish.cue, timeout: 8), app.debugDescription)
+            let screenshot = XCUIScreen.main.screenshot()
+            let rendered = try measureCaptionGlyphs(secondaryText, screenshot: screenshot, in: app)
+            XCTAssertGreaterThan(rendered.pixels, 100)
+            saveCapture(screenshot, name: name)
+        }
+
+        let original = try await start(second, primary: "Off")
+        let initial = try await events()
+        XCTAssertFalse(initial.contains { $0.event == "subtitle" })
+        chooseSecondary(spanish)
+        try verifyVisible("Apple TV selected exact Spanish on the stock HLS Episode")
+        let afterBack = try await events()
+        XCTAssertEqual(afterBack.last { $0.event == "progress" && $0.session == original }?.paused, true)
+        remote.press(.playPause)
+        _ = try await wait("The first bare Siri Play/Pause after Back resumes the same Episode.", after: afterBack.count) {
+            $0.event == "progress" && $0.session == original && $0.paused == false && $0.authorized
+        }
+        try await finish(second, session: original)
+
+        let burned = try await start(second, primary: french.name, encodedIndex: french.id)
+        let burnedPicture = try await verifyAlternateAACVisibleText(french.cue, decoys: [spanish.cue])
+        saveCapture(burnedPicture, name: "Apple TV untouched stock burned-in French without secondary")
+        XCTAssertTrue(secondaryText.waitForNonExistence(timeout: 4), app.debugDescription)
+        try await finish(second, session: burned)
+
+        remote.press(.menu)
+        select(element("catalog.item.\(first.item)"), [.left, .left] + up + down)
+        let other = try await start(first, primary: "Off")
+        XCTAssertTrue(secondaryText.waitForNonExistence(timeout: 4), app.debugDescription)
+        try await finish(first, session: other)
+
+        remote.press(.menu)
+        select(element("catalog.item.\(second.item)"), [.right, .right] + down + up)
+        let restored = try await start(second, primary: "Off")
+        try verifyVisible("Apple TV restored exact Spanish on its own stock HLS Episode")
+        chooseSecondary(nil)
+        XCTAssertTrue(secondaryText.waitForNonExistence(timeout: 4), app.debugDescription)
+        try await finish(second, session: restored)
+        let staysOff = try await start(second, primary: "Off")
+        XCTAssertTrue(secondaryText.waitForNonExistence(timeout: 4), app.debugDescription)
+        try await finish(second, session: staysOff)
+
+        let result = try await events()
+        XCTAssertEqual(Set(sessions).count, 5)
+        for event in ["start", "stop", "encoderRelease"] {
+            XCTAssertEqual(result.filter { $0.event == event }.compactMap(\.session), sessions)
+        }
+        XCTAssertEqual(result.filter { $0.event == "edl" && $0.authorized && $0.status == 200 }.count, 5)
+        XCTAssertFalse(result.contains { $0.event == "stream" })
+        let reads = result.enumerated().filter { $0.element.event == "subtitle" }
+        XCTAssertEqual(reads.count, 2)
+        for (entry, session) in zip(reads, [original, restored]) {
+            XCTAssertTrue(entry.element.authorized)
+            XCTAssertEqual(entry.element.status, 200)
+            XCTAssertEqual(entry.element.item, second.item)
+            XCTAssertEqual(entry.element.source, second.source)
+            XCTAssertEqual(entry.element.subtitleIndex, spanish.id)
+            let root = try XCTUnwrap(result.firstIndex { $0.event == "secondaryHLSRoot" && $0.session == session })
+            let stop = try XCTUnwrap(result.firstIndex { $0.event == "stop" && $0.session == session })
+            XCTAssertLessThan(root, entry.offset)
+            XCTAssertLessThan(entry.offset, stop)
+        }
+    }
+
+    @MainActor
     func testStockAppleTVChoosesCurrentJellyfinHLSServerAudio() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
