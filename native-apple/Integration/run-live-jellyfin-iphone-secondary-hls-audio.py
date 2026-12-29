@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify stock iPhone HLS audio switching with a selected secondary SubRip."""
+"""Verify stock iPhone or Apple TV HLS audio switching with a selected secondary SubRip."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -20,7 +20,11 @@ from urllib.request import Request, urlopen
 NATIVE = Path(__file__).resolve().parents[1]
 SECONDARY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-secondary-choice.py"))
 AUDIO = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-hls-audio.py"))
-SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneHLSAudioRetainsExactSecondarySubtitle"
+IPHONE_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneHLSAudioRetainsExactSecondarySubtitle"
+TV_SELECTORS = [
+    "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinSecondaryHLSViewer",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVHLSAudioRetainsExactSecondarySubtitle",
+]
 
 
 def probe_stock(viewer, user, episode, audio, caption):
@@ -113,7 +117,7 @@ def prepare(address):
                    if row["Type"] == "Subtitle" and row["Language"] == "fra"]
     return {
         "owner": user, "item": episode["item"], "source": episode["source"], "title": episode["title"],
-        "series": stock["series"], "season": stock["season"], "startTicks": episode["startTicks"],
+        "series": stock["series"], "season": stock["season"], "library": stock["library"], "startTicks": episode["startTicks"],
         "audio": published, "caption": dict(episode["tracks"]["spa"], index=episode["tracks"]["spa"]["id"]),
         "bitmap": None, "decoyCaptionPath": wrong_path,
         "probe": probe_stock(viewer, user, episode, published, episode["tracks"]["spa"]["id"]),
@@ -131,7 +135,7 @@ class SecondaryAudioRelay(AUDIO["AudioRelay"]):
             if payload.get("AudioStreamIndex") == server.stock["audio"][1]:
                 with server.lock:
                     server.candidate_count += 1
-                    self.mismatches_caption = server.candidate_count == 1
+                    self.mismatches_caption = server.candidate_count < server.refused_candidate
         if self.command == "POST" and path == "/Sessions/Playing/Stopped":
             report = json.loads(body)
             with server.lock:
@@ -139,15 +143,16 @@ class SecondaryAudioRelay(AUDIO["AudioRelay"]):
                 exact = original and report["PlaySessionId"] == original["session"] and report["ItemId"] == original["item"] \
                     and report["MediaSourceId"] == original["source"]
                 phase = server.candidate_count
-                if exact and phase >= 2:
+                if exact and phase >= server.refused_candidate:
                     server.receipt["events"].append(dict(original, event="stopPending", ticks=report["PositionTicks"], ordinal=phase))
-            if exact and (phase == 2 or phase == 3 and not server.released.wait(timeout=25)):
+            if exact and (phase == server.refused_candidate or phase > server.refused_candidate and not server.released.wait(timeout=25)):
                 self.observe_response(path, query, body, 409)
                 return 409
         if self.command == "DELETE" and path == "/Videos/ActiveEncodings":
             with server.lock:
                 original = next((row for row in server.receipt["events"] if row["event"] == "start"), None)
-                held = original and query.get("playsessionid") == original["session"] and server.candidate_count == 3
+                held = (original and query.get("playsessionid") == original["session"]
+                        and server.candidate_count > server.refused_candidate)
                 if held:
                     server.receipt["events"].append(dict(original, event="encoderPending"))
             if held and not server.released_next_encoder.wait(timeout=25):
@@ -168,31 +173,36 @@ def verify(args, address, stock, password):
         relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
                          "audioIndices": stock["audio"], "mismatchedCaptions": 0, "viewerConfigurationWrites": 0}
         relay.tokens, relay.closing, relay.candidate_count = set(), False, 0
+        relay.refused_candidate = 1 if args.apple_tv else 2
         relay.next_stop_session = None
         relay.quality_stop = relay.inline_scrub = relay.inline_capture = None
         relay.recognizes_subtitle_reads = True
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         fixture = {key: stock[key] for key in ("item", "source", "series", "season", "title", "startTicks", "audio", "caption")}
+        scheme = "MoonfinNativeTV" if args.apple_tv else "MoonfinNative"
+        selectors = TV_SELECTORS if args.apple_tv else [IPHONE_SELECTOR]
+        fixture_variable = "MOONFIN_TV_SECONDARY_HLS_AUDIO" if args.apple_tv else "MOONFIN_IPHONE_SECONDARY_HLS_AUDIO"
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": SECONDARY["VIEWER"],
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-            "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_HLS_AUDIO": json.dumps(fixture),
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
+            "TEST_RUNNER_" + fixture_variable: json.dumps(fixture),
         })
         try:
             subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", f"id={args.device}",
+                "-scheme", scheme, "-destination", f"id={args.device}",
                 "-jobs", "3", "-parallel-testing-enabled", "NO", "-derivedDataPath", str(args.derived_data),
                 "-resultBundlePath", str(args.result_bundle), "CODE_SIGN_IDENTITY=-",
-                "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{SELECTOR}",
+                "COMPILER_INDEX_STORE_ENABLE=NO", *(f"-only-testing:{selector}" for selector in selectors),
             ], env=env, check=True)
             result = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
             ]))
-            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (1, 0, 0)
+            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(selectors), 0, 0)
         finally:
             relay.closing = True
             relay.released.set()
@@ -205,6 +215,7 @@ def verify(args, address, stock, password):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
+    parser.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)

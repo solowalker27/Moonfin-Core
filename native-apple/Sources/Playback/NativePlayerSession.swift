@@ -3771,15 +3771,13 @@ final class NativePlayerSession {
 
     private var activeJellyfinHLSAudioSecondarySubtitle: PlaybackSubtitleTrack? {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, request.isEpisode,
-              request.trackSelection?.subtitles == .off, selectedExternalSubtitle == nil,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard request.isEpisode, request.trackSelection?.subtitles == .off, selectedExternalSubtitle == nil,
               let stream, let id = selectedSecondaryExternalSubtitle, secondarySubtitleCues != nil,
               secondarySubtitleScope != nil else { return nil }
         let matches = stream.verifiedJellyfinHLSSecondarySubRip.filter { $0.id == id }
         return matches.count == 1 ? matches.first : nil
-        #else
-        return nil
-        #endif
     }
 
     private enum JellyfinHLSAudioSubtitle: Equatable {
