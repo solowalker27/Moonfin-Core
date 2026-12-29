@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Series Add to Playlist | Audit Jellyfin's stock ordered episode expansion for exact private destinations | Verify full authorized membership, duplicates and already-present episodes, and native Siri return. |
+| Jellyfin iPhone Series Library card actions | Reuse verified native Series playback, mutations and owned playlist expansion | Verify touch context, exact episode and ordered membership, dismissal and same-card Back. |
 | Jellyfin Apple TV standalone Guide Record the current airing | Reuse verified Record Now and native Siri confirmation | Verify exact active recording, fresh Guide and one Menu back to the same airing. |
 | Jellyfin iPhone Direct Play with explicit AAC on an alternate Movie edition | Audit exact authorized original, edition scope and versioned EDL | Verify selected source, audible track, and safe fallback with unchanged sibling editions. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Series Add to Playlist, `5b817269d`. Two signed stock checks verified 67 authorized episodes append in exact order after 62 existing entries, preserving duplicate occurrences. A refused read after the one accepted write recovered through read-only Verify. Siri focus returned to the exact Series. A separate probe excluded blocked and removed episodes. Dedicated resources were retired.
 
 - Jellyfin iPhone standalone Guide Record the current airing, `8ff0c7bc5`. The signed stock workflow verified one exact active recording, a growing file, fresh Guide status, and Watch Live and Cancel Recording. Dismissal, refused access and the simulated Future Only choice made no timer write. A clean exact build passed after a mixed-build attempt crashed before reaching Guide. Dedicated resources were retired.
 
@@ -881,7 +883,7 @@ Exit when the top playback routes pass signed iPhone tests and the stock media c
 - [ ] Broaden Discover, Requests and Calendar. Verify remaining server slider types, advanced Calendar options, Seerr administration, issue notifications and terminated-app notification actions. Cover physical notification delivery and exact deep links.
 - [ ] Finish multi-device viewing and remote control. Reproduce any Jellyfin SyncPlay reconnect failure, verify Jellyfin in-player controls and companions on separate devices, and expand authorized remote navigation. Include drift, interrupted playback, late join and authority changes.
 
-- [ ] Verify Jellyfin Series Add to Playlist as a complete episode expansion. Stock Jellyfin 12.4 stores the selected Series as its ordered episodes. Cover exact authorized membership, order and already-present episodes before enabling the Series action in native catalog menus.
+- [ ] Extend verified Jellyfin Series Add to Playlist to remaining eligible native catalog menus. Signed Apple TV Library verifies ordered expansion, duplicates and read-only recovery. Keep exact owner authorization and complete episode membership on each added route.
 
 Exit with signed navigation and accessibility proof across provider/account transitions, stock sessions for provider-dependent changes, and matched fixture or device proof for external integrations.
 
