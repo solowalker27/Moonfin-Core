@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify iPhone linked Movie and Series grouping across two disposable stock Jellyfin servers."""
+"""Verify native linked Movie and Series grouping across two disposable stock Jellyfin servers."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -22,6 +22,10 @@ UI = "MoonfinNativeUITests/FederatedSearchUITests/testStockIPhoneLinkedJellyfinG
 MODEL = "MoonfinNativeTests/FederatedLibraryTests/"
 TESTS = [UI, MODEL + "testGroupingKeepsEqualItemIDsScopedToTheirOwningProfiles",
          MODEL + "testGroupingMetadataUsesTheExactLinkedJellyfinViewerAndParent"]
+TV_TESTS = [
+    "MoonfinNativeTVTests/JellyfinTVHomeMediaBarFixtureTests/testSeedStockJellyfinLinkedLibraryViewers",
+    "MoonfinNativeTVUITests/FederatedSearchUITests/testStockAppleTVLinkedJellyfinGroupsMoviesAndSeriesByTheOwningProfile",
+]
 
 
 class GroupingRelay(BROWSE["LibraryRelay"]):
@@ -44,6 +48,12 @@ class GroupingRelay(BROWSE["LibraryRelay"]):
         return None
 
     def observe_response(self, path, query, body, status):
+        item = path.rsplit("/", 1)[-1]
+        if self.command == "GET" and "/Items/" in path and item in self.server.leads:
+            with self.server.lock:
+                self.server.receipt["details"].append(dict(
+                    item=item, authorized=bool(self.is_viewer(path.rsplit("/", 1)[0])), status=status,
+                ))
         if path.startswith(("/Sessions/Playing", "/Videos/")) or path.endswith("/PlaybackInfo"):
             with self.server.lock:
                 self.server.receipt["transport"] += 1
@@ -171,7 +181,8 @@ def stock_server(root, role, template, key):
             relay.lock = Lock()
             relay.released = Event()
             relay.tokens = set()
-            relay.receipt = dict(pages=[], disallowed=0, transport=0, writes=0)
+            relay.leads = set(ids.values())
+            relay.receipt = dict(pages=[], details=[], disallowed=0, transport=0, writes=0)
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
             try:
@@ -186,10 +197,12 @@ def stock_server(root, role, template, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--derived-data", required=True, type=Path)
     parser.add_argument("--result-bundle", required=True, type=Path)
     parser.add_argument("--receipt", required=True, type=Path)
     args = parser.parse_args()
+    scheme, tests = ("MoonfinNativeTV", TV_TESTS) if args.apple_tv else ("MoonfinNative", TESTS)
     with TemporaryDirectory(prefix="moonfin-stock-linked-library-") as temporary, ExitStack() as stack:
         root = Path(temporary)
         template = BROWSE["create_playback_template"](root)
@@ -199,21 +212,25 @@ def main():
         print("Two stock Jellyfin 12.4.0 servers verified equal Movie/Series IDs, distinct ordinary viewers, "
               "exact metadata, two authorized pages each, and an excluded library.", flush=True)
         environment = dict(os.environ, TEST_RUNNER_MOONFIN_LINKED_GROUPS_KEY=key)
-        for role, (relay, password, _, _) in roles.items():
+        for role, (relay, password, ids, viewer) in roles.items():
             prefix = f"TEST_RUNNER_MOONFIN_LINKED_GROUPS_{role.upper()}_"
             environment[prefix + "URL"] = f"http://127.0.0.1:{relay.server_port}"
             environment[prefix + "PASSWORD"] = password
+            if args.apple_tv:
+                environment[prefix + "VIEWER"] = viewer
+                environment[prefix + "MOVIE"] = ids["Movie"]
+                environment[prefix + "SERIES"] = ids["Series"]
         try:
             subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                *("-only-testing:" + test for test in TESTS),
+                *("-only-testing:" + test for test in tests),
             ], env=environment, check=True)
             report = json.loads(subprocess.check_output(
                 ["xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle)]))
-            assert (report["passedTests"], report["failedTests"], report["skippedTests"]) == (len(TESTS), 0, 0)
+            assert (report["passedTests"], report["failedTests"], report["skippedTests"]) == (len(tests), 0, 0)
             for relay, _, _, _ in roles.values():
                 assert not (relay.receipt["disallowed"] or relay.receipt["transport"] or relay.receipt["writes"])
         finally:

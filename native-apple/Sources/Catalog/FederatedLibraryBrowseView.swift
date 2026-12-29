@@ -13,7 +13,7 @@ struct FederatedLibraryBrowseView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var selectedCategory: String?
     #else
-    @FocusState private var focusedCard: FederatedLibrary.Card.ID?
+    @FocusState private var focusedCard: CardOccurrence?
     @State private var deferredTVJump: JumpRequest?
     #endif
     @AppStorage(LibraryBrowsingPreferences.storageKey) private var browsingData = Data()
@@ -63,6 +63,13 @@ struct FederatedLibraryBrowseView: View {
         let cardID: FederatedLibrary.Card.ID
     }
 
+    #if os(tvOS)
+    private struct CardOccurrence: Hashable {
+        let cardID: FederatedLibrary.Card.ID
+        let category: String?
+    }
+    #endif
+
     private var scope: LibraryBrowsingPreferences.Scope {
         .init(accountID: catalog.server?.session.accountID ?? "", libraryID: "moonfin-merged-\(group.kind.rawValue)", genreID: nil)
     }
@@ -83,11 +90,9 @@ struct FederatedLibraryBrowseView: View {
 
     private var canGroupLibrary: Bool {
         #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone && isAuthorized && accounts.active == catalog.server?.session
-            && group.isJellyfinGroup
-        #else
-        false
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
         #endif
+        return isAuthorized && accounts.active == catalog.server?.session && group.isJellyfinGroup
     }
 
     private var activeGrouping: LibraryBrowsingPreferences.Grouping { canGroupLibrary ? options.grouping : .none }
@@ -127,36 +132,19 @@ struct FederatedLibraryBrowseView: View {
                 ContentUnavailableView("Open Servers Have Changed", systemImage: "server.rack",
                                        description: Text("Return to Libraries to see the servers you can browse."))
             } else {
-                ScrollViewReader { proxy in
-                    catalogScroll
-                        #if os(iOS)
-                        .onChange(of: selectedCategory) { _, _ in
-                            if showsGroupedResults { proxy.scrollTo("catalog.merged.grouped-top", anchor: .top) }
-                        }
-                        .onChange(of: activeGrouping) { _, _ in
-                            selectedCategory = nil
-                            if showsGroupedResults { proxy.scrollTo("catalog.merged.grouped-top", anchor: .top) }
-                        }
-                        .onChange(of: accounts.activeProfileRevision) { _, _ in selectedCategory = nil }
-                        #endif
-                        .task(id: scrollTarget) {
-                            guard let target = scrollTarget else { return }
-                            await Task.yield()
-                            guard !Task.isCancelled, target == scrollTarget, target.jump == loadRequest.jump else { return }
-                            proxy.scrollTo(target.cardID, anchor: .top)
-                            #if os(tvOS)
-                            await Task.yield()
-                            if !Task.isCancelled, target == scrollTarget, target.jump == loadRequest.jump {
-                                focusedCard = target.cardID
-                            }
-                            #endif
-                        }
-                }
-                .searchable(text: $search, prompt: "Filter \(group.kind.title)")
                 #if os(iOS)
-                .toolbar { browseActions }
-                .refreshable { retryRequest += 1 }
+                catalogReader
+                    .searchable(text: $search, prompt: "Filter \(group.kind.title)")
+                    .toolbar { browseActions }
+                    .refreshable { retryRequest += 1 }
                 #else
+                Group {
+                    if canGroupLibrary {
+                        catalogReader
+                    } else {
+                        catalogReader.searchable(text: $search, prompt: "Filter \(group.kind.title)")
+                    }
+                }
                 .sheet(isPresented: $showsAlphabetPicker, onDismiss: {
                     guard let selection = deferredTVJump else { return }
                     deferredTVJump = nil
@@ -178,28 +166,62 @@ struct FederatedLibraryBrowseView: View {
         .task(id: facetSources) { await facetOptions.load(sources: facetSources) }
     }
 
+    private var catalogReader: some View {
+        ScrollViewReader { proxy in
+            catalogScroll
+                #if os(iOS)
+                .onChange(of: selectedCategory) { _, _ in
+                    if showsGroupedResults { proxy.scrollTo("catalog.merged.grouped-top", anchor: .top) }
+                }
+                .onChange(of: accounts.activeProfileRevision) { _, _ in selectedCategory = nil }
+                #endif
+                .onChange(of: activeGrouping) { _, _ in
+                    #if os(iOS)
+                    selectedCategory = nil
+                    #endif
+                    if showsGroupedResults { proxy.scrollTo("catalog.merged.grouped-top", anchor: .top) }
+                }
+                .task(id: scrollTarget) {
+                    guard let target = scrollTarget else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, target == scrollTarget, target.jump == loadRequest.jump else { return }
+                    proxy.scrollTo(target.cardID, anchor: .top)
+                    #if os(tvOS)
+                    await Task.yield()
+                    if !Task.isCancelled, target == scrollTarget, target.jump == loadRequest.jump {
+                        focusedCard = CardOccurrence(cardID: target.cardID, category: nil)
+                    }
+                    #endif
+                }
+        }
+    }
+
     private var catalogScroll: some View {
         let cards = visibleCards
         let currentSnapshot = loadedOptions == query.options ? snapshot : nil
-        #if os(iOS)
         let groups = LibraryTitleGroup.sections(for: cards, grouping: activeGrouping) { $0.primary.item }
+        #if os(iOS)
         let selected = groups.first { $0.id == selectedCategory } ?? groups.first
-        #else
-        let selected: LibraryTitleGroup<FederatedLibrary.Card>? = nil
         #endif
         return ScrollView {
-            #if os(iOS)
             if showsGroupedResults {
                 Color.clear.frame(height: 0).accessibilityHidden(true).id("catalog.merged.grouped-top")
             }
-            #endif
             if let currentSnapshot, currentSnapshot.failedServerCount > 0, !currentSnapshot.allSourcesUnavailable {
                 Label("Some servers couldn’t be browsed.", systemImage: "wifi.exclamationmark")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
             if !cards.isEmpty {
+                #if os(tvOS)
+                if showsGroupedResults {
+                    groupedResults(groups)
+                } else {
+                    results(cards, category: nil)
+                }
+                #else
                 results(selected?.items ?? cards, category: selected?.id)
+                #endif
             } else if loading {
                 ProgressView("Loading Titles")
             } else if currentSnapshot?.allSourcesUnavailable == true {
@@ -226,11 +248,18 @@ struct FederatedLibraryBrowseView: View {
         .contentMargins(.bottom, CatalogLayout.inset, for: .scrollContent)
         #if os(tvOS)
         .safeAreaInset(edge: .top, spacing: 0) {
-            HStack(spacing: CatalogLayout.spacing) { browseActions }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, CatalogLayout.inset)
-                .padding(.vertical, 8)
-                .focusSection()
+            HStack(spacing: CatalogLayout.spacing) {
+                browseActions
+                if canGroupLibrary {
+                    TextField("Search", text: $search)
+                        .frame(maxWidth: 460)
+                        .accessibilityIdentifier("catalog.merged.search")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, CatalogLayout.inset)
+            .padding(.vertical, 8)
+            .focusSection()
         }
         #else
         .safeAreaInset(edge: .top, spacing: 0) {
@@ -247,33 +276,59 @@ struct FederatedLibraryBrowseView: View {
         #endif
     }
 
+    #if os(tvOS)
+    private func groupedResults(_ sections: [LibraryTitleGroup<FederatedLibrary.Card>]) -> some View {
+        LazyVStack(alignment: .leading, spacing: CatalogLayout.spacing) {
+            ForEach(sections) { section in
+                let identifier = "catalog.merged.\(section.id)"
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(section.title)
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier(identifier)
+                        .padding(.horizontal, CatalogLayout.inset)
+                    NativeHomeMediaRow(items: section.items, style: .classic, prefersWide: false,
+                                       identifier: identifier, media: \.primary.item) { card, _, _ in
+                        posterCard(card, category: section.id)
+                    }
+                }
+                .focusSection()
+            }
+        }
+    }
+    #endif
+
+    private func posterCard(_ card: FederatedLibrary.Card, category: String?) -> some View {
+        let hit = card.primary
+        return VStack(alignment: .leading, spacing: 5) {
+            cardFocus(card.id, category: category) {
+                MediaTile(catalog: catalog(for: hit), item: hit.item,
+                          accessibilityID: groupedCardIdentifier(hit.id, category: category)) { _ in select(hit) }
+                    .accessibilityHint(location(of: card))
+            }
+            Text(location(of: card))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .accessibilityHidden(true)
+        }
+        .id(card.id)
+        .contextMenu { copyActions(card) }
+    }
+
     @ViewBuilder private func results(_ cards: [FederatedLibrary.Card], category: String?) -> some View {
         switch options.layout {
         case .grid:
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing)], spacing: 22) {
                 ForEach(cards) { card in
-                    let hit = card.primary
-                    VStack(alignment: .leading, spacing: 5) {
-                        cardFocus(card.id) {
-                            MediaTile(catalog: catalog(for: hit), item: hit.item,
-                                      accessibilityID: groupedCardIdentifier(hit.id, category: category)) { _ in select(hit) }
-                                .accessibilityHint(location(of: card))
-                        }
-                        Text(location(of: card))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                            .accessibilityHidden(true)
-                    }
-                    .id(card.id)
-                    .contextMenu { copyActions(card) }
+                    posterCard(card, category: category)
                 }
             }
         case .list:
             LazyVStack(spacing: 12) {
                 ForEach(cards) { card in
                     let hit = card.primary
-                    cardFocus(card.id) {
+                    cardFocus(card.id, category: category) {
                         Button {
                             select(hit)
                         } label: {
@@ -307,9 +362,10 @@ struct FederatedLibraryBrowseView: View {
         return "catalog.merged.\(category).owner.\(owner).item.\(id.item)"
     }
 
-    private func cardFocus<Content: View>(_ id: FederatedLibrary.Card.ID, @ViewBuilder content: () -> Content) -> some View {
+    private func cardFocus<Content: View>(_ id: FederatedLibrary.Card.ID, category: String?,
+                                         @ViewBuilder content: () -> Content) -> some View {
         #if os(tvOS)
-        content().focused($focusedCard, equals: id)
+        content().focused($focusedCard, equals: CardOccurrence(cardID: id, category: category))
         #else
         content()
         #endif
@@ -317,9 +373,11 @@ struct FederatedLibraryBrowseView: View {
 
     @ViewBuilder private var browseActions: some View {
         Menu("View Options", systemImage: "line.3.horizontal.decrease") {
-            Picker("View As", selection: preference(\.layout)) {
-                ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
-            }
+            #if os(tvOS)
+            if !showsGroupedResults { layoutPicker }
+            #else
+            layoutPicker
+            #endif
             if canGroupLibrary { LibraryGroupByMenu(grouping: preference(\.grouping)) }
             LibrarySortMenu(selection: preference(\.sort), supportsCriticRating: group.supportsCriticRating)
             if alphabetApplies { Toggle("Show Alphabet", isOn: preference(\.showsAlphabet)) }
@@ -351,6 +409,12 @@ struct FederatedLibraryBrowseView: View {
                     alphabetPicker.presentationDetents([.medium])
                 }
                 #endif
+        }
+    }
+
+    private var layoutPicker: some View {
+        Picker("View As", selection: preference(\.layout)) {
+            ForEach(LibraryBrowsingPreferences.Layout.allCases) { Text($0.rawValue).tag($0) }
         }
     }
 

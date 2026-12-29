@@ -200,7 +200,6 @@ struct LibrariesView: View {
             }
         }
         .navigationDestination(for: LibriVoxRoute.self) { LibriVoxDestinationView(route: $0) }
-        #if os(iOS)
         .navigationDestination(for: FederatedLibrary.Kind.self) { kind in
             if let group = discovery?.groups.first(where: { $0.kind == kind }) {
                 FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
@@ -209,7 +208,6 @@ struct LibrariesView: View {
                                        description: Text("Return to Libraries to see the servers you can browse."))
             }
         }
-        #endif
         .navigationDestination(for: LibraryListKind.self) { kind in
             if let server = catalog.server, usesTypedSavedList(kind, server: server),
                accounts.active == server.session, kidsModePolicy.allows(.libraries) {
@@ -267,16 +265,20 @@ struct LibrariesView: View {
 
     @ViewBuilder private func mergedGroupLink(_ group: FederatedLibrary.Group) -> some View {
         let label = Label(group.kind.title, systemImage: group.kind.icon)
-        let destination = FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone && group.isJellyfinGroup {
+        let supportsGroupedRoute = UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        let supportsGroupedRoute = true
+        #endif
+        if supportsGroupedRoute && group.isJellyfinGroup {
             NavigationLink(value: group.kind) { label }
         } else {
-            NavigationLink { destination } label: { label }
+            NavigationLink {
+                FederatedLibraryBrowseView(group: group, catalog: catalog, accounts: accounts, open: open)
+            } label: {
+                label
+            }
         }
-        #else
-        NavigationLink { destination } label: { label }
-        #endif
     }
 
     private func loadMergedLibraries(_ sources: [ServerSession]) async {

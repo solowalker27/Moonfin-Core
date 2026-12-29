@@ -2077,6 +2077,45 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         XCTAssertEqual(accounts.active, owner)
     }
 
+    func testSeedStockJellyfinLinkedLibraryViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LINKED_GROUPS_KEY"] != nil else {
+            throw XCTSkip("Run with the two disposable stock Jellyfin library grouping servers.")
+        }
+        func signIn(_ role: String) async throws -> ServerSession {
+            let prefix = "MOONFIN_LINKED_GROUPS_\(role.uppercased())_"
+            let address = try XCTUnwrap(environment[prefix + "URL"].flatMap(URL.init(string:)))
+            XCTAssertEqual(address.host, "127.0.0.1")
+            let password = try XCTUnwrap(environment[prefix + "PASSWORD"])
+            let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "fixture-viewer",
+                                                      password: password, deviceID: "moonfin-stock-linked-grouping-tv")
+            XCTAssertEqual(viewer.userID, environment[prefix + "VIEWER"])
+            XCTAssertEqual(viewer.serverName, role + " Group")
+            return viewer
+        }
+        let origin = try await signIn("Origin")
+        let owner = try await signIn("Owner")
+        XCTAssertNotEqual(origin.accountID, owner.accountID)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "mergeOpenServerLibraries")
+        defaults.removeObject(forKey: LibraryBrowsingPreferences.storageKey)
+        var bar = NativeMediaBarPreferences(data: Data())
+        for viewer in [origin, owner] { bar.set(.off, for: viewer.accountID) }
+        defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
+
+        let accounts = Accounts(demo: false, defaults: defaults)
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1"
+            && [origin.serverName, owner.serverName].contains(saved.serverName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(origin)
+        try accounts.add(owner)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, owner)
+    }
+
     func testSeedStockJellyfinMergedHomeViewers() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let scenario = environment["MOONFIN_TV_MERGED_HOME_CASE"] else {

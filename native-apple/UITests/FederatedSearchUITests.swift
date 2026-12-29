@@ -3943,3 +3943,286 @@ final class FederatedSearchUITests: XCTestCase {
     }
 }
 #endif
+
+#if os(tvOS)
+final class FederatedSearchUITests: XCTestCase {
+    // Pinned merged Browse supports the same four flat Movie and Series groupings as local Browse.
+    @MainActor
+    func testStockAppleTVLinkedJellyfinGroupsMoviesAndSeriesByTheOwningProfile() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LINKED_GROUPS_"
+        guard let origin = environment[prefix + "ORIGIN_URL"].flatMap(URL.init(string:)),
+              let owner = environment[prefix + "OWNER_URL"].flatMap(URL.init(string:)),
+              origin.host == "127.0.0.1", owner.host == "127.0.0.1", origin.port != owner.port,
+              let key = environment[prefix + "KEY"],
+              let movieID = environment[prefix + "ORIGIN_MOVIE"], let seriesID = environment[prefix + "ORIGIN_SERIES"] else {
+            throw XCTSkip("Run the two disposable stock Jellyfin Apple TV linked library fixtures and hosted seed.")
+        }
+        XCTAssertEqual(movieID, environment[prefix + "OWNER_MOVIE"])
+        XCTAssertEqual(seriesID, environment[prefix + "OWNER_SERIES"])
+        continueAfterFailure = false
+
+        struct Receipt: Decodable {
+            struct Page: Decodable, Equatable {
+                let kind: String
+                let offset: Int
+                let authorized: Bool
+                let fields: String
+                let recursive: String
+                let type: String
+            }
+            struct Detail: Decodable, Equatable {
+                let item: String
+                let authorized: Bool
+                let status: Int
+            }
+            let pages: [Page]
+            let details: [Detail]
+            let disallowed: Int
+            let transport: Int
+            let writes: Int
+        }
+        func receipt(_ server: URL) async throws -> Receipt {
+            var request = URLRequest(url: server.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func received(_ server: URL, when ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var state = try await receipt(server)
+            while !ready(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                state = try await receipt(server)
+            }
+            XCTAssertTrue(ready(state), "Expected the exact authorized stock Jellyfin receipt.")
+            return state
+        }
+        func expectBothCursors(_ kind: String, type: String) async throws {
+            for server in [origin, owner] {
+                let state = try await received(server) { $0.pages.contains { $0.kind == kind && $0.offset == 60 } }
+                let pages = state.pages.filter { $0.kind == kind }
+                XCTAssertEqual(pages.map(\.offset), [0, 60])
+                XCTAssertTrue(pages.allSatisfy { $0.authorized && $0.type == type && $0.recursive == "true" &&
+                    Set($0.fields.split(separator: ",")).isSuperset(of: ["Genres", "Studios"]) })
+            }
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        let search = element("Search")
+        let settings = element("Settings")
+        let viewOptions = element("catalog.merged.view-options")
+        let group = element("Group By")
+        let details = app.navigationBars["Details"]
+        func focusContains(_ match: (any XCUIElementSnapshot) -> Bool) -> Bool {
+            guard let snapshot = try? app.snapshot() else { return false }
+            func contains(_ item: any XCUIElementSnapshot) -> Bool {
+                match(item) || item.children.contains(where: contains)
+            }
+            var pending: [(any XCUIElementSnapshot, (any XCUIElementSnapshot)?)] = [(snapshot, nil)]
+            while let (item, focusContainer) = pending.popLast() {
+                let container = [.cell, .button].contains(item.elementType) ? item : focusContainer
+                if item.hasFocus && (contains(item) || (container.map(contains) ?? false)) { return true }
+                pending.append(contentsOf: item.children.map { ($0, container) })
+            }
+            return false
+        }
+        func focused(_ target: XCUIElement) -> Bool {
+            guard target.exists else { return false }
+            if target.hasFocus || target.otherElements.allElementsBoundByAccessibilityElement.contains(where: { $0.exists && $0.hasFocus }) {
+                return true
+            }
+            let identifier = target.identifier
+            return !identifier.isEmpty && focusContains { $0.identifier == identifier }
+        }
+        func menuFocused(_ title: String) -> Bool { focusContains { $0.label == title || $0.identifier == title } }
+        func focusTab(_ target: XCUIElement) {
+            XCTAssertTrue(target.waitForExistence(timeout: 10), app.debugDescription)
+            let tabs = [home, libraries, settings, search]
+            let position = tabs.firstIndex(of: target) ?? 0
+            for _ in 0..<8 where !tabs.contains(where: focused) { remote.press(.up) }
+            for _ in 0..<5 where !focused(target) {
+                remote.press((tabs.firstIndex(where: focused) ?? 0) > position ? .left : .right)
+            }
+            XCTAssertTrue(focused(target), app.debugDescription)
+        }
+        func switchViewer(to server: String) {
+            focusTab(settings)
+            let chooser = element("Switch or Add Account")
+            if !chooser.waitForExistence(timeout: 2) { remote.press(.select) }
+            for _ in 0..<18 where !menuFocused("Switch or Add Account") { remote.press(.down) }
+            XCTAssertTrue(menuFocused("Switch or Add Account"), app.debugDescription)
+            remote.press(.select)
+            let profile = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", server)).firstMatch
+            XCTAssertTrue(profile.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !focusContains({ $0.label.contains(server) }) { remote.press(.down) }
+            for _ in 0..<8 where !focusContains({ $0.label.contains(server) }) { remote.press(.up) }
+            XCTAssertTrue(focusContains { $0.label.contains(server) }, app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(profile.waitForNonExistence(timeout: 10), app.debugDescription)
+        }
+        func openMerged(_ kind: String) {
+            let entry = element("catalog.merged-library." + kind)
+            focusTab(libraries)
+            if !entry.waitForExistence(timeout: 3) { remote.press(.select) }
+            XCTAssertTrue(entry.waitForExistence(timeout: 18), app.debugDescription)
+            for _ in 0..<7 where !focused(entry) { remote.press(.down) }
+            for _ in 0..<7 where !focused(entry) { remote.press(.up) }
+            XCTAssertTrue(focused(entry), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(viewOptions.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(element("catalog.merged.search").exists, app.debugDescription)
+        }
+        func groupBy(_ title: String) {
+            for _ in 0..<12 where !focused(viewOptions) {
+                if focused(libraries) { remote.press(.down) }
+                else if focused(element("catalog.alphabet.jump")) || focused(element("catalog.merged.search")) { remote.press(.left) }
+                else { remote.press(.up) }
+            }
+            XCTAssertTrue(focused(viewOptions), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(group.waitForExistence(timeout: 5),
+                          "View Options needs Group By on all-Jellyfin linked Movie and Series libraries.")
+            for _ in 0..<9 where !menuFocused("Group By") { remote.press(.down) }
+            XCTAssertTrue(menuFocused("Group By"), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(element(title).waitForExistence(timeout: 5), app.debugDescription)
+            for _ in 0..<7 where !menuFocused(title) { remote.press(.down) }
+            for _ in 0..<7 where !menuFocused(title) { remote.press(.up) }
+            XCTAssertTrue(menuFocused(title), app.debugDescription)
+            remote.press(.select)
+            let sort = element("Sort By")
+            if !sort.waitForNonExistence(timeout: 1) { remote.press(.menu) }
+            XCTAssertTrue(sort.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func card(_ section: String, id: String, title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label BEGINSWITH %@",
+                "catalog.merged." + section + ".owner.", ".item." + id, title)).firstMatch
+        }
+        func expectRail(_ section: String) {
+            let heading = app.staticTexts["catalog.merged." + section].firstMatch
+            if !heading.waitForExistence(timeout: 3) {
+                for _ in 0..<8 where !heading.exists { remote.press(.down) }
+            }
+            XCTAssertTrue(heading.exists, app.debugDescription)
+        }
+        func expectPair(_ kind: String, id: String, section: String) {
+            expectRail(section)
+            let local = card(section, id: id, title: "AA Origin " + kind)
+            let foreign = card(section, id: id, title: "AA Owner " + kind)
+            XCTAssertTrue(local.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(foreign.exists, app.debugDescription)
+            XCTAssertNotEqual(local.identifier, foreign.identifier)
+        }
+        func leaveMerged() {
+            remote.press(.menu)
+            XCTAssertTrue(viewOptions.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        switchViewer(to: "Origin Group")
+        openMerged("movies")
+        groupBy("Genres")
+        try await expectBothCursors("movies", type: "Movie")
+        expectPair("Movie", id: movieID, section: "genre.Action")
+        expectPair("Movie", id: movieID, section: "genre.Comedy")
+        groupBy("Parental Rating")
+        expectRail("rating.G")
+        XCTAssertTrue(card("rating.G", id: movieID, title: "AA Origin Movie").exists, app.debugDescription)
+        expectRail("rating.R")
+        XCTAssertTrue(card("rating.R", id: movieID, title: "AA Owner Movie").exists, app.debugDescription)
+        groupBy("Decade (Year)")
+        expectPair("Movie", id: movieID, section: "decade.2010")
+        groupBy("Studio")
+        expectPair("Movie", id: movieID, section: "studio.A24")
+        expectPair("Movie", id: movieID, section: "studio.Warner Bros.")
+        leaveMerged()
+
+        openMerged("tvshows")
+        XCTAssertFalse(app.staticTexts["catalog.merged.studio.A24"].exists, "Movies and Series keep separate grouping preferences.")
+        groupBy("Parental Rating")
+        try await expectBothCursors("tvshows", type: "Series")
+        expectRail("rating.TV-G")
+        XCTAssertTrue(card("rating.TV-G", id: seriesID, title: "AA Origin Series").exists, app.debugDescription)
+        expectRail("rating.TV-MA")
+        XCTAssertTrue(card("rating.TV-MA", id: seriesID, title: "AA Owner Series").exists, app.debugDescription)
+        groupBy("Decade (Year)")
+        expectPair("Series", id: seriesID, section: "decade.2010")
+        groupBy("Studio")
+        expectPair("Series", id: seriesID, section: "studio.A24")
+        groupBy("Genres")
+        expectPair("Series", id: seriesID, section: "genre.Action")
+        expectPair("Series", id: seriesID, section: "genre.Comedy")
+
+        leaveMerged()
+        switchViewer(to: "Owner Group")
+        openMerged("tvshows")
+        XCTAssertTrue(app.buttons["AA Owner Series"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["catalog.merged.genre.Action"].exists, "The owning viewer starts with its own flat preference.")
+        leaveMerged()
+
+        switchViewer(to: "Origin Group")
+        openMerged("movies")
+        expectPair("Movie", id: movieID, section: "studio.A24")
+        leaveMerged()
+        openMerged("tvshows")
+        expectPair("Series", id: seriesID, section: "genre.Action")
+        expectPair("Series", id: seriesID, section: "genre.Comedy")
+
+        let first = card("genre.Action", id: seriesID, title: "AA Origin Series")
+        let exact = card("genre.Comedy", id: seriesID, title: "AA Origin Series")
+        let foreign = card("genre.Comedy", id: seriesID, title: "AA Owner Series")
+        for _ in 0..<7 where !focused(exact) && !focused(foreign) { remote.press(.down) }
+        if focused(foreign) { remote.press(exact.frame.minX > foreign.frame.minX ? .right : .left) }
+        XCTAssertTrue(focused(exact), app.debugDescription)
+        XCTAssertFalse(focused(first), app.debugDescription)
+        let before = try await receipt(origin)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["AA Origin Series"].exists, app.debugDescription)
+        _ = try await received(origin) {
+            $0.details.dropFirst(before.details.count).contains { $0.item == seriesID && $0.authorized && $0.status == 200 }
+        }
+        remote.press(.menu)
+        XCTAssertTrue(viewOptions.waitForExistence(timeout: 10), app.debugDescription)
+        let focusDeadline = ContinuousClock.now + .seconds(8)
+        while !focused(exact), ContinuousClock.now < focusDeadline { try await Task.sleep(for: .milliseconds(120)) }
+        XCTAssertTrue(focused(exact), app.debugDescription)
+        XCTAssertFalse(focused(first), app.debugDescription)
+        let returned = try await receipt(origin)
+        XCTAssertEqual(returned.pages, before.pages)
+
+        remote.press(foreign.frame.minX > exact.frame.minX ? .right : .left)
+        XCTAssertTrue(focused(foreign), app.debugDescription)
+        let ownerBefore = try await receipt(owner)
+        remote.press(.select)
+        let openOwner = element("Open on Owner Group")
+        XCTAssertTrue(openOwner.waitForExistence(timeout: 10), app.debugDescription)
+        let waitingForApproval = try await receipt(owner)
+        XCTAssertEqual(waitingForApproval.details, ownerBefore.details)
+        for _ in 0..<6 where !menuFocused("Open on Owner Group") { remote.press(.down) }
+        for _ in 0..<6 where !menuFocused("Open on Owner Group") { remote.press(.up) }
+        XCTAssertTrue(menuFocused("Open on Owner Group"), app.debugDescription)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["AA Owner Series"].exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts["AA Origin Series"].exists, app.debugDescription)
+        _ = try await received(owner) {
+            $0.details.dropFirst(ownerBefore.details.count).contains { $0.item == seriesID && $0.authorized && $0.status == 200 }
+        }
+        for server in [origin, owner] {
+            let state = try await receipt(server)
+            XCTAssertEqual(state.disallowed, 0)
+            XCTAssertEqual(state.transport, 0)
+            XCTAssertEqual(state.writes, 0)
+            XCTAssertTrue(state.details.allSatisfy { $0.authorized && $0.status == 200 })
+        }
+    }
+}
+#endif
