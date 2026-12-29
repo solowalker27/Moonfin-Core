@@ -88,7 +88,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
     var jellyfinMovieNativeAudio: JellyfinMovieNativeAudio?
     #if os(iOS) || os(tvOS)
-    var jellyfinAlternateMovieAudioParentID: String?
+    var jellyfinAlternateMovieTracksParentID: String?
     #endif
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
@@ -110,10 +110,15 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     }
 
     #if os(iOS) || os(tvOS)
-    func nativeAlternateJellyfinMovieAudio(parentID: String, sourceID: String?) -> JellyfinMovieNativeAudio? {
+    var hasNativeJellyfinMovieCaption: Bool {
+        (subtitles == .off && prefersNativeJellyfinMovieSubtitleOff)
+            || nativeJellyfinMovieSubRip != nil || nativeJellyfinMovieEmbeddedText != nil
+    }
+
+    func hasNativeAlternateJellyfinMovieTracks(parentID: String, sourceID: String?) -> Bool {
         guard let sourceID, sourceID == self.sourceID, sourceID.caseInsensitiveCompare(parentID) != .orderedSame,
-              jellyfinAlternateMovieAudioParentID == parentID else { return nil }
-        return nativeJellyfinMovieAudio
+              jellyfinAlternateMovieTracksParentID == parentID else { return false }
+        return (audioIndex == nil && hasNativeJellyfinMovieCaption) || nativeJellyfinMovieAudio != nil
     }
     #endif
 
@@ -141,7 +146,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         jellyfinMovieEmbeddedText = nil
         jellyfinMovieNativeAudio = nil
         #if os(iOS) || os(tvOS)
-        jellyfinAlternateMovieAudioParentID = nil
+        jellyfinAlternateMovieTracksParentID = nil
         #endif
     }
 
@@ -170,7 +175,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.plexAudioChoice = nil
             selection.jellyfinMovieNativeAudio = nil
             #if os(iOS) || os(tvOS)
-            selection.jellyfinAlternateMovieAudioParentID = nil
+            selection.jellyfinAlternateMovieTracksParentID = nil
             #endif
         }
         if case .track(let index) = subtitles, index < 0 || !subtitleIndices.contains(index) {

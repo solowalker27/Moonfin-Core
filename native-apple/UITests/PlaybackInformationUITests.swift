@@ -7056,12 +7056,33 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyStockJellyfinAlternateMovieAAC(incompatible: Bool, intent: AlternateAACCaptionIntent? = nil) async throws {
+    func testStockJellyfinIPhoneAlternateAutomaticAudioWithOffDirectPlays() async throws {
+        try await verifyStockJellyfinAlternateMovieAAC(incompatible: false, intent: .off, automaticAudio: true)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneAlternateAutomaticAudioWithEmbeddedDirectPlays() async throws {
+        try await verifyStockJellyfinAlternateMovieAAC(incompatible: false, intent: .embedded, automaticAudio: true)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneAlternateAutomaticAudioWithSubRipDirectPlays() async throws {
+        try await verifyStockJellyfinAlternateMovieAAC(incompatible: false, intent: .subrip, automaticAudio: true)
+    }
+
+    @MainActor
+    func testStockJellyfinIPhoneAlternateAutomaticAudioWithEmbeddedUsesExactFallback() async throws {
+        try await verifyStockJellyfinAlternateMovieAAC(incompatible: true, intent: .embedded, automaticAudio: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinAlternateMovieAAC(incompatible: Bool, intent: AlternateAACCaptionIntent? = nil, automaticAudio: Bool = false) async throws {
         struct Stock: Decodable {
             struct Edition: Decodable {
                 let edition: String
                 let source: String
                 let audio: Int
+                let automaticAudio: Int?
                 let audioName: String
                 let startTicks: Int64
                 let embeddedIndex: Int?
@@ -7171,7 +7192,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 track.tap()
                 XCTAssertTrue(picker.waitForNonExistence(timeout: 8))
                 XCTAssertEqual(captions.value as? String, caption.name)
-                XCTAssertEqual(audio.value as? String, edition.audioName)
+                XCTAssertEqual(audio.value as? String, chooseAudio ? edition.audioName : "Automatic")
             }
             let play = app.buttons["detail.play"].firstMatch
             for _ in 0..<6 where !play.isHittable { app.swipeDown() }
@@ -7190,7 +7211,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(start.ticks, edition.startTicks)
             XCTAssertEqual(start.method, usesFallback ? "Transcode" : "DirectPlay")
             let approvals = opened.filter { $0.event == "editionApproval" }
-            XCTAssertEqual(approvals.count, chooseAudio ? 1 : 0)
+            XCTAssertEqual(approvals.count, chooseAudio || captionIntent != nil ? 1 : 0)
             if let proof = approvals.first {
                 XCTAssertEqual(proof.status, 200)
                 XCTAssertTrue(proof.authorized)
@@ -7200,11 +7221,11 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             let negotiations = opened.filter { $0.event == "negotiate" }
             XCTAssertEqual(negotiations.map(\.allowsDirectPlay), usesFallback ? [true, false] : [true])
-            XCTAssertEqual(negotiations.map(\.requestedAudioIndex), usesFallback ? [nil, edition.audio] : [nil])
+            XCTAssertEqual(negotiations.map(\.requestedAudioIndex), usesFallback ? [nil, chooseAudio ? edition.audio : nil] : [nil])
             XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), usesFallback ? [nil, caption?.index] : [nil])
             XCTAssertTrue(negotiations.allSatisfy {
                 $0.item == stock.root && $0.authorized
-                    && ($0.source == edition.source || !chooseAudio && $0.source == nil)
+                    && ($0.source == edition.source || !chooseAudio && captionIntent == nil && $0.source == nil)
             })
             if let caption {
                 let screenshot = try await verifyAlternateAACVisibleText(
@@ -7263,9 +7284,10 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             XCTAssertFalse(ended.contains { (300..<400).contains($0.status) })
             if usesFallback {
+                let expectedAudio = chooseAudio ? edition.audio : try XCTUnwrap(edition.automaticAudio)
                 XCTAssertFalse(ended.contains { $0.event == "stream" })
                 XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200
-                    && $0.hlsAudioIndex == edition.audio
+                    && $0.hlsAudioIndex == expectedAudio
                     && (captionIntent == nil || $0.hlsSubtitleIndex == caption?.index) })
             } else {
                 XCTAssertFalse(ended.contains { $0.event == "hls" })
@@ -7275,7 +7297,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         chooseEdition(selected.edition)
-        try await play(selected, chooseAudio: true, usesFallback: incompatible, captionIntent: intent)
+        try await play(selected, chooseAudio: !automaticAudio, usesFallback: incompatible, captionIntent: intent)
         if !incompatible {
             chooseEdition(stock.editions[0].edition)
             if intent == nil {
@@ -11143,12 +11165,33 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
-    private func verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: Bool, intent: AlternateAACCaptionIntent? = nil) async throws {
+    func testStockJellyfinAppleTVAlternateAutomaticAudioWithOffDirectPlays() async throws {
+        try await verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: false, intent: .off, automaticAudio: true)
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVAlternateAutomaticAudioWithEmbeddedDirectPlays() async throws {
+        try await verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: false, intent: .embedded, automaticAudio: true)
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVAlternateAutomaticAudioWithSubRipDirectPlays() async throws {
+        try await verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: false, intent: .subrip, automaticAudio: true)
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVAlternateAutomaticAudioWithSubRipUsesExactFallback() async throws {
+        try await verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: true, intent: .subrip, automaticAudio: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: Bool, intent: AlternateAACCaptionIntent? = nil, automaticAudio: Bool = false) async throws {
         struct Stock: Decodable {
             struct Edition: Decodable {
                 let edition: String
                 let source: String
                 let audio: Int
+                let automaticAudio: Int?
                 let audioName: String
                 let startTicks: Int64
                 let embeddedIndex: Int?
@@ -11294,7 +11337,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 select(choice, moving: down)
                 XCTAssertTrue(choice.waitForNonExistence(timeout: 8))
                 XCTAssertEqual(captions.value as? String, caption.name)
-                XCTAssertEqual(audio.value as? String, edition.audioName)
+                XCTAssertEqual(audio.value as? String, chooseAudio ? edition.audioName : "Automatic")
             }
             let pending = try await reports()
             XCTAssertTrue(pending.isEmpty)
@@ -11311,7 +11354,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(start.ticks, edition.startTicks)
             XCTAssertEqual(start.method, usesFallback ? "Transcode" : "DirectPlay")
             let approvals = opened.filter { $0.event == "editionApproval" }
-            XCTAssertEqual(approvals.count, chooseAudio ? 1 : 0)
+            XCTAssertEqual(approvals.count, chooseAudio || captionIntent != nil ? 1 : 0)
             if let approval = approvals.first {
                 XCTAssertEqual(approval.status, 200)
                 XCTAssertTrue(approval.authorized)
@@ -11321,7 +11364,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             let negotiations = opened.filter { $0.event == "negotiate" }
             XCTAssertEqual(negotiations.map(\.allowsDirectPlay), usesFallback ? [true, false] : [true])
-            XCTAssertEqual(negotiations.map(\.requestedAudioIndex), usesFallback ? [nil, edition.audio] : [nil])
+            XCTAssertEqual(negotiations.map(\.requestedAudioIndex), usesFallback ? [nil, chooseAudio ? edition.audio : nil] : [nil])
             XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), usesFallback ? [nil, caption?.index] : [nil])
             XCTAssertTrue(negotiations.allSatisfy {
                 $0.item == stock.root && $0.source == edition.source && $0.authorized
@@ -11389,9 +11432,10 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             XCTAssertFalse(ended.contains { (300..<400).contains($0.status) })
             if usesFallback {
+                let expectedAudio = chooseAudio ? edition.audio : try XCTUnwrap(edition.automaticAudio)
                 XCTAssertFalse(ended.contains { $0.event == "stream" })
                 XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200
-                    && $0.hlsAudioIndex == edition.audio
+                    && $0.hlsAudioIndex == expectedAudio
                     && (captionIntent == nil || $0.hlsSubtitleIndex == caption?.index) })
             } else {
                 XCTAssertFalse(ended.contains { $0.event == "hls" })
@@ -11401,7 +11445,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         chooseEdition(selected.edition)
-        try await playEdition(selected, chooseAudio: true, usesFallback: incompatible, captionIntent: intent)
+        try await playEdition(selected, chooseAudio: !automaticAudio, usesFallback: incompatible, captionIntent: intent)
         if !incompatible {
             chooseEdition(stock.editions[0].edition)
             if intent == nil {

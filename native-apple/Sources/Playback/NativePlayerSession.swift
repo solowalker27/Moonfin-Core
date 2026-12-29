@@ -692,8 +692,11 @@ final class NativePlayerSession {
                 guard generation == attempt, !Task.isCancelled else { return }
                 isLoading = false
                 #if os(iOS) || os(tvOS)
+                let retainsAlternateOff = preparedNativeItem?.jellyfinNativeMovieSubtitleOff != nil
+                    && request.trackSelection?.hasNativeAlternateJellyfinMovieTracks(parentID: request.itemID,
+                                                                                    sourceID: request.mediaSourceID) == true
                 if preparedNativeItem?.jellyfinNativeMovieSubRip != nil || preparedNativeItem?.jellyfinNativeMovieEmbeddedText != nil
-                    || preparedNativeItem?.jellyfinNativeMovieAudio != nil {
+                    || preparedNativeItem?.jellyfinNativeMovieAudio != nil || retainsAlternateOff {
                     preparedMovieTracksAwaitingEdlChoice = preparedNativeItem
                 }
                 #endif
@@ -2475,22 +2478,22 @@ final class NativePlayerSession {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         #endif
-        let allowsAlternateAudio = selection.nativeAlternateJellyfinMovieAudio(parentID: request.itemID,
-                                                                                sourceID: request.mediaSourceID) != nil
+        let allowsAlternateTracks = selection.hasNativeAlternateJellyfinMovieTracks(parentID: request.itemID,
+                                                                                      sourceID: request.mediaSourceID)
         guard request.serverKind == .jellyfin,
               request.isMovie, !request.isEpisode, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
               (selection.audioIndex == nil && (selection.subtitles == .off || subRip != nil || embedded != nil)) || audio != nil,
               let sourceID = selection.sourceID, request.mediaSourceID == sourceID,
-              sourceID.caseInsensitiveCompare(request.itemID) == .orderedSame || allowsAlternateAudio else { return nil }
+              sourceID.caseInsensitiveCompare(request.itemID) == .orderedSame || allowsAlternateTracks else { return nil }
 
         let resolved: PlaybackServer.Stream
         do {
             resolved = try await server.resolve(preferringNativeJellyfinSubtitle: true)
         } catch {
             try Task.checkCancellation()
-            if subRip != nil || embedded != nil || audio != nil { throw error }
+            if allowsAlternateTracks || subRip != nil || embedded != nil || audio != nil { throw error }
             return nil
         }
         if attempt == generation, !Task.isCancelled,

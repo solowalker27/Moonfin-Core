@@ -1387,22 +1387,28 @@ struct MediaDetailView: View {
                 #endif
                 #if os(iOS) || os(tvOS)
                 if current.type == "Movie", !choices.prefersNativeJellyfinExternalPGS,
-                   let scope = preplaySubtitleScope, explicitMovieAudioScope == scope, let details = fetched,
+                   let scope = preplaySubtitleScope, let details = fetched,
                    choices.subtitles == .automatic || explicitPrimarySubtitleScope == scope,
                    scope.itemID == details.id, scope.sourceID == mediaSourceID, scope.sourceID == choices.sourceID,
-                   scope.sourceID.caseInsensitiveCompare(scope.itemID) != .orderedSame, let index = choices.audioIndex,
+                   scope.sourceID.caseInsensitiveCompare(scope.itemID) != .orderedSame,
                    let sources = details.mediaSources, sources.count > 1,
                    let source = sources.first(where: { $0.id == scope.sourceID }),
                    sources.filter({ $0.id == scope.sourceID }).count == 1,
-                   source.mediaInformation?.container?.uppercased() == "MP4",
-                   let tracks = source.mediaInformation?.tracks.filter({ $0.id == index }), tracks.count == 1,
-                   let nativeAudio = tracks.first.flatMap(JellyfinMovieNativeAudio.init) {
-                    choices.jellyfinMovieNativeAudio = nativeAudio
-                    if explicitPrimarySubtitleScope == scope {
-                        describeNativeJellyfinMovieCaption(&choices, source: source, tracks: source.mediaInformation?.tracks ?? [])
+                   source.mediaInformation?.container?.uppercased() == "MP4" {
+                    let tracks = source.mediaInformation?.tracks ?? []
+                    if let index = choices.audioIndex, explicitMovieAudioScope == scope {
+                        let matches = tracks.filter { $0.id == index }
+                        if matches.count == 1 {
+                            choices.jellyfinMovieNativeAudio = matches.first.flatMap(JellyfinMovieNativeAudio.init)
+                        }
                     }
-                    if choices.nativeJellyfinMovieAudio != nil {
-                        choices.jellyfinAlternateMovieAudioParentID = scope.itemID
+                    if explicitPrimarySubtitleScope == scope,
+                       choices.audioIndex == nil || choices.jellyfinMovieNativeAudio != nil {
+                        describeNativeJellyfinMovieCaption(&choices, source: source, tracks: tracks)
+                    }
+                    if choices.nativeJellyfinMovieAudio != nil
+                        || (choices.audioIndex == nil && choices.hasNativeJellyfinMovieCaption) {
+                        choices.jellyfinAlternateMovieTracksParentID = scope.itemID
                     }
                 }
                 #endif

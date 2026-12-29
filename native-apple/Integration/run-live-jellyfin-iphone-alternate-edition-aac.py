@@ -48,6 +48,21 @@ TV_CAPTION_TESTS = (
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAACWithSubRipDirectPlays",
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAACWithSubRipUsesExactFallback",
 )
+AUTOMATIC_AUDIO_CAPTION_TESTS = (
+    "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneAlternateAutomaticAudioPreservesExactCaptionChoices",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAutomaticAudioWithOffDirectPlays",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAutomaticAudioWithEmbeddedDirectPlays",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAutomaticAudioWithSubRipDirectPlays",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneAlternateAutomaticAudioWithEmbeddedUsesExactFallback",
+)
+TV_AUTOMATIC_AUDIO_CAPTION_TESTS = (
+    TV_TESTS[0],
+    "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVAlternateAutomaticAudioPreservesExactCaptionChoices",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAutomaticAudioWithOffDirectPlays",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAutomaticAudioWithEmbeddedDirectPlays",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAutomaticAudioWithSubRipDirectPlays",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAutomaticAudioWithSubRipUsesExactFallback",
+)
 LIBRARY = "Exact AAC Editions"
 TITLE = "Moonfin Alternate AAC Versions"
 STEM = f"{TITLE} (2025)"
@@ -150,10 +165,11 @@ def ordinary(address):
     raise RuntimeError("Ordinary viewer did not receive the exact grouped editions")
 
 
-def negotiate(viewer, user, item, source, audio_index=None, subtitle_index=None):
+def negotiate(viewer, user, item, source, audio_index=None, subtitle_index=None, *, force_fallback=False):
+    allows_direct = audio_index is None and not force_fallback
     payload = {
-        "UserId": user, "MediaSourceId": source, "EnableDirectPlay": audio_index is None,
-        "EnableDirectStream": audio_index is None, "EnableTranscoding": True, "AutoOpenLiveStream": False,
+        "UserId": user, "MediaSourceId": source, "EnableDirectPlay": allows_direct,
+        "EnableDirectStream": allows_direct, "EnableTranscoding": True, "AutoOpenLiveStream": False,
         "DeviceProfile": PROFILE,
     }
     if audio_index is not None:
@@ -195,7 +211,7 @@ class EditionRelay(MOVIE["NativeMovieRelay"]):
         super().reply(status, body, content_type, headers)
 
 
-def verify_stock_sources(viewer, user, item, paths, captions=False):
+def verify_stock_sources(viewer, user, item, paths, captions=False, automatic_audio=False):
     sources = {edition: next(source for source in item["MediaSources"] if edition in source["Path"])
                for edition, *_ in EDITIONS}
     assert sources[EDITIONS[0][0]]["Id"] == item["Id"]
@@ -221,6 +237,10 @@ def verify_stock_sources(viewer, user, item, paths, captions=False):
                        approvedRootContainsSource=source["Id"] in ids.values(),
                        authorizedSourceItem=exact["Id"] == source["Id"],
                        authoredSHA256=hashlib.sha256(expected).hexdigest())
+        if automatic_audio:
+            english, = [track for track in metadata if track["Language"] in ("en", "eng")]
+            assert offered["DefaultAudioStreamIndex"] == english["Index"]
+            details["automaticAudio"] = english["Index"]
         if captions:
             def matching_track(streams, *, language, codecs, external):
                 track, = [track for track in streams if track["Type"] == "Subtitle" and track["Language"] == language
@@ -280,14 +300,18 @@ def verify_stock_sources(viewer, user, item, paths, captions=False):
             if captions:
                 checks = {}
                 for intent, subtitle in (("off", -1), ("embedded", embedded["Index"]), ("subrip", sidecar["Index"])):
-                    rendition, replacement = negotiate(viewer, user, item["Id"], source["Id"], japanese["Index"], subtitle)
+                    requested_audio = None if automatic_audio else japanese["Index"]
+                    expected_audio = details["automaticAudio"] if automatic_audio else requested_audio
+                    rendition, replacement = negotiate(viewer, user, item["Id"], source["Id"],
+                                                       requested_audio, subtitle, force_fallback=True)
                     query = parse_qs(urlsplit(rendition.get("TranscodingUrl") or "").query)
                     normalized = {key.lower(): value for key, value in query.items()}
-                    assert rendition["Id"] == source["Id"] and normalized["audiostreamindex"] == [str(japanese["Index"])]
+                    assert rendition["Id"] == source["Id"] and normalized["audiostreamindex"] == [str(expected_audio)]
                     assert normalized.get("subtitlestreamindex", ["-1"]) == [str(subtitle)]
                     viewer.request("/Videos/ActiveEncodings?" + urlencode(
                         {"deviceId": "moonfin-fixture", "playSessionId": replacement}), "DELETE")
-                    checks[intent] = {"audio": japanese["Index"], "subtitle": subtitle, "acceptedRelease": True}
+                    checks[intent] = {"requestedAudio": requested_audio, "audio": expected_audio,
+                                      "subtitle": subtitle, "acceptedRelease": True}
                 details["captionFallbacks"] = checks
         data["editions"].append(details)
     assert [e["native"] for e in data["editions"]] == [True, True, False]
@@ -343,9 +367,15 @@ def main():
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Siri Remote and tvOS selectors.")
     parser.add_argument("--captions", action="store_true", help="Include version-specific authored embedded and external captions.")
-    parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS, *CAPTION_TESTS, *TV_CAPTION_TESTS), action="append")
+    parser.add_argument("--automatic-audio", action="store_true", help="Leave audio Automatic for the exact caption choices.")
+    parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS, *CAPTION_TESTS, *TV_CAPTION_TESTS,
+                                                   *AUTOMATIC_AUDIO_CAPTION_TESTS, *TV_AUTOMATIC_AUDIO_CAPTION_TESTS),
+                        action="append")
     args = parser.parse_args()
-    if args.captions:
+    if args.automatic_audio:
+        args.captions = True
+        expected = TV_AUTOMATIC_AUDIO_CAPTION_TESTS if args.apple_tv else AUTOMATIC_AUDIO_CAPTION_TESTS
+    elif args.captions:
         expected = TV_CAPTION_TESTS if args.apple_tv else CAPTION_TESTS
     else:
         expected = TV_TESTS if args.apple_tv else TESTS
@@ -368,7 +398,7 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             viewer, user, password, item = ordinary(address)
-            stock = verify_stock_sources(viewer, user, item, paths, captions=args.captions)
+            stock = verify_stock_sources(viewer, user, item, paths, captions=args.captions, automatic_audio=args.automatic_audio)
             print(json.dumps({"stockEditionProof": stock}, sort_keys=True), flush=True)
             if args.device:
                 run_tests(address, user, password, stock, args.device, args.derived_data, args.result_bundle,

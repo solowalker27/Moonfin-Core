@@ -87,6 +87,8 @@ Run `run-live-jellyfin-iphone-alternate-edition-aac.py` with a dedicated iPhone 
 
 Add `--captions` for explicit alternate AAC paired with Subtitles Off, embedded MOV_TEXT or authenticated external SubRip. The stock probe compares version-specific authorized cue bodies and fallback indices. Signed playback verifies the exact edition and caption on iPhone and Apple TV, including rejection of a sibling’s same-index external descriptor.
 
+Use `--automatic-audio` for the same three alternate-edition caption choices with Automatic audio. The stock probe checks the version-specific fallback caption indices and the server’s default audio. Signed playback checks the real Automatic audio and exact caption on the original EDL clock. The iPhone hosted case also verifies that Subtitles Off survives choosing Play Without Edits after an EDL error.
+
 Pass `--apple-tv` to the same runner with a dedicated Apple TV simulator. The stock Movies carry an embedded English forced caption and two native audio options. The signed tests check Off from Details and in the native player, retained Automatic audio, Direct Play diagnostics, and the first Siri Remote Play/Pause after returning from Playback Info. The incompatible Movie still uses the exact server Off fallback and retires the unused encoder before playback.
 
 Combine `--apple-tv --embedded-text` for Apple TV Details with a deliberate full MOV_TEXT choice and Automatic audio. The stock batch checks the exact visible native cue and the first Siri Remote Play/Pause after closing Playback Info. Two originals exercise the exact server fallback after a compatible probe with ambiguous embedded tracks and after releasing an incompatible probe’s unused encoder.

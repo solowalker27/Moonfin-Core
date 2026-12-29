@@ -569,7 +569,7 @@ final class PlaybackInformationTests: XCTestCase {
         selection.changeSource(to: alternate.source)
         selection.audioIndex = alternate.audio
         selection.jellyfinMovieNativeAudio = selected
-        selection.jellyfinAlternateMovieAudioParentID = stock.root
+        selection.jellyfinAlternateMovieTracksParentID = stock.root
         var request = PlaybackRequest(title: stock.title, itemID: stock.root, serverURL: address,
                                       userID: viewer.userID, authorization: viewer.authorization, accessToken: viewer.token,
                                       usesJellyfinEDL: true, mediaSourceID: alternate.source, deviceID: viewer.deviceID,
@@ -619,22 +619,35 @@ final class PlaybackInformationTests: XCTestCase {
         guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
         try await verifyStockJellyfinAlternateAACCaptionChoices(platform: "IPHONE")
     }
+
+    @MainActor
+    func testStockJellyfinIPhoneAlternateAutomaticAudioPreservesExactCaptionChoices() async throws {
+        guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
+        try await verifyStockJellyfinAlternateAACCaptionChoices(platform: "IPHONE", automaticAudio: true)
+    }
     #elseif os(tvOS)
     @MainActor
     func testStockJellyfinAppleTVAlternateAACPreservesExactCaptionChoices() async throws {
         guard #available(tvOS 27, *) else { throw XCTSkip("The live PCM meter requires tvOS 27.") }
         try await verifyStockJellyfinAlternateAACCaptionChoices(platform: "TV")
     }
+
+    @MainActor
+    func testStockJellyfinAppleTVAlternateAutomaticAudioPreservesExactCaptionChoices() async throws {
+        guard #available(tvOS 27, *) else { throw XCTSkip("The live PCM meter requires tvOS 27.") }
+        try await verifyStockJellyfinAlternateAACCaptionChoices(platform: "TV", automaticAudio: true)
+    }
     #endif
 
     #if os(iOS) || os(tvOS)
     @available(iOS 27, tvOS 27, *)
     @MainActor
-    private func verifyStockJellyfinAlternateAACCaptionChoices(platform: String) async throws {
+    private func verifyStockJellyfinAlternateAACCaptionChoices(platform: String, automaticAudio: Bool = false) async throws {
         struct Stock: Decodable {
             struct Edition: Decodable {
                 let source: String
                 let audio: Int
+                let automaticAudio: Int?
                 let tones: [Double]
                 let startTicks: Int64
                 let embeddedIndex: Int
@@ -661,7 +674,9 @@ final class PlaybackInformationTests: XCTestCase {
                                                    deviceID: "fixture-alternate-movie-aac-text")
         let root = try await MediaServer(session: viewer).item(stock.root)
         let source = try XCTUnwrap(root.mediaSources?.first { $0.id == alternate.source })
-        let audio = try XCTUnwrap(source.mediaInformation?.tracks.first { $0.kind == .audio && $0.id == alternate.audio })
+        let expectedAudioIndex = automaticAudio ? try XCTUnwrap(alternate.automaticAudio) : alternate.audio
+        let audio = try XCTUnwrap(source.mediaInformation?.tracks.first { $0.kind == .audio && $0.id == expectedAudioIndex })
+        let language = automaticAudio ? "en" : "ja"
         let expectedAudio = try XCTUnwrap(JellyfinMovieNativeAudio(audio))
         let embeddedTrack = try XCTUnwrap(source.mediaInformation?.tracks.first { $0.id == alternate.embeddedIndex })
         let embedded = try XCTUnwrap(JellyfinMovieEmbeddedText(embeddedTrack))
@@ -670,9 +685,11 @@ final class PlaybackInformationTests: XCTestCase {
 
         var base = PlaybackTrackSelection()
         base.changeSource(to: alternate.source)
-        base.audioIndex = alternate.audio
-        base.jellyfinMovieNativeAudio = expectedAudio
-        base.jellyfinAlternateMovieAudioParentID = stock.root
+        if !automaticAudio {
+            base.audioIndex = alternate.audio
+            base.jellyfinMovieNativeAudio = expectedAudio
+        }
+        base.jellyfinAlternateMovieTracksParentID = stock.root
 
         func playbackRequest(_ selection: PlaybackTrackSelection) -> PlaybackRequest {
             var request = PlaybackRequest(title: stock.title, itemID: stock.root, serverURL: address,
@@ -707,6 +724,10 @@ final class PlaybackInformationTests: XCTestCase {
                 AVPlayerMediaSelectionCriteria(preferredLanguages: ["en"], preferredMediaCharacteristics: []),
                 forMediaCharacteristic: .legible
             )
+            if automaticAudio {
+                let automaticCriteria = AVPlayerMediaSelectionCriteria(preferredLanguages: ["en"], preferredMediaCharacteristics: [])
+                session.player.setMediaSelectionCriteria(automaticCriteria, forMediaCharacteristic: .audible)
+            }
             await session.start()
             session.player.pause()
             let opening = try XCTUnwrap(reports.first)
@@ -734,9 +755,11 @@ final class PlaybackInformationTests: XCTestCase {
             } else {
                 XCTAssertNil(session.selectedExternalSubtitle)
             }
-            let tone = try await stockMovieNativeAudioFrequency(session, item: item, language: "ja", platform: platform)
-            XCTAssertEqual(tone, try XCTUnwrap(alternate.tones.last), accuracy: 65)
-            XCTAssertGreaterThan(abs(tone - (try XCTUnwrap(primary.tones.last))), 150)
+            let tone = try await stockMovieNativeAudioFrequency(session, item: item, language: language, platform: platform)
+            let expectedTone = automaticAudio ? alternate.tones.first : alternate.tones.last
+            let decoyTone = automaticAudio ? alternate.tones.last : primary.tones.last
+            XCTAssertEqual(tone, try XCTUnwrap(expectedTone), accuracy: 65)
+            XCTAssertGreaterThan(abs(tone - (try XCTUnwrap(decoyTone))), 150)
             XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: legible), caption)
             if mode == "subrip" { XCTAssertEqual(session.subtitleText, alternate.sidecarCue) }
             print("Stock \(platform) alternate \(mode) EDL \(alternate.startTicks) and native AAC \(tone) Hz.")
@@ -770,6 +793,40 @@ final class PlaybackInformationTests: XCTestCase {
             let attempted = try await events().dropFirst(checkpoint)
             XCTAssertEqual(attempted.map(\.event), ["editionApproval"])
             XCTAssertTrue(attempted.allSatisfy { $0.authorized && $0.status == 200 && $0.item == stock.root })
+
+            if automaticAudio {
+                struct TestEditError: LocalizedError {
+                    var errorDescription: String? { "The alternate edition edit list is unavailable." }
+                }
+                var off = base
+                off.subtitles = .off
+                off.prefersNativeJellyfinMovieSubtitleOff = true
+                var positions: [Int64] = []
+                let continuePlayback = NativePlayerSession(
+                    request: playbackRequest(off), onPosition: { positions.append($0) },
+                    editLoader: { _, stream in
+                        XCTAssertEqual(stream.sourceID, alternate.source)
+                        XCTAssertEqual(stream.method, "DirectPlay")
+                        throw TestEditError()
+                    }
+                )
+                defer { continuePlayback.stop() }
+                await continuePlayback.start()
+                XCTAssertEqual(continuePlayback.prompt, .edit("The alternate edition edit list is unavailable."))
+                XCTAssertTrue(positions.isEmpty)
+                XCTAssertNil(continuePlayback.player.currentItem)
+                await continuePlayback.playWithoutEdits()
+                continuePlayback.player.pause()
+                XCTAssertNil(continuePlayback.prompt)
+                XCTAssertEqual(positions.first, 0)
+                XCTAssertEqual(continuePlayback.remoteSubtitleTarget?.sourceID, alternate.source)
+                let original = try XCTUnwrap(continuePlayback.player.currentItem)
+                let legible = try await original.asset.loadMediaSelectionGroup(for: .legible)
+                XCTAssertNil(original.currentMediaSelection.selectedMediaOption(in: try XCTUnwrap(legible)))
+                XCTAssertFalse(continuePlayback.player.appliesMediaSelectionCriteriaAutomatically)
+                print("Stock iPhone alternate Off survived the deliberate Play Without Edits choice.")
+                await continuePlayback.stopAndWaitForReporting()
+            }
         }
     }
     #endif
