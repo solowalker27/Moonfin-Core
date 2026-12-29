@@ -920,8 +920,7 @@ struct SearchView: View {
            let server = catalog.server, server.session.kind == .jellyfin, accounts.active == server.session {
             let visibility = HomeVisibility(data: hiddenHomeTitles)
             let viewer = server.session.accountID
-            let hasProgress = (item.userData?.positionTicks ?? 0) > 0 && item.userData?.played != true
-            if hasProgress, visibility.showsInContinueWatching(item, accountID: viewer) {
+            if HomeVisibility.hasResumeBookmark(item), visibility.showsInContinueWatching(item, accountID: viewer) {
                 activityVisibilityButton("Hide from Continue Watching", row: .resume, item: item, seriesID: seriesID,
                                          server: server, matchesCurrentSearch: matchesCurrentSearch)
             }
@@ -957,7 +956,7 @@ struct SearchView: View {
                 var visibility = HomeVisibility(data: hiddenHomeTitles)
                 switch row {
                 case .resume:
-                    guard (current.userData?.positionTicks ?? 0) > 0, current.userData?.played != true else { return }
+                    guard HomeVisibility.hasResumeBookmark(current) else { return }
                     visibility.hide(current, accountID: account)
                 case .nextUp:
                     visibility.hideFromNextUp(current, accountID: account)

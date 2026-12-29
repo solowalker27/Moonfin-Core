@@ -1725,6 +1725,165 @@ final class PlaybackInformationUITests: XCTestCase {
 
     // The pinned create dialog submits the entered title and the one selected Search item together.
     // test/ui/widgets/focus/context_action_hide_resume_test.dart
+    // The pinned Library menu hides only the exact Movie with an unwatched bookmark.
+    @MainActor
+    func testStockJellyfinIPhoneLibraryHidesOnlyTheExactBookmarkedMovieFromHome() async throws {
+        struct Stock: Decodable {
+            struct Item: Decodable { let id: String; let title: String }
+            let movieLibrary: String
+            let seriesLibrary: String
+            let items: [String: Item]
+        }
+        struct Receipt: Decodable {
+            struct Detail: Decodable, Equatable { let item: String; let authorized: Bool; let status: Int }
+            struct Event: Decodable { let event: String? }
+            let details: [Detail]
+            let writes: [Event]
+            let otherWrites: [Event]
+            let transport: [Event]
+        }
+        let fixture = ProcessInfo.processInfo.environment
+        let keyPrefix = "MOONFIN_SEARCH_ACTIVITY_"
+        guard fixture["MOONFIN_LIBRARY_ACTIVITY"] == "1",
+              let url = fixture[keyPrefix + "URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = fixture[keyPrefix + "KEY"], let raw = fixture[keyPrefix + "STOCK"],
+              let user = fixture[keyPrefix + "USER"], let password = fixture[keyPrefix + "PASSWORD"] else {
+            throw XCTSkip("Run the disposable stock iPhone Movie Library activity fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let movie = try XCTUnwrap(stock.items["movie"])
+        let fresh = try XCTUnwrap(stock.items["freshMovie"])
+        let reserve = try XCTUnwrap(stock.items["reserveMovie"])
+        let series = try XCTUnwrap(stock.items["targetParent"])
+        let episode = try XCTUnwrap(stock.items["target"])
+        let next = try XCTUnwrap(stock.items["nextTarget"])
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: url, username: user, password: password)
+        let resume = app.staticTexts["catalog.shelf.heading.builtin:resume"]
+        let nextUp = app.staticTexts["catalog.shelf.heading.builtin:next"]
+        let recentlyAdded = app.staticTexts["catalog.shelf.heading.builtin:latest"]
+        func inShelf(_ item: Stock.Item, between first: XCUIElement, and second: XCUIElement) -> Bool {
+            guard first.exists, second.exists else { return false }
+            return app.buttons.matching(identifier: "catalog.item." + item.id).allElementsBoundByIndex.contains {
+                $0.frame.midY > first.frame.maxY && $0.frame.midY < second.frame.minY
+            }
+        }
+        func expectHome(_ movieVisible: Bool) {
+            openStockTab("Home", in: app)
+            for _ in 0..<4 where !recentlyAdded.exists { app.swipeUp() }
+            XCTAssertTrue(resume.waitForExistence(timeout: 8) && nextUp.waitForExistence(timeout: 8)
+                && recentlyAdded.waitForExistence(timeout: 8), app.debugDescription)
+            let expected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                inShelf(movie, between: resume, and: nextUp) == movieVisible
+                    && inShelf(reserve, between: resume, and: nextUp)
+                    && inShelf(episode, between: resume, and: nextUp)
+                    && inShelf(next, between: nextUp, and: recentlyAdded)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expected], timeout: 8), .completed, app.debugDescription)
+        }
+        func openLibrary(_ id: String, _ name: String) {
+            openStockTab("Libraries", in: app)
+            let link = app.buttons["catalog.library." + id].firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 8), app.debugDescription)
+            link.tap()
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func flat(_ item: Stock.Item) -> XCUIElement { app.buttons["catalog.item." + item.id].firstMatch }
+        let hide = app.buttons["catalog.library.hide-resume." + movie.id].firstMatch
+        func openMenu(_ card: XCUIElement) {
+            XCTAssertTrue(card.waitForExistence(timeout: 8) && card.isHittable, app.debugDescription)
+            card.press(forDuration: 0.9)
+            XCTAssertTrue(app.buttons["Add to Playlist"].firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+        }
+        func dismissMenu() {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+            XCTAssertTrue(app.buttons["Add to Playlist"].firstMatch.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        func assertNoActivity() {
+            XCTAssertFalse(app.buttons["Hide from Continue Watching"].exists)
+            XCTAssertFalse(app.buttons["Hide from Next Up"].exists)
+        }
+        expectHome(true)
+        openLibrary(stock.seriesLibrary, "Home Hide Television")
+        openMenu(flat(series))
+        assertNoActivity()
+        dismissMenu()
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+        openLibrary(stock.movieLibrary, "Search Activity Movies")
+        let options = app.buttons["catalog.view-options"].firstMatch
+        openMenu(flat(fresh))
+        assertNoActivity()
+        dismissMenu()
+        let before = try await receipt()
+        openMenu(flat(movie))
+        XCTAssertEqual(hide.label, "Hide from Continue Watching")
+        XCTAssertFalse(app.buttons["Hide from Next Up"].exists)
+        dismissMenu()
+        let cancelled = try await receipt()
+        XCTAssertEqual(before.details, cancelled.details)
+        XCTAssertTrue(cancelled.writes.isEmpty && cancelled.otherWrites.isEmpty && cancelled.transport.isEmpty)
+
+        options.tap()
+        let list = app.buttons["List"].firstMatch
+        if !list.exists { app.buttons["View As"].firstMatch.tap() }
+        XCTAssertTrue(list.waitForExistence(timeout: 6), app.debugDescription)
+        list.tap()
+        openMenu(flat(movie))
+        XCTAssertTrue(hide.exists)
+        dismissMenu()
+        options.tap()
+        let group = app.buttons["catalog.library.group"].firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 8), app.debugDescription)
+        group.tap()
+        app.buttons["Genres"].firstMatch.tap()
+        let category = app.buttons["catalog.library.category"].firstMatch
+        XCTAssertTrue(category.waitForExistence(timeout: 8), app.debugDescription)
+        category.tap()
+        app.buttons["Drama"].firstMatch.tap()
+        let grouped = app.buttons["catalog.library.genre.Drama.item." + movie.id].firstMatch
+        openMenu(grouped)
+        XCTAssertEqual(category.label, "Drama")
+        XCTAssertTrue(hide.waitForExistence(timeout: 6), app.debugDescription)
+        hide.tap()
+        XCTAssertTrue(hide.waitForNonExistence(timeout: 6), app.debugDescription)
+
+        let deadline = ContinuousClock.now + .seconds(8)
+        var hidden = try await receipt()
+        while hidden.details.count == cancelled.details.count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(150))
+            hidden = try await receipt()
+        }
+        let exactRead = hidden.details.dropFirst(cancelled.details.count)
+        XCTAssertEqual(exactRead.map(\.item), [movie.id])
+        XCTAssertTrue(exactRead.allSatisfy { $0.authorized && $0.status == 200 })
+        openMenu(grouped)
+        XCTAssertFalse(hide.exists)
+        XCTAssertEqual(app.buttons["catalog.library.movie.play." + movie.id].firstMatch.label, "Resume")
+        dismissMenu()
+        grouped.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[movie.title].exists)
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(grouped.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(category.label, "Drama")
+        expectHome(false)
+        let final = try await receipt()
+        XCTAssertTrue(final.writes.isEmpty && final.otherWrites.isEmpty && final.transport.isEmpty)
+    }
+
     @MainActor
     func testStockJellyfinIPhoneSearchHidesOnlyTheSelectedLocalActivityWithoutResettingResume() async throws {
         struct Fixture: Decodable {

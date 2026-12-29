@@ -626,6 +626,7 @@ struct LibraryItemsView: View {
     @Environment(\.catalogPlayLibrarySeries) private var catalogPlayLibrarySeries
     @State private var seriesPlaylist: SeriesPlaylistSelection?
     @AppStorage("resumePlayback") private var resumePlayback = true
+    @AppStorage(HomeVisibility.storageKey) private var hiddenHomeTitles = Data()
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -1468,6 +1469,63 @@ struct LibraryItemsView: View {
             visibleItems.contains { $0.id == selection.itemID && $0.type == "Movie" }
     }
 
+    private func authorizesMovieActivityCard(_ selection: TitleCardSelection,
+                                             grouping: LibraryBrowsingPreferences.Grouping) -> Bool {
+        guard library?.collectionType?.lowercased() == "movies", folderMode?.folderView != true,
+              accounts?.kidsMode.isEnabled != true, activeGrouping == grouping else { return false }
+        #if os(iOS)
+        return authorizesPhoneMovieCard(selection)
+        #elseif os(tvOS)
+        guard authorizesMovieCard(selection) else { return false }
+        guard let groupID = selection.groupID else { return true }
+        return LibraryTitleGroup.sections(for: visibleItems, grouping: grouping).contains { group in
+            group.id == groupID && group.items.contains { $0.id == selection.itemID }
+        }
+        #endif
+    }
+
+    private var movieActivityActionInProgress: Bool {
+        let handlingAction = cardPlaybackTask != nil || cardMutationTask != nil || moviePlaylist != nil
+        #if os(tvOS)
+        return tvPlaybackIsPresented || handlingAction
+        #else
+        return handlingAction
+        #endif
+    }
+
+    @ViewBuilder private func movieActivityAction(_ movie: MediaItem, selection: TitleCardSelection,
+                                                   grouping: LibraryBrowsingPreferences.Grouping) -> some View {
+        if let server = catalog.server, server.session == selection.scope.query.session,
+           HomeVisibility.hasResumeBookmark(movie),
+           HomeVisibility(data: hiddenHomeTitles).showsInContinueWatching(movie, accountID: server.session.accountID) {
+            Button("Hide from Continue Watching", systemImage: "eye.slash") {
+                guard !movieActivityActionInProgress, authorizesMovieActivityCard(selection, grouping: grouping) else { return }
+                cardMutationTask = Task {
+                    defer { cardMutationTask = nil }
+                    do {
+                        let current = try await server.item(selection.itemID)
+                        try Task.checkCancellation()
+                        guard authorizesMovieActivityCard(selection, grouping: grouping) else { return }
+                        guard current.id == selection.itemID, current.seriesID == nil,
+                              NativeMediaBarActivation.libraryPlayableMovie(current, policy: kidsModePolicy) != nil else {
+                            throw MediaServerError.invalidResponse
+                        }
+                        guard HomeVisibility.hasResumeBookmark(current) else { return }
+                        var visibility = HomeVisibility(data: hiddenHomeTitles)
+                        let accountID = server.session.accountID
+                        guard visibility.showsInContinueWatching(current, accountID: accountID) else { return }
+                        visibility.hide(current, accountID: accountID)
+                        hiddenHomeTitles = visibility.data
+                    } catch where !Task.isCancelled && authorizesMovieActivityCard(selection, grouping: grouping) {
+                        cardMutationError = ("Couldn’t Hide the Title", error.localizedDescription)
+                    } catch {}
+                }
+            }
+            .accessibilityIdentifier("catalog.library.hide-resume.\(movie.id)")
+            .disabled(movieActivityActionInProgress)
+        }
+    }
+
     #if os(tvOS)
     private var returnsToTVAlphabet: Bool {
         canJump && catalog.server?.session.kind == .jellyfin && library?.type == "CollectionFolder"
@@ -1861,6 +1919,8 @@ struct LibraryItemsView: View {
                         Button(title, systemImage: "play.fill") { startMoviePlayback(movie, scope: scope, groupID: groupID) }
                             .accessibilityIdentifier("catalog.library.play")
                     }
+                    let selection = TitleCardSelection(itemID: movie.id, scope: scope, search: activeSearch, groupID: groupID)
+                    movieActivityAction(movie, selection: selection, grouping: activeGrouping)
                     let watchTitle = watched
                         ? LocalizedStringKey("Mark Unwatched") : LocalizedStringKey("Mark Watched")
                     Button(watchTitle, systemImage: watched ? "eye.slash" : "eye") {
@@ -1891,7 +1951,10 @@ struct LibraryItemsView: View {
            let movie = NativeMediaBarActivation.libraryPlayableMovie(catalog.resolved(item), policy: kidsModePolicy) {
             let selection = TitleCardSelection(itemID: movie.id, scope: scope, search: activeSearch, groupID: groupID)
             content(movie.userData?.isFavorite == true)
-                .contextMenu { phoneMovieContextActions(movie, selection: selection) }
+                .contextMenu {
+                    phoneMovieContextActions(movie, selection: selection)
+                    movieActivityAction(movie, selection: selection, grouping: activeGrouping)
+                }
                 .id(identifier)
         } else if let scope = seriesCardScope, item.type == "Series",
                   let series = NativeMediaBarActivation.searchPlayableTVTitle(catalog.resolved(item), policy: kidsModePolicy) {

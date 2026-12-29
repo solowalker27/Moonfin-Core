@@ -22,6 +22,10 @@ struct HomeVisibility {
         return items.filter { !hidden.contains(key(for: $0)) }
     }
 
+    static func hasResumeBookmark(_ item: MediaItem) -> Bool {
+        (item.userData?.positionTicks ?? 0) > 0 && item.userData?.played != true
+    }
+
     func showsInContinueWatching(_ item: MediaItem, accountID: String) -> Bool {
         hiddenByAccount[accountID]?.contains(key(for: item)) != true
     }
