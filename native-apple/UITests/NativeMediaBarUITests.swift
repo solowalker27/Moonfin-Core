@@ -1832,6 +1832,286 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinTVPureRecommendationVisibilitySwitchesMediaAndSources() async throws {
+        struct Stock: Decodable {
+            struct Title: Decodable { let id: String; let title: String; let type: String }
+            struct Scope: Decodable {
+                let parent: String
+                let seedType: String
+                let anchor: Title
+                let tail: Title
+                let seedIDs: [String]
+            }
+            let pureScopes: [Scope]
+            let viewer: String
+            let movieIDs: [String]
+            let seriesIDs: [String]
+            let userHiddenStatuses: [String: Int]
+            let hiddenStatuses: [String: Int]
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let kind: String
+                let types: String?
+                let parent: String?
+                let anchor: String?
+                let caller: String?
+                let bypass: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
+            struct Similar: Decodable { let anchor: String; let items: [Stock.Title] }
+            let recommendations: [Read]
+            let playedSeeds: [Read]
+            let details: [Detail]
+            let serverSimilar: [Similar]?
+            let writes: [String]
+            let playback: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_PURE_VISIBILITY_RECOMMENDATIONS_"
+        guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run with the stock Apple TV single-media recommendation visibility fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        XCTAssertEqual(stock.pureScopes.map(\.seedType), ["Movie", "Episode"])
+        XCTAssertEqual(stock.userHiddenStatuses.values.sorted(), [200, 200, 200, 200])
+        XCTAssertEqual(stock.hiddenStatuses.values.sorted(), [404, 404])
+        let movies = stock.pureScopes[0]
+        let shows = stock.pureScopes[1]
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let home = app.navigationBars["Home"].firstMatch
+        let editor = app.navigationBars["Edit Home"].firstMatch
+        let options = app.buttons["home.options"].firstMatch
+        let heading = app.staticTexts["catalog.shelf.heading.recommendations:1"].firstMatch
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            guard !item.identifier.isEmpty else { return false }
+            let cell = app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func rail() -> XCUIElement? {
+            guard heading.exists else { return nil }
+            let bottom = heading.frame.maxY
+            return app.scrollViews.allElementsBoundByAccessibilityElement.first {
+                $0.exists && $0.frame.minY >= bottom - 1 && $0.frame.minY < bottom + 65
+            }
+        }
+        func card(_ id: String, in row: XCUIElement) -> XCUIElement {
+            row.buttons["catalog.item." + id].firstMatch
+        }
+        func focusedID(in ids: [String]) -> String? {
+            guard let row = rail() else { return nil }
+            return ids.first {
+                let tile = card($0, in: row)
+                return tile.exists && tile.frame.intersects(app.frame) &&
+                    (tile.hasFocus || tile.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+            }
+        }
+        func expect(_ message: String, _ outcome: @escaping () -> Bool) {
+            let condition = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in outcome() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [condition], timeout: 8), .completed, message + "\n" + app.debugDescription)
+        }
+        func expectCard(_ id: String) {
+            expect("Siri focus belongs to the exact recommendation card.") {
+                guard let row = rail() else { return false }
+                return focused(card(id, in: row))
+            }
+        }
+        func openAndRestore(_ item: Stock.Title, previous: String) {
+            expectCard(item.id)
+            remote.press(.select)
+            let details = app.navigationBars["Details"].firstMatch
+            XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+            let title = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", item.title
+            )).firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectCard(item.id)
+            remote.press(.left)
+            expectCard(previous)
+            remote.press(.right)
+            expectCard(item.id)
+        }
+
+        func selectSegment(in group: String, from old: String, to new: String, direction: XCUIRemote.Button) throws {
+            for _ in 0..<18 where !focused(options) {
+                remote.press(.left)
+                remote.press(.down)
+            }
+            expect("Siri focus reaches Home Options.") { focused(options) }
+            remote.press(.select)
+            XCTAssertTrue(app.descendants(matching: .any)["Edit Home"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+
+            let matching = app.segmentedControls.containing(.button, identifier: group)
+            func visible(_ item: XCUIElement) -> Bool {
+                guard item.exists else { return false }
+                let frame = item.frame
+                return !frame.isEmpty && frame.intersects(app.frame)
+            }
+            func visiblePicker() -> XCUIElement? {
+                if group == "Media Server" {
+                    let provider = matching.firstMatch
+                    return visible(provider) ? provider : nil
+                }
+                // Another Home editor section has the same media labels. Use the control
+                // directly after the Since You Watched row count.
+                let count = app.segmentedControls["home.recommendations.count"].firstMatch
+                guard count.exists else { return nil }
+                let countFrame = count.frame
+                guard !countFrame.isEmpty else { return nil }
+                return matching.allElementsBoundByAccessibilityElement.first { candidate in
+                    guard visible(candidate) else { return false }
+                    let distance = candidate.frame.minY - countFrame.minY
+                    return distance >= countFrame.height && distance <= countFrame.height + 45
+                }
+            }
+            var rendered = visiblePicker()
+            for _ in 0..<65 where rendered == nil {
+                remote.press(.down)
+                rendered = visiblePicker()
+            }
+            let picker = try XCTUnwrap(rendered, app.debugDescription)
+            let current = picker.buttons[old].firstMatch
+            let next = picker.buttons[new].firstMatch
+            func pickerIsFocused() -> Bool { [current, next].contains(where: focused) || focused(picker) }
+            for _ in 0..<10 where !pickerIsFocused() { remote.press(.down) }
+            expect("The native segments receive Siri focus.") { pickerIsFocused() }
+            XCTAssertTrue(current.isSelected, app.debugDescription)
+            if !next.hasFocus { remote.press(direction) }
+            expect("The requested native segment receives Siri focus.") { next.hasFocus || next.isSelected }
+            remote.press(.select)
+            expect("The requested native segment becomes selected.") { next.isSelected }
+            remote.press(.menu)
+            XCTAssertTrue(editor.waitForNonExistence(timeout: 8) && home.waitForExistence(timeout: 8), app.debugDescription)
+            let homeTab = app.tabBars.buttons["Home"].firstMatch
+            for _ in 0..<18 where !focused(homeTab) { remote.press(.up) }
+            expect("Siri focus returns to the Home tab after editing.") { focused(homeTab) }
+        }
+
+        func verify(_ scope: Stock.Scope, server: Bool, phase: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            var loaded = try await receipt()
+            func response(_ receipt: Receipt) -> Receipt.Similar? {
+                receipt.serverSimilar?.first { $0.anchor == scope.anchor.id }
+            }
+            while (loaded.recommendations.count <= phase || (server && response(loaded) == nil)),
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                loaded = try await receipt()
+            }
+            XCTAssertEqual(loaded.playedSeeds.count, phase + 1)
+            XCTAssertEqual(loaded.recommendations.count, phase + 1)
+            let seed = try XCTUnwrap(loaded.playedSeeds.last)
+            let query = try XCTUnwrap(loaded.recommendations.last)
+            XCTAssertEqual(seed.types, scope.seedType)
+            XCTAssertEqual(seed.parent, scope.parent)
+            XCTAssertTrue(seed.authorized && seed.status == 200 && query.authorized && query.status == 200)
+            if scope.seedType == "Episode" {
+                XCTAssertEqual(scope.seedIDs.count, 2)
+                XCTAssertTrue(loaded.details.contains { $0.item == scope.anchor.id && $0.authorized && $0.status == 200 })
+            }
+
+            let localIDs = scope.seedType == "Movie" ? stock.movieIDs : stock.seriesIDs
+            let supplied: [Stock.Title]
+            if server {
+                XCTAssertEqual(query.kind, "similar")
+                XCTAssertEqual(query.anchor, scope.anchor.id)
+                XCTAssertEqual(query.caller, stock.viewer)
+                XCTAssertEqual(query.bypass, "moonfin")
+                XCTAssertNil(query.parent)
+                supplied = try XCTUnwrap(response(loaded)).items
+                XCTAssertGreaterThan(supplied.count, 15)
+                XCTAssertTrue(supplied.allSatisfy { $0.type == scope.anchor.type })
+                XCTAssertFalse(Set(supplied.map(\.id)).isDisjoint(with: stock.userHiddenStatuses.keys))
+                XCTAssertTrue(Set(supplied.map(\.id)).isDisjoint(with: stock.hiddenStatuses.keys))
+            } else {
+                XCTAssertEqual(query.kind, "candidates")
+                XCTAssertEqual(query.types, scope.anchor.type)
+                XCTAssertEqual(query.parent, scope.parent)
+                supplied = []
+            }
+            let ids = server ? supplied.map(\.id) : localIDs
+            XCTAssertTrue(heading.waitForExistence(timeout: 12), app.debugDescription)
+            XCTAssertEqual(heading.label, "Since you watched " + scope.anchor.title)
+            for _ in 0..<8 where focusedID(in: ids) == nil { remote.press(.down) }
+            expect("Siri focus enters this title's own recommendation rail.") { focusedID(in: ids) != nil }
+
+            let late: Stock.Title
+            let previous: String
+            if server {
+                let first = try XCTUnwrap(ids.first)
+                for _ in 0..<18 where focusedID(in: [first]) == nil { remote.press(.left) }
+                expectCard(first)
+                for id in ids.dropFirst() {
+                    remote.press(.right)
+                    expectCard(id)
+                }
+                late = try XCTUnwrap(supplied.last)
+                previous = try XCTUnwrap(ids.dropLast().last)
+            } else {
+                for _ in 0..<25 {
+                    let current = try XCTUnwrap(focusedID(in: ids), app.debugDescription)
+                    remote.press(.left)
+                    if focusedID(in: ids) == current { break }
+                }
+                var visited = Set<String>()
+                var neighbor: String?
+                for _ in 0..<35 {
+                    let current = try XCTUnwrap(focusedID(in: ids), app.debugDescription)
+                    visited.insert(current)
+                    if current == scope.tail.id { break }
+                    neighbor = current
+                    remote.press(.right)
+                }
+                XCTAssertGreaterThan(visited.count, 15)
+                XCTAssertTrue(visited.isDisjoint(with: stock.userHiddenStatuses.keys) && visited.isDisjoint(with: stock.hiddenStatuses.keys))
+                XCTAssertTrue(visited.isDisjoint(with: scope.seedIDs))
+                late = scope.tail
+                previous = try XCTUnwrap(neighbor)
+            }
+            openAndRestore(late, previous: previous)
+            let final = try await receipt()
+            XCTAssertEqual(final.playedSeeds.count, loaded.playedSeeds.count)
+            XCTAssertEqual(final.recommendations.count, loaded.recommendations.count)
+            XCTAssertTrue(final.details.contains { $0.item == late.id && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        try await verify(movies, server: false, phase: 0)
+        try selectSegment(in: "Media Server", from: "Moonfin", to: "Media Server", direction: .right)
+        try await verify(movies, server: true, phase: 1)
+        try selectSegment(in: "Movies and TV Shows", from: "Movies", to: "TV Shows", direction: .right)
+        try await verify(shows, server: true, phase: 2)
+        try selectSegment(in: "Media Server", from: "Media Server", to: "Moonfin", direction: .left)
+        try await verify(shows, server: false, phase: 3)
+    }
+
+    @MainActor
     func testStockJellyfinTVRewatchUsesVisibleMovieAndShowLibraries() async throws {
         struct Stock: Decodable {
             struct Title: Decodable {

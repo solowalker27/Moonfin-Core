@@ -2298,7 +2298,9 @@ final class JellyfinTVSearchFixtureTests: XCTestCase {
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
         let seedsSeriesRecommendations = environment["MOONFIN_TV_SERIES_RECOMMENDATION_ROW"] == "1"
         let seedsMixedRecommendations = environment["MOONFIN_TV_MIXED_RECOMMENDATION_ROW"] == "1"
-        if seedsSeriesRecommendations || seedsMixedRecommendations || environment["MOONFIN_TV_MOVIE_RECOMMENDATION_ROW"] == "1" {
+        let seedsPureRecommendationVisibility = environment["MOONFIN_TV_PURE_VISIBILITY_RECOMMENDATION_ROW"] == "1"
+        if seedsSeriesRecommendations || seedsMixedRecommendations || seedsPureRecommendationVisibility
+            || environment["MOONFIN_TV_MOVIE_RECOMMENDATION_ROW"] == "1" {
             var layout = HomeLayout(data: defaults.data(forKey: HomeLayout.storageKey) ?? Data())
             var options = HomeRecommendationOptions()
             options.scope = seedsMixedRecommendations ? .both : (seedsSeriesRecommendations ? .shows : .movies)
@@ -2306,7 +2308,11 @@ final class JellyfinTVSearchFixtureTests: XCTestCase {
             layout.setRecommendations(options, accountID: viewer.accountID)
             let row = options.rowID(0)
             let defaultsOrder = [HomeLayout.featured, HomeLayout.latest] + options.rowIDs
-            if seedsSeriesRecommendations || seedsMixedRecommendations {
+            if seedsPureRecommendationVisibility {
+                // Rewatch independently uses the same typed watch-history requests.
+                layout.setEnabled(false, row: HomeLayout.rewatch, accountID: viewer.accountID)
+            }
+            if seedsSeriesRecommendations || seedsMixedRecommendations || seedsPureRecommendationVisibility {
                 layout.move(row: row, aheadOf: HomeLayout.featured, defaults: defaultsOrder, accountID: viewer.accountID)
             } else {
                 layout.move(row: row, after: HomeLayout.latest, defaults: defaultsOrder, accountID: viewer.accountID)

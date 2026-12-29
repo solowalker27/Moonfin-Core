@@ -1885,10 +1885,8 @@ struct HomeView: View {
             recommendationSnapshot = nil
             guard load.enabled, !load.options.rowIDs.isEmpty else { return }
             let extendsRail = load.extendedViewerRevision != nil
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             let honorsLibraryVisibility = extendsRail
-            #elseif os(tvOS)
-            let honorsLibraryVisibility = extendsRail && load.options.scope == .both
             #else
             let honorsLibraryVisibility = false
             #endif

@@ -35,6 +35,7 @@ TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRe
 TV_SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack"
 TV_MIXED_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMixedRecommendationsPreserveBothAnchorsAndLateFocus"
 TV_SOURCES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMixedRecommendationVisibilitySwitchesSources"
+TV_PURE_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVPureRecommendationVisibilitySwitchesMediaAndSources"
 ANCHOR = "Atlas"
 TAIL = "Orchard Signal"
 WATCHED = "Atlas Previously Watched"
@@ -490,7 +491,7 @@ def main():
     media_options.add_argument("--server-visibility", action="store_true",
                                help="Verify iPhone Media Server Similar with only visible mixed seed parents.")
     media_options.add_argument("--pure-visibility", action="store_true",
-                               help="Verify both pure iPhone scopes with both recommendation sources.")
+                               help="Verify both pure media scopes with both recommendation sources on the selected platform.")
     media_options.add_argument("--tv-sources-visibility", action="store_true",
                                help="Verify both Apple TV mixed sources through one stock native Edit Home transition.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
@@ -500,7 +501,7 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    if (args.mixed_visibility or args.server_visibility or args.pure_visibility) and args.platform != "iphone":
+    if (args.mixed_visibility or args.server_visibility) and args.platform != "iphone":
         parser.error("The iPhone visibility fixtures require iPhone.")
     if args.tv_sources_visibility and args.platform != "tvos":
         parser.error("The both-sources visibility fixture requires Apple TV.")
@@ -549,7 +550,8 @@ def main():
                                               "USER": username, "PASSWORD": password, "STOCK": json.dumps(stock)}.items()})
                 if args.platform == "tvos":
                     tv_selector = {
-                        "movie": TV_UI, "series": TV_SERIES_UI, "mixed": TV_MIXED_UI, "sources_visibility": TV_SOURCES_UI,
+                        "movie": TV_UI, "series": TV_SERIES_UI, "mixed": TV_MIXED_UI,
+                        "sources_visibility": TV_SOURCES_UI, "pure_visibility": TV_PURE_UI,
                     }[media]
                     scheme, tests = "MoonfinNativeTV", (SERIES["TV_SEED"], tv_selector)
                     seed_media = "mixed" if args.tv_sources_visibility else media
