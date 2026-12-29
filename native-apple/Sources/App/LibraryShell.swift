@@ -1271,7 +1271,13 @@ struct MoonfinLibraryShell: View {
         }
 
         do {
-            let item = try await MediaServer(session: session).item(selection.item.itemID)
+            let item: MediaItem
+            if let verified = syncPlay.albumJoinItem(for: selection) {
+                guard accounts.active == session else { return }
+                item = verified
+            } else {
+                item = try await MediaServer(session: session).item(selection.item.itemID)
+            }
             guard !Task.isCancelled, syncPlay.selection?.id == selection.id, !kidsModePolicy.enabled else { return }
             let request = makeRequest(
                 itemID: item.id, title: item.name, resumeTicks: SyncPlayTime.ticks(selection.position),

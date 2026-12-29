@@ -6,15 +6,26 @@ struct SyncPlayAlbumContext {
     let isCurrent: @MainActor () -> Bool
 }
 
-typealias SyncPlayAlbumCreation = @MainActor (String, NativePlayerSession) async throws -> Void
+struct SyncPlayAlbumActions {
+    enum Operation {
+        case create(String)
+        case join(SyncPlayGroup)
+    }
+
+    let coordinator: SyncPlayCoordinator
+    let perform: @MainActor (Operation, NativePlayerSession) async throws -> Void
+}
 
 #if os(iOS)
 struct SyncPlayAlbumCreationView: View {
+    let coordinator: SyncPlayCoordinator
     let create: @MainActor (String) async throws -> Void
+    let join: @MainActor (SyncPlayGroup) async throws -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var creating = false
+    @State private var joining = false
     @State private var error: String?
     @FocusState private var editsName: Bool
 
@@ -44,18 +55,27 @@ struct SyncPlayAlbumCreationView: View {
                             .accessibilityIdentifier("syncPlay.album.create")
                     }
                 }
+                Section {
+                    NavigationLink {
+                        SyncPlayAlbumJoinView(coordinator: coordinator, joining: $joining, join: join) { dismiss() }
+                    } label: {
+                        Label("Join Group", systemImage: "person.2.wave.2")
+                    }
+                    .disabled(creating)
+                    .accessibilityIdentifier("syncPlay.album.join.open")
+                }
             }
             .navigationTitle("Watch Together")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
-                        .disabled(creating)
+                        .disabled(creating || joining)
                         .accessibilityIdentifier("syncPlay.album.cancel")
                 }
             }
         }
-        .interactiveDismissDisabled(creating)
+        .interactiveDismissDisabled(creating || joining)
     }
 
     private func submit() {
@@ -70,6 +90,98 @@ struct SyncPlayAlbumCreationView: View {
             do {
                 try await create(groupName)
                 dismiss()
+            } catch is CancellationError {
+                error = String(localized: "The current playback changed.")
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct SyncPlayAlbumJoinView: View {
+    let coordinator: SyncPlayCoordinator
+    @Binding var joining: Bool
+    let join: @MainActor (SyncPlayGroup) async throws -> Void
+    let didJoin: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: SyncPlayGroup?
+    @State private var error: String?
+
+    private var activeGroups: [SyncPlayGroup] {
+        coordinator.groups.filter { $0.state == .playing || $0.state == .paused }
+    }
+
+    var body: some View {
+        List {
+            Section("Available Groups") {
+                if joining {
+                    ProgressView("Joining Group")
+                        .accessibilityIdentifier("syncPlay.album.join.pending")
+                } else if coordinator.loading {
+                    ProgressView("Loading Groups")
+                } else if activeGroups.isEmpty {
+                    Text("No groups available").foregroundStyle(.secondary)
+                }
+                ForEach(activeGroups) { group in
+                    Button {
+                        selection = group
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(group.name)
+                            Text(group.participants.formatted(.list(type: .and)))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(joining || coordinator.loading || !coordinator.confirmedAvailableGroups)
+                    .accessibilityIdentifier("syncPlay.album.join.\(group.id)")
+                }
+            }
+            if let error {
+                Text(error)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("syncPlay.album.join.error")
+            }
+        }
+        .navigationTitle("Join Group")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("Back", systemImage: "chevron.backward") { dismiss() }
+                    .disabled(joining)
+                    .accessibilityIdentifier("syncPlay.album.join.back")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Refresh Groups", systemImage: "arrow.clockwise") {
+                    Task { await coordinator.refresh() }
+                }
+                .disabled(joining || coordinator.loading)
+                .accessibilityIdentifier("syncPlay.album.join.refresh")
+            }
+        }
+        .alert("Join SyncPlay group?", isPresented: Binding(
+            get: { selection != nil }, set: { if !$0 { selection = nil } }
+        ), presenting: selection) { group in
+            Button("Cancel", role: .cancel) {}
+            Button("Join") { submit(group) }
+        } message: { _ in
+            Text("Joining a SyncPlay group may replace your current playback queue. Continue?")
+        }
+        .task { await coordinator.refresh() }
+    }
+
+    private func submit(_ group: SyncPlayGroup) {
+        guard !joining else { return }
+        joining = true
+        error = nil
+        Task {
+            defer { joining = false }
+            do {
+                try await join(group)
+                didJoin()
             } catch is CancellationError {
                 error = String(localized: "The current playback changed.")
             } catch {

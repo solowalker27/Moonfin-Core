@@ -88,7 +88,7 @@ struct NativePlayerView: View {
     #if os(iOS)
     private struct AlbumGroupPresentation: Identifiable {
         let id = UUID()
-        let create: SyncPlayAlbumCreation
+        let actions: SyncPlayAlbumActions
     }
 
     @State private var albumGroupPresentation: AlbumGroupPresentation?
@@ -339,7 +339,7 @@ struct NativePlayerView: View {
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
     let reserveCinemaSkip: (() -> Bool)?
-    let createSyncPlayAlbum: SyncPlayAlbumCreation?
+    let syncPlayAlbumActions: SyncPlayAlbumActions?
 
     init(
         request: PlaybackRequest,
@@ -382,7 +382,7 @@ struct NativePlayerView: View {
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil,
-        createSyncPlayAlbum: SyncPlayAlbumCreation? = nil
+        syncPlayAlbumActions: SyncPlayAlbumActions? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -435,7 +435,7 @@ struct NativePlayerView: View {
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
         self.reserveCinemaSkip = reserveCinemaSkip
-        self.createSyncPlayAlbum = createSyncPlayAlbum
+        self.syncPlayAlbumActions = syncPlayAlbumActions
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -1067,11 +1067,11 @@ struct NativePlayerView: View {
                     landscapeLockButton
                 }
                 phoneTitleFavoriteButton
-                if let createSyncPlayAlbum, !synchronized, session.isReadyForSyncPlay, !session.isFinished,
+                if let syncPlayAlbumActions, !synchronized, session.isReadyForSyncPlay, !session.isFinished,
                    session.prompt == nil, castReceiver == nil, !session.player.isExternalPlaybackActive {
                     Button("Watch Together", systemImage: "person.2.wave.2") {
                         revealPlayerActions()
-                        albumGroupPresentation = AlbumGroupPresentation(create: createSyncPlayAlbum)
+                        albumGroupPresentation = AlbumGroupPresentation(actions: syncPlayAlbumActions)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.glass)
@@ -1456,9 +1456,11 @@ struct NativePlayerView: View {
         }
         #if os(iOS)
         .sheet(item: $albumGroupPresentation) { presentation in
-            SyncPlayAlbumCreationView { name in
-                try await presentation.create(name, session)
-            }
+            SyncPlayAlbumCreationView(coordinator: presentation.actions.coordinator, create: { name in
+                try await presentation.actions.perform(.create(name), session)
+            }, join: { group in
+                try await presentation.actions.perform(.join(group), session)
+            })
         }
         #endif
         #if os(tvOS)

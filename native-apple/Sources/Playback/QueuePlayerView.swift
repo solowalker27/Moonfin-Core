@@ -340,11 +340,11 @@ struct QueuePlayerView: View {
         #endif
     }
 
-    private func albumGroupCreation(for playbackID: UUID) -> SyncPlayAlbumCreation? {
+    private func albumGroupActions(for playbackID: UUID) -> SyncPlayAlbumActions? {
         #if os(iOS)
         guard let syncPlayAlbum, finishedLoadingQueue, syncPlayAlbum.isCurrent(),
               syncPlayAlbum.coordinator.group == nil, !queue.didFinishCurrent else { return nil }
-        return { name, player in
+        return SyncPlayAlbumActions(coordinator: syncPlayAlbum.coordinator) { operation, player in
             let requests = queue.preceding + [queue.current] + queue.upcoming
             let album = SyncPlayCoordinator.AlbumQueue(itemIDs: requests.map(\.itemID), index: queue.preceding.count)
             guard requests.allSatisfy({
@@ -353,18 +353,26 @@ struct QueuePlayerView: View {
             }), player.request.itemID == queue.current.itemID, player.request.matchesServerSession(syncPlayAlbum.server)
             else { throw CancellationError() }
 
-            try await syncPlayAlbum.coordinator.createFromLocalAlbum(name: name, album: album, isCurrent: {
+            let isCurrent = {
                 guard queue.playbackID == playbackID, !isClosing, !queue.didFinishCurrent,
                       authorizesAutomation(), syncPlayAlbum.isCurrent()
                 else { return false }
                 return queue.preceding.count == album.index
                     && (queue.preceding + [queue.current] + queue.upcoming).map(\.itemID) == album.itemIDs
-            }, position: {
-                guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { return nil }
-                return SyncPlayTime.ticks(player.navigationPosition)
-            }, retireLocalPlayback: {
-                await player.confirmJellyfinStopForQueueSelection()
-            })
+            }
+            let retire: @MainActor () async -> Bool = { await player.confirmJellyfinStopForQueueSelection() }
+            switch operation {
+            case .create(let name):
+                try await syncPlayAlbum.coordinator.createFromLocalAlbum(name: name, album: album, isCurrent: isCurrent,
+                    position: {
+                        guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { return nil }
+                        return SyncPlayTime.ticks(player.navigationPosition)
+                    }, retireLocalPlayback: retire)
+            case .join(let group):
+                guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { throw CancellationError() }
+                try await syncPlayAlbum.coordinator.joinFromLocalAlbum(group, isCurrent: isCurrent,
+                                                                       retireLocalPlayback: retire)
+            }
         }
         #else
         nil
@@ -487,7 +495,7 @@ struct QueuePlayerView: View {
             guard CinemaSkipWindow.canSkip(after: lastCinemaSkip, now: now) else { return false }
             lastCinemaSkip = now
             return true
-        }, createSyncPlayAlbum: albumGroupCreation(for: playbackID))
+        }, syncPlayAlbumActions: albumGroupActions(for: playbackID))
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {
