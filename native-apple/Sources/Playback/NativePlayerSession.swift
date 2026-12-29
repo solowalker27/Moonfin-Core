@@ -467,7 +467,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleObserver: Any?
     private var subtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var holdsJellyfinHLSAudioSubtitle = false
-    @ObservationIgnored private var bitmapSubtitleCues: PGSSubtitleTimeline?
+    private var bitmapSubtitleCues: PGSSubtitleTimeline?
     @ObservationIgnored private let bitmapRenderer = PGSSubtitleRenderer()
     private(set) var subtitleBitmap: PGSSubtitleFrame?
     @ObservationIgnored private var secondarySubtitleLoad: Task<Void, Never>?
@@ -3327,9 +3327,53 @@ final class NativePlayerSession {
         return server.jellyfinHLSAudio(in: stream)
     }
 
-    private func activeJellyfinHLSAudioSubtitle(in stream: PlaybackServer.Stream) -> PlaybackSubtitleTrack? {
-        guard request.isMovie, let id = selectedExternalSubtitle, subtitleCues != nil, bitmapSubtitleCues == nil else { return nil }
-        return stream.externalSubtitles.first { $0.id == id && $0.isJellyfinExternalSubRip }
+    private enum JellyfinHLSAudioSubtitle: Equatable {
+        case externalSubRip(PlaybackSubtitleTrack)
+        #if os(tvOS)
+        case embeddedPGS(PlaybackInformation.Track)
+        #endif
+
+        var id: Int {
+            switch self {
+            case .externalSubRip(let track): track.id
+            #if os(tvOS)
+            case .embeddedPGS(let track): track.id
+            #endif
+            }
+        }
+
+        func matches(_ stream: PlaybackServer.Stream) -> Bool {
+            switch self {
+            case .externalSubRip(let track):
+                return stream.externalSubtitles.contains(track)
+            #if os(tvOS)
+            case .embeddedPGS(let track):
+                return Self.embeddedTrack(track.id, in: stream) == track
+            #endif
+            }
+        }
+
+        #if os(tvOS)
+        static func embeddedTrack(_ id: Int, in stream: PlaybackServer.Stream) -> PlaybackInformation.Track? {
+            guard !stream.hasEncodedJellyfinSubtitle, stream.jellyfinBitmapTracks.contains(where: { $0.id == id }) else { return nil }
+            return stream.information?.subtitles.first { $0.id == id && $0.codec == "PGS" && $0.isExternal == false }
+        }
+        #endif
+    }
+
+    private func activeJellyfinHLSAudioSubtitle(in stream: PlaybackServer.Stream) -> JellyfinHLSAudioSubtitle? {
+        guard request.isMovie, let id = selectedExternalSubtitle else { return nil }
+        if subtitleCues != nil, bitmapSubtitleCues == nil,
+           let track = stream.externalSubtitles.first(where: { $0.id == id && $0.isJellyfinExternalSubRip }) {
+            return .externalSubRip(track)
+        }
+        #if os(tvOS)
+        if subtitleCues == nil, bitmapSubtitleCues != nil, jellyfinPGSClient(for: stream) != nil,
+           let track = JellyfinHLSAudioSubtitle.embeddedTrack(id, in: stream) {
+            return .embeddedPGS(track)
+        }
+        #endif
+        return nil
     }
 
     func selectJellyfinHLSAudio(_ id: Int, on item: AVPlayerItem) async {
@@ -3345,7 +3389,7 @@ final class NativePlayerSession {
                                                                              quality: qualityOverride,
                                                                              forceTranscoding: forceTranscoding)
             do {
-                if let subtitle, !replacement.externalSubtitles.contains(subtitle) {
+                if let subtitle, !subtitle.matches(replacement) {
                     throw PlaybackFailure(String(localized: "The selected subtitle is unavailable."))
                 }
                 var prepared = try await prepareItem(for: replacement)

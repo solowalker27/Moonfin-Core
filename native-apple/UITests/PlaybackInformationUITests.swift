@@ -6745,6 +6745,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         continueAfterFailure = false
         let activeSRT = mode.hasPrefix("hls-audio-srt-")
+        let activePGS = mode.hasPrefix("hls-audio-pgs-")
         let usesEpisode = mode.hasPrefix("hls-audio-episode-")
         let usesNextEpisode = mode.hasPrefix("hls-audio-episode-next-")
         let usesEpisodePicker = mode.hasPrefix("hls-audio-episode-picker-")
@@ -6773,6 +6774,11 @@ final class PlaybackInformationUITests: XCTestCase {
                 let index: Int
                 let text: String
             }
+            struct Bitmap: Decodable {
+                let index: Int
+                let name: String
+                let decoyName: String
+            }
             struct Episode: Decodable {
                 struct Successor: Decodable {
                     let item: String
@@ -6791,6 +6797,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 let startTicks: Int64
             }
             let caption: Caption?
+            let bitmap: Bitmap?
             let episode: Episode?
             let mismatchedCaptions: Int
             let events: [Event]
@@ -6916,21 +6923,51 @@ final class PlaybackInformationUITests: XCTestCase {
             print("Exact stock SRT at \(stage) showed \(rendered.pixels) bright glyph pixels.")
         }
         let caption: Receipt.Caption? = activeSRT ? try XCTUnwrap(playing.caption) : nil
-        if let caption {
+        let bitmap: Receipt.Bitmap? = activePGS ? try XCTUnwrap(playing.bitmap) : nil
+        let captionIndex = caption?.index ?? bitmap?.index
+        func checkActiveCaption(stage: String) async throws {
+            if let caption {
+                try checkVisibleCaption(caption, stage: stage)
+            } else if bitmap != nil {
+                try await assertSubtitleBitmap(.yellow, in: app, stage: stage)
+            }
+        }
+        if let captionIndex {
             app.openTVExternalSubtitles(with: remote)
-            let primary = element("playback.captions.primary")
-            let stockTrack = element("playback.captions.primary.external.\(caption.index)")
+            let primary = activePGS
+                ? app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
+                                                    "playback.captions.primary", "Primary Subtitle")).firstMatch
+                : element("playback.captions.primary")
             let down = Array(repeating: XCUIRemote.Button.down, count: 7)
             let up = Array(repeating: XCUIRemote.Button.up, count: 7)
             select(primary, down + up)
+            let stockTrack: XCUIElement
+            if let bitmap {
+                let decoy = app.cells.matching(NSPredicate(format: "label == %@", bitmap.decoyName)).firstMatch
+                XCTAssertTrue(decoy.waitForExistence(timeout: 8), app.debugDescription)
+                stockTrack = app.cells.matching(NSPredicate(format: "label == %@", bitmap.name)).firstMatch
+            } else {
+                stockTrack = element("playback.captions.primary.external.\(captionIndex)")
+            }
             select(stockTrack, down + up)
+            if activePGS {
+                _ = try await wait("The player must read the exact authorized embedded SUP before dismissing the subtitle tab.") {
+                    $0.events.contains {
+                        $0.event == "subtitle" && $0.item == item && $0.source == source && $0.subtitleIndex == captionIndex
+                            && $0.status == 200 && $0.authorized
+                    }
+                }
+            }
             if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
             XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
             remote.press(.menu)
             XCTAssertTrue(primary.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
-            try checkVisibleCaption(caption, stage: "original pause")
+            try await checkActiveCaption(stage: "original pause")
             let selected = try await receipt()
-            XCTAssertEqual(selected.events.filter { $0.event == "subtitle" }.count, 1)
+            XCTAssertEqual(selected.events.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex), [captionIndex])
+            if activePGS {
+                XCTAssertTrue(selected.playlists.contains { $0.session == original && $0.subtitleIndex == "-1" })
+            }
             XCTAssertEqual(selected.events.filter { $0.event == "start" }.count, 1)
             XCTAssertEqual(selected.events.last { progress($0, in: original) }?.ticks, anchor)
         }
@@ -6962,7 +6999,10 @@ final class PlaybackInformationUITests: XCTestCase {
         }
 
         XCTAssertTrue(close.exists)
-        if usesEpisode {
+        if activePGS {
+            XCTAssertTrue(providerAudio.waitForExistence(timeout: 8),
+                          "Native Audio Track must expose indexed HLS audio while the exact authorized embedded bitmap is active.")
+        } else if usesEpisode {
             XCTAssertTrue(providerAudio.waitForExistence(timeout: 8),
                           "Native Audio Track must expose the exact episode’s indexed audio on single-rendition HLS.")
         } else {
@@ -6984,7 +7024,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(pending.events.filter { $0.event == "start" }.count, 1)
             XCTAssertEqual(pending.events.first { $0.event == "stopPending" && $0.session == original }?.ticks, anchor)
             XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == original })
-            if let caption, !refusesStop { try checkVisibleCaption(caption, stage: "held original Stop") }
+            if !refusesStop || activePGS { try await checkActiveCaption(stage: "held original Stop") }
             let newIndex = playing.audioIndices[1]
             XCTAssertTrue(pending.events.contains {
                 $0.event == "negotiate" && $0.requestedAudioIndex == newIndex && $0.source == source
@@ -6993,7 +7033,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let surviving: String
         if rejectsMismatchedCaption {
-            let discarded = try await wait("Discard the candidate with the other edition’s sidecar descriptor.") {
+            let discarded = try await wait("Discard the candidate with a mismatched caption descriptor.") {
                 $0.mismatchedCaptions == 1 && $0.events.contains { $0.event == "encoderRelease" && $0.session != original }
             }
             XCTAssertEqual(discarded.events.filter { $0.event == "start" }.count, 1)
@@ -7002,7 +7042,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
             remote.press(.select)
             XCTAssertTrue(error.waitForNonExistence(timeout: 8))
-            try checkVisibleCaption(try XCTUnwrap(caption), stage: "discarded mismatched caption")
+            try await checkActiveCaption(stage: "discarded mismatched caption")
             surviving = original
         } else if refusesStop {
             let refused = try await wait("Stock playback must handle the exact original Stop refusal.") {
@@ -7011,7 +7051,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let error = app.alerts.firstMatch
             XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertEqual(refused.events.filter { $0.event == "start" }.count, 1)
-            if usesEpisode {
+            if usesEpisode || activePGS {
                 XCTAssertTrue(signal(440, in: refused, session: original))
                 XCTAssertEqual(refused.events.last { $0.event == "stop" && $0.session == original }?.ticks, anchor)
             }
@@ -7019,7 +7059,7 @@ final class PlaybackInformationUITests: XCTestCase {
             remote.press(.select)
             XCTAssertTrue(error.waitForNonExistence(timeout: 8))
             XCTAssertTrue(close.exists)
-            if let caption { try checkVisibleCaption(caption, stage: "refused Stop") }
+            try await checkActiveCaption(stage: "refused Stop")
             surviving = original
         } else {
             _ = try await receipt("release")
@@ -7049,7 +7089,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 signal(880, in: $0, session: surviving)
             }
             XCTAssertFalse(signal(440, in: delivered, session: surviving))
-            if let caption { try checkVisibleCaption(caption, stage: "new paused rendition") }
+            try await checkActiveCaption(stage: "new paused rendition")
             XCTAssertTrue(delivered.playlists.filter { $0.session == surviving }.allSatisfy { $0.subtitleIndex == "-1" })
             XCTAssertTrue(japanese.waitForNonExistence(timeout: 8), "The native Audio Track popup must close after a deliberate selection.")
             remote.press(.playPause)
@@ -7065,8 +7105,19 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             XCTAssertGreaterThan(try XCTUnwrap(held.events.last { progress($0, in: surviving) }?.ticks),
                                  try XCTUnwrap(moving.ticks))
-            if let caption {
-                try checkVisibleCaption(caption, stage: "new rendition after Play/Pause")
+            if captionIndex != nil {
+                try await checkActiveCaption(stage: "new rendition after Play/Pause")
+                if activePGS {
+                    try await Task.sleep(for: .milliseconds(650))
+                    remote.press(.playPause)
+                    _ = try await wait("The adopted rendition must cross the later EDL cut on its original source clock.",
+                                       timeout: .seconds(26)) {
+                        $0.events.dropFirst(held.events.count).contains {
+                            progress($0, in: surviving) && $0.paused == false && ($0.ticks ?? 0) >= 160_000_000
+                        }
+                    }
+                    try await assertSubtitleBitmap(.green, in: app, stage: "adopted rendition after the later EDL cut")
+                }
             } else if !usesSuccessor && nativeSubtitles.exists {
                 let restoredOff = openNativeSubtitleOff()
                 XCTAssertTrue(restoredOff.isSelected || restoredOff.images["checkmark"].exists,
@@ -7259,14 +7310,20 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         XCTAssertEqual(finished.events.filter { $0.event == "stop" && $0.session == surviving && $0.status == 204 }.count, 1)
+        if activePGS {
+            let closed = try await wait("Release exactly the active encoder after the retained bitmap and final Stop.") {
+                $0.events.contains { $0.event == "encoderRelease" && $0.session == surviving && $0.status == 204 }
+            }
+            XCTAssertEqual(closed.events.filter { $0.event == "encoderRelease" && $0.session == surviving }.map(\.status), [204])
+        }
         XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, refusesStop || rejectsMismatchedCaption ? 1 : 2)
-        if let caption {
+        if let captionIndex {
             let reads = finished.events.filter { $0.event == "subtitle" }
             func compact(_ value: String?) -> String? { value?.replacingOccurrences(of: "-", with: "").lowercased() }
             XCTAssertEqual(reads.count, 1, "Retain the one verified exact active cue without reading another source or track.")
             XCTAssertTrue(reads.allSatisfy {
                 $0.authorized && $0.status == 200 && compact($0.item) == compact(item)
-                    && compact($0.source) == compact(source) && $0.subtitleIndex == caption.index
+                    && compact($0.source) == compact(source) && $0.subtitleIndex == captionIndex
             })
         }
         XCTAssertEqual(finished.viewerConfigurationWrites, 0)
@@ -9991,7 +10048,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     private func assertSubtitleBitmap(_ expected: BitmapCueColor?, in app: XCUIApplication,
-                                      renderedInVideo: Bool = false) async throws {
+                                      renderedInVideo: Bool = false, stage: String? = nil) async throws {
         let deadline = ContinuousClock.now + .seconds(6)
         let bitmap = app.images["playback.subtitleBitmap"].firstMatch
         while ContinuousClock.now < deadline {
@@ -10023,8 +10080,12 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             let matchesRenderingPath = renderedInVideo ? !bitmap.exists : bitmap.exists
             switch expected {
-            case .yellow where matchesRenderingPath && yellow > 25 && green < 8 && magenta < 8: return
-            case .green where matchesRenderingPath && green > 25 && yellow < 8 && magenta < 8: return
+            case .yellow where matchesRenderingPath && yellow > 25 && green < 8 && magenta < 8:
+                if let stage { print("Exact stock embedded PGS at \(stage) showed \(yellow) yellow pixels.") }
+                return
+            case .green where matchesRenderingPath && green > 25 && yellow < 8 && magenta < 8:
+                if let stage { print("Exact stock embedded PGS at \(stage) showed \(green) green pixels.") }
+                return
             case nil where !bitmap.exists && yellow < 8 && green < 8 && magenta < 8: return
             default: try await Task.sleep(for: .milliseconds(300))
             }
