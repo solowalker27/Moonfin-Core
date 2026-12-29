@@ -4406,6 +4406,237 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode() async throws {
+        struct Stock: Decodable {
+            struct Episode: Decodable {
+                struct Track: Decodable { let id: Int; let name: String; let cue: String }
+                let item: String
+                let source: String
+                let title: String
+                let startTicks: Int64
+                let tracks: [String: Track]
+            }
+            let series: String
+            let season: String
+            let episodes: [Episode]
+        }
+        let environment = ProcessInfo.processInfo.environment
+        guard let data = environment["MOONFIN_IPHONE_SECONDARY_EPISODE_CHOICE"]?.data(using: .utf8),
+              let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"] else {
+            throw XCTSkip("Run the stock iPhone Jellyfin secondary Episode choice fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        continueAfterFailure = false
+        XCTAssertEqual(stock.episodes.count, 2)
+        let first = stock.episodes[0]
+        let next = stock.episodes[1]
+        let french = try XCTUnwrap(first.tracks["fra"])
+        let decoy = try XCTUnwrap(next.tracks["fra"])
+        let spanish = try XCTUnwrap(next.tracks["spa"])
+        XCTAssertEqual(french.name, decoy.name, "The successor exposes a plausible same-language decoy.")
+        XCTAssertNotEqual(first.source, next.source)
+
+        func events() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func wait(_ message: String, after count: Int = 0, matching condition: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(18)
+            repeat {
+                if let event = try await events().dropFirst(count).first(where: condition) { return event }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, message)
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO",
+                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockResultFromSearch("Secondary Choice Series", item: stock.series, in: app)
+        for id in [stock.season, first.item] {
+            let card = app.buttons["catalog.item." + id].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+            card.tap()
+        }
+        let secondary = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        let playingControl = nativeTransport(in: app, paused: false).firstMatch
+        let pausedControl = nativeTransport(in: app, paused: true).firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+
+        func playerButton(_ identifier: String) -> XCUIElement {
+            let control = app.buttons[identifier].firstMatch
+            if !control.isHittable { tapPicture(in: app) }
+            XCTAssertTrue(control.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            return control
+        }
+        func tapMenuItem(_ option: XCUIElement) {
+            XCTAssertTrue(option.waitForExistence(timeout: 6), app.debugDescription)
+            for _ in 0..<3 where option.isHittable {
+                option.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                if option.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertFalse(option.exists, app.debugDescription)
+        }
+        func verifyPrimary() {
+            let captions = playerButton("playback.externalSubtitles")
+            let english = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS[c] %@", "English"), object: captions)
+            XCTAssertEqual(XCTWaiter.wait(for: [english], timeout: 6), .completed, app.debugDescription)
+        }
+        func choosePrimary() {
+            playerButton("playback.externalSubtitles").tap()
+            let english = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "English")).firstMatch
+            tapMenuItem(english)
+            verifyPrimary()
+        }
+        func chooseSecondary(_ track: Stock.Episode.Track?) {
+            playerButton("playback.externalSubtitles").tap()
+            let menu = app.buttons["playback.secondarySubtitle"].firstMatch
+            XCTAssertTrue(menu.waitForExistence(timeout: 6), app.debugDescription)
+            menu.tap()
+            tapMenuItem(app.buttons[track?.name ?? "Off"].firstMatch)
+            if let track { XCTAssertTrue(secondary.wait(for: \.label, toEqual: track.cue, timeout: 8), app.debugDescription) }
+            else { XCTAssertTrue(secondary.waitForNonExistence(timeout: 5), app.debugDescription) }
+        }
+        func verifyAudio() {
+            XCTAssertTrue((playerButton("playback.audioTracks").value as? String)?.contains("English") == true)
+        }
+        func verifyVisible(_ secondaryTrack: Stock.Episode.Track, name: String) throws {
+            verifyPrimary()
+            XCTAssertTrue(secondary.wait(for: \.label, toEqual: secondaryTrack.cue, timeout: 8), app.debugDescription)
+            let photo = XCUIScreen.main.screenshot()
+            let picture = try XCTUnwrap(photo.image.cgImage)
+            let scale = CGFloat(picture.width) / app.frame.width
+            let frame = secondary.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+            let region = try XCTUnwrap(picture.cropping(to: CGRect(x: frame.minX * scale, y: frame.minY * scale,
+                                                                width: frame.width * scale, height: frame.height * scale).integral))
+            var bytes = [UInt8](repeating: 0, count: region.width * region.height * 4)
+            try bytes.withUnsafeMutableBytes { buffer in
+                let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: region.width, height: region.height,
+                                                      bitsPerComponent: 8, bytesPerRow: region.width * 4,
+                                                      space: CGColorSpaceCreateDeviceRGB(),
+                                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+                context.draw(region, in: CGRect(x: 0, y: 0, width: region.width, height: region.height))
+            }
+            let visible = stride(from: 0, to: bytes.count, by: 4).count { offset in
+                min(bytes[offset], bytes[offset + 1], bytes[offset + 2]) > 190
+            }
+            XCTAssertGreaterThan(visible, 100, "The exact cue needs visible foreground pixels.")
+            attach(photo, named: name)
+        }
+
+        var sessions: [String] = []
+        func pause(_ episode: Stock.Episode, session: String, after count: Int) async throws {
+            PlaybackChromeUITests.tapNativeTransport(playingControl, until: pausedControl, in: app)
+            _ = try await wait("The same selected Episode remains available to pause.", after: count) {
+                $0.event == "progress" && $0.session == session && $0.source == episode.source && $0.paused == true
+            }
+        }
+        func opened(_ episode: Stock.Episode, after count: Int, holds: Bool = true) async throws -> String {
+            let start = try await wait("Start only the selected original Episode.", after: count) {
+                $0.event == "start" && $0.item == episode.item && $0.status == 204
+            }
+            let session = try XCTUnwrap(start.session)
+            XCTAssertEqual(start.source, episode.source)
+            XCTAssertEqual(start.method, "DirectPlay")
+            XCTAssertEqual(start.ticks, episode.startTicks)
+            XCTAssertTrue(start.authorized)
+            let edl = try await wait("Use the exact Episode EDL.", after: count) {
+                $0.event == "edl" && $0.item == episode.item && $0.source == episode.source && $0.authorized && $0.status == 200
+            }
+            XCTAssertEqual(edl.source, start.source)
+            sessions.append(session)
+            if holds { try await pause(episode, session: session, after: count) }
+            return session
+        }
+        func playFirst(holds: Bool = true) async throws -> String {
+            let before = try await events().count
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            openPlayback(in: app)
+            return try await opened(first, after: before, holds: holds)
+        }
+        func stop(_ session: String, episode: Stock.Episode) async throws -> SubtitleReport {
+            let stopped = try await wait("Stop the exact prior occurrence once.") { $0.event == "stop" && $0.session == session }
+            XCTAssertTrue(stopped.authorized)
+            XCTAssertEqual(stopped.status, 204)
+            XCTAssertEqual(stopped.item, episode.item)
+            XCTAssertEqual(stopped.source, episode.source)
+            return stopped
+        }
+        func close(_ session: String, episode: Stock.Episode) async throws {
+            await closeNativePlayer(in: app, returningTo: first.title)
+            _ = try await stop(session, episode: episode)
+        }
+        func choose(_ episode: Stock.Episode, replacing session: String, prior: Stock.Episode) async throws -> String {
+            let before = try await events().count
+            playerButton("playback.episodes.open").tap()
+            let card = app.buttons["playback.episodes.item." + episode.item].firstMatch
+            XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+            card.tap()
+            let current = try await opened(episode, after: before)
+            _ = try await stop(session, episode: prior)
+            let history = try await events()
+            let stopIndex = try XCTUnwrap(history.firstIndex { $0.event == "stop" && $0.session == session })
+            let startIndex = try XCTUnwrap(history.firstIndex { $0.event == "start" && $0.session == current })
+            XCTAssertLessThan(stopIndex, startIndex)
+            return current
+        }
+
+        let original = try await playFirst(holds: false)
+        verifyAudio()
+        choosePrimary()
+        try await pause(first, session: original, after: 0)
+        chooseSecondary(french)
+        try await close(original, episode: first)
+
+        let reopened = try await playFirst()
+        XCTAssertTrue(secondary.wait(for: \.label, toEqual: french.cue, timeout: 8), app.debugDescription)
+        verifyAudio()
+        try verifyVisible(french, name: "Reopened first Episode restores its own French secondary cue")
+        let beforeDefault = try await events().count
+        let successor = try await choose(next, replacing: reopened, prior: first)
+        verifyPrimary()
+        verifyAudio()
+        XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
+        let defaults = try await events().dropFirst(beforeDefault)
+        XCTAssertFalse(defaults.contains { $0.event == "subtitle" && $0.item == next.item && $0.subtitleIndex == decoy.id })
+        chooseSecondary(spanish)
+        try verifyVisible(spanish, name: "Successor has its own explicitly selected Spanish secondary cue")
+
+        let returned = try await choose(first, replacing: successor, prior: next)
+        try verifyVisible(french, name: "Deliberate Episode return restores French and retains primary English")
+        chooseSecondary(nil)
+        try await close(returned, episode: first)
+
+        let beforeOff = try await events().count
+        let explicitOff = try await playFirst()
+        XCTAssertTrue(secondary.waitForNonExistence(timeout: 4), app.debugDescription)
+        let afterOff = try await events().dropFirst(beforeOff)
+        XCTAssertFalse(afterOff.contains { $0.event == "subtitle" && $0.item == first.item && $0.subtitleIndex == french.id })
+        verifyAudio()
+        let ownNext = try await choose(next, replacing: explicitOff, prior: first)
+        try verifyVisible(spanish, name: "Returning to the successor restores its own Spanish cue after first Episode Off")
+        verifyAudio()
+        try await close(ownNext, episode: next)
+
+        let final = try await events()
+        XCTAssertEqual(Set(sessions).count, 6)
+        XCTAssertEqual(final.filter { $0.event == "start" }.compactMap(\.session), sessions)
+        XCTAssertEqual(final.filter { $0.event == "stop" }.compactMap(\.session), sessions)
+        XCTAssertFalse(final.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+        let subtitleReads = final.filter { $0.event == "subtitle" }
+        XCTAssertTrue(subtitleReads.allSatisfy { $0.authorized && $0.status == 200 && $0.item == $0.source })
+        XCTAssertFalse(subtitleReads.contains { $0.item == next.item && $0.subtitleIndex == decoy.id })
+        XCTAssertEqual(subtitleReads.filter { $0.item == first.item && $0.subtitleIndex == french.id }.count, 3)
+        XCTAssertEqual(subtitleReads.filter { $0.item == next.item && $0.subtitleIndex == spanish.id }.count, 2)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneSecondaryDelayUsesThePausedCueRuler() async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let supplied = fixture["MOONFIN_IPHONE_SECONDARY_TIMING"], !supplied.isEmpty,

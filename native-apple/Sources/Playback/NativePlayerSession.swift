@@ -404,6 +404,7 @@ final class NativePlayerSession {
     private let onActivity: (() -> Void)?
     private let onCreditsSkipped: (() -> Void)?
     private let secondarySubtitleDefaults: UserDefaults?
+    private let authorizesIPhoneSecondaryEpisodeChoice: () -> Bool
 
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var server: PlaybackServer?
@@ -609,7 +610,8 @@ final class NativePlayerSession {
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits,
         liveRecoveryTiming: LiveTVRecoveryTiming = LiveTVRecoveryTiming(),
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
-        secondarySubtitleDefaults: UserDefaults? = nil
+        secondarySubtitleDefaults: UserDefaults? = nil,
+        authorizesIPhoneSecondaryEpisodeChoice: @escaping () -> Bool = { false }
     ) {
         self.request = request
         self.streamingQuality = request.isLive ? .automatic
@@ -618,6 +620,7 @@ final class NativePlayerSession {
         self.onActivity = onActivity
         self.onCreditsSkipped = onCreditsSkipped
         self.secondarySubtitleDefaults = secondarySubtitleDefaults
+        self.authorizesIPhoneSecondaryEpisodeChoice = authorizesIPhoneSecondaryEpisodeChoice
         self.startsPaused = startsPaused
         self.observesNextUp = observesNextUp
         self.canCarryJellyfinNextUpTracks = canCarryJellyfinNextUpTracks
@@ -1495,7 +1498,8 @@ final class NativePlayerSession {
         }
     }
 
-    func selectSecondaryExternalSubtitle(_ trackID: Int?, explicitly: Bool = false) {
+    func selectSecondaryExternalSubtitle(_ trackID: Int?, explicitly: Bool = false,
+                                         restoringEpisodeScope: JellyfinSecondarySubtitleChoices.Scope? = nil) {
         secondarySubtitleLoad?.cancel()
         secondarySubtitleLoad = nil
         subtitleError = nil
@@ -1510,8 +1514,19 @@ final class NativePlayerSession {
         let attempt = generation
         secondarySubtitleLoad = Task {
             do {
-                let cues = try await loadExternalSubtitle(track)
+                let cues: PlaybackSubtitleCues
+                if let scope = restoringEpisodeScope {
+                    let client = PlaybackSubtitleClient(baseURL: scope.serverURL, authorization: request.authorization,
+                                                        itemID: scope.itemID, mediaSourceID: scope.sourceID)
+                    cues = try await client.loadExactText(trackID: trackID)
+                } else {
+                    cues = try await loadExternalSubtitle(track)
+                }
                 guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
+                if let restoringEpisodeScope, secondarySubtitleScope != restoringEpisodeScope {
+                    selectedSecondaryExternalSubtitle = nil
+                    return
+                }
                 secondarySubtitleCues = cues
                 updateSubtitleObserver()
                 if explicitly, let metadata = track.secondaryRestoreMetadata {
@@ -1520,24 +1535,45 @@ final class NativePlayerSession {
             } catch {
                 guard generation == attempt, player.currentItem === playerItem, !Task.isCancelled else { return }
                 selectedSecondaryExternalSubtitle = nil
-                subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The secondary subtitle could not be loaded."
+                if restoringEpisodeScope == nil {
+                    subtitleError = (error as? PlaybackFailure)?.localizedDescription ?? "The secondary subtitle could not be loaded."
+                }
             }
         }
     }
 
     private var secondarySubtitleScope: JellyfinSecondarySubtitleChoices.Scope? {
-        guard player.currentItem != nil, stream?.method == "DirectPlay" else { return nil }
-        return JellyfinSecondarySubtitleChoices.Scope(request: request, sourceID: stream?.sourceID)
+        guard player.currentItem != nil, let stream, stream.method == "DirectPlay" else { return nil }
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.isEpisode, request.cinemaPreroll == nil,
+              !startsPaused, !stream.usesServerEncoder, !request.authorization.isEmpty,
+              let origin = request.serverURL, PlaybackHTTP.sameOrigin(origin, stream.url),
+              let sourceID = stream.sourceID, request.mediaSourceID.map({
+                  $0.caseInsensitiveCompare(sourceID) == .orderedSame
+              }) ?? true, authorizesIPhoneSecondaryEpisodeChoice() else { return nil }
+        #endif
+        return JellyfinSecondarySubtitleChoices.Scope(request: request, sourceID: stream.sourceID)
     }
 
     private func restoreSecondarySubtitle(attempt: Int) {
         guard generation == attempt, prompt == nil, !isFinished,
-              let defaults = secondarySubtitleDefaults, defaults.bool(forKey: SecondarySubtitleRules.enabledPreferenceKey),
-              let scope = secondarySubtitleScope else { return }
+              let defaults = secondarySubtitleDefaults, let scope = secondarySubtitleScope else { return }
         let choices = JellyfinSecondarySubtitleChoices(data: defaults.data(forKey: JellyfinSecondarySubtitleChoices.storageKey) ?? Data())
-        if let id = choices.restoredTrack(for: scope, in: secondarySubtitleTracks) {
+        #if os(iOS)
+        let authorizedSidecars = secondarySubtitleTracks.filter { track in
+            track.savedFormat == .text && track.secondaryRestoreMetadata?.isExternal == true
+                && TextSubtitleFormat(codec: track.secondaryRestoreMetadata?.codec) != nil
+                && stream?.information?.subtitles.filter({ $0.id == track.id }).count == 1
+        }
+        if let id = choices.restoredTrack(for: scope, in: authorizedSidecars) {
+            selectSecondaryExternalSubtitle(id, restoringEpisodeScope: scope)
+        }
+        #else
+        if defaults.bool(forKey: SecondarySubtitleRules.enabledPreferenceKey),
+           let id = choices.restoredTrack(for: scope, in: secondarySubtitleTracks) {
             selectSecondaryExternalSubtitle(id)
         }
+        #endif
     }
 
     private func rememberSecondarySubtitle(_ choice: JellyfinSecondarySubtitleChoices.Choice) {
@@ -2588,7 +2624,7 @@ final class NativePlayerSession {
                 let client = PlaybackSubtitleClient(baseURL: server.baseURL, authorization: request.authorization,
                                                    itemID: request.itemID, mediaSourceID: resolvedSource)
                 do {
-                    return (track.id, try await client.loadExactSubRip(trackID: track.id))
+                    return (track.id, try await client.loadExactText(trackID: track.id))
                 } catch {
                     try Task.checkCancellation()
                     throw JellyfinMovieTrackFailure.subtitleUnavailable
@@ -3138,7 +3174,7 @@ final class NativePlayerSession {
               let server, let serverURL = request.serverURL, PlaybackHTTP.sameOrigin(serverURL, server.baseURL) else { return nil }
         let client = PlaybackSubtitleClient(baseURL: server.baseURL, authorization: request.authorization,
                                            itemID: request.itemID, mediaSourceID: resolvedSource)
-        return try? await client.loadExactSubRip(trackID: expected.id)
+        return try? await client.loadExactText(trackID: expected.id)
     }
     #endif
 

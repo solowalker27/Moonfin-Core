@@ -377,7 +377,7 @@ struct PlaybackSubtitleClient {
         try PlaybackSubtitleCues.readable(await loadData(trackID: trackID))
     }
 
-    func loadExactSubRip(trackID: Int) async throws -> PlaybackSubtitleCues {
+    func loadExactText(trackID: Int) async throws -> PlaybackSubtitleCues {
         let request = try subtitleRequest(trackID: trackID, tail: ["Stream.js"])
         let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
         let failure = PlaybackFailure("The server could not provide the subtitle text.")

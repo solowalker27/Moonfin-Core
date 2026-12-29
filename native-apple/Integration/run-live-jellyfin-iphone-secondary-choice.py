@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Verify per-episode secondary subtitle restore on stock Jellyfin for iPhone."""
+
+import argparse
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Event, Lock, Thread
+from time import sleep
+from urllib.parse import urlencode, urlsplit
+
+NATIVE = Path(__file__).resolve().parents[1]
+DIAGNOSTICS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-playback-info.py"))
+Jellyfin = DIAGNOSTICS["DVR"]["Jellyfin"]
+SERIES = "Secondary Choice Series"
+LIBRARY = "Secondary Choice Episodes"
+VIEWER = "Secondary Choice Viewer"
+EPISODES = (
+    ("First Conversation", 6, {"eng": "ENGLISH FIRST LINE", "fra": "FRENCH FIRST LINE"}),
+    ("Second Conversation", 9, {"eng": "ENGLISH SECOND LINE", "fra": "UNSELECTED FRENCH LINE", "spa": "SPANISH SECOND LINE"}),
+)
+TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneRestoresSecondaryOnlyForItsOwnEpisode"
+
+
+def write_episodes(root):
+    show = root / "media" / SERIES
+    season = show / "Season 01"
+    (season / "edl").mkdir(parents=True)
+    (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
+    for ordinal, (name, cut, captions) in enumerate(EPISODES, 1):
+        stem = season / f"{SERIES} S01E0{ordinal}"
+        DIAGNOSTICS["write_movie"](stem.with_suffix(".mp4"), "libx264", "640x360", duration=85,
+                                   color="navy", dual_audio=True)
+        stem.with_suffix(".nfo").write_text(f"<episodedetails><title>{name}</title><season>1</season>"
+                                           f"<episode>{ordinal}</episode></episodedetails>\n")
+        (season / "edl" / f"{stem.name}.edl").write_text(f"0 {cut} 0\n")
+        for language, cue in captions.items():
+            body = f"1\n00:00:{cut - 1:02d},000 --> 00:01:15,000\n{cue}\n"
+            if language != "eng":
+                Path(f"{stem}.{language}.srt").write_text(body)
+                continue
+            primary = root / "embedded-primary.srt"
+            def timestamp(seconds):
+                return f"00:{seconds // 60:02d}:{seconds % 60:02d},000"
+            primary.write_text("\n".join(
+                f"{number}\n{timestamp(start)} --> {timestamp(start + 2)}\n{cue}\n"
+                for number, start in enumerate(range(cut - 1, 75, 2), 1)
+            ))
+            original = stem.with_suffix(".mp4")
+            multiplexed = root / "with-primary.mp4"
+            subprocess.run([
+                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(original),
+                "-i", str(primary), "-map", "0:v:0", "-map", "0:a", "-map", "1:s:0", "-c", "copy",
+                "-c:s", "mov_text", "-metadata:s:s:0", "language=eng", "-disposition:s:0", "0",
+                "-movflags", "+faststart", str(multiplexed),
+            ], check=True)
+            multiplexed.replace(original)
+
+
+def prepare(address):
+    admin = Jellyfin(address)
+    DIAGNOSTICS["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
+    assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
+    admin.add_library(LIBRARY, "tvshows", "/media")
+    password = secrets.token_urlsafe(18)
+    admin.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
+    viewer = Jellyfin(address)
+    login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": VIEWER, "Pw": password})
+    user = login["User"]["Id"]
+    assert not login["User"]["Policy"]["IsAdministrator"]
+    viewer.authorization += f', Token="{login["AccessToken"]}"'
+    defaults = viewer.request("/Users/Me")["Configuration"]
+    defaults["SubtitleMode"] = "None"
+    defaults["AudioLanguagePreference"] = "eng"
+    viewer.request("/Users/Configuration", "POST", defaults)
+    admin.request("/Library/Refresh", "POST")
+    search = urlencode({"Recursive": "true", "IncludeItemTypes": "Series", "SearchTerm": SERIES})
+    for _ in range(50):
+        series = viewer.request(f"/Users/{user}/Items?{search}")["Items"]
+        if len(series) == 1:
+            item = series[0]["Id"]
+            items = viewer.request(f"/Shows/{item}/Episodes?UserId={user}&Fields=MediaSources")["Items"]
+            episodes = sorted(items, key=lambda row: row.get("IndexNumber", 0))
+            if [episode.get("IndexNumber") for episode in episodes] == [1, 2] and all(
+                    episode.get("MediaSources") and sum(track["Type"] == "Subtitle" for track in
+                    episode["MediaSources"][0]["MediaStreams"]) == len(authored[2])
+                    for episode, authored in zip(episodes, EPISODES)):
+                break
+        sleep(1)
+    else:
+        raise RuntimeError("Stock Jellyfin did not index both episodes and their sidecars.")
+    season, = viewer.request(f"/Shows/{item}/Seasons?UserId={user}")["Items"]
+    library, = [row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == LIBRARY]
+    stock = {"series": item, "season": season["Id"], "library": library, "episodes": []}
+    for episode, (name, cut, captions) in zip(episodes, EPISODES):
+        source, = episode["MediaSources"]
+        assert episode["Name"] == name and source["Container"] == "mp4" and source["Id"] == episode["Id"]
+        media = source["MediaStreams"]
+        assert {track["Language"] for track in media if track["Type"] == "Audio"} == {"eng", "jpn"}
+        tracks = {}
+        for language, cue in captions.items():
+            row, = [track for track in media if track["Type"] == "Subtitle" and track["Language"] == language]
+            if language == "eng":
+                assert row["Codec"] == "mov_text" and not row["IsExternal"] and not row["IsForced"]
+            else:
+                assert row["Codec"] in {"subrip", "srt"} and row["IsExternal"]
+                route = f"/Videos/{episode['Id']}/{source['Id']}/Subtitles/{row['Index']}/Stream.js"
+                body = viewer.request(route)
+                assert cue in (body.decode() if isinstance(body, bytes) else json.dumps(body))
+            tracks[language] = {"id": row["Index"], "name": row["DisplayTitle"], "cue": cue}
+        edl = f"/Plugins/Edl/ByItem/{episode['Id']}?" + urlencode({"mediaSourceId": source["Id"]})
+        assert viewer.request(edl).decode().strip() == f"0 {cut} 0"
+        stock["episodes"].append({"item": episode["Id"], "source": source["Id"], "title": name,
+                                  "startTicks": cut * 10_000_000, "tracks": tracks})
+    return stock, user, password
+
+
+def run_suite(args, address, stock, user, password):
+    with ThreadingHTTPServer(("127.0.0.1", 0), DIAGNOSTICS["DiagnosticRelay"]) as relay:
+        relay.upstream = urlsplit(address)
+        relay.viewer_id = user
+        relay.fixture_item = stock["episodes"][0]["item"]
+        relay.fixture_key = secrets.token_urlsafe(24)
+        relay.recognizes_subtitle_reads = True
+        relay.quality_stop = relay.inline_capture = relay.inline_scrub = None
+        relay.lock, relay.released = Lock(), Event()
+        relay.tokens, relay.receipt = set(), {"events": []}
+        thread = Thread(target=relay.serve_forever, daemon=True)
+        thread.start()
+        env = dict(os.environ, **{
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
+            "TEST_RUNNER_MOONFIN_IPHONE_SECONDARY_EPISODE_CHOICE": json.dumps(stock),
+        })
+        try:
+            subprocess.run([
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
+                "-scheme", "MoonfinNative", "-destination", f"id={args.device}", "-jobs", "3",
+                "-parallel-testing-enabled", "NO", "-derivedDataPath", str(args.derived_data),
+                "-resultBundlePath", str(args.result_bundle), "CODE_SIGN_IDENTITY=-",
+                "COMPILER_INDEX_STORE_ENABLE=NO", f"-only-testing:{TEST}",
+            ], env=env, check=True)
+            result = json.loads(subprocess.check_output([
+                "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
+            ]))
+            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (1, 0, 0)
+        finally:
+            relay.shutdown()
+            thread.join()
+            print(json.dumps(relay.receipt, sort_keys=True), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", nargs="?")
+    parser.add_argument("--plugin-build", type=Path, required=True)
+    parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--result-bundle", type=Path)
+    args = parser.parse_args()
+    if args.device and (args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
+        parser.error("The simulator requires DerivedData and a fresh result bundle.")
+    with TemporaryDirectory(prefix="moonfin-stock-iphone-secondary-choice-") as name:
+        root = Path(name)
+        write_episodes(root)
+        shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
+        (root / "cache").mkdir()
+        container = subprocess.check_output([
+            "docker", "run", "--rm", "--detach", "--pull=never", "--publish", "127.0.0.1::8096",
+            *(part for directory in ("media", "cache", "config") for part in
+              ("--mount", f"type=bind,source={root / directory},target=/{directory}")),
+            "ghcr.io/jellyfin/jellyfin:12.4",
+        ], text=True).strip()
+        try:
+            address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            stock, user, password = prepare(address)
+            print(json.dumps({"stockSecondaryChoice": stock}, sort_keys=True), flush=True)
+            if args.device:
+                run_suite(args, address, stock, user, password)
+        finally:
+            subprocess.run(["docker", "stop", container], stdout=subprocess.DEVNULL, check=True)
+
+
+if __name__ == "__main__":
+    main()
