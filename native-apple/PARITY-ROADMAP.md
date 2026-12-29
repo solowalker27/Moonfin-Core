@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Random Library sort | Catalog workstream. Audit the existing Siri Remote View Options and signed stock Random paging. | Verify exact filters, deduplicated pages, and same-card Details return. |
-| Jellyfin iPhone album mini-player artwork and controls | Music workstream. Audit Flutter's compact artwork, Next, and explicit Stop. | Verify direct compact actions on the exact authorized queue without reopening Now Playing. |
+| Jellyfin Apple TV album playback while browsing | Music workstream. Audit the pinned retained audio queue and native Siri route to Now Playing. | Confirm one supported Back, browse, and exact reopen workflow. |
 | Jellyfin iPhone primary text subtitles on manual Episode steps | Playback workstream. Audit an active primary subtitle across the exact next or previous episode. | Verify an authorized descriptor and actual cue after an eligible track index change. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone album mini-player artwork, Next, and Stop, `ae40c8777`. One focused signed stock test verified the exact tagged cover, playback and queue identity through Next, accepted Stop before advancing, and direct Stop while browsing. Refusal retained the current track, and an extra tap during the held Stop sent no extra request. The collapsed accessory menu has separate runtime verification pending. Dedicated resources were retired.
 - Jellyfin iPhone Random Library sort, `f2589095f`. Two focused signed stock checks verified exact Movie and TV Shows scopes, saved filtering, raw Jellyfin paging with repeated IDs, deduplicated visible cards, and Details Back without another draw. Searching from the bottom brought the result into view with no remote search. Each Jellyfin page can reshuffle independently. Dedicated resources were retired.
 - Jellyfin Apple TV clean HLS audio and Primary Off on manual episode steps, `7efade8ee`. Two focused signed stock checks verified actual audio for exact reordered AAC, ambiguity fallback with independent Primary Off, original EDL timing, and no successor before both exact Stop and encoder release. Siri Close restored Play focus. Dedicated resources were retired.
 - Jellyfin iPhone online album mini-player, `27b5d0234`. One focused signed stock test verified Minimize back to browsing, native tab accessory playback controls, continued background playback, and reopening the same queue without a second Start. Close and an independent profile switch each stopped their exact session once. The stale accessory disappeared on the profile change. Dedicated resources were retired.
