@@ -59,6 +59,14 @@ struct MediaDetailView: View {
     @State private var explicitSeriesAudioScope: PreplaySubtitleScope?
     @State private var explicitMovieAudioScope: PreplaySubtitleScope?
     @State private var explicitPrimarySubtitleScope: PreplaySubtitleScope?
+    #if os(iOS)
+    @State private var alternateJellyfinChapters: AlternateJellyfinChapters?
+
+    private struct AlternateJellyfinChapters {
+        let scope: PreplaySubtitleScope
+        let chapters: [TitleChapter]
+    }
+    #endif
 
     private struct ApprovedPreplaySubtitleSearch {
         let scope: PreplaySubtitleScope
@@ -167,11 +175,48 @@ struct MediaDetailView: View {
     private var titleChapters: [TitleChapter] {
         guard !kidsModePolicy.enabled, kidsModePolicy.allows(.play), catalog.server != nil,
               playFromChapter != nil, current.id == item.id, current.type != "TvChannel", current.isPlayable else { return [] }
+        #if os(iOS)
+        if usesExactAlternateJellyfinChapters {
+            guard let scope = alternateJellyfinChapterScope, alternateJellyfinChapters?.scope == scope else { return [] }
+            return alternateJellyfinChapters?.chapters ?? []
+        }
+        #endif
         switch detailStyle {
         case .classic, .nouveau, .modern, .spotlight: return TitleChapter.list(from: current, sourceID: mediaSourceID)
         default: return []
         }
     }
+
+    #if os(iOS)
+    private var usesExactAlternateJellyfinChapters: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .phone, detailStyle == .nouveau,
+              current.type == "Movie", catalog.server?.session.kind == .jellyfin, let mediaSourceID else { return false }
+        return mediaSourceID.caseInsensitiveCompare(current.id) != .orderedSame
+    }
+
+    private var alternateJellyfinChapterScope: PreplaySubtitleScope? {
+        guard usesExactAlternateJellyfinChapters, !kidsModePolicy.enabled, kidsModePolicy.allows(.play),
+              current.id == item.id, playFromChapter != nil, let sourceID = mediaSourceID,
+              let fetched, fetched.id == current.id,
+              let sources = fetched.mediaSources,
+              sources.filter({ $0.id.caseInsensitiveCompare(current.id) == .orderedSame }).count == 1,
+              sources.filter({ $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }).count == 1,
+              let session = catalog.server?.session, let accounts, accounts.active == session else { return nil }
+        return .init(session: session, profileRevision: accounts.activeProfileRevision,
+                     itemID: current.id, sourceID: sourceID)
+    }
+
+    private func loadAlternateJellyfinChapters(_ scope: PreplaySubtitleScope?) async {
+        guard !Task.isCancelled, alternateJellyfinChapterScope == scope else { return }
+        alternateJellyfinChapters = nil
+        guard let scope, let fetched,
+              let edition = try? await TitleChapter.loadJellyfinChapterEdition(sourceID: scope.sourceID,
+                                                                               server: MediaServer(session: scope.session)),
+              !Task.isCancelled, alternateJellyfinChapterScope == scope else { return }
+        let chapters = TitleChapter.verifiedJellyfinAlternateList(root: fetched, edition: edition, sourceID: scope.sourceID)
+        alternateJellyfinChapters = .init(scope: scope, chapters: chapters)
+    }
+    #endif
 
     private var detailStyle: NativeDetailStyle {
         let accountID = catalog.server?.session.accountID ?? NativeDetailStylePreferences.demoAccountID
@@ -290,6 +335,9 @@ struct MediaDetailView: View {
                   !Task.isCancelled, preplaySubtitleScope == scope else { return }
             approvedPreplaySubtitleSearch = .init(scope: scope, primaryLanguage: approval.primarySubtitleLanguage)
         }
+        #if os(iOS)
+        .task(id: alternateJellyfinChapterScope) { await loadAlternateJellyfinChapters(alternateJellyfinChapterScope) }
+        #endif
         .task(id: item.id) { await load() }
         .onChange(of: item.id) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in

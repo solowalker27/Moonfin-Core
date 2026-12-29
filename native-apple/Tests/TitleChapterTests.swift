@@ -46,6 +46,46 @@ final class TitleChapterTests: XCTestCase {
         XCTAssertNil(chapter.playbackItem(chosen).preferredTrackSelection)
     }
 
+    func testVerifiedJellyfinEditionChaptersKeepTheExactOwnerAndOrdinal() throws {
+        let root = try JSONDecoder().decode(MediaItem.self, from: Data("""
+            {"Id":"root","Name":"Movie","Type":"Movie",
+             "Chapters":[{"Name":"Sibling","StartPositionTicks":120000000,"ImageTag":"primary"}],
+             "MediaSources":[{"Id":"root"},{"Id":"alternate"},{"Id":"third"}]}
+            """.utf8))
+        let exact = try JSONDecoder().decode(MediaItem.self, from: Data("""
+            {"Id":"alternate","Name":"Movie","Type":"Movie","RunTimeTicks":350000000,
+             "Chapters":[
+               {"Name":"Broken","StartPositionTicks":"invalid","ImageTag":"never"},
+               {"Name":"Alternate turn","StartPositionTicks":170000000,"ImageTag":"verified+alternate"},
+               {"Name":"Without artwork","StartPositionTicks":290000000}
+             ],
+             "MediaSources":[{"Id":"alternate"}]}
+            """.utf8))
+        let chapters = TitleChapter.verifiedJellyfinAlternateList(root: root, edition: exact, sourceID: "alternate")
+        XCTAssertEqual(chapters.map(\.title), ["Alternate turn", "Without artwork"])
+        XCTAssertEqual(chapters.map(\.imageIndex), [1, 2])
+        let chapter = try XCTUnwrap(chapters.first)
+        XCTAssertEqual(chapter.startTicks, 170_000_000)
+        XCTAssertEqual(chapter.playbackItem(root).preferredMediaSourceID, "alternate")
+
+        let server = try self.server(kind: .jellyfin, prefix: "jellyfin")
+        let request = try XCTUnwrap(chapter.verifiedEditionArtworkRequest(server: server))
+        let url = try XCTUnwrap(request.url)
+        XCTAssertEqual(url.path, "/jellyfin/Items/alternate/Images/Chapter/1")
+        XCTAssertEqual(query(url)["tag"], "verified+alternate")
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), server.session.authorization)
+        XCTAssertNil(chapter.artworkURL(itemID: root.id, server: server))
+        XCTAssertNil(chapters.last?.verifiedEditionArtworkRequest(server: server))
+        let emby = try self.server(kind: .emby, prefix: "emby")
+        XCTAssertNil(chapter.verifiedEditionArtworkRequest(server: emby))
+
+        XCTAssertTrue(TitleChapter.verifiedJellyfinAlternateList(root: root, edition: root, sourceID: "alternate").isEmpty)
+        XCTAssertTrue(TitleChapter.verifiedJellyfinAlternateList(root: root, edition: exact, sourceID: "third").isEmpty)
+        var duplicate = root
+        duplicate.mediaSources?.append(try XCTUnwrap(exact.mediaSources?.first))
+        XCTAssertTrue(TitleChapter.verifiedJellyfinAlternateList(root: duplicate, edition: exact, sourceID: "alternate").isEmpty)
+    }
+
     func testChapterStartBypassesResumeAndRewindBeforeResolvingEditsOnOriginalClock() throws {
         let chapter = PlaybackOpening.chapter(200_000_007)
         XCTAssertEqual(chapter.position(rewind: .five, resumeEnabled: true, synchronized: false), 200_000_007)

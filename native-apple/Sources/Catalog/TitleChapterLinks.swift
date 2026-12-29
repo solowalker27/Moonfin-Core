@@ -65,6 +65,43 @@ struct TitleChapterLinks: View {
         #endif
     }
 
+    private static var artworkPlaceholder: some View {
+        Rectangle().fill(.quaternary)
+            .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
+    }
+
+    private func ordinaryArtwork(_ chapter: TitleChapter) -> some View {
+        AsyncImage(url: chapter.artworkURL(itemID: itemID, server: server)) { phase in
+            if let image = phase.image {
+                image.resizable().scaledToFill()
+            } else {
+                Self.artworkPlaceholder
+            }
+        }
+    }
+
+    #if os(iOS)
+    private struct VerifiedEditionChapterArtwork: View {
+        let request: URLRequest?
+        @State private var loaded: (request: URLRequest, image: CGImage)?
+
+        var body: some View {
+            Group {
+                if let loaded, loaded.request == request {
+                    Image(decorative: loaded.image, scale: 1).resizable().scaledToFill()
+                } else {
+                    TitleChapterLinks.artworkPlaceholder
+                }
+            }
+            .task(id: request) {
+                guard let request, let image = await PlaybackNavigationImages.indexedJPEG(request),
+                      !Task.isCancelled else { return }
+                loaded = (request, image)
+            }
+        }
+    }
+    #endif
+
     @ViewBuilder private func link(_ chapter: TitleChapter) -> some View {
         let seconds = Double(chapter.startTicks) / 10_000_000
         let time = Duration.seconds(seconds).formatted(.time(pattern: seconds >= 3_600 ? .hourMinuteSecond : .minuteSecond))
@@ -77,14 +114,15 @@ struct TitleChapterLinks: View {
             VStack(alignment: .leading, spacing: 6) {
                 Color.clear.aspectRatio(16.0 / 9, contentMode: .fit)
                     .overlay {
-                        AsyncImage(url: chapter.artworkURL(itemID: itemID, server: server)) { phase in
-                            if let image = phase.image {
-                                image.resizable().scaledToFill()
-                            } else {
-                                Rectangle().fill(.quaternary)
-                                    .overlay { Image(systemName: "film").foregroundStyle(.secondary) }
-                            }
+                        #if os(iOS)
+                        if chapter.verifiedArtworkItemID != nil {
+                            VerifiedEditionChapterArtwork(request: chapter.verifiedEditionArtworkRequest(server: server))
+                        } else {
+                            ordinaryArtwork(chapter)
                         }
+                        #else
+                        ordinaryArtwork(chapter)
+                        #endif
                     }
                     .clipShape(.rect(cornerRadius: 10))
                     .accessibilityHidden(true)

@@ -63,6 +63,14 @@ TV_AUTOMATIC_AUDIO_CAPTION_TESTS = (
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAutomaticAudioWithSubRipDirectPlays",
     "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateAutomaticAudioWithSubRipUsesExactFallback",
 )
+CHAPTER_TESTS = (
+    "MoonfinNativeTests/TitleChapterTests/testVerifiedJellyfinEditionChaptersKeepTheExactOwnerAndOrdinal",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneNouveauPlaysAnExactAlternateChapter",
+)
+EDITION_CHAPTERS = {
+    "A Primary": ((0, "Primary Opening", "blue"), (12, "Primary Turning Point", "red"), (27, "Primary Ending", "yellow")),
+    "M Compatible Alternate": ((0, "Alternate Opening", "green"), (17, "Alternate Turning Point", "lime"), (29, "Alternate Ending", "cyan")),
+}
 LIBRARY = "Exact AAC Editions"
 TITLE = "Moonfin Alternate AAC Versions"
 STEM = f"{TITLE} (2025)"
@@ -91,7 +99,27 @@ def edition_cue(edition, language):
     return f"{label} edition {language} caption"
 
 
-def media(root, captions=False):
+def edition_chapters(root, path, edition):
+    chapters = EDITION_CHAPTERS[edition]
+    endings = [start for start, *_ in chapters[1:]] + [35]
+    metadata = root / "chapters.ffmetadata"
+    metadata.write_text(";FFMETADATA1\n" + "".join(
+        f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={start*1000}\nEND={end*1000}\ntitle={name}\n"
+        for (start, name, _), end in zip(chapters, endings)
+    ))
+    remuxed = root / "chapters.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-loglevel", "error", "-i", str(path), "-i", str(metadata),
+        "-map", "0", "-map_chapters", "1", "-c", "copy", "-movflags", "+faststart", str(remuxed),
+    ], check=True)
+    remuxed.replace(path)
+    probe = json.loads(subprocess.check_output([
+        "ffprobe", "-hide_banner", "-v", "error", "-show_chapters", "-of", "json", str(path),
+    ]))["chapters"]
+    assert [(float(row["start_time"]), row["tags"]["title"]) for row in probe] == [(start, name) for start, name, _ in chapters]
+
+
+def media(root, captions=False, chapters=False):
     folder = root / "media/movies" / STEM
     (folder / "edl").mkdir(parents=True)
     (folder / f"{STEM}.nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
@@ -100,11 +128,17 @@ def media(root, captions=False):
     paths = {}
     for edition, encoder, color, tones, opening in EDITIONS:
         path = folder / f"{STEM} - {edition}.mp4"
+        chapter_fixture = chapters and edition in EDITION_CHAPTERS
+        filters = []
+        if chapter_fixture:
+            bands = ",".join(f"drawbox=c={chapter_color}:t=fill:enable='between(t,{start},{start+2})'"
+                             for start, _, chapter_color in EDITION_CHAPTERS[edition])
+            filters = ["-vf", bands]
         subprocess.run([
             "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", f"color={color}:640x360:24:35",
             "-f", "lavfi", "-i", f"sine=frequency={tones[0]}:duration=35",
             "-f", "lavfi", "-i", f"sine=frequency={tones[1]}:duration=35", "-i", str(cue),
-            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-c:v", encoder, "-g", "24",
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", *filters, "-c:v", encoder, "-g", "24",
             "-c:a", "aac", "-c:s", "mov_text", "-movflags", "+faststart", "-pix_fmt", "yuv420p",
             "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "handler_name=English Dialogue",
             "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "handler_name=Japanese Dialogue",
@@ -124,12 +158,17 @@ def media(root, captions=False):
             remuxed.replace(path)
             path.with_suffix(".spa.srt").write_text(
                 f"1\n00:00:01,000 --> 00:00:32,000\n{edition_cue(edition, 'Spanish')}\n")
-        (folder / "edl" / f"{path.stem}.edl").write_text(f"0 {opening} 0\n")
+        if chapter_fixture:
+            edition_chapters(root, path, edition)
+        edl = f"0 {opening} 0\n"
+        if chapter_fixture and edition == "M Compatible Alternate":
+            edl += "17 22 0\n"
+        (folder / "edl" / f"{path.stem}.edl").write_text(edl)
         paths[edition] = path
     return paths
 
 
-def ordinary(address):
+def ordinary(address, chapter_artwork=False):
     admin = Jellyfin(address)
     for _ in range(45):
         try:
@@ -149,7 +188,15 @@ def ordinary(address):
     admin.request("/Startup/Complete", "POST")
     session = admin.request("/Users/AuthenticateByName", "POST", {"Username": "local-owner", "Pw": password})
     admin.authorization += f', Token="{session["AccessToken"]}"'
-    admin.add_library(LIBRARY, "movies", "/media/movies")
+    if chapter_artwork:
+        folder = urlencode({"name": LIBRARY, "collectionType": "movies", "refreshLibrary": "false"})
+        admin.request("/Library/VirtualFolders?" + folder, "POST", {
+            "LibraryOptions": {"PathInfos": [{"Path": "/media/movies"}], "EnableInternetProviders": False,
+                               "EnableRealtimeMonitor": False, "EnableChapterImageExtraction": True,
+                               "ExtractChapterImagesDuringLibraryScan": True},
+        })
+    else:
+        admin.add_library(LIBRARY, "movies", "/media/movies")
     viewer, user_id, viewer_password = FIXTURE["ordinary_downloader"](admin, "edition-viewer")
     admin.request("/Library/Refresh", "POST")
     query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
@@ -208,6 +255,22 @@ class EditionRelay(MOVIE["NativeMovieRelay"]):
                     "status": status, "authorized": bool(token and token[1] in self.server.tokens),
                     "editionSources": sources,
                 })
+        if getattr(self.server, "chapter_editions", None) and self.command == "GET":
+            fields = route.path.strip("/").split("/")
+            query = {key.casefold(): values[0] for key, values in parse_qs(route.query).items()}
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            access = token[1] if token else query.get("apikey")
+            authorized = access in self.server.tokens
+            record = None
+            if len(fields) == 4 and fields[:3] == ["Users", self.server.viewer_id, "Items"] and (
+                    fields[3] in self.server.chapter_editions and "Chapters" in query.get("fields", "").split(",")):
+                record = {"event": "editionChapters", "item": fields[3], "source": fields[3]}
+            if len(fields) == 5 and fields[0] == "Items" and fields[2:4] == ["Images", "Chapter"]:
+                record = {"event": "chapterArtwork", "item": fields[1], "source": fields[1],
+                          "ordinal": int(fields[4]), "tag": query.get("tag")}
+            if record:
+                with self.server.lock:
+                    self.server.receipt["events"].append({**record, "authorized": authorized, "status": status})
         super().reply(status, body, content_type, headers)
 
 
@@ -319,11 +382,75 @@ def verify_stock_sources(viewer, user, item, paths, captions=False, automatic_au
 
 
 
+def verify_stock_chapters(viewer, user, root, paths):
+    route = f"/Users/{user}/Items"
+    fields = "?Fields=MediaSources,Chapters"
+    grouped = viewer.request(f"{route}/{root['Id']}{fields}")
+    library, = [entry["Id"] for entry in viewer.request(f"/Users/{user}/Views")["Items"] if entry["Name"] == LIBRARY]
+    data = {"title": grouped["Name"], "root": grouped["Id"], "library": library, "editions": []}
+
+    def read_chapter_image(item, index, tag):
+        query = urlencode({"maxWidth": 440, "tag": tag})
+        uri = f"{viewer.address}/Items/{item}/Images/Chapter/{index}?{query}"
+        with urlopen(Request(uri, headers={"Authorization": viewer.authorization}), timeout=15) as response:
+            assert response.geturl() == uri and response.status == 200
+            picture = response.read()
+        assert picture.startswith(b"\xff\xd8")
+        rgb = subprocess.check_output([
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:", "-vf", "scale=1:1",
+            "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:",
+        ], input=picture)
+        assert len(rgb) == 3
+        return {"rgb": list(rgb), "sha256": hashlib.sha256(picture).hexdigest()}
+
+    for edition, authored in EDITION_CHAPTERS.items():
+        source, = [entry for entry in grouped["MediaSources"] if edition in entry["Path"]]
+        source_id = source["Id"]
+        assert (source_id == grouped["Id"]) == (edition == "A Primary")
+        for _ in range(75):
+            exact = viewer.request(f"{route}/{source_id}{fields}")
+            chapters = exact.get("Chapters") or []
+            if len(chapters) == len(authored) and all(chapter.get("ImageTag") for chapter in chapters):
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"Missing indexed artwork for exact edition {edition}.")
+        assert exact["Id"] == source_id and exact["Type"] == "Movie"
+        assert [(chapter["StartPositionTicks"], chapter["Name"]) for chapter in chapters] == [
+            (start * 10_000_000, name) for start, name, _ in authored]
+        images = []
+        for index, chapter in enumerate(chapters):
+            images.append(read_chapter_image(source_id, index, chapter["ImageTag"]))
+        mid = images[1]["rgb"]
+        channel = 0 if edition == "A Primary" else 1
+        assert mid[channel] > 140 and all(mid[channel] > other + 70 for index, other in enumerate(mid) if index != channel)
+        edl_query = urlencode({"mediaSourceId": source_id})
+        edl = viewer.request(f"/Plugins/Edl/ByItem/{grouped['Id']}?{edl_query}").decode().splitlines()
+        expected_edl = ["0 2 0"] if edition == "A Primary" else ["0 7 0", "17 22 0"]
+        assert edl == expected_edl
+        original, session = negotiate(viewer, user, grouped["Id"], source_id)
+        assert original["SupportsDirectPlay"] and original["Id"] == source_id
+        status, whole, _ = read_asset(viewer, grouped["Id"], source_id, session)
+        assert status == 200 and whole == paths[edition].read_bytes()
+        data["editions"].append({"edition": source["Name"], "source": source_id,
+                                 "groupedSourceExposesChapters": bool(source.get("Chapters")),
+                                 "chapters": chapters, "images": images, "edl": edl})
+    root_record, alternate = data["editions"]
+    indexed_root = viewer.request(f"{route}/{grouped['Id']}{fields}")
+    assert indexed_root["Id"] == grouped["Id"]
+    assert [chapter["Name"] for chapter in indexed_root.get("Chapters", [])] == [row["Name"] for row in root_record["chapters"]]
+    wrong = read_chapter_image(grouped["Id"], 1, alternate["chapters"][1]["ImageTag"])
+    assert wrong == root_record["images"][1] and wrong != alternate["images"][1], wrong
+    data["rootWithAlternateTagReturnsRootArtwork"] = True
+    return data
+
+
 def run_tests(address, user_id, password, stock, device, derived_data, results, selected, apple_tv):
     with ThreadingHTTPServer(("127.0.0.1", 0), EditionRelay) as relay:
         relay.upstream = urlsplit(address)
         relay.viewer_id = user_id
         relay.fixture_item = stock["root"]
+        relay.chapter_editions = {edition["source"] for edition in stock["editions"]} if "rootWithAlternateTagReturnsRootArtwork" in stock else set()
         relay.fixture_key = secrets.token_urlsafe(24)
         relay.lock, relay.released = Lock(), Event()
         relay.receipt, relay.tokens = {"events": []}, set()
@@ -338,7 +465,8 @@ def run_tests(address, user_id, password, stock, device, derived_data, results, 
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": "edition-viewer",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-            f"TEST_RUNNER_MOONFIN_{platform}_ALTERNATE_AAC": json.dumps(stock),
+            (f"TEST_RUNNER_MOONFIN_{platform}_ALTERNATE_CHAPTERS" if relay.chapter_editions else
+             f"TEST_RUNNER_MOONFIN_{platform}_ALTERNATE_AAC"): json.dumps(stock),
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
         })
         try:
@@ -366,13 +494,18 @@ def main():
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Siri Remote and tvOS selectors.")
+    parser.add_argument("--chapters", action="store_true", help="Verify exact grouped-edition chapter lists and tagged artwork.")
     parser.add_argument("--captions", action="store_true", help="Include version-specific authored embedded and external captions.")
     parser.add_argument("--automatic-audio", action="store_true", help="Leave audio Automatic for the exact caption choices.")
     parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS, *CAPTION_TESTS, *TV_CAPTION_TESTS,
-                                                   *AUTOMATIC_AUDIO_CAPTION_TESTS, *TV_AUTOMATIC_AUDIO_CAPTION_TESTS),
+                                                   *AUTOMATIC_AUDIO_CAPTION_TESTS, *TV_AUTOMATIC_AUDIO_CAPTION_TESTS, *CHAPTER_TESTS),
                         action="append")
     args = parser.parse_args()
-    if args.automatic_audio:
+    if args.chapters:
+        if args.captions or args.automatic_audio or args.apple_tv:
+            parser.error("--chapters has its own iPhone chapter fixture.")
+        expected = CHAPTER_TESTS
+    elif args.automatic_audio:
         args.captions = True
         expected = TV_AUTOMATIC_AUDIO_CAPTION_TESTS if args.apple_tv else AUTOMATIC_AUDIO_CAPTION_TESTS
     elif args.captions:
@@ -385,7 +518,7 @@ def main():
         parser.error("The simulator run requires a derived-data path and fresh result bundle")
     with tempfile.TemporaryDirectory(prefix="moonfin-stock-alternate-aac-") as path:
         root = Path(path)
-        paths = media(root, captions=args.captions)
+        paths = media(root, captions=args.captions, chapters=args.chapters)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         output = subprocess.check_output(
@@ -397,8 +530,9 @@ def main():
         container = output.strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            viewer, user, password, item = ordinary(address)
-            stock = verify_stock_sources(viewer, user, item, paths, captions=args.captions, automatic_audio=args.automatic_audio)
+            viewer, user, password, item = ordinary(address, chapter_artwork=args.chapters)
+            stock = (verify_stock_chapters(viewer, user, item, paths) if args.chapters else
+                     verify_stock_sources(viewer, user, item, paths, captions=args.captions, automatic_audio=args.automatic_audio))
             print(json.dumps({"stockEditionProof": stock}, sort_keys=True), flush=True)
             if args.device:
                 run_tests(address, user, password, stock, args.device, args.derived_data, args.result_bundle,

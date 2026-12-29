@@ -7759,6 +7759,189 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneNouveauPlaysAnExactAlternateChapter() async throws {
+        struct Stock: Decodable {
+            struct Edition: Decodable {
+                struct Chapter: Decodable {
+                    let Name: String
+                    let StartPositionTicks: Int64
+                    let ImageTag: String
+                }
+                let edition: String
+                let source: String
+                let chapters: [Chapter]
+            }
+            let title: String
+            let root: String
+            let editions: [Edition]
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let event: String
+                let item: String
+                let source: String?
+                let session: String?
+                let method: String?
+                let ticks: Int64?
+                let ordinal: Int?
+                let tag: String?
+                let status: Int
+                let authorized: Bool
+            }
+            let events: [Event]
+        }
+        let environment = ProcessInfo.processInfo.environment
+        guard let supplied = environment["MOONFIN_IPHONE_ALTERNATE_CHAPTERS"]?.data(using: .utf8),
+              let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let user = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"] else {
+            throw XCTSkip("Run with the exact stock Jellyfin grouped Movie chapter fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: supplied)
+        XCTAssertEqual(stock.editions.count, 2)
+        let primary = stock.editions[0]
+        let alternate = stock.editions[1]
+        let primaryMiddle = primary.chapters[1]
+        let alternateMiddle = alternate.chapters[1]
+        XCTAssertEqual(primary.source, stock.root)
+        XCTAssertNotEqual(alternate.source, stock.root)
+        XCTAssertNotEqual(primaryMiddle.ImageTag, alternateMiddle.ImageTag)
+        XCTAssertEqual(alternateMiddle.StartPositionTicks, 170_000_000)
+        continueAfterFailure = false
+
+        func events() async throws -> [Receipt.Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+        func wait(_ message: String, matching condition: (Receipt.Event) -> Bool) async throws -> Receipt.Event {
+            let deadline = ContinuousClock.now + .seconds(18)
+            repeat {
+                if let report = try await events().first(where: condition) { return report }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt.Event?, message)
+        }
+        func provesChapterImage(_ event: Receipt.Event, edition: Stock.Edition, chapter: Stock.Edition.Chapter) -> Bool {
+            event.event == "chapterArtwork" && event.item == edition.source && event.ordinal == 1
+                && event.tag == chapter.ImageTag && event.authorized && event.status == 200
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+        openStockResultFromSearch(stock.title, item: stock.root, in: app)
+
+        func chapterCard(_ name: String) -> XCUIElement {
+            let card = app.buttons[name].firstMatch
+            for _ in 0..<7 where !card.isHittable { app.swipeUp() }
+            XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card.isHittable, app.debugDescription)
+            return card
+        }
+        func assertArtwork(_ card: XCUIElement, channel: Int, stage: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var color = [UInt8](repeating: 0, count: 4)
+            repeat {
+                let screenshot = XCUIScreen.main.screenshot()
+                let image = try XCTUnwrap(screenshot.image.cgImage)
+                let frame = card.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+                let x = CGFloat(image.width) / app.frame.width
+                let y = CGFloat(image.height) / app.frame.height
+                let area = CGRect(x: (frame.midX - 8) * x, y: (frame.minY + 25) * y, width: 16 * x, height: 16 * y).integral
+                if let region = image.cropping(to: area) {
+                    let drawn = color.withUnsafeMutableBytes { pixels in
+                        guard let context = CGContext(data: pixels.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+                                                      bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+                        context.draw(region, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+                        return true
+                    }
+                    XCTAssertTrue(drawn)
+                    let exact = Int(color[channel])
+                    let decoys = color.prefix(3).enumerated().filter { $0.offset != channel }
+                    if exact > 140 && decoys.allSatisfy({ exact > Int($0.element) + 70 }) {
+                        print("Stock chapter card \(stage) displayed RGB \(Array(color.prefix(3))).")
+                        attach(screenshot, named: stage)
+                        return
+                    }
+                }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            XCTFail("The expected exact chapter artwork was missing from the visible card, RGB \(Array(color.prefix(3))).")
+        }
+
+        let canonical = chapterCard(primaryMiddle.Name)
+        XCTAssertEqual(canonical.value as? String, "0:12")
+        try await assertArtwork(canonical, channel: 0, stage: "Exact primary chapter artwork")
+        _ = try await wait("Authorize the primary chapter-specific image.") {
+            provesChapterImage($0, edition: primary, chapter: primaryMiddle)
+        }
+        let version = app.buttons["detail.version"].firstMatch
+        for _ in 0..<7 where !version.isHittable { app.swipeDown() }
+        XCTAssertTrue(version.isHittable, app.debugDescription)
+        version.tap()
+        let picked = app.buttons[alternate.edition].firstMatch
+        XCTAssertTrue(picked.waitForExistence(timeout: 8), app.debugDescription)
+        picked.tap()
+        let activeVersion = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", alternate.edition, alternate.edition),
+            object: version
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [activeVersion], timeout: 6), .completed)
+        let chosen = chapterCard(alternateMiddle.Name)
+        XCTAssertFalse(canonical.exists, "Selecting an alternate must remove its sibling's chapter list.")
+        XCTAssertEqual(chosen.value as? String, "0:17")
+        try await assertArtwork(chosen, channel: 1, stage: "Exact alternate chapter artwork")
+        _ = try await wait("Approve the selected alternate's own chapter metadata.") {
+            $0.event == "editionChapters" && $0.item == alternate.source && $0.authorized && $0.status == 200
+        }
+        _ = try await wait("Load the selected alternate's own tagged image.") {
+            provesChapterImage($0, edition: alternate, chapter: alternateMiddle)
+        }
+        let waiting = try await events()
+        XCTAssertFalse(waiting.contains { $0.event == "negotiate" || $0.event == "start" })
+        XCTAssertFalse(waiting.contains { $0.event == "chapterArtwork" && $0.item == stock.root && $0.tag == alternateMiddle.ImageTag })
+
+        chosen.tap()
+        XCTAssertTrue(app.buttons["playback.information.open"].waitForExistence(timeout: 10))
+        let start = try await wait("Play From Chapter must open the exact alternate original through its own EDL.") {
+            $0.event == "start" && $0.item == stock.root && $0.source == alternate.source
+        }
+        let session = try XCTUnwrap(start.session)
+        XCTAssertTrue(start.authorized)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.ticks, 220_000_000)
+        await closeNativePlayer(in: app, returningTo: stock.title, checksClosePixels: true, scrollsToReturnedTitle: true)
+        let stop = try await wait("One native Close must stop the same exact chapter session.") {
+            $0.event == "stop" && $0.session == session && $0.status == 204
+        }
+        XCTAssertTrue(stop.authorized)
+        XCTAssertEqual(stop.source, alternate.source)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(stop.ticks), 220_000_000)
+        try await assertArtwork(chapterCard(alternateMiddle.Name), channel: 1, stage: "Back restores the exact alternate chapter")
+
+        let final = try await events()
+        for event in ["negotiate", "edl", "start", "stop"] {
+            XCTAssertEqual(final.filter { $0.event == event }.count, 1)
+        }
+        let edl = try XCTUnwrap(final.first { $0.event == "edl" })
+        XCTAssertEqual(edl.item, stock.root)
+        XCTAssertEqual(edl.source, alternate.source)
+        XCTAssertTrue(edl.status == 200 && edl.authorized)
+        XCTAssertTrue(final.contains { $0.event == "stream" && $0.source == alternate.source && [200, 206].contains($0.status) })
+        XCTAssertFalse(final.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+        XCTAssertFalse(final.contains { $0.event == "chapterArtwork" && $0.item == stock.root && $0.tag == alternateMiddle.ImageTag })
+    }
+
+    @MainActor
     func testStockJellyfinAlternateMovieAACDirectPlaysAndResetsForPrimary() async throws {
         try await verifyStockJellyfinAlternateMovieAAC(incompatible: false)
     }

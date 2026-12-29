@@ -55,6 +55,7 @@ struct TitleChapter: Identifiable, Equatable {
     let imageIndex: Int
     let imageTag: String?
     let sourceID: String?
+    var verifiedArtworkItemID: String? = nil
 
     var id: Int64 { startTicks }
 
@@ -70,12 +71,48 @@ struct TitleChapter: Identifiable, Equatable {
         }
         let runtime = source?.runtimeTicks ?? title.runtimeTicks
         let entries = source?.chapters?.isEmpty == false ? source?.chapters : title.chapters
+        return list(entries, runtime: runtime, sourceID: source?.id)
+    }
+
+    static func verifiedJellyfinAlternateList(root: MediaItem, edition: MediaItem, sourceID: String) -> [TitleChapter] {
+        guard root.type == "Movie", edition.type == "Movie",
+              sourceID.caseInsensitiveCompare(root.id) != .orderedSame,
+              edition.id.caseInsensitiveCompare(sourceID) == .orderedSame,
+              let groupedSources = root.mediaSources,
+              groupedSources.filter({ $0.id.caseInsensitiveCompare(root.id) == .orderedSame }).count == 1,
+              groupedSources.filter({ $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }).count == 1,
+              let exactSources = edition.mediaSources else { return [] }
+        let matches = exactSources.filter { $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }
+        guard matches.count == 1, let exact = matches.first else { return [] }
+        return list(edition.chapters, runtime: exact.runtimeTicks ?? edition.runtimeTicks,
+                    sourceID: exact.id, verifiedArtworkItemID: edition.id)
+    }
+
+    #if os(iOS)
+    static func loadJellyfinChapterEdition(sourceID: String, server: MediaServer) async throws -> MediaItem {
+        guard server.session.kind == .jellyfin, !server.session.userID.isEmpty, !server.session.token.isEmpty else {
+            throw MediaServerError.invalidResponse
+        }
+        let request = try server.request(path: ["Users", server.session.userID, "Items", sourceID], query: [
+            URLQueryItem(name: "Fields", value: "Chapters,MediaSources")
+        ])
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        guard response.statusCode == 200, response.url == request.url else { throw MediaServerError.invalidResponse }
+        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                        limit: 2 * 1_048_576,
+                                                        oversizedError: MediaServerError.invalidResponse)
+        return try JSONDecoder().decode(MediaItem.self, from: data)
+    }
+    #endif
+
+    private static func list(_ entries: [MediaChapterEntry]?, runtime: Int64?, sourceID: String?,
+                             verifiedArtworkItemID: String? = nil) -> [TitleChapter] {
         var usedStarts = Set<Int64>()
         return (entries ?? []).enumerated().compactMap { index, entry -> TitleChapter? in
             guard let ticks = entry.ticks, ticks >= 0, runtime.map({ ticks < $0 }) ?? true,
                   usedStarts.insert(ticks).inserted else { return nil }
             return TitleChapter(title: entry.title(index: index), startTicks: ticks, imageIndex: index,
-                                imageTag: entry.imageTag, sourceID: source?.id)
+                                imageTag: entry.imageTag, sourceID: sourceID, verifiedArtworkItemID: verifiedArtworkItemID)
         }.sorted { $0.startTicks < $1.startTicks }
     }
 
@@ -89,8 +126,19 @@ struct TitleChapter: Identifiable, Equatable {
         return selected
     }
 
+    func verifiedEditionArtworkRequest(server: MediaServer) -> URLRequest? {
+        guard server.session.kind == .jellyfin, !server.session.userID.isEmpty, !server.session.token.isEmpty,
+              let verifiedArtworkItemID, let imageTag, !imageTag.isEmpty else { return nil }
+        var request = try? server.request(path: ["Items", verifiedArtworkItemID, "Images", "Chapter", String(imageIndex)], query: [
+            URLQueryItem(name: "maxWidth", value: "440"),
+            URLQueryItem(name: "tag", value: imageTag)
+        ])
+        request?.setValue("image/jpeg", forHTTPHeaderField: "Accept")
+        return request
+    }
+
     func artworkURL(itemID: String, server: MediaServer) -> URL? {
-        guard let imageTag, !imageTag.isEmpty else { return nil }
+        guard verifiedArtworkItemID == nil, let imageTag, !imageTag.isEmpty else { return nil }
         let session = server.session
         if session.kind == .plex {
             return try? PlexCatalog.url(base: session.baseURL, path: imageTag, token: session.token)
