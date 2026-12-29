@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Episode Details activity controls | Reuse verified exact Episode and Series visibility in native Siri menus | Verify both Home changes, exact focus and preserved server bookmarks. |
+| Jellyfin iPhone Series and Season Episode card actions | Audit the pinned Episode menu and reuse exact native playback, viewer actions and private playlists | Verify actual episode playback, card return and scoped Favorite, watched and playlist changes. |
 | Jellyfin Apple TV standalone Guide Watch Channel Live for upcoming or ended airings | Reuse exact iPhone channel authorization and native Siri transport | Verify live playback, one Stop, tuner release and exact airing Menu return. |
 | Jellyfin iPhone primary delay for online bitmap subtitles | Audit the pinned timing controls and exact app-rendered PGS routes | Verify visible bitmap timing at the original EDL clock with independent secondary text. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Episode activity in Series and Season Details, `4d5179875`. Two signed stock checks verified both local hide actions, exact Siri Select and Menu focus, immediate Home changes and unchanged Jellyfin bookmarks. Independent rows and the other viewer stayed intact with no provider writes or playback. The Spotlight grid remains flagged for runtime. Dedicated resources were retired.
 
 - Jellyfin iPhone and Apple TV alternate Movie Direct Play with Automatic audio and captions, `5702e446e`. Eleven signed stock checks covered native Automatic English audio, exact Off, embedded MOV_TEXT and external SRT at the original alternate EDL, exact incompatible fallbacks, same-index sibling refusal, and retaining Off after deliberately playing without edits. Dedicated resources were retired.
 
