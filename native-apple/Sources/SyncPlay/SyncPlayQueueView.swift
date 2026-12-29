@@ -5,6 +5,20 @@ struct SyncPlayQueueView: View {
     var close: (() -> Void)? = nil
     @State private var confirmsClear = false
     @State private var editError: String?
+    #if os(tvOS)
+    private enum QueueFocus: Hashable {
+        case item(String), options(String), repeatMode, shuffle, ignoreWait, clear, done
+    }
+
+    private struct EditFocus {
+        let occurrence: String
+        let originalItems: [SyncPlayQueueItem]
+        var leftOrigin = false
+    }
+
+    @FocusState private var queueFocus: QueueFocus?
+    @State private var editFocus: EditFocus?
+    #endif
 
     var body: some View {
         List {
@@ -19,45 +33,81 @@ struct SyncPlayQueueView: View {
                 }
                 .disabled(coordinator.queue == nil)
                 .accessibilityIdentifier("syncPlay.queue.repeat")
+                #if os(tvOS)
+                .focused($queueFocus, equals: .repeatMode)
+                #endif
                 Toggle("Shuffle", isOn: Binding(
                     get: { coordinator.queue?.shuffleMode == .shuffled },
                     set: { send(.shuffle($0 ? .shuffled : .sorted)) }
                 ))
                 .disabled(coordinator.queue == nil)
                 .accessibilityIdentifier("syncPlay.queue.shuffle")
+                #if os(tvOS)
+                .focused($queueFocus, equals: .shuffle)
+                #endif
                 Toggle("Don’t Wait for This Device", isOn: Binding(
                     get: { coordinator.ignoreWait },
                     set: { send(.ignoreWait($0)) }
                 ))
                 .disabled(coordinator.changingIgnoreWait)
                 .accessibilityIdentifier("syncPlay.queue.ignoreWait")
+                #if os(tvOS)
+                .focused($queueFocus, equals: .ignoreWait)
+                #endif
             }
-            Section("Items") {
-                if coordinator.editingUpcomingOccurrence {
-                    ProgressView { Text("Updating...") }
-                        .accessibilityIdentifier("syncPlay.queue.updating")
-                }
-                if let editError {
-                    Text(editError)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("syncPlay.queue.editError")
-                }
+            Section {
+                #if !os(tvOS)
+                queueEditStatus
+                #endif
                 if let queue = coordinator.queue, !queue.items.isEmpty {
                     ForEach(Array(queue.items.enumerated()), id: \.element.id) { index, item in
                         queueRow(item, index: index, queue: queue)
                     }
-                    Button("Clear Queue", systemImage: "trash", role: .destructive) { confirmsClear = true }
+                    Button("Clear Queue", systemImage: "trash", role: .destructive) {
+                        if !coordinator.editingUpcomingOccurrence { confirmsClear = true }
+                    }
                         .accessibilityIdentifier("syncPlay.queue.clear")
+                        #if os(tvOS)
+                        .focused($queueFocus, equals: .clear)
+                        #endif
                 } else {
                     Text("The group queue is empty.").foregroundStyle(.secondary)
                 }
+            } header: {
+                Text("Items")
+                    #if os(tvOS)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .trailing) {
+                        if close != nil {
+                            queueEditStatus
+                                .font(.footnote)
+                                .controlSize(.small)
+                                .padding(.leading, 120)
+                        }
+                    }
+                    #endif
             }
         }
+        #if os(tvOS)
+        .onChange(of: queueFocus) { _, focus in
+            if let focus, let editFocus, focus != .options(editFocus.occurrence),
+               coordinator.queue?.items == editFocus.originalItems {
+                self.editFocus?.leftOrigin = true
+            }
+        }
+        .onDisappear { editFocus = nil }
+        #else
         .disabled(coordinator.editingUpcomingOccurrence)
+        #endif
         .navigationTitle("Group Queue")
         .toolbar {
             if let close {
-                ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done", action: close)
+                        #if os(tvOS)
+                        .focused($queueFocus, equals: .done)
+                        #endif
+                }
             }
         }
         .task(id: coordinator.queue?.items) { await coordinator.loadQueueTitles() }
@@ -68,12 +118,31 @@ struct SyncPlayQueueView: View {
     }
 
     @ViewBuilder
+    private var queueEditStatus: some View {
+        if coordinator.editingUpcomingOccurrence {
+            ProgressView { Text("Updating...") }
+                .accessibilityIdentifier("syncPlay.queue.updating")
+        }
+        if let editError {
+            Text(editError)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("syncPlay.queue.editError")
+        }
+    }
+
+    @ViewBuilder
     private func queueRow(_ item: SyncPlayQueueItem, index: Int, queue: SyncPlayQueue) -> some View {
         let title = coordinator.queueTitles[item.itemID] ?? "Item \(index + 1)"
         let current = queue.currentItem?.id == item.id
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone {
-            phoneQueueRow(item, title: title, index: index, queue: queue)
+            numberedQueueRow(item, title: title, index: index, queue: queue)
+        } else {
+            standardQueueRow(item, title: title, current: current, index: index, count: queue.items.count)
+        }
+        #elseif os(tvOS)
+        if close != nil {
+            numberedQueueRow(item, title: title, index: index, queue: queue)
         } else {
             standardQueueRow(item, title: title, current: current, index: index, count: queue.items.count)
         }
@@ -95,8 +164,8 @@ struct SyncPlayQueueView: View {
         }
     }
 
-    #if os(iOS)
-    private func phoneQueueRow(_ item: SyncPlayQueueItem, title: String, index: Int, queue: SyncPlayQueue) -> some View {
+    #if os(iOS) || os(tvOS)
+    private func numberedQueueRow(_ item: SyncPlayQueueItem, title: String, index: Int, queue: SyncPlayQueue) -> some View {
         let current = queue.currentItem?.id == item.id
         return HStack(spacing: 12) {
             Button {
@@ -121,17 +190,25 @@ struct SyncPlayQueueView: View {
             .accessibilityLabel(title)
             .accessibilityValue(current ? "Now Playing" : (index + 1).formatted())
             .accessibilityIdentifier("syncPlay.queue.item.\(item.id)")
+            #if os(tvOS)
+            .focused($queueFocus, equals: .item(item.id))
+            #else
             .contextMenu {
                 queueActions(index: index, count: queue.items.count) { edit($0, item: item, index: index, queue: queue) }
             }
+            #endif
 
             Menu {
                 queueActions(index: index, count: queue.items.count) { edit($0, item: item, index: index, queue: queue) }
+                    .disabled(coordinator.editingUpcomingOccurrence)
             } label: {
                 Label("More Options", systemImage: "ellipsis.circle")
                     .labelStyle(.iconOnly)
             }
             .accessibilityIdentifier("syncPlay.queue.options.\(item.id)")
+            #if os(tvOS)
+            .focused($queueFocus, equals: .options(item.id))
+            #endif
         }
     }
 
@@ -143,6 +220,13 @@ struct SyncPlayQueueView: View {
             send(action.request(for: item.id, index: index))
             return
         }
+        #if os(tvOS)
+        let groupID = coordinator.group?.id
+        let selectionID = coordinator.selection?.id
+        if queueFocus == .options(item.id) || queueFocus == .item(item.id) || queueFocus == nil {
+            editFocus = EditFocus(occurrence: item.id, originalItems: queue.items)
+        }
+        #endif
         Task {
             editError = nil
             do {
@@ -151,6 +235,17 @@ struct SyncPlayQueueView: View {
             } catch {
                 editError = error.localizedDescription
             }
+            #if os(tvOS)
+            // Only keep the edit's focus while the viewer is still on that occurrence.
+            await Task.yield()
+            if let editFocus, editFocus.occurrence == item.id, !editFocus.leftOrigin,
+               coordinator.group?.id == groupID, coordinator.selection?.id == selectionID,
+               let items = coordinator.queue?.items, !items.isEmpty {
+                let destination = items.first { $0.id == item.id } ?? items[min(index, items.count - 1)]
+                queueFocus = .options(destination.id)
+            }
+            if editFocus?.occurrence == item.id { editFocus = nil }
+            #endif
         }
     }
     #endif

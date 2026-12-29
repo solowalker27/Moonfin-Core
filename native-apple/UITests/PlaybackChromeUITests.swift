@@ -938,6 +938,309 @@ import XCTest
 
 @MainActor
 final class TVSyncPlayPlaybackUITests: XCTestCase {
+    func testAppleTVEditsOnlyTheExactUpcomingSyncPlayDuplicate() async throws {
+        struct Receipt: Decodable {
+            struct Group: Decodable {
+                let id: String
+                let participants: [String]
+                let state: String
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "GroupId", participants = "Participants", state = "State"
+                }
+            }
+
+            struct Queue: Decodable {
+                let group: String
+                let ids: [String]
+                let index: Int
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let occurrence: String?
+                let index: Int?
+                let removals: [String]?
+                let clear: Bool?
+                let clearPlaying: Bool?
+            }
+
+            let id: String
+            let item: String
+            let title: String
+            let owner: String
+            let guest: String
+            let events: [Event]
+            let stock: Group
+            let otherWrites: [String]
+            let ownerQueue: Queue?
+            let heldQueue: Queue?
+            let target: String?
+
+            var edits: [Event] { events.filter { ["/SyncPlay/MovePlaylistItem", "/SyncPlay/RemoveFromPlaylist"].contains($0.path) } }
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var progress: [Event] { events.filter { $0.path == "/Sessions/Playing/Progress" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_SYNCPLAY_QUEUE_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let userID = env["MOONFIN_SYNCPLAY_QUEUE_USER"], let key = env["MOONFIN_SYNCPLAY_QUEUE_KEY"] else {
+            throw XCTSkip("Run with the signed stock Apple TV SyncPlay queue seed and separate owner.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let initial = try await state()
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(userID)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func expectFocus(_ control: XCUIElement, timeout: TimeInterval = 8,
+                         file: StaticString = #filePath, line: UInt = #line) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: timeout), .completed, app.debugDescription,
+                           file: file, line: line)
+        }
+
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            expectFocus(control, file: file, line: line)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let homeGroup = app.navigationBars["Home"].buttons["Watch Together"].firstMatch
+        select(homeGroup, moving: [.down, .up, .right, .right, .down, .up, .right, .right])
+        let settings = app.navigationBars["SyncPlay"]
+        let join = app.buttons["syncPlay.join." + initial.id]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        select(join, moving: [.down, .down, .down, .up])
+
+        let viewers = Set([initial.owner, initial.guest])
+        _ = try await observed("The stock group contains the exact owner and real JoinGroups guest.") {
+            $0.stock.id == initial.id && Set($0.stock.participants) == viewers
+        }
+
+        let started = try await state("start")
+        let original = try XCTUnwrap(started.ownerQueue?.ids)
+        XCTAssertEqual(original.count, 3)
+        XCTAssertEqual(Set(original).count, 3)
+        let current = original[0]
+        let other = original[1]
+        let target = original[2]
+        let moved = [current, target, other]
+        let remaining = [current, other]
+
+        let initialPlayback = try await observed("The exact guest playback started paused at eight seconds.") {
+            $0.starts.count == 1 && $0.progress.contains {
+                $0.authorized && $0.item == initial.item && $0.paused == true && $0.ticks == 80_000_000
+            } && $0.events.contains { $0.path == "/SyncPlay/Ready" && $0.authorized && $0.occurrence == current }
+        }
+        let session = try XCTUnwrap(initialPlayback.starts.first?.session)
+        _ = try await state("prepare-paused")
+        let playing = try await observed("The owner paused the exact original item before the guest queue edits.") {
+            $0.stock.state == "Paused" && $0.progress.last?.authorized == true && $0.progress.last?.paused == true
+        }
+        let pausedTicks = try XCTUnwrap(playing.progress.last?.ticks)
+        XCTAssertLessThan(abs(pausedTicks - 80_000_000), 20_000_000)
+
+        let queue = app.buttons["syncPlay.transport.queue"]
+        let sheet = app.navigationBars["Group Queue"]
+        let pending = app.descendants(matching: .any)["syncPlay.queue.updating"].firstMatch
+        let refusal = app.staticTexts["syncPlay.queue.editError"]
+        let groupToggle = app.buttons["syncPlay.transport.toggle"]
+        let transportDirections: [XCUIRemote.Button] = [.down, .down, .right, .right, .right, .right, .down, .right]
+
+        func option(_ id: String) -> XCUIElement { app.buttons["syncPlay.queue.options." + id].firstMatch }
+        func row(_ id: String) -> XCUIElement { app.buttons["syncPlay.queue.item." + id].firstMatch }
+
+        func expectOrder(_ ids: [String]) {
+            for (index, id) in ids.enumerated() {
+                let value = index == 0 ? "Now Playing" : String(index + 1)
+                let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    let occurrence = row(id)
+                    return occurrence.exists && occurrence.label.contains(initial.title) && occurrence.value as? String == value
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 6), .completed, app.debugDescription)
+            }
+        }
+
+        func openQueue() {
+            select(queue, moving: transportDirections)
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func focusOptions(_ id: String) {
+            let control = option(id)
+            for _ in 0..<10 where !focused(control) {
+                if focused(row(id)) {
+                    remote.press(.right)
+                    break
+                }
+                let focusedID = [current, other, target].first { focused(row($0)) || focused(option($0)) }
+                if let focusedID {
+                    remote.press(row(focusedID).frame.midY < row(id).frame.midY ? .down : .up)
+                } else {
+                    remote.press(focused(app.buttons["syncPlay.queue.clear"]) ? .up : .down)
+                }
+            }
+            expectFocus(control)
+        }
+
+        func menuAction(_ name: String) -> XCUIElement {
+            app.otherElements.matching(NSPredicate(format: "label == %@", name)).firstMatch
+        }
+
+        func menuItemHasFocus(_ name: String) -> Bool {
+            menuAction(name).hasFocus || app.cells.containing(.other, identifier: name)
+                .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func choose(_ name: String) {
+            focusOptions(target)
+            remote.press(.select)
+            XCTAssertTrue(menuAction(name).waitForExistence(timeout: 6), app.debugDescription)
+            for _ in 0..<3 where !menuItemHasFocus(name) { remote.press(.down) }
+            XCTAssertTrue(menuItemHasFocus(name), app.debugDescription)
+            remote.press(.select)
+        }
+
+        func expectSamePlayback(_ receipt: Receipt, order: [String]) {
+            XCTAssertEqual(receipt.stock.id, initial.id)
+            XCTAssertEqual(Set(receipt.stock.participants), viewers)
+            XCTAssertEqual(receipt.stock.state, "Paused")
+            XCTAssertEqual(receipt.ownerQueue?.group, initial.id)
+            XCTAssertEqual(receipt.ownerQueue?.ids, order)
+            XCTAssertEqual(receipt.ownerQueue?.index, 0)
+            XCTAssertEqual(receipt.starts.count, 1)
+            XCTAssertTrue(receipt.otherWrites.isEmpty)
+            XCTAssertFalse(receipt.events.contains {
+                ["/SyncPlay/Leave", "/SyncPlay/Stop", "/SyncPlay/Pause", "/SyncPlay/Unpause", "/SyncPlay/Seek",
+                 "/SyncPlay/SetNewQueue", "/Sessions/Playing/Stopped"].contains($0.path)
+            })
+            let samples = receipt.progress.dropFirst(playing.progress.count - 1)
+            XCTAssertTrue(samples.allSatisfy {
+                $0.authorized && $0.item == initial.item && $0.session == session && $0.paused == true
+                    && abs(($0.ticks ?? 0) - pausedTicks) < 2_500_000
+            })
+        }
+
+        openQueue()
+        expectOrder(original)
+        focusOptions(target)
+        remote.press(.select)
+        XCTAssertTrue(menuAction("Move Up").waitForExistence(timeout: 6), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(menuAction("Move Up").waitForNonExistence(timeout: 6), app.debugDescription)
+        expectFocus(option(target))
+        let beforeMove = try await state("hold-move")
+        XCTAssertTrue(beforeMove.edits.isEmpty)
+        XCTAssertEqual(beforeMove.target, target)
+
+        choose("Move Up")
+        let held = try await observed("Stock owner confirmed the exact move while the guest broadcast remains held.") {
+            $0.edits.count == 1 && $0.edits.first?.status == 204 && $0.ownerQueue?.ids == moved && $0.heldQueue?.ids == moved
+        }
+        XCTAssertEqual(held.edits.first?.path, "/SyncPlay/MovePlaylistItem")
+        XCTAssertEqual(held.edits.first?.occurrence, target)
+        XCTAssertEqual(held.edits.first?.index, 1)
+        XCTAssertTrue(held.edits.first?.authorized == true)
+        XCTAssertTrue(pending.exists && option(target).isEnabled, app.debugDescription)
+        XCTAssertEqual(row(target).value as? String, "3")
+        XCTAssertEqual(row(other).value as? String, "2")
+        expectFocus(option(target), timeout: 3)
+        remote.press(.up)
+        expectFocus(option(other), timeout: 2)
+        XCTAssertTrue(pending.exists, app.debugDescription)
+        _ = try await state("release-move")
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectOrder(moved)
+        expectFocus(option(other))
+        expectSamePlayback(held, order: moved)
+
+        _ = try await state("allow-move")
+        choose("Move Down")
+        let down = try await observed("The same duplicate returned to its exact former position.") {
+            $0.edits.count == 2 && $0.edits.last?.status == 204 && $0.ownerQueue?.ids == original
+        }
+        XCTAssertEqual(down.edits.last?.occurrence, target)
+        XCTAssertEqual(down.edits.last?.index, 2)
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectOrder(original)
+        expectFocus(option(target))
+        expectSamePlayback(down, order: original)
+
+        _ = try await state("deny-remove")
+        choose("Remove from Queue")
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await state()
+        XCTAssertEqual(refused.edits.map(\.status), [204, 204, 403])
+        XCTAssertEqual(refused.edits.last?.removals, [target])
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectOrder(original)
+        expectFocus(option(target))
+        expectSamePlayback(refused, order: original)
+
+        _ = try await state("allow-remove")
+        choose("Remove from Queue")
+        let removed = try await observed("The stock owner now sees only the current occurrence and the untouched duplicate.") {
+            $0.edits.count == 4 && $0.edits.last?.status == 204 && $0.ownerQueue?.ids == remaining
+        }
+        XCTAssertEqual(removed.edits.last?.removals, [target])
+        XCTAssertEqual(removed.edits.last?.clear, false)
+        XCTAssertEqual(removed.edits.last?.clearPlaying, false)
+        XCTAssertTrue(removed.edits.allSatisfy(\.authorized))
+        XCTAssertTrue(row(target).waitForNonExistence(timeout: 8) && !pending.exists && !refusal.exists, app.debugDescription)
+        expectOrder(remaining)
+        expectFocus(option(other))
+        expectSamePlayback(removed, order: remaining)
+
+        remote.press(.menu)
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8) && queue.exists && groupToggle.exists, app.debugDescription)
+        expectFocus(queue)
+        openQueue()
+        expectOrder(remaining)
+        expectSamePlayback(try await state("finish"), order: remaining)
+    }
+
     // The pinned Apple TV switch changes only the current SyncPlay member's wait preference.
     func testAppleTVConfirmsIgnoreWaitForOnlyTheCurrentSyncPlayMember() async throws {
         struct Receipt: Decodable {

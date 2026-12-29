@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify iPhone SyncPlay editing of an exact duplicate occurrence on stock Jellyfin."""
+"""Verify iPhone and Apple TV SyncPlay editing of an exact duplicate occurrence on stock Jellyfin."""
 
 import argparse
 from contextlib import ExitStack
@@ -22,6 +22,8 @@ LEAVE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-syncpl
 SyncPlayRelay = LEAVE["SyncPlayRelay"]
 GROUP, OWNER, GUEST, TITLE = (LEAVE[key] for key in ("GROUP", "OWNER", "GUEST", "TITLE"))
 TEST = "MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinEditsOnlyTheExactUpcomingSyncPlayDuplicate"
+TV_TEST = "MoonfinNativeTVUITests/TVSyncPlayPlaybackUITests/testAppleTVEditsOnlyTheExactUpcomingSyncPlayDuplicate"
+TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 MOVE, REMOVE = "/SyncPlay/MovePlaylistItem", "/SyncPlay/RemoveFromPlaylist"
 CONTROLS = {"start", "prepare-paused", "hold-move", "release-move", "allow-move", "deny-remove", "allow-remove", "finish"}
 
@@ -268,10 +270,14 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     args = parser.parse_args()
+    apple_tv = args.platform == "tvos"
+    scheme = "MoonfinNativeTV" if apple_tv else "MoonfinNative"
+    tests = [TV_SEED, TV_TEST] if apple_tv else [TEST]
 
     with ExitStack() as cleanup:
-        admin, address, owner, _, guest_id, password, group_id, item = LEAVE["stock"](cleanup)
+        admin, address, owner, guest, guest_id, password, group_id, item = LEAVE["stock"](cleanup)
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), QueueRelay))
         relay.upstream = urlsplit(address)
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -322,12 +328,19 @@ def main():
         environment = dict(os.environ, TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_URL=url,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_PASSWORD=password,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_KEY=relay.fixture_key)
+        if apple_tv:
+            guest_token = re.search(r'\bToken="([^"]+)"', guest.authorization)[1]
+            relay.tokens.add(guest_token)
+            environment.update(TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_URL=url,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_USER=guest_id,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_TOKEN=guest_token,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_USER=guest_id)
         try:
             status = subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST,
+                *["-only-testing:" + test for test in tests],
             ], env=environment).returncode
         finally:
             receipt = snapshot()
@@ -336,7 +349,7 @@ def main():
         if status == 0:
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
             assert not relay.receipt["otherWrites"] and relay.receipt["heldQueue"]["ids"] == relay.hold_order
         return status
 
