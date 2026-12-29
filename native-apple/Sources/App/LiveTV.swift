@@ -206,20 +206,37 @@ final class LiveTVRecordingPlaybackReturn {
     let id = UUID()
     let scope: HomeLiveTV.Scope
     let recordingID: String
+    let requiresAcceptedGrowingStop: Bool
     private(set) var finished = false
+    private(set) var acceptedGrowingStop = false
     private var awaitingReport = false
+    private var growingStopReport: Task<Bool, Never>?
 
-    init(scope: HomeLiveTV.Scope, recordingID: String) {
+    var isReturningFromGrowingPlayback: Bool { requiresAcceptedGrowingStop && awaitingReport }
+
+    init(scope: HomeLiveTV.Scope, recordingID: String, requiresAcceptedGrowingStop: Bool = false) {
         self.scope = scope
         self.recordingID = recordingID
+        self.requiresAcceptedGrowingStop = requiresAcceptedGrowingStop
     }
+
+    #if os(tvOS)
+    func recordGrowingStop(_ report: Task<Bool, Never>?, for request: PlaybackRequest) {
+        guard requiresAcceptedGrowingStop, !awaitingReport, request.matchesServerSession(scope.session),
+              request.activeRecording?.authorizes(request) == true,
+              JellyfinActiveRecording.sameID(request.itemID, recordingID) else { return }
+        growingStopReport = report
+    }
+    #endif
 
     func finish(after report: Task<Bool, Never>?, for request: PlaybackRequest) {
         guard !awaitingReport, request.matchesServerSession(scope.session),
               JellyfinActiveRecording.sameID(request.itemID, recordingID) else { return }
         awaitingReport = true
+        let report = requiresAcceptedGrowingStop ? growingStopReport : report
         Task {
-            _ = await report?.value
+            let accepted = await report?.value == true
+            acceptedGrowingStop = requiresAcceptedGrowingStop && accepted
             finished = true
         }
     }

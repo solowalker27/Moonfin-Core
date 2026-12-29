@@ -3,6 +3,67 @@ import XCTest
 
 #if os(iOS) || os(tvOS)
 final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
+    private struct DVRFinishReceipt: Decodable {
+        struct Neighbor: Decodable, Equatable {
+            let id: String
+            let program: String
+            let status: String
+        }
+
+        struct Snapshot: Decodable {
+            let id: String
+            let title: String
+            let timer: String?
+            let type: String
+            let recordingStatus: String?
+            let fileSource: String
+            let fileBytes: Int64
+            let runtime: Int64?
+            let episodeTitle: String?
+            let series: String?
+            let season: Int?
+            let episode: Int?
+            let bookmark: Int64?
+            let viewerFavorite: Bool
+            let peerFavorite: Bool?
+            let peerBookmark: Int64?
+            let neighbor: Neighbor?
+        }
+
+        struct Event: Decodable {
+            let phase: String
+            let item: String?
+            let source: String?
+            let viewer: String?
+            let session: String?
+            let timer: String?
+            let type: String?
+            let status: Int?
+            let authorized: Bool?
+            let ticks: Int64?
+            let canSeek: Bool?
+        }
+
+        struct Source: Decodable {
+            let id: String?
+            let infinite: Bool?
+            let tuner: String?
+        }
+
+        let version: String
+        let recording: String
+        let viewer: String
+        let initial: Snapshot
+        let current: Snapshot
+        let initialTunerOpens: Int
+        let tunerOpens: Int
+        let viewerPlayed: Bool
+        let peerPlayed: Bool
+        let recordingWrites: Int
+        let events: [Event]
+        let sources: [Source]
+    }
+
     #if os(iOS)
     @MainActor
     func testStockJellyfinWatchesTheExactRecordingWhileTheTunerKeepsWriting() async throws {
@@ -82,58 +143,6 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
         let events: [Event]
 
         var playedWrites: [Event] { events.filter { $0.phase == "playedWrite" } }
-    }
-
-    private struct DVRFinishReceipt: Decodable {
-        struct Snapshot: Decodable {
-            let id: String
-            let title: String
-            let timer: String?
-            let type: String
-            let recordingStatus: String?
-            let fileSource: String
-            let fileBytes: Int64
-            let runtime: Int64?
-            let episodeTitle: String?
-            let series: String?
-            let season: Int?
-            let episode: Int?
-            let bookmark: Int64?
-            let viewerFavorite: Bool
-        }
-
-        struct Event: Decodable {
-            let phase: String
-            let item: String?
-            let source: String?
-            let viewer: String?
-            let session: String?
-            let timer: String?
-            let type: String?
-            let status: Int?
-            let authorized: Bool?
-            let ticks: Int64?
-            let canSeek: Bool?
-        }
-
-        struct Source: Decodable {
-            let id: String?
-            let infinite: Bool?
-            let tuner: String?
-        }
-
-        let version: String
-        let recording: String
-        let viewer: String
-        let initial: Snapshot
-        let current: Snapshot
-        let initialTunerOpens: Int
-        let tunerOpens: Int
-        let viewerPlayed: Bool
-        let peerPlayed: Bool
-        let recordingWrites: Int
-        let events: [Event]
-        let sources: [Source]
     }
 
     @MainActor
@@ -713,6 +722,185 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
     }
 
     #else
+    @MainActor
+    func testAppleTVRemoteReturnsFromGrowingDVRToItsExactCompletedRecording() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_DVR_FINISH_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = env["MOONFIN_DVR_FINISH_KEY"] else {
+            throw XCTSkip("Run with the seeded stock Apple TV DVR completion fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> DVRFinishReceipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(DVRFinishReceipt.self, from: data)
+        }
+
+        func wait(_ explanation: String, seconds: Int = 20,
+                  until predicate: (DVRFinishReceipt) -> Bool) async throws -> DVRFinishReceipt {
+            let deadline = ContinuousClock.now + .seconds(seconds)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(350))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), explanation)
+            return receipt
+        }
+
+        let stock = try await state()
+        let item = stock.recording
+        let initial = stock.initial
+        XCTAssertEqual(initial.id, item)
+        XCTAssertEqual(initial.type, "Recording")
+        XCTAssertEqual(initial.recordingStatus, "InProgress")
+        XCTAssertEqual(initial.fileSource, item)
+        XCTAssertEqual(stock.initialTunerOpens, 1)
+        let timer = try XCTUnwrap(initial.timer)
+        let neighbor = try XCTUnwrap(initial.neighbor)
+        XCTAssertEqual(neighbor.status, "New")
+        XCTAssertNotEqual(neighbor.id, timer)
+        XCTAssertFalse(stock.peerPlayed)
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(stock.viewer)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ id: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: id).firstMatch
+        }
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+        func expectFocus(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription, file: file, line: line)
+        }
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            expectFocus(control, file: file, line: line)
+            remote.press(.select)
+        }
+
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !focused(home) && !focused(libraries) { remote.press(.up) }
+        if !focused(libraries) { remote.press(.right) }
+        expectFocus(libraries)
+        let liveTV = app.navigationBars["Libraries"].buttons
+            .matching(NSPredicate(format: "label IN %@", ["tv", "Live TV"])).firstMatch
+        if !liveTV.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(liveTV, moving: [.down, .up, .left, .left, .left])
+        select(app.cells["Recordings"].firstMatch, moving: [.down, .down, .up])
+        select(app.cells["All Recordings"].firstMatch, moving: [.down, .up])
+        let growingRow = app.buttons[initial.title].firstMatch
+        select(growingRow, moving: [.down, .up])
+        let growingDetails = app.navigationBars[initial.title]
+        let primary = element("dvr.recording.play")
+        let watched = element("dvr.recording.watched")
+        let restart = element("dvr.recording.restart")
+        let goToSeries = element("dvr.recording.goToSeries")
+        let episodeContext = element("dvr.recording.episodeContext")
+        XCTAssertTrue(growingDetails.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(watched.exists || goToSeries.exists || episodeContext.exists, app.debugDescription)
+        XCTAssertEqual(primary.label, "Play")
+        select(primary, moving: [.up, .down, .down])
+
+        let active = try await wait("The original viewer starts and advances in the exact growing recording.") {
+            $0.current.recordingStatus == "InProgress" && $0.events.contains {
+                $0.phase == "progress" && $0.item == item && $0.source != item && $0.source != nil
+                    && $0.authorized == true && ($0.ticks ?? 0) > 0
+            }
+        }
+        let start = try XCTUnwrap(active.events.first { $0.phase == "start" })
+        let session = try XCTUnwrap(start.session)
+        let source = try XCTUnwrap(start.source)
+        XCTAssertEqual(start.item, item)
+        XCTAssertEqual(start.status, 204)
+        XCTAssertNotEqual(source, item)
+        XCTAssertTrue(active.sources.contains { $0.id == source && $0.infinite == true && $0.tuner == nil })
+        XCTAssertTrue(active.events.contains { $0.phase == "timer" && $0.timer == timer && $0.viewer == stock.viewer
+            && $0.authorized == true && $0.status == 200 })
+        XCTAssertTrue(try hasRecordingPixels(), "The original player must display the real growing stock recording.")
+
+        let completed = try await wait("Stock naturally completes the same airing.", seconds: 130) {
+            $0.current.type == "Episode" && $0.current.timer == nil && ($0.current.runtime ?? 0) > 0
+        }
+        XCTAssertEqual(completed.current.id, item)
+        XCTAssertEqual(completed.current.title, initial.episodeTitle)
+        XCTAssertEqual(completed.current.fileSource, item)
+        XCTAssertEqual(completed.current.series, initial.title)
+        XCTAssertEqual(completed.current.season, 3)
+        XCTAssertEqual(completed.current.episode, 7)
+        XCTAssertGreaterThan(completed.current.fileBytes, initial.fileBytes)
+        XCTAssertFalse(completed.events.contains { $0.phase == "stop" || $0.phase == "stopPending" })
+
+        remote.press(.menu)
+        let pending = try await wait("Menu submits the original Stop without replacing its playback.") {
+            $0.events.contains { $0.phase == "stopPending" && $0.item == item && $0.source == source
+                && $0.session == session && $0.authorized == true }
+        }
+        XCTAssertTrue(growingDetails.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(primary.exists && !primary.isEnabled, app.debugDescription)
+        XCTAssertFalse(watched.exists || goToSeries.exists || episodeContext.exists, app.debugDescription)
+        XCTAssertFalse(pending.events.contains { $0.phase == "stop" || ($0.phase == "detailState" && $0.type == "Episode") })
+
+        _ = try await state("release")
+        let returned = try await wait("The original accepted Stop precedes one authorized completed Details read.") {
+            guard let stop = $0.events.firstIndex(where: {
+                $0.phase == "stop" && $0.session == session && $0.item == item && $0.source == source
+                    && $0.authorized == true && $0.status == 204
+            }) else { return false }
+            return $0.events.dropFirst(stop + 1).contains { $0.phase == "detailState" && $0.type == "Episode"
+                && $0.item == item && $0.viewer == stock.viewer && $0.authorized == true && $0.status == 200 }
+        }
+        let details = app.navigationBars[completed.current.title]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(episodeContext.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(episodeContext.label, "\(initial.title) • S3 E7")
+        XCTAssertTrue(app.staticTexts["Duration"].exists, app.debugDescription)
+        XCTAssertTrue(goToSeries.exists, app.debugDescription)
+        XCTAssertEqual(watched.label, returned.viewerPlayed ? "Mark Unwatched" : "Mark Watched")
+        XCTAssertEqual(element("dvr.recording.favorite").label, "Add to Favorites")
+        let resume = (returned.current.bookmark ?? 0) > 0 && (returned.current.bookmark ?? 0) < (returned.current.runtime ?? 0)
+        XCTAssertEqual(primary.label, resume ? "Resume" : "Play")
+        XCTAssertEqual(restart.exists, resume)
+        expectFocus(primary)
+
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["All Recordings"].exists, app.debugDescription)
+        let completedRow = app.buttons[completed.current.title].firstMatch
+        expectFocus(completedRow)
+        XCTAssertFalse(growingRow.exists, app.debugDescription)
+        let final = try await state()
+        XCTAssertEqual(final.events.filter { $0.phase == "start" }.map(\.session), [session])
+        XCTAssertEqual(final.events.filter { $0.phase == "stop" }.map(\.session), [session])
+        XCTAssertEqual(final.events.filter { $0.phase == "stopPending" }.map(\.session), [session])
+        XCTAssertEqual(final.events.filter { $0.phase == "detailState" && $0.type == "Episode" }.map(\.item), [item])
+        XCTAssertEqual(final.events.filter { $0.phase == "timer" }.map(\.timer), [timer])
+        XCTAssertTrue(final.events.allSatisfy { $0.phase != "playedWrite" && $0.phase != "close" })
+        XCTAssertEqual(final.recordingWrites, 0)
+        XCTAssertEqual(final.tunerOpens, 1)
+        XCTAssertEqual(final.peerPlayed, stock.peerPlayed)
+        XCTAssertEqual(final.current.peerFavorite, initial.peerFavorite)
+        XCTAssertEqual(final.current.peerBookmark, initial.peerBookmark)
+        XCTAssertEqual(final.current.neighbor, neighbor)
+    }
+
     // The pinned Details Watched action keeps the remote focus when Restart leaves.
     @MainActor
     func testAppleTVRemoteTogglesOnlyTheExactCompletedRecordingWatchedStatus() async throws {

@@ -4960,13 +4960,23 @@ final class NativePlayerSession {
         let previous = reportTask
         lastProgressReport = Date()
         lastReportedPause = paused
-        reportTask = Task {
+        let report = Task {
             _ = await previous?.value
             return await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted,
                                        volume: gain, canSeek: canSeek, confirmsPlexEncoderRelease: confirmsPlexEncoderRelease,
                                        requiresAcceptedJellyfinStop: requiresAcceptedJellyfinStop, releaseAfterStop: releaseAfterStop,
                                        requiresAcceptedJellyfinEncoderRelease: requiresAcceptedJellyfinEncoderRelease)
         }
+        reportTask = report
+        #if os(tvOS)
+        if let recordingReturn = request.recordingPlaybackReturn {
+            if event == .start {
+                recordingReturn.recordGrowingStop(nil, for: request)
+            } else if event == .stop {
+                recordingReturn.recordGrowingStop(report, for: request)
+            }
+        }
+        #endif
     }
 
     private static func cmTime(_ seconds: Double) -> CMTime {

@@ -6,19 +6,27 @@ import UIKit
 struct LiveTVSavedRecordingsView: View {
     private struct RecordingSection: Identifiable {
         let id: LiveTVRecordingShelf
-        let recordings: [LiveTVItem]
+        var recordings: [LiveTVItem]
     }
 
     private struct Collection {
         let scope: HomeLiveTV.Scope
         let revision: UUID
-        let sections: [RecordingSection]
+        var sections: [RecordingSection]
         let upcoming: [ScheduledLiveTVRecording]
 
         var recordingIDs: [String] { sections.flatMap { $0.recordings.map(\.id) } }
 
         func contains(_ recordingID: String) -> Bool {
             sections.contains { section in section.recordings.contains { $0.id == recordingID } }
+        }
+
+        mutating func replaceRecording(_ recording: LiveTVItem) {
+            for index in sections.indices {
+                if let row = sections[index].recordings.firstIndex(where: { $0.id == recording.id }) {
+                    sections[index].recordings[row] = recording
+                }
+            }
         }
 
         func contains(_ artwork: LiveTVRecordingArtwork, in shelf: LiveTVRecordingShelf, revision: UUID?) -> Bool {
@@ -114,7 +122,11 @@ struct LiveTVSavedRecordingsView: View {
                 switch destination {
                 case let .recording(expected, recording):
                     LiveTVSavedRecordingDetail(client: client, scope: expected, recording: recording,
-                                               play: play, watchInPlayer: watchInPlayer) {
+                                               play: play, watchInPlayer: watchInPlayer, onRecordingCompleted: { completed in
+                        guard scope == expected, var snapshot = collection, snapshot.scope == expected else { return }
+                        snapshot.replaceRecording(completed)
+                        collection = snapshot
+                    }) {
                         guard scope == expected else { return }
                         recordingStatusDismissed(recording.item.id)
                     }
@@ -358,6 +370,7 @@ private struct LiveTVSavedRecordingDetail: View {
     let recording: LiveTVRecordingDetails
     let play: ((_ item: LiveTVItem, _ resumeTicks: Int64) -> Void)?
     let watchInPlayer: LiveTVGuideRecordingWatch?
+    let onRecordingCompleted: (LiveTVItem) -> Void
     let onStatusDismissed: () -> Void
 
     @Environment(Accounts.self) private var accounts
@@ -374,6 +387,7 @@ private struct LiveTVSavedRecordingDetail: View {
     @FocusState private var seriesActionFocused: Bool
     @State private var restoresPlaybackFocus = false
     @State private var restoresSeriesFocus = false
+    @State private var completedGrowingPlayback = false
     #endif
     @AppStorage("resumePlayback") private var resumeEnabled = true
     @State private var status: MoonbaseIncompleteRecordingSnapshot?
@@ -387,16 +401,40 @@ private struct LiveTVSavedRecordingDetail: View {
     private var isCurrent: Bool { HomeLiveTV.scope(session: client.session, accounts: accounts) == scope }
     private var moonbase: MoonbaseIncompleteRecordingsClient { .init(session: client.session) }
     private var currentRecording: LiveTVRecordingDetails { confirmedRecording ?? recording }
-    private var displayedRecording: LiveTVRecordingDetails { refreshesIPhoneJellyfinDetails ? currentRecording : recording }
+    private var displayedRecording: LiveTVRecordingDetails { displaysConfirmedRecording ? currentRecording : recording }
+    private var displaysConfirmedRecording: Bool {
+        #if os(tvOS)
+        completedGrowingPlayback
+        #else
+        refreshesIPhoneJellyfinDetails
+        #endif
+    }
     private var canResume: Bool { resumeEnabled && currentRecording.bookmark != nil }
     private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? currentRecording.heroArtwork : nil }
     private var favorite: Bool? { currentRecording.item.userData?.isFavorite }
-    private var actionPending: Bool {
+    private var actionPending: Bool { detailActionPending || isReturningFromGrowingPlayback }
+    private var detailActionPending: Bool {
         #if os(iOS) || os(tvOS)
         playbackRequest != nil || userDataRequest != nil || seriesRequest != nil
         #else
         playbackRequest != nil || userDataRequest != nil
         #endif
+    }
+
+    private var isReturningFromGrowingPlayback: Bool {
+        #if os(tvOS)
+        recordingPlaybackReturn?.isReturningFromGrowingPlayback == true
+        #else
+        false
+        #endif
+    }
+
+    private var recordingRefreshID: UUID? {
+        guard let recordingPlaybackReturn, recordingPlaybackReturn.finished else { return nil }
+        #if os(tvOS)
+        guard !tvPlaybackIsPresented else { return nil }
+        #endif
+        return recordingPlaybackReturn.id
     }
 
     #if os(iOS) || os(tvOS)
@@ -543,8 +581,8 @@ private struct LiveTVSavedRecordingDetail: View {
         .task(id: userDataRequest) {
             if let userDataRequest { await updateUserData(userDataRequest) }
         }
-        .task(id: recordingPlaybackReturn?.finished == true ? recordingPlaybackReturn?.id : nil) {
-            if let recordingPlaybackReturn, recordingPlaybackReturn.finished {
+        .task(id: recordingRefreshID) {
+            if recordingRefreshID != nil, let recordingPlaybackReturn {
                 await refreshAfterPlayback(recordingPlaybackReturn)
             }
         }
@@ -556,10 +594,10 @@ private struct LiveTVSavedRecordingDetail: View {
             restoresSeriesFocus = false
             seriesActionFocused = true
         }
-        .task(id: tvPlaybackIsPresented) {
-            guard !tvPlaybackIsPresented, restoresPlaybackFocus, isCurrent else { return }
+        .task(id: tvPlaybackIsPresented || isReturningFromGrowingPlayback) {
+            guard !tvPlaybackIsPresented, !isReturningFromGrowingPlayback, restoresPlaybackFocus, isCurrent else { return }
             await Task.yield()
-            guard !Task.isCancelled, isCurrent else { return }
+            guard !Task.isCancelled, !tvPlaybackIsPresented, !isReturningFromGrowingPlayback, isCurrent else { return }
             restoresPlaybackFocus = false
             primaryPlaybackFocused = true
         }
@@ -585,7 +623,7 @@ private struct LiveTVSavedRecordingDetail: View {
 
     @ViewBuilder private var metadata: some View {
         let recording = displayedRecording
-        if refreshesIPhoneJellyfinDetails, let episodeContext = recording.episodeContext {
+        if displaysConfirmedRecording, let episodeContext = recording.episodeContext {
             Text(episodeContext)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("dvr.recording.episodeContext")
@@ -676,11 +714,20 @@ private struct LiveTVSavedRecordingDetail: View {
             if let watchInPlayer {
                 try await watchInPlayer(item, resumeTicks)
             } else {
+                #if os(tvOS)
+                if item.activeRecording != nil {
+                    let recordingReturn = LiveTVRecordingPlaybackReturn(scope: scope, recordingID: item.id,
+                                                                        requiresAcceptedGrowingStop: true)
+                    item.recordingPlaybackReturn = recordingReturn
+                    recordingPlaybackReturn = recordingReturn
+                }
+                #else
                 if refreshesIPhoneJellyfinDetails && (watched != nil || item.activeRecording != nil) {
                     let recordingReturn = LiveTVRecordingPlaybackReturn(scope: scope, recordingID: item.id)
                     item.recordingPlaybackReturn = recordingReturn
                     recordingPlaybackReturn = recordingReturn
                 }
+                #endif
                 play?(item, resumeTicks)
             }
         } catch {
@@ -692,14 +739,30 @@ private struct LiveTVSavedRecordingDetail: View {
     private func refreshAfterPlayback(_ returned: LiveTVRecordingPlaybackReturn) async {
         defer { if recordingPlaybackReturn === returned { recordingPlaybackReturn = nil } }
         func stillAuthorizes() -> Bool {
-            isCurrent && returned.scope == scope && JellyfinActiveRecording.sameID(returned.recordingID, recording.item.id)
-                && recordingPlaybackReturn === returned && !actionPending
-                && refreshesIPhoneJellyfinDetails && (watched != nil || currentRecording.status == "InProgress")
+            guard isCurrent, returned.scope == scope, recordingPlaybackReturn === returned, !detailActionPending,
+                  JellyfinActiveRecording.sameID(returned.recordingID, recording.item.id) else { return false }
+            #if os(tvOS)
+            return !tvPlaybackIsPresented && returned.acceptedGrowingStop && currentRecording.status == "InProgress"
+            #else
+            return refreshesIPhoneJellyfinDetails && (watched != nil || currentRecording.status == "InProgress")
+            #endif
         }
         guard !Task.isCancelled, stillAuthorizes(),
               let updated = try? await client.recordedItem(id: returned.recordingID),
               !Task.isCancelled, stillAuthorizes() else { return }
+        #if os(tvOS)
+        guard updated.item.id == returned.recordingID, updated.playAccess == "Full",
+              let type = updated.type, !type.isEmpty, type != "Recording",
+              updated.status == nil || updated.status == "Completed", updated.item.timerID == nil,
+              updated.mediaSourceIDs.count == 1,
+              JellyfinActiveRecording.sameID(updated.mediaSourceIDs[0], returned.recordingID),
+              (updated.item.runtimeTicks ?? 0) > 0 else { return }
+        #endif
         confirmedRecording = updated
+        #if os(tvOS)
+        completedGrowingPlayback = true
+        onRecordingCompleted(updated.item)
+        #endif
     }
 
     private func updateUserData(_ request: UserDataSelection) async {
