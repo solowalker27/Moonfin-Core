@@ -21,6 +21,7 @@ struct SearchView: View {
     #endif
     #if os(tvOS)
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
+    @Environment(\.catalogOpenFullDetails) private var openFullDetails
     @Environment(\.quickLookRouter) private var quickLookRouter
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var focusedResult: NativeSearchSections.Match.ID?
@@ -610,11 +611,9 @@ struct SearchView: View {
                 if playbackSource == .libraryMovie, offersMovieMutations(for: match) {
                     movieMutationActions(for: match)
                 }
-                #if os(iOS)
                 if playbackSource == .searchTVTitle, let seriesID = localEpisodeSeriesID(for: match) {
                     episodeActions(for: match, seriesID: seriesID)
                 }
-                #endif
             }
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
@@ -799,7 +798,6 @@ struct SearchView: View {
         }
     }
 
-    #if os(iOS)
     private func localEpisodeSeriesID(for match: NativeSearchSections.Match) -> String? {
         guard allowsLocalSearchActions, match.item.type == "Episode",
               match.offersTVTitleContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy),
@@ -852,13 +850,20 @@ struct SearchView: View {
                 try Task.checkCancellation()
                 guard isCurrent() else { throw CancellationError() }
                 guard series.type == "Series", kidsModePolicy.allows(series) else { throw MediaServerError.invalidResponse }
+                #if os(tvOS)
+                if let openFullDetails, let session = match.session {
+                    jellyfinReturnFocus = .init(result: match.id, query: request, category: category,
+                                                session: session, profileRevision: revision)
+                    openFullDetails(series)
+                    return
+                }
+                #endif
                 open(series)
             }
         }
         .accessibilityIdentifier("catalog.search.episode.series.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
     }
-    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {
