@@ -42,6 +42,10 @@ TV_LIBRARY_DECADE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                          "testSeedAppleTVJellyfinLibraryDecadeViewers")
 IPHONE_INFO_TOUCH_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                           "testStockJellyfinIPhoneTouchReturnsFromPlaybackInfo")
+IPHONE_SEARCH_MOVIE_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                            "testStockJellyfinIPhoneSearchMovieContextPlaysAndResumesTheExactResult")
+IPHONE_SEARCH_MOVIE_SCOPE_TEST = ("MoonfinNativeTests/NativeSearchSectionsTests/"
+                                  "testMovieSearchPlaybackUsesOnlyTheActiveLocalJellyfinProfile")
 TV_LIBRARY_CARD_PLAY_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                             "testSeedAppleTVJellyfinLibraryCardPlaybackViewer")
 TV_LIBRARY_CARD_WATCHED_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -771,6 +775,36 @@ class TVLibraryCardPlaybackRelay(LibraryRelay):
             })
 
 
+class IPhoneSearchMovieRelay(TVLibraryCardPlaybackRelay):
+    def catalog_rejection(self, path, query):
+        if path != "/Persons" or "searchterm" not in query:
+            return super().catalog_rejection(path, query)
+        if query.get("userid") == self.server.viewer_id and self.authorized():
+            return None
+        with self.server.lock:
+            self.server.receipt["wrongViewer"] += 1
+        return 403
+
+    def authorized(self):
+        token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+        with self.server.lock:
+            return bool(token and token[1] in self.server.tokens)
+
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        parts = path.strip("/").split("/")
+        if self.command != "GET" or len(parts) != 4 or parts[0] != "Users" or parts[2] != "Items":
+            return
+        if parts[3] not in self.server.movie_ids:
+            return
+        authorized = parts[1] == self.server.viewer_id and self.authorized()
+        with self.server.lock:
+            before_negotiation = not any(entry["event"] == "negotiate" and entry["item"] == parts[3]
+                                         for entry in self.server.receipt["transport"])
+            self.server.receipt["details"].append(dict(item=parts[3], authorized=authorized, status=status,
+                                                       beforeNegotiation=before_negotiation))
+
+
 class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
     def reply(self, status, body=b"", content_type="application/json", headers=None):
         if self.command == "POST" and self.path == "/Users/AuthenticateByName" and status == 200:
@@ -984,6 +1018,7 @@ def main():
     mode.add_argument("--tv-library-ratings", action="store_true", help="Exercise Apple TV local Movie browsing grouped by stock OfficialRating.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
                       help="Verify native iPhone touch controls after Playback Info closes.")
+    mode.add_argument("--iphone-search-movie-context", action="store_true", help="Exercise local iPhone Search Movie Play and Resume.")
     mode.add_argument("--tv-library-card-watched", action="store_true", help="Exercise Apple TV Movie card watched state.")
     mode.add_argument("--tv-library-card-favorite", action="store_true", help="Exercise Apple TV Movie card Favorites.")
     mode.add_argument("--tv-library-card-playlist", action="store_true", help="Exercise Apple TV Movie card Add to Playlist.")
@@ -1002,7 +1037,7 @@ def main():
     card_mutation = options.tv_library_card_watched or options.tv_library_card_favorite
     uses_playlist_movies = (options.tv_library_card_play or options.tv_library_card_playlist
                             or uses_row_playlist or card_mutation)
-    uses_playback_movies = uses_playlist_movies or options.iphone_info_touch
+    uses_playback_movies = uses_playlist_movies or options.iphone_info_touch or options.iphone_search_movie_context
     result = options.result_bundle.resolve()
     if result.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
@@ -1023,6 +1058,8 @@ def main():
         fixture, test, handler = "tv-library-decade", TV_LIBRARY_DECADE_TEST, TVLibraryDecadeRelay
     elif options.iphone_info_touch:
         fixture, test, handler = "iphone-info-touch", IPHONE_INFO_TOUCH_TEST, TVLibraryCardPlaybackRelay
+    elif options.iphone_search_movie_context:
+        fixture, test, handler = "iphone-search-movie-context", IPHONE_SEARCH_MOVIE_TEST, IPhoneSearchMovieRelay
     elif options.tv_playlist_next:
         fixture, test, handler = "tv-playlist-next", TV_PLAYLIST_NEXT_TEST, TVPlaylistStepRelay
     elif options.tv_playlist_previous:
@@ -1065,11 +1102,12 @@ def main():
             address = "http://" + port
             administrator = DVR["Jellyfin"](address)
             DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
-            if grouped_movies:
+            if grouped_movies or options.iphone_search_movie_context:
                 configuration = administrator.request("/System/Configuration")
                 configuration["MinResumeDurationSeconds"] = 0
                 administrator.request("/System/Configuration", "POST", configuration)
-            username = f"library-viewer-{secrets.token_hex(4)}" if grouped_movies else USERNAME
+            username = (f"library-viewer-{secrets.token_hex(4)}" if grouped_movies or options.iphone_search_movie_context
+                        else USERNAME)
             password = secrets.token_urlsafe(18)
             administrator.request("/Users/New", "POST", {"Name": username, "Password": password})
             viewer = DVR["Jellyfin"](address)
@@ -1095,6 +1133,17 @@ def main():
                     chapter_title_key = "finale"
                 fixture_values = arrange_library_card_play(root, administrator, viewer, viewer_id,
                                                            chapter_title_key=chapter_title_key)
+                if options.iphone_search_movie_context:
+                    peer_user, peer_password = "search-peer-" + secrets.token_hex(4), secrets.token_urlsafe(18)
+                    administrator.request("/Users/New", "POST", {"Name": peer_user, "Password": peer_password})
+                    peer = DVR["Jellyfin"](address)
+                    peer.authorization = peer.authorization.replace('DeviceId="moonfin-fixture"', 'DeviceId="moonfin-search-stock-peer"')
+                    peer_login = peer.request("/Users/AuthenticateByName", "POST", {"Username": peer_user, "Pw": peer_password})
+                    assert not peer_login["User"]["Policy"]["IsAdministrator"] and peer_login["User"]["Id"] != viewer_id
+                    peer.authorization += ', Token="' + peer_login["AccessToken"] + '"'
+                    peer_bookmark_path = f"/UserItems/{fixture_values['RESUME']}/UserData"
+                    peer.request(peer_bookmark_path, "POST", {"PlaybackPositionTicks": 310_000_000})
+                    assert peer.request(peer_bookmark_path)["PlaybackPositionTicks"] == 310_000_000
                 if uses_row_playlist:
                     playlist, row_order = arrange_playlist_row_play(viewer, viewer_id, fixture_values,
                                                                     only_finale=options.tv_playlist_terminal_next == "chapterless")
@@ -1183,6 +1232,9 @@ def main():
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["transport"] = []
                     relay.released.set()
+                    if options.iphone_search_movie_context:
+                        relay.movie_ids = {fixture_values[name] for name in ("FRESH", "RESUME", "DECOY")}
+                        relay.receipt.update(details=[], peerInitialBookmark=310_000_000)
                     if uses_row_playlist:
                         relay.receipt.update(playlistRequests=[], displayedOrder=row_order)
                     if observes_playlist_steps:
@@ -1235,6 +1287,8 @@ def main():
                     print("Stock ordinary viewers verified genuine known and missing ProductionYears, two pages, and separate bookmarks.", flush=True)
                 elif options.iphone_info_touch:
                     print(f"Stock ordinary viewer verified the exact fresh movie source for {options.iphone_info_touch} iPhone playback.", flush=True)
+                elif options.iphone_search_movie_context:
+                    print("Stock Jellyfin verified exact Movie sources and independent 18-second and 31-second bookmarks.", flush=True)
                 elif options.tv_clear_filters:
                     print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
                 elif options.clear_filters:
@@ -1251,6 +1305,7 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": username,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_CARD_MUTATION":
                         "favorite" if options.tv_library_card_favorite else "watched" if card_mutation else "",
                     **{"TEST_RUNNER_MOONFIN_BROWSE_SEARCH_" + key: value for key, value in fixture_values.items()},
@@ -1260,6 +1315,8 @@ def main():
                           grouped_movies, uses_playlist_movies))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
+                if options.iphone_search_movie_context:
+                    tests.append(IPHONE_SEARCH_MOVIE_SCOPE_TEST)
                 if options.tv_letter_index or options.tv_library_search:
                     tests.append(TV_LETTER_INDEX_SEED)
                 if options.tv_clear_filters:
@@ -1306,6 +1363,10 @@ def main():
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
+                    if options.iphone_search_movie_context:
+                        final = peer.request(peer_bookmark_path)["PlaybackPositionTicks"]
+                        relay.receipt["peerFinalBookmark"] = final
+                        assert final == relay.receipt["peerInitialBookmark"], "Search Movie playback changed another viewer's bookmark."
                 finally:
                     relay.released.set()
                     relay.shutdown()

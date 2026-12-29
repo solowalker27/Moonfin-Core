@@ -30,6 +30,154 @@ final class PlaybackInformationUITests: XCTestCase {
         let transport: [TransportReport]
     }
 
+    private struct SearchPlaybackReceipt: Decodable {
+        struct Detail: Decodable, Equatable {
+            let item: String
+            let authorized: Bool
+            let status: Int
+            let beforeNegotiation: Bool
+        }
+
+        let details: [Detail]
+        let transport: [TransportReport]
+        let wrongViewer: Int
+    }
+
+    // search_screen.dart::_resultItemCard and test/ui/widgets/focus/context_action_play_test.dart
+    @MainActor
+    func testStockJellyfinIPhoneSearchMovieContextPlaysAndResumesTheExactResult() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT"] == "1",
+              let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = fixture["MOONFIN_BROWSE_SEARCH_USER"], let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let fresh = fixture["MOONFIN_BROWSE_SEARCH_FRESH"], let freshSource = fixture["MOONFIN_BROWSE_SEARCH_FRESH_SOURCE"],
+              let resume = fixture["MOONFIN_BROWSE_SEARCH_RESUME"], let resumeSource = fixture["MOONFIN_BROWSE_SEARCH_RESUME_SOURCE"],
+              let decoy = fixture["MOONFIN_BROWSE_SEARCH_DECOY"] else {
+            throw XCTSkip("Run the stock Jellyfin iPhone Search Movie context fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "NO", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        let term = "Amber"
+        XCTAssertTrue(search.waitForExistence(timeout: 6), app.debugDescription)
+        search.tap()
+        search.typeText(term)
+
+        func result(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        let details = app.navigationBars["Details"]
+        let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        let freshResult = result(fresh)
+        let resumeResult = result(resume)
+        XCTAssertTrue(freshResult.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(resumeResult.waitForExistence(timeout: 10), app.debugDescription)
+
+        func receipt() async throws -> SearchPlaybackReceipt {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(SearchPlaybackReceipt.self, from: data)
+        }
+
+        func report(_ event: String, item: String, after count: Int) async throws -> TransportReport {
+            let deadline = ContinuousClock.now + .seconds(12)
+            repeat {
+                if let hit = try await receipt().transport.dropFirst(count).first(where: {
+                    $0.event == event && $0.item == item
+                }) { return hit }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as TransportReport?, "The exact Movie should report \(event) to stock Jellyfin.")
+        }
+
+        func showContextAction(_ label: String, for item: String) -> XCUIElement {
+            let movie = result(item)
+            XCTAssertTrue(movie.isHittable, app.debugDescription)
+            movie.press(forDuration: 0.9)
+            let action = app.buttons["catalog.search.movie.play." + item].firstMatch
+            XCTAssertTrue(action.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(action.label, label)
+            return action
+        }
+
+        let initial = try await receipt()
+        let menu = showContextAction("Play", for: fresh)
+        attach(app.screenshot(), named: "Search Movie Play context menu")
+        let opened = try await receipt()
+        XCTAssertEqual(opened.details, initial.details)
+        XCTAssertTrue(opened.transport.isEmpty)
+        XCTAssertFalse(details.exists)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+        XCTAssertTrue(menu.waitForNonExistence(timeout: 5), app.debugDescription)
+        let dismissed = try await receipt()
+        XCTAssertEqual(dismissed.details, initial.details)
+        XCTAssertTrue(dismissed.transport.isEmpty)
+        XCTAssertEqual(search.value as? String, term)
+
+        func playMovie(_ item: String, source: String, position: Int64, actionTitle: String) async throws -> String {
+            let previous = try await receipt()
+            let action = showContextAction(actionTitle, for: item)
+            if item == resume { attach(app.screenshot(), named: "Search Movie Resume context menu") }
+            action.tap()
+            let moving = try waitForInitialChrome(in: app)
+            tap(moving.transport, in: app)
+            let paused = try waitForChrome(in: app, paused: true)
+            let started = try await report("start", item: item, after: previous.transport.count)
+            XCTAssertEqual(started.source, source)
+            XCTAssertEqual(started.position, position)
+            XCTAssertEqual(started.method, "DirectPlay")
+            XCTAssertTrue(started.authorized)
+            XCTAssertEqual(started.status, 204)
+            let session = try XCTUnwrap(started.session)
+            let authorized = try await receipt()
+            let reads = authorized.details.dropFirst(previous.details.count)
+            XCTAssertTrue(reads.contains(where: \.beforeNegotiation), "The exact authorized Details read must precede playback.")
+            XCTAssertTrue(reads.allSatisfy { $0.item == item && $0.authorized && $0.status == 200 })
+            tap(paused.close, in: app)
+            XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+            let stopped = try await report("stop", item: item, after: previous.transport.count)
+            XCTAssertEqual(stopped.source, source)
+            XCTAssertEqual(stopped.session, session)
+            XCTAssertEqual(stopped.status, 204)
+            XCTAssertTrue(stopped.authorized)
+            XCTAssertFalse(details.exists)
+            XCTAssertTrue(result(item).waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(search.value as? String, term)
+            return session
+        }
+
+        let freshSession = try await playMovie(fresh, source: freshSource, position: 0, actionTitle: "Play")
+        let resumeSession = try await playMovie(resume, source: resumeSource, position: 180_000_000, actionTitle: "Resume")
+        XCTAssertNotEqual(freshSession, resumeSession)
+        attach(app.screenshot(), named: "Search query restored after native Close")
+
+        let beforeDetails = try await receipt()
+        freshResult.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 6), app.debugDescription)
+        let back = app.buttons["BackButton"].firstMatch
+        XCTAssertTrue(back.isHittable, app.debugDescription)
+        back.tap()
+        XCTAssertTrue(freshResult.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(search.value as? String, term)
+        let final = try await receipt()
+        XCTAssertEqual(final.transport.count, beforeDetails.transport.count, "Ordinary Details must not auto-play.")
+        XCTAssertEqual(final.transport.filter { $0.event == "start" }.map(\.session), [freshSession, resumeSession])
+        XCTAssertEqual(final.transport.filter { $0.event == "stop" }.map(\.session), [freshSession, resumeSession])
+        XCTAssertEqual(final.transport.filter { $0.event == "negotiate" }.map(\.item), [fresh, resume])
+        XCTAssertTrue(final.transport.allSatisfy { $0.authorized && $0.item != decoy })
+        XCTAssertEqual(final.wrongViewer, 0)
+    }
+
     @MainActor
     func testHardwareKeyboardOpensPlaybackInformationAndReturnsToTheTitle() {
         continueAfterFailure = false

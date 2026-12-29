@@ -813,7 +813,7 @@ struct MoonfinLibraryShell: View {
                 CatalogNavigation(initialItem: selectedTab == .search ? initialFederatedItem : nil,
                                   initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive) { open in
-                    SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
+                    makeSearchView(open: open)
                 }
                 .task { if selectedTab == .search { initialFederatedItem = nil } }
             }
@@ -834,6 +834,16 @@ struct MoonfinLibraryShell: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         #endif
     }
+
+    #if os(iOS)
+    private func makeSearchView(open: @escaping (MediaItem) -> Void) -> SearchView {
+        var search = SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            search.playMovieFromSearch = { intent in await playAuthorizedCatalogMovie(intent) }
+        }
+        return search
+    }
+    #endif
 
     private func canOpenNotificationLibraryItem(_ request: NotifiedLibraryItem) -> Bool {
         accounts.active == request.session && session == request.session
@@ -896,7 +906,7 @@ struct MoonfinLibraryShell: View {
             LibraryItemsView(catalog: catalog, library: favorites ? nil : item,
                              initialFilter: favorites ? .favorite : .all, open: open)
                 #if os(tvOS)
-                .environment(\.catalogPlayLibraryMovie, playMovieFromLibrary)
+                .environment(\.catalogPlayLibraryMovie, playAuthorizedCatalogMovie)
                 #endif
         } else if item.type == "Studio" {
             if !kidsModePolicy.enabled {
@@ -949,8 +959,9 @@ struct MoonfinLibraryShell: View {
         play(episode, chapterStart: nil, restoresTVSeriesPrimarySubtitle: true)
         return playback != nil || syncPlay?.group != nil
     }
+    #endif
 
-    private func playMovieFromLibrary(_ intent: NativeMediaBarActivation.Intent) async -> Bool {
+    private func playAuthorizedCatalogMovie(_ intent: NativeMediaBarActivation.Intent) async -> Bool {
         guard let session, session.kind == .jellyfin, accounts.active == session,
               catalog.server?.session == session, playback == nil, syncPlay?.group == nil,
               intent.eligible(policy: kidsModePolicy) else { return false }
@@ -960,7 +971,6 @@ struct MoonfinLibraryShell: View {
         play(movie)
         return playback != nil
     }
-    #endif
 
     private func playFromChapter(_ item: MediaItem, startTicks: Int64) {
         guard !kidsModePolicy.enabled, let session, accounts.active == session else { return }

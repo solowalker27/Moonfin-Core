@@ -2,9 +2,9 @@ import SwiftUI
 
 enum NativeMediaBarActivation {
     enum Source {
-        case featured, activity
+        case featured, activity, libraryMovie
         #if os(tvOS)
-        case topShelf, libraryMovie, homeCard
+        case topShelf, homeCard
         #endif
     }
 
@@ -25,11 +25,11 @@ enum NativeMediaBarActivation {
     static func homePlayableItem(_ item: MediaItem, policy: KidsModePolicy) -> MediaItem? {
         allowsPlayback(item, source: .homeCard, policy: policy) ? item : nil
     }
+    #endif
 
     static func libraryPlayableMovie(_ item: MediaItem, policy: KidsModePolicy) -> MediaItem? {
         allowsPlayback(item, source: .libraryMovie, policy: policy) ? item : nil
     }
-    #endif
 
     private static func allowsPlayback(_ item: MediaItem, source: Source, policy: KidsModePolicy) -> Bool {
         guard !item.id.isEmpty, policy.allows(item), policy.allows(.play) else { return false }
@@ -37,9 +37,9 @@ enum NativeMediaBarActivation {
         switch source {
         case .featured: return isFeaturedType
         case .activity: return !policy.enabled && !item.isTrailer && (isFeaturedType || item.type == "Episode")
+        case .libraryMovie: return !policy.enabled && !item.isTrailer && item.type == "Movie"
         #if os(tvOS)
         case .topShelf: return !policy.enabled && JellyfinTVTopShelfSelection.offersPlay(for: item)
-        case .libraryMovie: return !policy.enabled && !item.isTrailer && item.type == "Movie"
         case .homeCard: return !policy.enabled && !item.isTrailer && (item.type == "Movie" || item.type == "Episode")
         #endif
         }

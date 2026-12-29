@@ -3,6 +3,33 @@ import XCTest
 @testable import MoonfinNative
 
 final class NativeSearchSectionsTests: XCTestCase {
+    // test/ui/widgets/focus/context_action_play_test.dart
+    func testMovieSearchPlaybackUsesOnlyTheActiveLocalJellyfinProfile() {
+        func session(_ kind: ServerKind, user: String) -> ServerSession {
+            ServerSession(baseURL: URL(string: "https://movies.example.test")!, serverName: "Movies",
+                          kind: kind, userID: user, userName: user, token: "fixture", deviceID: "native")
+        }
+        let active = session(.jellyfin, user: "viewer")
+        let peer = session(.jellyfin, user: "peer")
+        let movie = MediaItem(id: "movie", name: "Movie", type: "Movie")
+        let person = MediaItem(id: "person", name: "Person", type: "Person")
+        let unlocked = KidsModePolicy(enabled: false)
+        let local = NativeSearchSections.Match(item: movie, session: active)
+        XCTAssertTrue(local.offersMovieContextPlayback(active: active, catalog: active, policy: unlocked))
+        XCTAssertFalse(local.offersMovieContextPlayback(active: peer, catalog: active, policy: unlocked))
+        XCTAssertFalse(local.offersMovieContextPlayback(active: active, catalog: peer, policy: unlocked))
+        XCTAssertFalse(local.offersMovieContextPlayback(active: active, catalog: active, policy: .init(enabled: true)))
+        XCTAssertFalse(NativeSearchSections.Match(item: person, session: active)
+            .offersMovieContextPlayback(active: active, catalog: active, policy: unlocked))
+        XCTAssertFalse(NativeSearchSections.Match(item: movie, session: nil)
+            .offersMovieContextPlayback(active: nil, catalog: nil, policy: unlocked))
+        for kind in ServerKind.allCases where kind != .jellyfin {
+            let provider = session(kind, user: "viewer")
+            XCTAssertFalse(NativeSearchSections.Match(item: movie, session: provider)
+                .offersMovieContextPlayback(active: provider, catalog: provider, policy: unlocked))
+        }
+    }
+
     // test/ui/screens/search/search_late_people_test.dart
     @MainActor
     func testTitlesArriveWhilePeopleArePendingAndAnExistingCategoryStaysVisible() async {

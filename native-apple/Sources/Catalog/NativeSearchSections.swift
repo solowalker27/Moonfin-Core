@@ -12,6 +12,11 @@ struct NativeSearchSections: Sendable {
         let item: MediaItem
         let session: ServerSession?
         var id: ID { ID(account: session?.accountID, item: item.id) }
+
+        func offersMovieContextPlayback(active: ServerSession?, catalog: ServerSession?, policy: KidsModePolicy) -> Bool {
+            guard let session, session.kind == .jellyfin, session == active, session == catalog else { return false }
+            return NativeMediaBarActivation.libraryPlayableMovie(item, policy: policy) != nil
+        }
     }
 
     struct Response: Sendable {

@@ -1305,6 +1305,8 @@ Run the same script with `--playback-information-progressive` and set `TEST_RUNN
 
 Run `python3 native-apple/Integration/run-live-jellyfin-library-browse-search.py SIMULATOR_ID --iphone-info-touch moving --xctestrun SIGNED_TEST_PRODUCT --result-bundle RESULT.xcresult --receipt RECEIPT.json` with Docker and FFmpeg. Repeat with `--iphone-info-touch paused` and a fresh fixture. The signed tests compare the actual playback-control pixels before and after Done. The moving case checks one picture tap immediately after Done and a separate single tap after the controls hide at idle. Both cases check the original transport intent, native Pause and Play, a visible return to the same movie details, and one accepted Stop for the original stock Jellyfin Direct Play session.
 
+Use `--iphone-search-movie-context` with a fresh result and receipt for local Jellyfin Movie results in iPhone Search. The signed stock case opens and dismisses the native context menu without requesting Details or playback. Play starts the exact fresh Movie at zero. Resume starts the other Movie's authorized source at the signed-in viewer's eighteen-second bookmark. Each native Close stops its original session and returns to the same query and result. An ordinary tap still opens Details, and the fixture reads back the other viewer's unchanged bookmark. The focused scope test also covers Person, demo, another profile, restricted mode and other supported providers.
+
 The demo test `PlaybackInformationUITests/testLocalPlaybackShowsNativeStreamInformation` exercises the same touch path without a server. `PlaybackChromeUITests` covers ordinary idle hiding and paused controls.
 
 ## Native streaming quality

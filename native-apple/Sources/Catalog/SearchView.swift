@@ -8,9 +8,12 @@ struct SearchView: View {
     var requestsFirstScope: SeerrAccountScope? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(iOS)
+    var playMovieFromSearch: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("resumePlayback") private var resumePlayback = true
     @State private var voiceSearch = NativeVoiceSearch.make()
+    @State private var moviePlaybackTask: Task<Void, Never>?
     #endif
     #if os(tvOS)
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
@@ -336,7 +339,11 @@ struct SearchView: View {
             remember(term)
         }
         #if os(iOS)
-        .onDisappear { voiceSearch.cancel() }
+        .onDisappear {
+            voiceSearch.cancel()
+            moviePlaybackTask?.cancel()
+        }
+        .onChange(of: accounts.activeProfileRevision) { moviePlaybackTask?.cancel() }
         .onChange(of: accounts.active) { _, _ in
             if voiceSearch.phase.isRunning { query = "" }
             voiceSearch.cancel()
@@ -523,8 +530,16 @@ struct SearchView: View {
 
     private func resultTile(_ match: NativeSearchSections.Match) -> some View {
         let foreignSession = match.session.flatMap { $0.accountID == accountID ? nil : $0 }
+        #if os(iOS)
+        let offersMovieContext = playMovieFromSearch != nil && match.offersMovieContextPlayback(
+            active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy
+        )
+        #else
+        let offersMovieContext = false
+        #endif
         return VStack(alignment: .leading, spacing: 4) {
-            MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item) { item in
+            MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item,
+                      boundsArtworkInteraction: offersMovieContext) { item in
                 remember(term)
                 if let foreignSession {
                     foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
@@ -544,6 +559,12 @@ struct SearchView: View {
             .focused($focusedResult, equals: match.id)
             #endif
             .accessibilityHint(match.session?.serverName ?? match.item.metadata)
+            #if os(iOS)
+            .contentShape(offersMovieContext ? .interaction : [], Rectangle())
+            .contextMenu {
+                if offersMovieContext { movieContextAction(for: match) }
+            }
+            #endif
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
                     .font(.caption)
@@ -553,6 +574,34 @@ struct SearchView: View {
             }
         }
     }
+
+    #if os(iOS)
+    @ViewBuilder private func movieContextAction(for match: NativeSearchSections.Match) -> some View {
+        if let playMovieFromSearch, let session = match.session {
+            let movie = catalog.resolved(match.item)
+            let hasBookmark = resumePlayback && (movie.userData?.positionTicks ?? 0) > 0 && movie.userData?.played != true
+            let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
+            let revision = accounts.activeProfileRevision
+            let request = searchQuery
+            let category = categorySelection
+            Button(title, systemImage: "play.fill") {
+                guard moviePlaybackTask == nil else { return }
+                let intent = NativeMediaBarActivation.Intent(item: movie, accountID: session.accountID, source: .libraryMovie) {
+                    accounts.activeProfileRevision == revision && !accounts.kidsMode.isEnabled
+                        && match.offersMovieContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
+                        && searchQuery == request && loadedQuery == request && categorySelection == category
+                        && responses[.titles]?.matches.contains(where: { $0.id == match.id }) == true
+                }
+                guard intent.eligible(policy: kidsModePolicy) else { return }
+                moviePlaybackTask = Task {
+                    defer { moviePlaybackTask = nil }
+                    if await playMovieFromSearch(intent) { remember(request.term) }
+                }
+            }
+            .accessibilityIdentifier("catalog.search.movie.play.\(movie.id)")
+        }
+    }
+    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {
