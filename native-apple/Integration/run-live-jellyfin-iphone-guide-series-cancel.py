@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact standalone iPhone Guide series cancellation against stock Jellyfin."""
+"""Verify exact standalone Apple Guide series cancellation against stock Jellyfin."""
 
 import argparse
 from contextlib import contextmanager
@@ -23,6 +23,8 @@ ACTIVE = GUIDE["ACTIVE"]
 DVR = GUIDE["DVR"]
 UI_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
            "testStockJellyfinStandaloneGuideCancelsTheExactSeriesRuleAndRefreshesItsAirings")
+TV_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+              "testSiriRemoteStandaloneGuideCancelsTheExactStockSeriesRuleAndReturnsToTheAiring")
 AIRINGS = (
     ("sibling", "Harbor Workshop", "Harbor Opening", 18, 1),
     ("selected", "Harbor Workshop", "Harbor Followup", 43, 2),
@@ -109,7 +111,7 @@ def arrange(admin, admin_id, viewer, viewer_id):
             query = urlencode({"UserId": viewer_id})
             airing = viewer.request("/LiveTv/Programs/" + program_id + "?" + query)
             records[name] = dict(title=airing["Name"], episode=episode, program=program_id,
-                                 timer=airing.get("TimerId"), rule=airing.get("SeriesTimerId"))
+                                 channelID=airing["ChannelId"], timer=airing.get("TimerId"), rule=airing.get("SeriesTimerId"))
         return records if all(item["timer"] for item in records.values()) else None
 
     stock = ACTIVE["wait_for"](viewer_guide, "Stock Jellyfin did not attach all four exact timers to the guide.")
@@ -145,7 +147,8 @@ class SeriesCancellationRelay(GUIDE["GuideCancellationRelay"]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -174,12 +177,21 @@ def main():
                 "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_PASSWORD": password,
                 "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_STOCK": json.dumps(stock),
             })
+            scheme, tests = "MoonfinNative", (UI_TEST,)
+            if options.platform == "tvos":
+                scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_UI_TEST)
+                env.update({
+                    "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_URL"],
+                    "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": viewer_id,
+                    "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
+                })
             try:
                 status = subprocess.run([
-                    "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                    "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                     "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data.resolve()),
                     "-resultBundlePath", str(options.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                    "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + UI_TEST,
+                    "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                    *("-only-testing:" + test for test in tests),
                 ], env=env).returncode
             finally:
                 relay.shutdown()
@@ -193,7 +205,7 @@ def main():
                 summary = json.loads(subprocess.check_output([
                     "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(options.result_bundle.resolve()),
                 ]))
-                assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+                assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 assert after["rules"] == [stock["otherRule"]]
                 for name in ("selected", "sibling"):
                     assert after["timers"][name] is None or after["timers"][name]["status"] == "Cancelled"

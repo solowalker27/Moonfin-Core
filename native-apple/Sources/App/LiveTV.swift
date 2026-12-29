@@ -1086,7 +1086,7 @@ struct LiveTVProgramView: View {
         List {
             ProgramLabel(program: program)
                 #if os(tvOS)
-                .focusable(closeStandaloneGuide != nil && cancelledGuideTimerID != nil)
+                .focusable(closeStandaloneGuide != nil && (cancelledGuideTimerID != nil || updatedGuideProgram != nil))
                 .focused($standaloneProgramFocused)
                 #endif
             if let overview = program.overview, !overview.isEmpty {
@@ -1228,7 +1228,7 @@ struct LiveTVProgramView: View {
                     Label("Series Settings", systemImage: "calendar.badge.clock")
                 }
             }
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if let standaloneRecordingScope, standaloneRecordingScope.authorized(),
                let target = LiveTVStandaloneGuideSeries(program: program, channelID: standaloneRecordingScope.channelID) {
                 guideCancellationButton(.standaloneSeries(target))
