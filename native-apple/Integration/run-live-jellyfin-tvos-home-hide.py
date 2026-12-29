@@ -82,7 +82,7 @@ def set_bookmark(viewer, item, ticks, age):
     assert user_data(viewer, item) == {"position": ticks, "played": False}
 
 
-def prepare(address):
+def prepare(address, *, libraries=None):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     version = admin.request("/System/Info/Public")["Version"]
@@ -95,7 +95,8 @@ def prepare(address):
     config = admin.request("/System/Configuration")
     config["MinResumeDurationSeconds"] = 0
     admin.request("/System/Configuration", "POST", config)
-    admin.add_library("Home Hide Television", "tvshows", "/media")
+    for name, kind, path in libraries or (("Home Hide Television", "tvshows", "/media"),):
+        admin.add_library(name, kind, path)
     admin.request("/Library/Refresh", "POST")
     for _ in range(45):
         indexed = viewer.request(f"/Users/{viewer_id}/Items?Recursive=true&IncludeItemTypes=Episode&Fields=MediaSources,Overview")["Items"]
@@ -133,7 +134,7 @@ def prepare(address):
 
 
 @contextmanager
-def fixture(root, make_fixture_media=make_media):
+def fixture(root, make_fixture_media=make_media, *, libraries=None):
     for name in ("media", "config", "cache"):
         (root / name).mkdir()
     make_fixture_media(root)
@@ -147,7 +148,7 @@ def fixture(root, make_fixture_media=make_media):
     ], text=True).strip()
     try:
         address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-        yield address, prepare(address)
+        yield address, prepare(address, libraries=libraries)
     finally:
         subprocess.check_output(["docker", "stop", container])
 

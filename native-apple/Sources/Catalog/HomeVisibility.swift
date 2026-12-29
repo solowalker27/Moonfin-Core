@@ -1,6 +1,8 @@
 import Foundation
 
 struct HomeVisibility {
+    static let storageKey = "hiddenHomeTitles"
+
     private var hiddenByAccount: [String: Set<String>]
 
     init(data: Data = Data()) {

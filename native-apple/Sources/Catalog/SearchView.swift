@@ -15,6 +15,8 @@ struct SearchView: View {
     @State private var titleActionFailure: (title: LocalizedStringKey, message: String)?
     @State private var searchPlaylist: SearchPlaylistSelection?
     #if os(iOS)
+    @AppStorage(HomeVisibility.storageKey) private var hiddenHomeTitles = Data()
+    @Environment(\.catalogIsAtRoot) private var atCatalogRoot
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
     @State private var voiceSearch = NativeVoiceSearch.make()
@@ -711,6 +713,11 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.movie.favorite.\(item.id)")
         .disabled(titleActionTask != nil)
+        #if os(iOS)
+        activityVisibilityActions(for: item, seriesID: nil) {
+            isCurrentMovieResult(match, request: request, category: category, revision: revision)
+        }
+        #endif
         if kidsModePolicy.allows(.editLibrary) {
             playlistAction(for: match, request: request, category: category, revision: revision)
         }
@@ -889,10 +896,75 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.episode.series.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+        #if os(iOS)
+        activityVisibilityActions(for: item, seriesID: seriesID, matchesCurrentSearch: isCurrent)
+        #endif
         if kidsModePolicy.allows(.editLibrary) {
             playlistAction(for: match, request: request, category: category, revision: revision)
         }
     }
+
+    #if os(iOS)
+    private enum ActivityHide: String {
+        case resume
+        case nextUp = "next-up"
+    }
+
+    @ViewBuilder private func activityVisibilityActions(for item: MediaItem, seriesID: String?,
+                                                         matchesCurrentSearch: @escaping @MainActor () -> Bool) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .phone, atCatalogRoot,
+           let server = catalog.server, server.session.kind == .jellyfin, accounts.active == server.session {
+            let visibility = HomeVisibility(data: hiddenHomeTitles)
+            let viewer = server.session.accountID
+            let hasProgress = (item.userData?.positionTicks ?? 0) > 0 && item.userData?.played != true
+            if hasProgress, visibility.showsInContinueWatching(item, accountID: viewer) {
+                activityVisibilityButton("Hide from Continue Watching", row: .resume, item: item, seriesID: seriesID,
+                                         server: server, matchesCurrentSearch: matchesCurrentSearch)
+            }
+            if seriesID != nil, visibility.showsInNextUp(item, accountID: viewer) {
+                activityVisibilityButton("Hide from Next Up", row: .nextUp, item: item, seriesID: seriesID,
+                                         server: server, matchesCurrentSearch: matchesCurrentSearch)
+            }
+        }
+    }
+
+    private func activityVisibilityButton(_ title: LocalizedStringKey, row: ActivityHide, item: MediaItem, seriesID: String?,
+                                          server: MediaServer, matchesCurrentSearch: @escaping @MainActor () -> Bool) -> some View {
+        Button(title, systemImage: "eye.slash") {
+            @MainActor func isCurrent() -> Bool {
+                atCatalogRoot && contextPlaybackTask == nil && searchPlaylist == nil
+                    && accounts.active == server.session && catalog.server?.session == server.session && matchesCurrentSearch()
+            }
+            performTitleAction(errorTitle: "Couldn’t Hide the Title", isCurrent: isCurrent) {
+                let current = try await server.item(item.id)
+                try Task.checkCancellation()
+                guard isCurrent() else { throw CancellationError() }
+                guard current.id == item.id, current.type == item.type, !current.isTrailer,
+                      current.seriesID == seriesID else { throw MediaServerError.invalidResponse }
+                if let seriesID {
+                    let series = try await server.item(seriesID)
+                    try Task.checkCancellation()
+                    guard isCurrent() else { throw CancellationError() }
+                    guard series.id == seriesID, series.type == "Series" else { throw MediaServerError.invalidResponse }
+                }
+
+                // Jellyfin cannot hide a resume row on the server while keeping the bookmark.
+                let account = server.session.accountID
+                var visibility = HomeVisibility(data: hiddenHomeTitles)
+                switch row {
+                case .resume:
+                    guard (current.userData?.positionTicks ?? 0) > 0, current.userData?.played != true else { return }
+                    visibility.hide(current, accountID: account)
+                case .nextUp:
+                    visibility.hideFromNextUp(current, accountID: account)
+                }
+                hiddenHomeTitles = visibility.data
+            }
+        }
+        .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+        .accessibilityIdentifier("catalog.search.hide-\(row.rawValue).\(item.id)")
+    }
+    #endif
 
     private func offersSeriesActions(for match: NativeSearchSections.Match) -> Bool {
         allowsLocalSearchActions && match.item.type == "Series"

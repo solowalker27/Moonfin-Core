@@ -266,7 +266,7 @@ struct HomeView: View {
     #endif
 
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrDiscoveryData = Data()
-    @AppStorage("hiddenHomeTitles") private var hiddenTitles = Data()
+    @AppStorage(HomeVisibility.storageKey) private var hiddenTitles = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @AppStorage(LiveTVChannelSortPreferences.storageKey) private var channelSortData = Data()
     @AppStorage(NativeHomeRowsStyle.storageKey) private var rowStyle = NativeHomeRowsStyle.classic
@@ -356,13 +356,20 @@ struct HomeView: View {
     private var jellyfinNextUpVisibility: HomeVisibility? {
         #if os(tvOS)
         catalog.server?.session.kind == .jellyfin ? visibility : nil
+        #elseif os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && catalog.server?.session.kind == .jellyfin && allowsActivityAction
+            ? visibility : nil
         #else
         nil
         #endif
     }
 
     private var allowsJellyfinNextUpDismissal: Bool {
+        #if os(tvOS)
         jellyfinNextUpVisibility != nil && allowsActivityAction
+        #else
+        false
+        #endif
     }
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var mediaBarMode: NativeMediaBarMode { NativeMediaBarPreferences(data: mediaBarData).mode(for: accountID) }
