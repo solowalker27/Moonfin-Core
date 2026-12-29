@@ -44,6 +44,8 @@ TV_LIBRARY_METADATA_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                    "testAppleTVJellyfinMovieLibraryGroupsByGenreAndStudio")
 IPHONE_LIBRARY_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                               "testStockIPhoneJellyfinGroupsMoviesAndSeriesAndReturnsToTheExactCategory")
+TV_LIBRARY_SERIES_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                 "testAppleTVJellyfinSeriesLibraryGroupsAndPreservesTheExactOccurrence")
 TV_LIBRARY_DECADE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                          "testSeedAppleTVJellyfinLibraryDecadeViewers")
 IPHONE_INFO_TOUCH_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -1106,6 +1108,7 @@ def main():
     mode.add_argument("--tv-library-ratings", action="store_true", help="Exercise Apple TV local Movie browsing grouped by stock OfficialRating.")
     mode.add_argument("--tv-library-metadata-groups", action="store_true", help="Exercise Apple TV Movie grouping by stock genres and studios.")
     mode.add_argument("--iphone-library-groups", action="store_true", help="Exercise iPhone Movie and Series grouping by all stock metadata.")
+    mode.add_argument("--tv-library-series-groups", action="store_true", help="Exercise Apple TV Series grouping by all stock metadata.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
                       help="Verify native iPhone touch controls after Playback Info closes.")
     mode.add_argument("--iphone-search-movie-context", action="store_true", help="Exercise local iPhone Search Movie Play and Resume.")
@@ -1120,8 +1123,8 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    grouped_movies = (options.tv_library_decade or options.tv_library_ratings
-                      or options.tv_library_metadata_groups or options.iphone_library_groups)
+    series_groups = options.iphone_library_groups or options.tv_library_series_groups
+    grouped_movies = options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups or series_groups
     playlist_stop_mode = options.tv_playlist_next or options.tv_playlist_previous
     observes_playlist_steps = bool(playlist_stop_mode or options.tv_playlist_terminal_next)
     uses_row_playlist = bool(options.tv_playlist_row_play or observes_playlist_steps)
@@ -1146,6 +1149,8 @@ def main():
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
     elif options.iphone_library_groups:
         fixture, test, handler = "iphone-library-groups", IPHONE_LIBRARY_GROUPS_TEST, TVLibraryDecadeRelay
+    elif options.tv_library_series_groups:
+        fixture, test, handler = "tv-library-series-groups", TV_LIBRARY_SERIES_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_library_metadata_groups:
         fixture, test, handler = "tv-library-metadata-groups", TV_LIBRARY_METADATA_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_search_movie_context:
@@ -1219,11 +1224,11 @@ def main():
             if options.tv_letter_index or options.tv_library_search:
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif grouped_movies:
-                metadata_groups = options.tv_library_metadata_groups or options.iphone_library_groups
+                metadata_groups = options.tv_library_metadata_groups or series_groups
                 fixture_values, decade_initial, decade_snapshot = arrange_grouped_movies(
                     root, address, administrator, viewer, viewer_id,
                     parental_ratings=options.tv_library_ratings or metadata_groups, metadata_groups=metadata_groups)
-                if options.iphone_library_groups:
+                if series_groups:
                     fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id))
             elif uses_playback_movies:
                 chapter_title_key = None
@@ -1330,7 +1335,7 @@ def main():
                     relay.roles = {viewer_id: "owner", fixture_values["DECADE_PEER_ID"]: "peer"}
                     relay.token_viewers = {}
                     relay.parents = {fixture_values[name]: name.lower() for name in ("OWNED", "OTHER", "FOLDER")}
-                    if options.iphone_library_groups:
+                    if series_groups:
                         relay.parents[fixture_values["SERIES"]] = "series"
                     relay.receipt.update(transport=[], details=[], writes=[], facets=[], initial=decade_initial)
                 elif uses_playback_movies:
@@ -1386,7 +1391,7 @@ def main():
                     print(f"Stock Jellyfin verified both ordinary viewers and their exact {state_field} states.", flush=True)
                 elif options.tv_library_card_play:
                     print("Stock ordinary viewer verified the two exact playable Movies and the persisted 18-second bookmark.", flush=True)
-                elif options.iphone_library_groups:
+                elif series_groups:
                     print("Stock Jellyfin verified exact Movie and Series ratings, years, genres and studios on both authorized pages.", flush=True)
                 elif options.tv_library_metadata_groups:
                     print("Stock ordinary viewers verified exact Genres and Studios, multi-membership, missing metadata, and two scoped pages.", flush=True)
@@ -1442,14 +1447,15 @@ def main():
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
                 if grouped_movies and not options.iphone_library_groups:
                     tests.append(TV_LIBRARY_DECADE_SEED)
-                if options.iphone_library_groups:
-                    preferences = "MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                if series_groups:
+                    preferences = ("MoonfinNativeTVTests/" if tv else "MoonfinNativeTests/") + "LibraryBrowsingPreferencesTests/"
                     tests.extend(preferences + case for case in (
-                        "testPhoneTitleGroupingRequestsOnlyScopedFlatMovieAndSeriesMetadata",
+                        "testTitleGroupingRequestsOnlyScopedFlatMovieAndSeriesMetadata",
                         "testSeriesGroupingReusesStableIDsAndTrimsRatings",
                         "testMovieGroupingReadsLegacyDecadeAndKeepsEachPreferenceScoped",
-                        "testSeedStockIPhoneLibraryGroupingViewers",
                     ))
+                    if options.iphone_library_groups:
+                        tests.append(preferences + "testSeedStockIPhoneLibraryGroupingViewers")
                 if options.tv_library_ratings or options.tv_library_metadata_groups:
                     preferences = "MoonfinNativeTVTests/LibraryBrowsingPreferencesTests/"
                     tests.extend(preferences + case for case in (
@@ -1482,7 +1488,7 @@ def main():
                     if grouped_movies:
                         final = decade_snapshot()
                         relay.receipt["final"] = final
-                        if options.tv_library_ratings or options.tv_library_metadata_groups or options.iphone_library_groups:
+                        if options.tv_library_ratings or options.tv_library_metadata_groups or series_groups:
                             assert final == decade_initial and not relay.receipt["transport"], (decade_initial, final)
                         else:
                             assert final["ownerBookmark"] > decade_initial["ownerBookmark"], (decade_initial, final)

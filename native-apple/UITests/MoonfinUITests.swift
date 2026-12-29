@@ -8413,20 +8413,27 @@ final class MoonfinUITests: XCTestCase {
         try await verifyAppleTVJellyfinGroupedLibrary(.metadata)
     }
 
-    private enum StockMovieGrouping { case decade, rating, metadata }
+    // The pinned grouping behavior applies to flat Series as well as flat Movies.
+    @MainActor
+    func testAppleTVJellyfinSeriesLibraryGroupsAndPreservesTheExactOccurrence() async throws {
+        try await verifyAppleTVJellyfinGroupedLibrary(.series)
+    }
+
+    private enum StockLibraryGrouping { case decade, rating, metadata, series }
 
     @MainActor
-    private func verifyAppleTVJellyfinGroupedLibrary(_ grouping: StockMovieGrouping) async throws {
+    private func verifyAppleTVJellyfinGroupedLibrary(_ grouping: StockLibraryGrouping) async throws {
         let byParentalRating = grouping == .rating
+        let series = grouping == .series
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"
         guard let address = environment[prefix + "URL"], let url = URL(string: address), url.host == "127.0.0.1",
-              let key = environment[prefix + "KEY"], let libraryID = environment[prefix + "OWNED"],
+              let key = environment[prefix + "KEY"], let libraryID = environment[prefix + (series ? "SERIES" : "OWNED")],
               let peerName = environment[prefix + "DECADE_PEER_NAME"] else {
-            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV grouped Movie library fixture.")
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV grouped library fixture.")
         }
         func id(_ name: String) throws -> String { try XCTUnwrap(environment[prefix + name]) }
-        let independentID = try id("OTHER")
+        let independentID = try id(series ? "OWNED" : "OTHER")
         let resumeID = try id("RESUME")
         let outsideID = try id("DECOY")
         struct Receipt: Decodable {
@@ -8589,11 +8596,11 @@ final class MoonfinUITests: XCTestCase {
         func chooseGrouping(_ choice: String) {
             openOptions()
             XCTAssertTrue(group.waitForExistence(timeout: 5),
-                          "The Apple TV flat Jellyfin Movie library needs a native Group By menu.")
+                          "The Apple TV flat Jellyfin title library needs a native Group By menu.")
             menuReach("Group By")
             remote.press(.select)
             let target = element(choice, in: app)
-            XCTAssertTrue(target.waitForExistence(timeout: timeout), "The Apple TV local Jellyfin Movie library needs the \(choice) grouping choice.")
+            XCTAssertTrue(target.waitForExistence(timeout: timeout), "The Apple TV local Jellyfin title library needs the \(choice) grouping choice.")
             menuReach(choice, moves: 5)
             remote.press(.select)
             closeOptions()
@@ -8635,28 +8642,30 @@ final class MoonfinUITests: XCTestCase {
         let middle = card(try id("MIDDLE"))
         let older = card(try id("OLDER"))
         let selected = card(resumeID)
-        let unknown = card(try id("UNKNOWN"))
+        let unknown = card(try id(series ? "SERIES_UNKNOWN" : "UNKNOWN"))
         let folder = card(try id("FOLDER"))
         let outside = card(outsideID)
         let libraryName = switch grouping {
         case .decade: "Decade Archive"
         case .rating: "Rating Archive"
         case .metadata: "Metadata Archive"
+        case .series: "Series Archive"
         }
-        let independentName = "Other " + libraryName
+        let independentName = series ? "Metadata Archive" : "Other " + libraryName
+        let parent = series ? "series" : "owned"
         openLibrary(libraryName, id: libraryID)
         XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertFalse(heading(firstHeading).exists || heading(unratedHeading).exists || outside.exists)
         let flat = try await receipt()
         XCTAssertEqual(flat.pages.map(\.offset), [0])
-        XCTAssertTrue(flat.pages.allSatisfy { $0.parent == "owned" && $0.role == "owner" && $0.authorized && $0.years.isEmpty })
+        XCTAssertTrue(flat.pages.allSatisfy { $0.parent == parent && $0.role == "owner" && $0.authorized && $0.years.isEmpty })
         XCTAssertTrue(flat.details.isEmpty && flat.transport.isEmpty && flat.writes.isEmpty)
 
-        if grouping == .metadata {
+        if grouping == .metadata || series {
             func groupHeading(_ group: String) -> XCUIElement { app.staticTexts["catalog.library.\(group)"].firstMatch }
-            let repeatedID = try id("NEWEST")
-            let laterID = try id("RESUME")
-            let uncataloguedID = try id("UNKNOWN")
+            let repeatedID = try id(series ? "SERIES_NEWEST" : "NEWEST")
+            let laterID = try id(series ? "SERIES_LATE" : "RESUME")
+            let uncataloguedID = try id(series ? "SERIES_UNKNOWN" : "UNKNOWN")
             func groupedCard(_ group: String, _ itemID: String) -> XCUIElement {
                 element("catalog.library.\(group).item.\(itemID)", in: app)
             }
@@ -8684,12 +8693,17 @@ final class MoonfinUITests: XCTestCase {
                 XCTAssertTrue(groupedCard(second, laterID).exists)
                 let before = try await receipt()
                 remote.press(.select)
-                XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
-                XCTAssertTrue(details.exists)
+                if series {
+                    XCTAssertTrue(details.waitForExistence(timeout: timeout), app.debugDescription)
+                    XCTAssertTrue(app.staticTexts["AA Group Series"].exists, app.debugDescription)
+                } else {
+                    XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
+                    XCTAssertTrue(details.exists)
+                }
                 remote.press(.menu)
                 XCTAssertTrue(details.waitForNonExistence(timeout: timeout), app.debugDescription)
                 try await waitForFocus(secondCard)
-                XCTAssertFalse(focused(firstCard), "Back must retain the selected occurrence of the same Movie.")
+                XCTAssertFalse(focused(firstCard), "Back must retain the selected occurrence of the same title.")
                 let after = try await receipt()
                 XCTAssertEqual(after.pages, before.pages)
                 remote.press(.down)
@@ -8697,12 +8711,12 @@ final class MoonfinUITests: XCTestCase {
                 XCTAssertTrue(groupHeading(catchAll).exists)
             }
             chooseGrouping("Genres")
-            let loaded = try await received("The second raw Movie page must contribute members.") {
+            let loaded = try await received("The second raw title page must contribute members.") {
                 $0.pages.contains { $0.offset == 60 }
             }
             XCTAssertEqual(loaded.pages.map(\.offset), [0, 60])
             XCTAssertTrue(loaded.pages.allSatisfy {
-                $0.authorized && $0.role == "owner" && $0.parent == "owned" && $0.recursive == "true" && $0.types == "Movie"
+                $0.authorized && $0.role == "owner" && $0.parent == parent && $0.recursive == "true" && $0.types == (series ? "Series" : "Movie")
                     && Set($0.fields.split(separator: ",")).isSuperset(of: ["Genres", "Studios"])
             })
             try await verifyMembership(first: "genre.Action", second: "genre.Comedy", catchAll: "genre.Other")
@@ -8711,10 +8725,34 @@ final class MoonfinUITests: XCTestCase {
             try await verifyMembership(first: "studio.A24", second: "studio.Warner Bros.", catchAll: "studio.Unknown")
             XCTAssertFalse(groupHeading("studio.Outside Studio").exists)
 
+            if series {
+                chooseGrouping("Parental Rating")
+                XCTAssertTrue(groupHeading("rating.TV-G").waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertTrue(card(repeatedID).exists)
+                chooseGrouping("Decade (Year)")
+                XCTAssertTrue(groupHeading("decade.2010").waitForExistence(timeout: timeout), app.debugDescription)
+                toggleFolder()
+                XCTAssertTrue(card(repeatedID).waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertFalse(groupHeading("decade.2010").exists)
+                openOptions()
+                XCTAssertFalse(group.exists)
+                closeOptions()
+                toggleFolder()
+                XCTAssertTrue(groupHeading("decade.2010").waitForExistence(timeout: timeout), app.debugDescription)
+                chooseGrouping("Studio")
+                XCTAssertTrue(groupHeading("studio.A24").waitForExistence(timeout: timeout), app.debugDescription)
+            }
             returnToLibraries(libraryName)
             openLibrary(independentName, id: independentID)
-            XCTAssertTrue(outside.waitForExistence(timeout: timeout), app.debugDescription)
-            XCTAssertFalse(groupHeading("studio.Outside Studio").exists)
+            if series {
+                XCTAssertTrue(newest.waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertFalse(groupHeading("studio.A24").exists)
+                chooseGrouping("Parental Rating")
+                XCTAssertTrue(groupHeading("rating.G").waitForExistence(timeout: timeout), app.debugDescription)
+            } else {
+                XCTAssertTrue(outside.waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertFalse(groupHeading("studio.Outside Studio").exists)
+            }
             returnToLibraries(independentName)
             app.terminate()
             app.launch()
@@ -8729,18 +8767,28 @@ final class MoonfinUITests: XCTestCase {
             switchViewer(try XCTUnwrap(environment[prefix + "USER"]))
             openLibrary(libraryName, id: libraryID)
             XCTAssertTrue(groupHeading("studio.A24").waitForExistence(timeout: timeout), app.debugDescription)
-            chooseGrouping("Parental Rating")
-            XCTAssertTrue(groupHeading("rating.G").waitForExistence(timeout: timeout), app.debugDescription)
-            chooseGrouping("Decade (Year)")
-            XCTAssertTrue(groupHeading("decade.2010").waitForExistence(timeout: timeout), app.debugDescription)
+            if !series {
+                chooseGrouping("Parental Rating")
+                XCTAssertTrue(groupHeading("rating.G").waitForExistence(timeout: timeout), app.debugDescription)
+                chooseGrouping("Decade (Year)")
+                XCTAssertTrue(groupHeading("decade.2010").waitForExistence(timeout: timeout), app.debugDescription)
+            }
             chooseGrouping("None")
             XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
-            XCTAssertFalse(groupHeading("decade.2010").exists)
+            XCTAssertFalse(groupHeading("decade.2010").exists || groupHeading("studio.A24").exists)
             let final = try await receipt()
             XCTAssertEqual(final.pages.filter { $0.role == "peer" }.map(\.offset), [0])
-            XCTAssertTrue(final.pages.allSatisfy { $0.authorized && ["owned", "other"].contains($0.parent) })
-            XCTAssertFalse(final.details.isEmpty)
-            XCTAssertTrue(final.details.allSatisfy { $0.item == repeatedID && $0.role == "owner" && $0.authorized && $0.status == 200 })
+            let allowedParents = series ? ["series", "owned"] : ["owned", "other"]
+            XCTAssertTrue(final.pages.allSatisfy { $0.authorized && allowedParents.contains($0.parent) })
+            if series {
+                let folders = final.pages.filter { $0.parent == "series" && $0.recursive == "false" }
+                XCTAssertFalse(folders.isEmpty)
+                XCTAssertTrue(folders.allSatisfy { !$0.fields.contains("Studios") })
+                XCTAssertTrue(final.pages.filter { $0.parent == "series" && $0.recursive == "true" }.allSatisfy { $0.types == "Series" })
+            } else {
+                XCTAssertFalse(final.details.isEmpty)
+                XCTAssertTrue(final.details.allSatisfy { $0.item == repeatedID && $0.role == "owner" && $0.authorized && $0.status == 200 })
+            }
             XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty && final.serverSearches == 0)
             return
         }

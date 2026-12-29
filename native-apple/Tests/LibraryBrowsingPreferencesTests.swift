@@ -136,10 +136,9 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
     }
     #endif
 
-    #if os(iOS)
-    func testPhoneTitleGroupingRequestsOnlyScopedFlatMovieAndSeriesMetadata() throws {
+    func testTitleGroupingRequestsOnlyScopedFlatMovieAndSeriesMetadata() throws {
         let session = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://jellyfin.example")), serverName: "Fixture",
-                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "phone")
+                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "grouping")
         let browser = JellyfinFolderBrowse(server: .init(session: session))
         let filter = LibraryBrowseFilters(years: [1994])
         func query(_ kind: JellyfinFolderBrowse.LibraryKind, folders: Bool? = nil,
@@ -187,8 +186,6 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
             XCTAssertEqual(groups.last?.items.map(\.id), ["other"])
         }
     }
-    #endif
-
     #if os(iOS) && targetEnvironment(simulator)
     @MainActor
     func testSeedStockIPhoneLibraryGroupingViewers() async throws {
