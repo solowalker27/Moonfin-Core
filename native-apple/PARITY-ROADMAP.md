@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Episode card Go to Series | Audit pinned navigation for independently opened Season and ordinary Series Details | Verify exact authorized parent and preserve native Back and Siri focus. |
+| Jellyfin Series Search Add to Playlist and Create and Add | Reuse verified exact Series expansion in authorized Search | Verify ordered private membership, read-only recovery and same Search focus. |
 | Jellyfin iPhone completed DVR Episode playlist actions | Audit the pinned Details action and exact completed recording identity | Verify authorized private episode membership and DVR Back. |
 | Jellyfin iPhone alternate Movie Video Timeline | Audit exact edition Trickplay sprites and original seek clock | Verify authorized preview, edition-specific EDL Jump and one Stop. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone and Apple TV standalone Season Episode Go to Series, `eaa429acc`. Three signed stock checks verified the exact parent, safe refusal and dismissal, one-level Back, and no duplicate parent from nested Season or direct Series. Siri restored the exact Episode after refusal and Back. No playback or writes, and dedicated resources were retired. Spotlight modal navigation remains open.
 
 - Jellyfin Apple TV alternate in-player Chapter Previews, `6f34221ba`. Signed stock verified distinct tagged artwork, original-clock Jump, the first bare Play/Pause and one exact Stop for both Direct Play and HLS. HLS released its encoder. Optional External Subtitles were outside this fixture’s eligibility. Only affected selectors repeated for test navigation and relay corrections. Dedicated resources were retired.
 
