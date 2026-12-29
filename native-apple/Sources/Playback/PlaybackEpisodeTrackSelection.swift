@@ -131,6 +131,9 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         fileprivate var carriedExternalPGS: PlaybackEpisodeTrackIdentity? = nil
         fileprivate var verifiedEpisodeStepItemID: String?
         fileprivate var verifiedEpisodeStepEmbeddedText: JellyfinMovieEmbeddedText?
+        #if os(tvOS)
+        fileprivate var verifiedEpisodeStepAmbiguousText: [JellyfinMovieEmbeddedText] = []
+        #endif
 
         var isVerifiedEpisodeStep: Bool { verifiedEpisodeStepItemID != nil }
         var verifiesEpisodeStepEmbeddedText: Bool { verifiedEpisodeStepEmbeddedText != nil }
@@ -155,6 +158,16 @@ struct JellyfinSeriesPrimarySubtitleChoices {
                           ) == caption else { return nil }
                     return Resolution(selection: .embedded(caption.identity), carriesChoice: true)
                 }
+                #if os(tvOS)
+                if let ambiguous = verifiedEpisodeStepAmbiguousText.first {
+                    guard request.trackSelection?.subtitles.serverIndex == nil,
+                          JellyfinSeriesPrimarySubtitleChoices.ambiguousEpisodeStepEmbeddedText(
+                            ambiguous.identity, in: stream.information?.subtitles ?? []
+                          ) == verifiedEpisodeStepAmbiguousText else { return nil }
+                    // Native Automatic can reuse the previously selected language and render an arbitrary duplicate.
+                    return Resolution(selection: .off, carriesChoice: false)
+                }
+                #endif
             }
             if let requested = request.trackSelection?.subtitles.serverIndex {
                 guard request.trackSelection?.prefersNativeJellyfinSeriesSubtitle == true,
@@ -273,6 +286,20 @@ struct JellyfinSeriesPrimarySubtitleChoices {
               caption.hasUniqueNativeIdentity(in: tracks) else { return nil }
         return caption
     }
+
+    #if os(tvOS)
+    fileprivate static func ambiguousEpisodeStepEmbeddedText(_ identity: PlaybackEpisodeTrackIdentity,
+                                                              in tracks: [PlaybackInformation.Track]) -> [JellyfinMovieEmbeddedText] {
+        let matches = tracks.compactMap { track -> JellyfinMovieEmbeddedText? in
+            guard track.deliveryMethod != "external", let caption = JellyfinMovieEmbeddedText(track),
+                  caption.identity.language == identity.language, caption.identity.isForced == identity.isForced
+            else { return nil }
+            return caption
+        }
+        guard matches.count > 1, Set(matches.map(\.index)).count == matches.count else { return [] }
+        return matches.sorted { $0.index < $1.index }
+    }
+    #endif
 
     static func matchingEmbeddedTrack(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track]) -> Int? {
         let embedded = tracks.filter { $0.isExternal != true && $0.deliveryMethod != "external" }
@@ -442,14 +469,21 @@ struct JellyfinEpisodeStepStartup {
         switch selection.subtitle {
         case .off:
             primarySubtitle = .init(scope: scope, saved: nil, carried: .off, verifiedEpisodeStepItemID: next.itemID)
-        #if os(iOS)
         case .track(let identity):
             let tracks = source.mediaInformation?.tracks.filter { $0.kind == .subtitle } ?? []
-            primarySubtitle = JellyfinSeriesPrimarySubtitleChoices.exactEpisodeStepEmbeddedText(identity, in: tracks).map { caption in
-                .init(scope: scope, saved: nil, carried: nil, verifiedEpisodeStepItemID: next.itemID,
-                      verifiedEpisodeStepEmbeddedText: caption)
+            if let caption = JellyfinSeriesPrimarySubtitleChoices.exactEpisodeStepEmbeddedText(identity, in: tracks) {
+                primarySubtitle = .init(scope: scope, saved: nil, carried: nil, verifiedEpisodeStepItemID: next.itemID,
+                                        verifiedEpisodeStepEmbeddedText: caption)
+            } else {
+                #if os(tvOS)
+                let ambiguous = JellyfinSeriesPrimarySubtitleChoices.ambiguousEpisodeStepEmbeddedText(identity, in: tracks)
+                primarySubtitle = ambiguous.isEmpty ? nil
+                    : .init(scope: scope, saved: nil, carried: nil, verifiedEpisodeStepItemID: next.itemID,
+                            verifiedEpisodeStepAmbiguousText: ambiguous)
+                #else
+                primarySubtitle = nil
+                #endif
             }
-        #endif
         default:
             primarySubtitle = nil
         }

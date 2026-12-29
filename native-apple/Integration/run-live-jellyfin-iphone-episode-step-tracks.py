@@ -28,6 +28,11 @@ IPHONE_TEXT_SELECTORS = [
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle",
 ]
 APPLE_TV_HLS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
+APPLE_TV_TEXT_SELECTORS = [
+    STEPS["TV_SEED"],
+    "MoonfinNativeTVTests/PlaybackInformationTests/testStockAppleTVJellyfinNativeTextEpisodeStepCarryRendersExactNativeAAC",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle",
+]
 SERIES = "Carried Signals"
 LIBRARY = "Episode Track Carry"
 VIEWER = "episode-track-viewer"
@@ -363,7 +368,10 @@ def verify(args, address, stock, password):
         relay.receipt = {"transport": [], "meter": [], "stock": {key: value for key, value in stock.items() if key != "viewer"}}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
-        if args.apple_tv:
+        if args.apple_tv and args.native_text:
+            selectors = APPLE_TV_TEXT_SELECTORS
+            fixture_key = "MOONFIN_TV_NATIVE_TEXT_EPISODE_STEP_CARRY"
+        elif args.apple_tv:
             selectors = [STEPS["TV_SEED"], APPLE_TV_HLS_SELECTOR] if args.hls else APPLE_TV_SELECTORS
             fixture_key = "MOONFIN_TV_HLS_EPISODE_STEP_CARRY" if args.hls else "MOONFIN_TV_EPISODE_STEP_CARRY"
         elif args.native_text:
@@ -412,8 +420,8 @@ def main():
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
-    if args.native_text and (args.hls or args.apple_tv):
-        parser.error("Native text step carry uses iPhone Direct Play.")
+    if args.native_text and args.hls:
+        parser.error("Native text step carry uses Direct Play.")
     if args.device and (not args.derived_data or not args.result_bundle or args.result_bundle.exists()
                         or not args.receipt or args.receipt.exists()):
         parser.error("The simulator requires DerivedData and fresh result and receipt paths.")

@@ -282,6 +282,13 @@ final class PlaybackInformationTests: XCTestCase {
         try await verifyStockJellyfinEpisodeStepCarry(platform: "Apple TV", deviceID: "appletv-episode-step-pcm",
                                                      fixtureKey: "MOONFIN_TV_EPISODE_STEP_CARRY")
     }
+
+    @available(tvOS 27, *)
+    @MainActor
+    func testStockAppleTVJellyfinNativeTextEpisodeStepCarryRendersExactNativeAAC() async throws {
+        try await verifyStockJellyfinEpisodeStepCarry(platform: "Apple TV", deviceID: "appletv-episode-step-pcm",
+                                                     fixtureKey: "MOONFIN_TV_NATIVE_TEXT_EPISODE_STEP_CARRY", nativeText: true)
+    }
     #endif
 
     @available(iOS 27, tvOS 27, *)
@@ -357,9 +364,20 @@ final class PlaybackInformationTests: XCTestCase {
         sourceItem.select(japanese, in: audible)
         XCTAssertNotNil(original.updatedSeriesAudio(for: japanese, in: audible, viewer: viewer, data: Data()))
         XCTAssertNil(original.episodeTrackSelection.audio, "The Episodes browser keeps using its saved-series fallback.")
-        sourceItem.select(nil, in: legible)
-        let off = try XCTUnwrap(original.primarySeriesSubtitleAction(nil, in: legible))
-        XCTAssertNotNil(original.updatedPrimarySeriesSubtitles(for: off, viewer: viewer, data: Data()))
+        let nativeCaption: AVMediaSelectionOption?
+        if nativeText {
+            let spanish = legible.options.filter {
+                PlaybackEpisodeTrackIdentity(language: $0.extendedLanguageTag, title: nil)?.language == "es"
+                    && !$0.hasMediaCharacteristic(.containsOnlyForcedSubtitles)
+            }
+            XCTAssertEqual(spanish.count, 1)
+            nativeCaption = try XCTUnwrap(spanish.first)
+        } else {
+            nativeCaption = nil
+        }
+        sourceItem.select(nativeCaption, in: legible)
+        let action = try XCTUnwrap(original.primarySeriesSubtitleAction(nativeCaption, in: legible))
+        XCTAssertNotNil(original.updatedPrimarySeriesSubtitles(for: action, viewer: viewer, data: Data()))
         #endif
         let chosen = original.directJellyfinEpisodeStepTrackSelection()
         XCTAssertEqual(chosen.audio?.language, "ja")
@@ -379,7 +397,11 @@ final class PlaybackInformationTests: XCTestCase {
             let loaded = await JellyfinEpisodeStepStartup.approve(carrying, from: previous, to: target, viewer: viewer)
             let approved = try XCTUnwrap(loaded)
             if nativeText && entry.item == ambiguous.item {
+                #if os(tvOS)
+                XCTAssertNotNil(approved.primarySubtitle, "Exact ambiguous text must start without rendering an inherited native track.")
+                #else
                 XCTAssertNil(approved.primarySubtitle)
+                #endif
             } else {
                 XCTAssertNotNil(approved.primarySubtitle)
             }
@@ -395,7 +417,14 @@ final class PlaybackInformationTests: XCTestCase {
             defer { session.stop() }
             let criteria = AVPlayerMediaSelectionCriteria(preferredLanguages: ["en"], preferredMediaCharacteristics: [])
             session.player.setMediaSelectionCriteria(criteria, forMediaCharacteristic: .audible)
-            session.player.setMediaSelectionCriteria(criteria, forMediaCharacteristic: .legible)
+            #if os(tvOS)
+            let legibleCriteria = nativeText
+                ? AVPlayerMediaSelectionCriteria(preferredLanguages: ["es"], preferredMediaCharacteristics: [])
+                : criteria
+            #else
+            let legibleCriteria = criteria
+            #endif
+            session.player.setMediaSelectionCriteria(legibleCriteria, forMediaCharacteristic: .legible)
             await session.start()
             session.player.pause()
             XCTAssertEqual(reported.first, entry.opening)
@@ -411,7 +440,11 @@ final class PlaybackInformationTests: XCTestCase {
                     XCTAssertEqual(PlaybackEpisodeTrackIdentity(language: option?.extendedLanguageTag, title: nil)?.language, "es")
                     XCTAssertFalse(option?.hasMediaCharacteristic(.containsOnlyForcedSubtitles) == true)
                 } else if nativeText {
+                    #if os(tvOS)
+                    XCTAssertNil(option, "The exact ambiguous successor must not show either inherited Spanish cue.")
+                    #else
                     XCTAssertNotEqual(PlaybackEpisodeTrackIdentity(language: option?.extendedLanguageTag, title: nil)?.language, "es")
+                    #endif
                 } else {
                     XCTAssertNil(option)
                 }
@@ -435,6 +468,9 @@ final class PlaybackInformationTests: XCTestCase {
             XCTAssertEqual(captured.audio?.language, language == "ja" ? "ja" : nil)
             #if os(tvOS)
             XCTAssertNil(session.episodeTrackSelection.audio, "A signed step does not change the Episodes browser's fallback.")
+            if nativeText {
+                XCTAssertNil(session.episodeTrackSelection.subtitle, "Step-inherited text must stay independent of the Episodes browser.")
+            }
             #endif
             #if os(iOS)
             if nativeText && entry.item == ambiguous.item {
@@ -448,7 +484,12 @@ final class PlaybackInformationTests: XCTestCase {
                 }
             }
             #endif
-            let primary = nativeText ? "intrinsic primary \(entry.item == ambiguous.item ? "Automatic" : "Spanish")" : "primary Off"
+            #if os(tvOS)
+            let ambiguousPrimary = "Off"
+            #else
+            let ambiguousPrimary = "Automatic"
+            #endif
+            let primary = nativeText ? "intrinsic primary \(entry.item == ambiguous.item ? ambiguousPrimary : "Spanish")" : "primary Off"
             print("Stock \(platform) Episode step actual native PCM \(language): \(tone) Hz at original EDL \(entry.opening), \(primary).")
             let stopped = await session.retireJellyfinPlaybackForEpisodeStep()
             XCTAssertEqual(stopped, .stopped)
