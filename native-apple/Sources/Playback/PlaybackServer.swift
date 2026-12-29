@@ -40,6 +40,11 @@ struct PlaybackServer {
         var jellyfinBitmapTracks: [ServerRenderedSubtitleTrack] = []
         var jellyfinBitmapSelection: PlaybackSubtitleChoice?
 
+        func jellyfinEmbeddedPGSTrack(_ id: Int) -> PlaybackInformation.Track? {
+            guard !hasEncodedJellyfinSubtitle, jellyfinBitmapTracks.contains(where: { $0.id == id }) else { return nil }
+            return information?.subtitles.first { $0.id == id && $0.codec == "PGS" && $0.isExternal == false }
+        }
+
         var hasEncodedJellyfinSubtitle: Bool {
             guard method == "Transcode", let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             else { return false }
@@ -668,8 +673,22 @@ struct PlaybackServer {
     #endif
 
     #if os(iOS) || os(tvOS)
+    enum JellyfinHLSQualitySubtitle: Equatable {
+        case secondarySubRip(PlaybackSubtitleTrack)
+        case primaryEmbeddedPGS(PlaybackInformation.Track)
+
+        func matches(_ stream: Stream) -> Bool {
+            switch self {
+            case .secondarySubRip(let track):
+                return stream.verifiedJellyfinHLSSecondarySubRip.filter { $0.id == track.id } == [track]
+            case .primaryEmbeddedPGS(let track):
+                return stream.jellyfinEmbeddedPGSTrack(track.id) == track
+            }
+        }
+    }
+
     func replacingJellyfinHLSQuality(_ choice: StreamingQuality, in previous: Stream,
-                                     retaining subtitle: PlaybackSubtitleTrack, position: Double) async throws -> Stream {
+                                     retaining subtitle: JellyfinHLSQualitySubtitle, position: Double) async throws -> Stream {
         guard let source = previous.sourceID,
               let audio = jellyfinCleanHLSAudioTrack(in: previous) else {
             throw PlaybackFailure("The current stream cannot change streaming quality.")
@@ -691,14 +710,14 @@ struct PlaybackServer {
             await release(replacement)
             throw PlaybackFailure("The server did not provide a stream on the original media timeline.")
         }
-        guard replacement.verifiedJellyfinHLSSecondarySubRip.filter({ $0.id == subtitle.id }) == [subtitle] else {
+        guard subtitle.matches(replacement) else {
             await release(replacement)
             throw PlaybackFailure(String(localized: "The selected subtitle is unavailable."))
         }
         return replacement
     }
 
-    private func jellyfinCleanHLSAudioTrack(in stream: Stream, at quality: StreamingQuality? = nil) -> PlaybackInformation.Track? {
+    func jellyfinCleanHLSAudioTrack(in stream: Stream, at quality: StreamingQuality? = nil) -> PlaybackInformation.Track? {
         guard let query = jellyfinHLSQuery(in: stream) else { return nil }
         let subtitles = Self.jellyfinSubtitleQuery(in: query)
         guard subtitles.indices == ["-1"], subtitles.methods.isEmpty || subtitles.methods == ["encode"],
