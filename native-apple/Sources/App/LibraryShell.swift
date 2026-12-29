@@ -943,6 +943,7 @@ struct MoonfinLibraryShell: View {
                 #else
                 MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
                                 trailerContext: trailerContext, playFromChapter: playFromChapter,
+                                playEpisodeFromDetailsMenu: playAuthorizedSearchTVTitle,
                                 playEpisodeFromCard: playEpisodeFromCard)
                 #endif
             }

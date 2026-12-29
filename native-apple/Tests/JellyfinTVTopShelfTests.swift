@@ -2296,6 +2296,11 @@ final class JellyfinTVSearchFixtureTests: XCTestCase {
         let defaults = UserDefaults.standard
         defaults.set(true, forKey: "finishedWelcome")
         defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        if environment["MOONFIN_TV_EPISODE_DETAILS_STYLE"] == "modern" {
+            var styles = NativeDetailStylePreferences(data: Data())
+            styles.set(.modern, for: viewer.accountID)
+            defaults.set(styles.data, forKey: NativeDetailStylePreferences.storageKey)
+        }
         let accounts = Accounts(demo: false, defaults: defaults)
         try accounts.add(viewer)
         accounts.setStartupBehavior(.useThisProfile)

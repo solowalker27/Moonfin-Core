@@ -217,6 +217,7 @@ struct MediaShelf: View {
     var markActivityWatched: ((MediaItem) -> Void)? = nil
     var returnFocus: Binding<String?>? = nil
     var detailEpisodeActivity: ((MediaItem) -> DetailEpisodeActivityMenu?)? = nil
+    var detailEpisodeReturnFocus: Binding<String?>? = nil
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -282,6 +283,15 @@ struct MediaShelf: View {
             guard !Task.isCancelled else { return }
             remotePlaybackFocus = remotePlaybackReturnID
             self.remotePlaybackReturnID = nil
+        }
+        .task(id: detailEpisodeReturnFocus?.wrappedValue) {
+            guard let target = detailEpisodeReturnFocus?.wrappedValue,
+                  shelf.items.contains(where: { $0.id == target }) else { return }
+            remotePlaybackFocus = nil
+            await Task.yield()
+            guard !Task.isCancelled, detailEpisodeReturnFocus?.wrappedValue == target else { return }
+            remotePlaybackFocus = target
+            detailEpisodeReturnFocus?.wrappedValue = nil
         }
         #endif
     }

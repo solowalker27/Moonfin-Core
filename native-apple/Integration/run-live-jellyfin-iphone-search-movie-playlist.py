@@ -24,6 +24,8 @@ EPISODE_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
               "testStockJellyfinIPhoneSearchEpisodeAddsOnlyTheSelectedLeafToThePrivatePlaylist")
 DETAILS_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
               "testStockJellyfinIPhoneEpisodeDetailCardsUseOnlyTheSelectedChildren")
+TV_DETAILS_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                 "testStockJellyfinAppleTVEpisodeDetailCardsUseOnlyTheFocusedChildren")
 CREATE_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
              "testStockJellyfinIPhoneSearchCreatesPrivatePlaylistsWithExactlyOneMovieOrEpisode")
 TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -93,8 +95,11 @@ def prepare(root, address, *, search_person, episode, create_playlists, episode_
         assert series["Type"] == "Series" and season["Type"] == "Season"
         parent_listing = viewer.request(f"/Shows/{series['Id']}/Episodes?UserId={viewer_id}&SeasonId={season['Id']}")["Items"]
         assert {target["Id"], adjacent["Id"]} <= {entry["Id"] for entry in parent_listing}
+        leading, = [entry for entry in parent_listing if entry["IndexNumber"] == 1]
+        assert leading["Id"] not in {target["Id"], adjacent["Id"]}
         fixture = {key: dict(id=row["Id"], title=row["Name"]) for key, row in
-                   (("series", series), ("season", season), ("target", target), ("adjacent", adjacent), ("library", library))}
+                   (("series", series), ("season", season), ("target", target), ("adjacent", adjacent), ("library", library),
+                    ("leading", leading))}
         for key, row in (("target", target), ("adjacent", adjacent)):
             fixture[key]["source"] = row["MediaSources"][0]["Id"]
         peer.request(f"/UserItems/{target['Id']}/UserData", "POST", {"PlaybackPositionTicks": 350_000_000})
@@ -115,8 +120,14 @@ def prepare(root, address, *, search_person, episode, create_playlists, episode_
             "Name": "Afternoon Features", "Ids": initial["other"], "Users": owners,
             "OpenAccess": open_access, "IsPublic": open_access,
         })
-        updated = viewer.request(changing)
-        assert updated.get("OpenAccess", updated.get("IsPublic")) is open_access
+        for _ in range(30 if episode_details else 1):
+            updated = viewer.request(changing)
+            if updated.get("OpenAccess", updated.get("IsPublic")) is open_access:
+                break
+            if episode_details:
+                time.sleep(0.2)
+        else:
+            raise RuntimeError("Stock did not confirm the updated playlist visibility.")
         assert snapshot()["other"] == initial["other"]
 
     if not episode_details:
@@ -262,7 +273,7 @@ def main():
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--episode", action="store_true", help="Only verify the Episode playlist workflow.")
-    mode.add_argument("--episode-details", action="store_true", help="Verify the iPhone Episode Details card commands.")
+    mode.add_argument("--episode-details", action="store_true", help="Verify the Episode Details card commands.")
     mode.add_argument("--create", action="store_true", help="Only verify private create with a Movie or Episode seed.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
@@ -270,8 +281,6 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    if args.episode_details and args.platform != "iphone":
-        parser.error("--episode-details requires iPhone.")
     operation = "details-episode" if args.episode_details else "create" if args.create else "episode" if args.episode else "movie"
     with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-{operation}-playlist-",
                             dir=args.receipt.resolve().parent) as temporary:
@@ -334,7 +343,9 @@ def main():
                                 "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_CREATE_EPISODE_SIBLING": episodes["FRESH"],
                                 "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_EPISODE_PARENT": episodes["EPISODE_PARENT"]})
                 if args.platform == "tvos":
-                    selector = TV_CREATE_UI if args.create else (TV_EPISODE_UI if args.episode else TV_UI)
+                    selector = TV_DETAILS_UI if args.episode_details else TV_CREATE_UI if args.create else TV_EPISODE_UI if args.episode else TV_UI
+                    if args.episode_details:
+                        env["TEST_RUNNER_MOONFIN_TV_EPISODE_DETAILS_STYLE"] = "modern"
                     scheme, tests = "MoonfinNativeTV", (TV_SEED, selector)
                     env.update({
                         prefix + "OUTSIDE": movies["DECOY"],
