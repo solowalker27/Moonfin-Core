@@ -87,6 +87,9 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
     var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
     var jellyfinMovieNativeAudio: JellyfinMovieNativeAudio?
+    #if os(iOS)
+    var jellyfinAlternateMovieAudioParentID: String?
+    #endif
 
     var isExplicit: Bool { (audioIndex ?? -1) >= 0 || subtitles.serverIndex != nil }
     var nativeJellyfinMovieSubRip: PlaybackSubtitleTrack? {
@@ -105,6 +108,14 @@ struct PlaybackTrackSelection: Hashable, Sendable {
                 || nativeJellyfinMovieSubRip != nil || nativeJellyfinMovieEmbeddedText != nil else { return nil }
         return exactJellyfinMovieAudio
     }
+
+    #if os(iOS)
+    func nativeAlternateJellyfinMovieAudio(parentID: String, sourceID: String?) -> JellyfinMovieNativeAudio? {
+        guard let sourceID, sourceID == self.sourceID, sourceID.caseInsensitiveCompare(parentID) != .orderedSame,
+              jellyfinAlternateMovieAudioParentID == parentID, subtitles == .automatic else { return nil }
+        return exactJellyfinMovieAudio
+    }
+    #endif
 
     private var exactJellyfinMovieAudio: JellyfinMovieNativeAudio? {
         guard let track = jellyfinMovieNativeAudio, audioIndex == track.index else { return nil }
@@ -129,6 +140,9 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         jellyfinExternalSubRip = nil
         jellyfinMovieEmbeddedText = nil
         jellyfinMovieNativeAudio = nil
+        #if os(iOS)
+        jellyfinAlternateMovieAudioParentID = nil
+        #endif
     }
 
     mutating func refreshAudioIndex(for id: String, before: [PlaybackInformation.Track], after: [PlaybackInformation.Track]) {
@@ -155,6 +169,9 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.audioIndex = nil
             selection.plexAudioChoice = nil
             selection.jellyfinMovieNativeAudio = nil
+            #if os(iOS)
+            selection.jellyfinAlternateMovieAudioParentID = nil
+            #endif
         }
         if case .track(let index) = subtitles, index < 0 || !subtitleIndices.contains(index) {
             selection.subtitles = .automatic

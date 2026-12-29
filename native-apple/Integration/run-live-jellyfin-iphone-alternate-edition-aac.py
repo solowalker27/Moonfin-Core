@@ -1,0 +1,275 @@
+#!/usr/bin/env python3
+"""Verify exact alternate Movie AAC Direct Play against disposable stock Jellyfin."""
+
+import argparse
+from pathlib import Path
+import hashlib
+import json
+import os
+import re
+import runpy
+import secrets
+import shutil
+import subprocess
+import tempfile
+import time
+from http.server import ThreadingHTTPServer
+from threading import Event, Lock, Thread
+from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.request import Request, urlopen
+
+NATIVE = Path(__file__).resolve().parents[1]
+FIXTURE = runpy.run_path(str(NATIVE / "Integration/run-download-edition-fixture.py"))
+Jellyfin = FIXTURE["Jellyfin"]
+MOVIE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-movie-subtitles-off.py"))
+TESTS = (
+    "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinAlternateMovieAACUsesExactOriginalEdition",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinAlternateMovieAACDirectPlaysAndResetsForPrimary",
+    "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinAlternateMovieAACRetiresIncompatibleProbe",
+)
+TITLE = "Moonfin Alternate AAC Versions"
+STEM = f"{TITLE} (2025)"
+EDITIONS = (
+    ("A Primary", "libx264", "navy", (440, 660), 2),
+    ("M Compatible Alternate", "libx264", "green", (440, 880), 7),
+    ("Z Incompatible Alternate", "mpeg4", "maroon", (440, 990), 11),
+)
+PROFILE = {
+    "Name": "Moonfin Native",
+    "MaxStreamingBitrate": 120_000_000,
+    "MaxStaticBitrate": 150_000_000,
+    "DirectPlayProfiles": [{"Container": "mp4,m4v,mov", "Type": "Video", "VideoCodec": "h264,hevc",
+                            "AudioCodec": "aac,mp3,ac3,eac3,alac"}],
+    "TranscodingProfiles": [{"Container": "mp4", "Type": "Video", "Protocol": "hls", "Context": "Streaming",
+                             "VideoCodec": "h264,hevc", "AudioCodec": "aac,ac3,eac3", "MaxAudioChannels": "8",
+                             "SegmentLength": 3, "MinSegments": 1, "CopyTimestamps": False}],
+    "SubtitleProfiles": [{"Format": "mov_text", "Method": "Embed"}],
+}
+
+
+def media(root):
+    folder = root / "media/movies" / STEM
+    (folder / "edl").mkdir(parents=True)
+    (folder / f"{STEM}.nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
+    cue = root / "forced.srt"
+    cue.write_text("1\n00:00:01,000 --> 00:00:32,000\nAutomatic edition caption\n")
+    paths = {}
+    for edition, encoder, color, tones, opening in EDITIONS:
+        path = folder / f"{STEM} - {edition}.mp4"
+        subprocess.run([
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "lavfi", "-i", f"color={color}:640x360:24:35",
+            "-f", "lavfi", "-i", f"sine=frequency={tones[0]}:duration=35",
+            "-f", "lavfi", "-i", f"sine=frequency={tones[1]}:duration=35", "-i", str(cue),
+            "-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:s", "-c:v", encoder, "-g", "24",
+            "-c:a", "aac", "-c:s", "mov_text", "-movflags", "+faststart", "-pix_fmt", "yuv420p",
+            "-metadata:s:a:0", "language=eng", "-metadata:s:a:0", "handler_name=English Dialogue",
+            "-metadata:s:a:1", "language=jpn", "-metadata:s:a:1", "handler_name=Japanese Dialogue",
+            "-disposition:a:0", "default", "-disposition:a:1", "0", "-metadata:s:s:0", "language=eng",
+            "-disposition:s:0", "default+forced", str(path),
+        ], check=True)
+        (folder / "edl" / f"{path.stem}.edl").write_text(f"0 {opening} 0\n")
+        paths[edition] = path
+    return paths
+
+
+def ordinary(address):
+    admin = Jellyfin(address)
+    for _ in range(45):
+        try:
+            admin.request("/health")
+            admin.request("/Startup/Configuration")
+            break
+        except (OSError, RuntimeError):
+            time.sleep(1)
+    else:
+        raise RuntimeError("Disposable Jellyfin did not start")
+    password = secrets.token_urlsafe(18)
+    admin.request("/Startup/Configuration", "POST", {"UICulture": "en-US", "MetadataCountryCode": "US",
+                                                       "PreferredMetadataLanguage": "en"})
+    admin.request("/Startup/FirstUser")
+    admin.request("/Startup/User", "POST", {"Name": "local-owner", "Password": password})
+    admin.request("/Startup/RemoteAccess", "POST", {"EnableRemoteAccess": True, "EnableAutomaticPortMapping": False})
+    admin.request("/Startup/Complete", "POST")
+    session = admin.request("/Users/AuthenticateByName", "POST", {"Username": "local-owner", "Pw": password})
+    admin.authorization += f', Token="{session["AccessToken"]}"'
+    admin.add_library("Exact AAC Editions", "movies", "/media/movies")
+    viewer, user_id, viewer_password = FIXTURE["ordinary_downloader"](admin, "edition-viewer")
+    admin.request("/Library/Refresh", "POST")
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
+    for _ in range(45):
+        catalog = viewer.request(f"/Users/{user_id}/Items?{query}")["Items"]
+        for entry in catalog:
+            if TITLE not in entry["Name"]:
+                continue
+            root = viewer.request(f"/Users/{user_id}/Items/{entry['Id']}?Fields=MediaSources")
+            if len(root.get("MediaSources", [])) == len(EDITIONS):
+                return viewer, user_id, viewer_password, root
+        time.sleep(1)
+    raise RuntimeError("Ordinary viewer did not receive the exact grouped editions")
+
+
+def negotiate(viewer, user, item, source, audio_index=None):
+    payload = {
+        "UserId": user, "MediaSourceId": source, "EnableDirectPlay": audio_index is None,
+        "EnableDirectStream": audio_index is None, "EnableTranscoding": True, "AutoOpenLiveStream": False,
+        "DeviceProfile": PROFILE,
+    }
+    if audio_index is not None:
+        payload["AudioStreamIndex"] = audio_index
+    result = viewer.request(f"/Items/{item}/PlaybackInfo?" + urlencode({"userId": user}), "POST", payload)
+    matches = [row for row in result.get("MediaSources", []) if row["Id"].casefold() == source.casefold()]
+    assert len(matches) == 1 and result.get("PlaySessionId")
+    return matches[0], result["PlaySessionId"]
+
+
+def read_asset(viewer, item, source, session, byte_range=None):
+    query = urlencode({"Static": "true", "MediaSourceId": source, "PlaySessionId": session, "DeviceId": "moonfin-fixture"})
+    url = f"{viewer.address}/Videos/{item}/stream?{query}"
+    headers = {"Authorization": viewer.authorization}
+    if byte_range is not None:
+        headers["Range"] = byte_range
+    with urlopen(Request(url, headers=headers), timeout=15) as response:
+        assert response.geturl() == url, "Unexpected redirect"
+        return response.status, response.read(), response.headers.get("Content-Range")
+
+
+class EditionRelay(MOVIE["NativeMovieRelay"]):
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        route = urlsplit(self.path)
+        if (self.command == "GET" and route.path == f"/Users/{self.server.viewer_id}/Items/{self.server.fixture_item}"
+                and parse_qs(route.query).get("Fields") == ["MediaSources"]):
+            token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+            sources = [entry["Id"] for entry in json.loads(body).get("MediaSources", [])] if status == 200 else []
+            with self.server.lock:
+                self.server.receipt["events"].append({
+                    "event": "editionApproval", "item": self.server.fixture_item, "source": None, "session": None,
+                    "status": status, "authorized": bool(token and token[1] in self.server.tokens),
+                    "editionSources": sources,
+                })
+        super().reply(status, body, content_type, headers)
+
+
+def verify_stock_sources(viewer, user, item, paths):
+    sources = {edition: next(source for source in item["MediaSources"] if edition in source["Path"])
+               for edition, *_ in EDITIONS}
+    assert sources[EDITIONS[0][0]]["Id"] == item["Id"]
+    ids = {edition: source["Id"] for edition, source in sources.items()}
+    assert len(set(ids.values())) == 3
+    data = {"title": item["Name"], "root": item["Id"], "editions": []}
+    for edition, _, _, tones, opening in EDITIONS:
+        source = sources[edition]
+        offered, session = negotiate(viewer, user, item["Id"], source["Id"])
+        metadata = [track for track in offered["MediaStreams"] if track["Type"] == "Audio"]
+        japanese, = [track for track in metadata if track["Language"] in ("ja", "jpn")]
+        assert japanese["Codec"] == "aac" and japanese["Profile"] == "LC" and japanese["Channels"] == 1
+        edl = viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?" + urlencode({"mediaSourceId": source["Id"]}))
+        assert edl.decode().strip() == f"0 {opening} 0"
+        exact = viewer.request(f"/Users/{user}/Items/{source['Id']}?Fields=MediaSources")
+        assert exact["Id"] == source["Id"]
+        expected = paths[edition].read_bytes()
+        details = dict(edition=source["Name"], source=source["Id"], edl=edl.decode().strip(),
+                       native=offered["SupportsDirectPlay"], audio=japanese["Index"], tones=tones,
+                       audioName=japanese["DisplayTitle"], startTicks=opening * 10_000_000,
+                       approvedRootContainsSource=source["Id"] in ids.values(),
+                       authorizedSourceItem=exact["Id"] == source["Id"],
+                       authoredSHA256=hashlib.sha256(expected).hexdigest())
+        if offered["SupportsDirectPlay"]:
+            # A versioned URI must still be exact across both whole-body and AVKit-style byte ranges.
+            root_status, root_body, _ = read_asset(viewer, item["Id"], source["Id"], session)
+            own_status, own_body, _ = read_asset(viewer, source["Id"], source["Id"], session)
+            range_status, tail, content_range = read_asset(viewer, item["Id"], source["Id"], session, "bytes=-2048")
+            assert root_status == own_status == 200 and range_status == 206
+            assert root_body == expected and own_body == expected and tail == expected[-2048:]
+            assert content_range and content_range.endswith("/" + str(len(expected)))
+            details.update(rootAssetSHA256=hashlib.sha256(root_body).hexdigest(),
+                           alternateItemAssetSHA256=hashlib.sha256(own_body).hexdigest(),
+                           partialContentStatus=range_status, originalBytesMatch=True)
+        else:
+            assert offered.get("TranscodingUrl")
+            viewer.request("/Videos/ActiveEncodings?" + urlencode(
+                {"deviceId": "moonfin-fixture", "playSessionId": session}), "DELETE")
+            fallback, fallback_session = negotiate(viewer, user, item["Id"], source["Id"], japanese["Index"])
+            assert fallback.get("TranscodingUrl") and fallback["Id"] == source["Id"]
+            viewer.request("/Videos/ActiveEncodings?" + urlencode(
+                {"deviceId": "moonfin-fixture", "playSessionId": fallback_session}), "DELETE")
+            details.update(fallbackSource=fallback["Id"], initialAndFallbackReleaseAccepted=True)
+        data["editions"].append(details)
+    assert [e["native"] for e in data["editions"]] == [True, True, False]
+    return data
+
+
+
+def run_tests(address, user_id, password, stock, device, derived_data, results, selected):
+    with ThreadingHTTPServer(("127.0.0.1", 0), EditionRelay) as relay:
+        relay.upstream = urlsplit(address)
+        relay.viewer_id = user_id
+        relay.fixture_item = stock["root"]
+        relay.fixture_key = secrets.token_urlsafe(24)
+        relay.lock, relay.released = Lock(), Event()
+        relay.receipt, relay.tokens = {"events": []}, set()
+        relay.quality_stop = relay.inline_scrub = relay.inline_capture = None
+        relay.recognizes_subtitle_reads = True
+        relay.records_subtitle_route = relay.embedded_audio = True
+        thread = Thread(target=relay.serve_forever, daemon=True)
+        thread.start()
+        env = dict(os.environ, **{
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": "edition-viewer",
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
+            "TEST_RUNNER_MOONFIN_IPHONE_ALTERNATE_AAC": json.dumps(stock),
+        })
+        try:
+            subprocess.run([
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
+                "-scheme", "MoonfinNative", "-destination", f"id={device}",
+                "-derivedDataPath", str(derived_data), "-resultBundlePath", str(results),
+                "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
+                "COMPILER_INDEX_STORE_ENABLE=NO", *(f"-only-testing:{test}" for test in selected),
+            ], check=True, env=env)
+            summary = json.loads(subprocess.check_output([
+                "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(results),
+            ]))
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(selected), 0, 0)
+        finally:
+            relay.shutdown()
+            thread.join()
+            print(json.dumps(relay.receipt, sort_keys=True), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", nargs="?")
+    parser.add_argument("--plugin-build", type=Path, required=True)
+    parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--result-bundle", type=Path)
+    parser.add_argument("--only-testing", choices=TESTS, action="append")
+    args = parser.parse_args()
+    if args.device and (args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
+        parser.error("The simulator run requires a derived-data path and fresh result bundle")
+    with tempfile.TemporaryDirectory(prefix="moonfin-stock-alternate-aac-") as path:
+        root = Path(path)
+        paths = media(root)
+        (root / "cache").mkdir()
+        shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
+        output = subprocess.check_output(
+            ["docker", "run", "--detach", "--rm", "--pull=never", "--publish", "127.0.0.1::8096",
+             *(arg for directory in ("config", "cache", "media") for arg in
+               ("--mount", f"type=bind,source={root / directory},target=/{directory}")),
+             "ghcr.io/jellyfin/jellyfin:12.4"], text=True,
+        )
+        container = output.strip()
+        try:
+            address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            viewer, user, password, item = ordinary(address)
+            stock = verify_stock_sources(viewer, user, item, paths)
+            print(json.dumps({"stockEditionProof": stock}, sort_keys=True), flush=True)
+            if args.device:
+                run_tests(address, user, password, stock, args.device, args.derived_data, args.result_bundle,
+                          args.only_testing or TESTS)
+        finally:
+            subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+
+
+if __name__ == "__main__":
+    main()

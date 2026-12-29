@@ -1386,6 +1386,21 @@ struct MediaDetailView: View {
                     }
                 }
                 #endif
+                #if os(iOS)
+                if current.type == "Movie", choices.subtitles == .automatic, !choices.prefersNativeJellyfinExternalPGS,
+                   let scope = phonePreplayTrackScope, explicitMovieAudioScope == scope, let details = fetched,
+                   scope.itemID == details.id, scope.sourceID == mediaSourceID, scope.sourceID == choices.sourceID,
+                   scope.sourceID.caseInsensitiveCompare(scope.itemID) != .orderedSame, let index = choices.audioIndex,
+                   let sources = details.mediaSources, sources.count > 1,
+                   let source = sources.first(where: { $0.id == scope.sourceID }),
+                   sources.filter({ $0.id == scope.sourceID }).count == 1,
+                   source.mediaInformation?.container?.uppercased() == "MP4",
+                   let tracks = source.mediaInformation?.tracks.filter({ $0.id == index }), tracks.count == 1,
+                   let nativeAudio = tracks.first.flatMap(JellyfinMovieNativeAudio.init) {
+                    choices.jellyfinMovieNativeAudio = nativeAudio
+                    choices.jellyfinAlternateMovieAudioParentID = scope.itemID
+                }
+                #endif
                 selected.preferredMediaSourceID = choices.sourceID
                 selected.preferredTrackSelection = choices
             }

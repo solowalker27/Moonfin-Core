@@ -181,13 +181,27 @@ struct PlaybackServer {
         }
         #endif
         #if os(iOS) || os(tvOS)
-        let canonicalJellyfinMovie = request.serverKind == .jellyfin && request.isMovie && !request.isEpisode
+        let eligibleJellyfinMovie = request.serverKind == .jellyfin && request.isMovie && !request.isEpisode
             && !request.isAudio && !request.isLive && request.localURL == nil && !googleCast
             && jellyfinBitmapSelection == nil && requestedSource == request.mediaSourceID
+        let canonicalJellyfinMovie = eligibleJellyfinMovie
             && requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame
         let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
         let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
-        let movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
+        let movieAudio: JellyfinMovieNativeAudio?
+        #if os(iOS)
+        if eligibleJellyfinMovie, let source = requestedSource, !source.isEmpty,
+           let alternateAudio = selectedTracks?.nativeAlternateJellyfinMovieAudio(parentID: request.itemID, sourceID: source) {
+            if preferringNativeJellyfinSubtitle, !forceTranscoding {
+                try await approveAlternateMovieAudio(alternateAudio, sourceID: source)
+            }
+            movieAudio = alternateAudio
+        } else {
+            movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
+        }
+        #else
+        movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
+        #endif
         let nativeMovieCaptionIndex = movieSubRip?.id ?? movieEmbedded?.index
         let selectsNativeMovieTracks = nativeMovieCaptionIndex != nil || movieAudio != nil
         if selectsNativeMovieTracks, preferringNativeJellyfinSubtitle, !forceTranscoding {
@@ -859,6 +873,32 @@ struct PlaybackServer {
         }
         return released
     }
+
+    #if os(iOS)
+    private func approveAlternateMovieAudio(_ audio: JellyfinMovieNativeAudio, sourceID: String) async throws {
+        let path = baseURL.appending(component: "Users").appending(component: request.userID)
+            .appending(component: "Items").appending(component: request.itemID)
+        let url = path.appending(queryItems: [URLQueryItem(name: "Fields", value: "MediaSources")])
+        let item: MediaItem
+        do {
+            let data = try await send(url, exactResponse: true)
+            item = try JSONDecoder().decode(MediaItem.self, from: data)
+        } catch {
+            try Task.checkCancellation()
+            throw JellyfinMovieTrackFailure.audioUnavailable
+        }
+        guard item.id.caseInsensitiveCompare(request.itemID) == .orderedSame, item.type == "Movie",
+              let sources = item.mediaSources,
+              sources.filter({ $0.id.caseInsensitiveCompare(item.id) == .orderedSame }).count == 1,
+              sources.filter({ $0.id == sourceID }).count == 1,
+              let source = sources.first(where: { $0.id == sourceID }),
+              source.mediaInformation?.container?.uppercased() == "MP4",
+              let tracks = source.mediaInformation?.tracks.filter({ $0.id == audio.index }), tracks.count == 1,
+              tracks.first.flatMap(JellyfinMovieNativeAudio.init) == audio else {
+            throw JellyfinMovieTrackFailure.audioUnavailable
+        }
+    }
+    #endif
 
     private func send(_ url: URL, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15,
                       exactResponse: Bool = false) async throws -> Data {
