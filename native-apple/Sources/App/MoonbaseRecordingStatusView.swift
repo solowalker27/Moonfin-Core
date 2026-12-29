@@ -355,10 +355,14 @@ private struct LiveTVSavedRecordingDetail: View {
         let resumes: Bool
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private struct PlaylistSelection: Identifiable {
         let id = UUID()
         let episode: MediaItem
+
+        func matches(_ item: MediaItem) -> Bool {
+            item.id == episode.id && item.seriesID == episode.seriesID && item.seasonID == episode.seasonID
+        }
     }
     #endif
 
@@ -392,6 +396,8 @@ private struct LiveTVSavedRecordingDetail: View {
     @FocusState private var primaryPlaybackFocused: Bool
     @FocusState private var watchedActionFocused: Bool
     @FocusState private var seriesActionFocused: Bool
+    @FocusState private var playlistActionFocused: Bool
+    @State private var playlistFocusReturn: PlaylistSelection?
     @State private var restoresPlaybackFocus = false
     @State private var restoresSeriesFocus = false
     @State private var completedGrowingPlayback = false
@@ -404,7 +410,7 @@ private struct LiveTVSavedRecordingDetail: View {
     @State private var userDataRequest: UserDataSelection?
     @State private var recordingPlaybackReturn: LiveTVRecordingPlaybackReturn?
     @State private var actionError: String?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var playlistSelection: PlaylistSelection?
     #endif
 
@@ -423,8 +429,8 @@ private struct LiveTVSavedRecordingDetail: View {
     private var heroArtwork: LiveTVRecordingArtwork? { isCurrent ? currentRecording.heroArtwork : nil }
     private var favorite: Bool? { currentRecording.item.userData?.isFavorite }
     private var actionPending: Bool {
-        #if os(iOS)
-        detailActionPending || playlistSelection != nil
+        #if os(iOS) || os(tvOS)
+        detailActionPending || isReturningFromGrowingPlayback || playlistSelection != nil
         #else
         detailActionPending || isReturningFromGrowingPlayback
         #endif
@@ -471,18 +477,34 @@ private struct LiveTVSavedRecordingDetail: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var playlistEpisode: MediaItem? {
-        guard isCurrent, refreshesIPhoneJellyfinDetails, play != nil, watchInPlayer == nil,
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard isCurrent, client.session.kind == .jellyfin, play != nil, watchInPlayer == nil,
               kidsModePolicy.allows(.editLibrary) else { return nil }
         return currentRecording.completedPlaylistEpisode
     }
 
     private func authorizesPlaylist(_ selection: PlaylistSelection) -> Bool {
         guard playlistSelection?.id == selection.id, let episode = playlistEpisode else { return false }
-        return episode.id == selection.episode.id && episode.seriesID == selection.episode.seriesID
-            && episode.seasonID == selection.episode.seasonID
+        return selection.matches(episode)
     }
+
+    private func restorePlaylistFocus() {
+        #if os(tvOS)
+        guard let selection = playlistFocusReturn else { return }
+        playlistFocusReturn = nil
+        playlistActionFocused = false
+        Task { @MainActor in
+            await Task.yield()
+            guard playlistSelection == nil, let episode = playlistEpisode, selection.matches(episode) else { return }
+            playlistActionFocused = true
+        }
+        #endif
+    }
+
     #endif
 
     private var watched: Bool? {
@@ -579,21 +601,29 @@ private struct LiveTVSavedRecordingDetail: View {
                     #endif
                 }
                 #endif
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 if let episode = playlistEpisode {
                     Button("Add to Playlist", systemImage: "music.note.list") {
                         guard !actionPending else { return }
-                        playlistSelection = PlaylistSelection(episode: episode)
+                        let selection = PlaylistSelection(episode: episode)
+                        #if os(tvOS)
+                        playlistFocusReturn = selection
+                        #endif
+                        playlistSelection = selection
                     }
                     .accessibilityIdentifier("dvr.recording.playlist")
+                    #if os(tvOS)
+                    .focused($playlistActionFocused)
+                    #else
                     .disabled(actionPending)
+                    #endif
                 }
                 #endif
             }
         }
         .navigationTitle(displayedRecording.item.name)
-        #if os(iOS)
-        .sheet(item: $playlistSelection) { selection in
+        #if os(iOS) || os(tvOS)
+        .sheet(item: $playlistSelection, onDismiss: restorePlaylistFocus) { selection in
             if authorizesPlaylist(selection) {
                 AddToLibraryListView(client: LibraryListsClient(server: MediaServer(session: client.session)),
                                      kind: .playlist, item: selection.episode,
