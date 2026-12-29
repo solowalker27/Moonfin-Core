@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin ordinary playlist and collection card actions | Audit the pinned card menus and exact stock viewer permissions | Verify an authorized missing everyday action with the same native Back. |
-| Jellyfin Apple TV completed DVR Episode Add to Playlist | Reuse exact iPhone completed Episode and ordered owned append | Verify one authorized write, readback and same Siri focus. |
+| Jellyfin completed DVR Episode Create and Add to Playlist | Audit the exact completed Episode and owned private creation | Verify one accepted create, exact sole membership and Back on iPhone and Apple TV. |
 | Jellyfin iPhone secondary caption choice on Episode reopen | Reuse exact per-viewer Episode preferences and the pinned transition reset | Verify each Episode restores its own cue or Off without changing primary audio or captions. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV completed DVR Episode Add to Playlist, `2c7543bd0`. Two signed stock checks verified an exact ordered private append, a read-only Verify after interrupted readback, protected peer and active recording state, and Siri Menu back to the same recording. No playback or new tuner opened. Dedicated resources were retired.
 
 - Jellyfin iPhone and Apple TV Series Search private Add and Create, `2919c9d10`. Three signed stock checks verified the exact authorized Series, ordered expansion of all 67 episodes, intact earlier duplicate entries, and read-only Verify after interrupted accepted writes. Both paths returned to the same Search result and no playback started. Dedicated resources were retired.
 
