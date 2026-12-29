@@ -1688,7 +1688,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                 }
         }
         .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .environment(\.catalogScopedDetailDestination, { item, open in AnyView(detail(item, open)) })
         #endif
         .environment(\.catalogOpenFullDetails, openPage)
@@ -1767,7 +1767,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
 
 extension EnvironmentValues {
     @Entry var catalogDetailDestination: (@MainActor (MediaItem) -> AnyView)? = nil
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @Entry var catalogScopedDetailDestination: (@MainActor (MediaItem, @escaping (MediaItem) -> Void) -> AnyView)? = nil
     #endif
     @Entry var catalogOpenFullDetails: (@MainActor (MediaItem) -> Void)? = nil

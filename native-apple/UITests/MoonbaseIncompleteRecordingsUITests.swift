@@ -713,6 +713,215 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
     }
 
     #else
+    // The pinned TV Select opens saved recording Details, whose Episode action follows its own SeriesId.
+    @MainActor
+    func testAppleTVRemoteOpensItsExactCompletedDVRSeriesAndReturns() async throws {
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let path: String
+                let viewer: String?
+                let authorized: Bool
+                let status: Int
+                let substitute: Bool
+                let pending: Bool
+            }
+
+            let viewer: String
+            let recording: String
+            let title: String
+            let siblingID: String
+            let series: String
+            let seriesTitle: String
+            let season: String
+            let seasonTitle: String
+            let reads: [Read]
+            let writes: [String]
+            let playback: [String]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_DVR_SERIES_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = env["MOONFIN_DVR_SERIES_KEY"] else {
+            throw XCTSkip("Run with the seeded stock Jellyfin Apple TV saved Series navigation fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func awaitState(_ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(10)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), "Missing expected authorized DVR requests.")
+            return receipt
+        }
+
+        let stock = try await state()
+        let episodePath = "/LiveTv/Recordings/" + stock.recording
+        let seriesPath = "/Items/" + stock.series
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(stock.viewer)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func expectFocus(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription, file: file, line: line)
+        }
+
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            expectFocus(control, file: file, line: line)
+            remote.press(.select)
+        }
+
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !focused(home) && !focused(libraries) { remote.press(.up) }
+        if !focused(libraries) { remote.press(.right) }
+        expectFocus(libraries)
+        let liveTV = app.navigationBars["Libraries"].buttons
+            .matching(NSPredicate(format: "label IN %@", ["tv", "Live TV"])).firstMatch
+        if !liveTV.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(liveTV, moving: [.down, .up, .left, .left, .left])
+        select(app.cells["Recordings"].firstMatch, moving: [.down, .down, .up])
+        select(app.cells["All Recordings"].firstMatch, moving: [.down, .up])
+
+        let recordings = app.navigationBars["All Recordings"]
+        let row = app.buttons[stock.title].firstMatch
+        let rowCell = app.cells[stock.title].firstMatch
+        let details = app.navigationBars[stock.title]
+        let seriesAction = element("dvr.recording.goToSeries")
+        let alert = app.alerts["Recordings"]
+        let catalogDetails = app.navigationBars["Details"]
+        let season = element("catalog.item." + stock.season)
+        let seriesTitle = app.staticTexts[stock.seriesTitle].firstMatch
+        let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+        let up = Array(repeating: XCUIRemote.Button.up, count: 6)
+
+        func rowHasFocus() -> Bool { focused(row) || focused(rowCell) }
+
+        func expectRecordingRowFocus() {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in rowHasFocus() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+
+        func openRecording() {
+            XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
+            for direction in down + up where !rowHasFocus() { remote.press(direction) }
+            expectRecordingRowFocus()
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(seriesAction.exists, app.debugDescription)
+        }
+        func returnToRecordingRow() {
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(recordings.exists, app.debugDescription)
+            expectRecordingRowFocus()
+        }
+
+        openRecording()
+        returnToRecordingRow()
+        let passive = try await state()
+        XCTAssertTrue(passive.reads.contains {
+            $0.path == episodePath && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+        })
+        XCTAssertFalse(passive.reads.contains { $0.path == seriesPath })
+
+        openRecording()
+        let beforeHold = try await state("hold-series")
+        select(seriesAction, moving: down + up)
+        _ = try await awaitState {
+            $0.reads.dropFirst(beforeHold.reads.count).contains {
+                $0.path == seriesPath && $0.viewer == stock.viewer && $0.authorized && $0.pending
+            }
+        }
+        returnToRecordingRow()
+        _ = try await state("release-series")
+        let released = try await awaitState {
+            $0.reads.dropFirst(beforeHold.reads.count).contains {
+                $0.path == seriesPath && $0.viewer == stock.viewer && $0.authorized && !$0.pending && $0.status == 200
+            }
+        }
+        XCTAssertTrue(recordings.exists && !catalogDetails.exists, app.debugDescription)
+        XCTAssertTrue(released.playback.isEmpty && released.writes.isEmpty)
+
+        openRecording()
+        for refusal in ["deny-series", "mismatch-series"] {
+            let before = try await state(refusal)
+            select(seriesAction, moving: down + up)
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            select(alert.buttons["OK"].firstMatch, moving: [.down, .up])
+            XCTAssertTrue(alert.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(details.exists && !catalogDetails.exists, app.debugDescription)
+            let refused = try await state()
+            let reads = refused.reads.dropFirst(before.reads.count)
+            XCTAssertTrue(reads.contains {
+                $0.path == episodePath && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+            })
+            XCTAssertTrue(reads.contains { event in
+                event.path == seriesPath && event.viewer == stock.viewer && event.authorized
+                  && (refusal == "deny-series" ? event.status == 403 : event.status == 200 && event.substitute)
+            })
+            XCTAssertTrue(refused.playback.isEmpty && refused.writes.isEmpty)
+        }
+
+        let beforeSuccess = try await state("allow-series")
+        select(seriesAction, moving: down + up)
+        XCTAssertTrue(catalogDetails.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(seriesTitle.waitForExistence(timeout: 8), app.debugDescription)
+        select(season, moving: down + up)
+        XCTAssertTrue(app.staticTexts[stock.seasonTitle].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(element("catalog.item." + stock.recording).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(element("catalog.item." + stock.siblingID).exists, app.debugDescription)
+        let browsed = try await state()
+        let reads = browsed.reads.dropFirst(beforeSuccess.reads.count)
+        for path in [episodePath, seriesPath, "/Shows/" + stock.series + "/Seasons", "/Shows/" + stock.series + "/Episodes"] {
+            XCTAssertTrue(reads.contains {
+                $0.path == path && $0.viewer == stock.viewer && $0.authorized && $0.status == 200 && !$0.substitute
+            }, "Missing authorized read for \(path).")
+        }
+        XCTAssertFalse(reads.contains { $0.path.contains("/Shows/") && !$0.path.hasPrefix("/Shows/" + stock.series + "/") })
+
+        remote.press(.menu)
+        XCTAssertTrue(seriesTitle.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(season)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(seriesAction)
+        returnToRecordingRow()
+        let final = try await state()
+        XCTAssertTrue(final.playback.isEmpty && final.writes.isEmpty)
+    }
+
     @MainActor
     func testAppleTVRemoteWatchesTheExactStockJellyfinActiveRecording() async throws {
         let environment = ProcessInfo.processInfo.environment

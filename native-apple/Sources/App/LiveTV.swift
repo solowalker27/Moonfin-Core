@@ -167,7 +167,7 @@ struct LiveTVRecordingDetails: Decodable {
         return parts.isEmpty ? nil : parts.joined(separator: " • ")
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     var completedSeriesID: String? {
         guard type == "Episode", status == nil || status == "Completed", item.timerID?.isEmpty != false,
               let seriesID, !seriesID.isEmpty,
@@ -723,7 +723,7 @@ struct LiveTVClient {
         return recording
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @MainActor
     func completedRecordingSeries(recordingID: String, seriesID: String, isCurrent: () -> Bool) async throws -> MediaItem {
         try Task.checkCancellation()
