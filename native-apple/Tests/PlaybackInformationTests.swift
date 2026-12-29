@@ -264,6 +264,20 @@ final class PlaybackInformationTests: XCTestCase {
     @MainActor
     func testStockJellyfinIPhoneMovieAACDeliversTheExactNativeAudio() async throws {
         guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
+        try await verifyStockJellyfinMovieNativeAudio(platform: "IPHONE")
+    }
+    #elseif os(tvOS)
+    @MainActor
+    func testStockJellyfinAppleTVMovieAACDeliversTheExactNativeAudio() async throws {
+        guard #available(tvOS 27, *) else { throw XCTSkip("The live PCM meter requires tvOS 27.") }
+        try await verifyStockJellyfinMovieNativeAudio(platform: "TV")
+    }
+    #endif
+
+    #if os(iOS) || os(tvOS)
+    @available(iOS 27, tvOS 27, *)
+    @MainActor
+    private func verifyStockJellyfinMovieNativeAudio(platform: String) async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
@@ -276,7 +290,7 @@ final class PlaybackInformationTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let user = env["MOONFIN_BROWSE_SEARCH_USER"], let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
-              let data = env["MOONFIN_IPHONE_MOVIE_AAC"]?.data(using: .utf8) else {
+              let data = env["MOONFIN_\(platform)_MOVIE_AAC"]?.data(using: .utf8) else {
             throw XCTSkip("Run with the exact stock Jellyfin Movie AAC fixture.")
         }
         let movie = try XCTUnwrap(JSONDecoder().decode([Movie].self, from: data).first)
@@ -311,7 +325,7 @@ final class PlaybackInformationTests: XCTestCase {
             session.player.pause()
             XCTAssertGreaterThan(item.currentTime().seconds, start + 0.5)
             XCTAssertEqual(estimates.count, 8)
-            print("Stock iPhone Movie \(language) live PCM measurements: \(estimates) Hz.")
+            print("Stock \(platform) Movie \(language) live PCM measurements: \(estimates) Hz.")
             return try XCTUnwrap(estimates.sorted().dropFirst(estimates.count / 2).first)
         }
 
@@ -364,7 +378,7 @@ final class PlaybackInformationTests: XCTestCase {
         XCTAssertEqual(selectedFileTone, movie.selectedTone, accuracy: 35)
         let stillSelected = try await selectedOption(item, .audible)
         XCTAssertEqual(stillSelected, audio)
-        print("Stock iPhone Movie actual native PCM: Automatic \(originalTone) Hz and explicit Japanese \(selectedTone) Hz.")
+        print("Stock \(platform) Movie actual native PCM: Automatic \(originalTone) Hz and explicit Japanese \(selectedTone) Hz.")
         await explicit.stopAndWaitForReporting()
     }
     #endif

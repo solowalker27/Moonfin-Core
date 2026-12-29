@@ -46,6 +46,8 @@ EMBEDDED_HOST = ("MoonfinNativeTests/PlaybackInformationTests/"
 EMBEDDED_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieEmbeddedText"
 AUDIO_HOST = "MoonfinNativeTests/PlaybackInformationTests/testStockJellyfinIPhoneMovieAACDeliversTheExactNativeAudio"
 AUDIO_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieDetailsAAC"
+TV_AUDIO_HOST = "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVMovieAACDeliversTheExactNativeAudio"
+TV_AUDIO_UI = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieDetailsAAC"
 AUDIO_TONES = (("eng", "English Dialogue", 440), ("jpn", "Japanese Dialogue", 880))
 TV_EMBEDDED_HOST = ("MoonfinNativeTVTests/PlaybackInformationTests/"
                     "testStockJellyfinAppleTVMovieEmbeddedTextKeepsExactNativeAudioAndOption")
@@ -284,7 +286,7 @@ def main():
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Apple TV selectors and an embedded forced cue.")
     parser.add_argument("--external-subrip", action="store_true", help="Verify exact external SubRip startup and redirect refusal.")
     parser.add_argument("--embedded-text", action="store_true", help="Verify embedded MOV_TEXT startup and exact fallbacks.")
-    parser.add_argument("--embedded-aac", action="store_true", help="Verify explicit iPhone AAC startup and exact fallbacks.")
+    parser.add_argument("--embedded-aac", action="store_true", help="Verify explicit AAC startup and exact fallbacks.")
     parser.add_argument("--only-testing", action="append", metavar="SELECTOR",
                         help="Run a named selector from the selected fixture batch. Repeat for multiple selectors.")
     parser.add_argument("--fallback-only", action="store_true",
@@ -292,8 +294,6 @@ def main():
     args = parser.parse_args()
     if sum((args.embedded_text, args.embedded_aac, args.external_subrip)) > 1:
         parser.error("Choose one track fixture per run")
-    if args.embedded_aac and args.apple_tv:
-        parser.error("--embedded-aac runs the iPhone audio batch")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
@@ -344,11 +344,16 @@ def main():
                 if args.apple_tv:
                     env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED"] = library
                 if args.embedded_aac:
-                    env["TEST_RUNNER_MOONFIN_IPHONE_MOVIE_AAC"] = json.dumps(candidates)
-                    tests = (f"{AUDIO_UI}UsesExactIncompatibleFallback",) if args.fallback_only else (
-                        AUDIO_HOST, *(f"{AUDIO_UI}{case}" for case in
-                                      ("KeepsExactDirectPlay", "UsesExactIncompatibleFallback", "UsesExactAmbiguousFallback"))
+                    platform = "TV" if args.apple_tv else "IPHONE"
+                    env[f"TEST_RUNNER_MOONFIN_{platform}_MOVIE_AAC"] = json.dumps(candidates)
+                    host = TV_AUDIO_HOST if args.apple_tv else AUDIO_HOST
+                    ui = TV_AUDIO_UI if args.apple_tv else AUDIO_UI
+                    tests = (f"{ui}UsesExactIncompatibleFallback",) if args.fallback_only else (
+                        host, *(f"{ui}{case}" for case in
+                                ("KeepsExactDirectPlay", "UsesExactIncompatibleFallback", "UsesExactAmbiguousFallback"))
                     )
+                    if args.apple_tv:
+                        tests = (TV_SEED, *tests)
                 elif args.embedded_text:
                     platform = "TV" if args.apple_tv else "IPHONE"
                     env[f"TEST_RUNNER_MOONFIN_{platform}_MOVIE_EMBEDDED_TEXT"] = json.dumps(candidates)

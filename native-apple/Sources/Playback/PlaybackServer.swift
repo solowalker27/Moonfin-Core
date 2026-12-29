@@ -187,11 +187,7 @@ struct PlaybackServer {
             && requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame
         let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
         let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
-        #if os(iOS)
         let movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
-        #else
-        let movieAudio: JellyfinMovieNativeAudio? = nil
-        #endif
         let nativeMovieTrackIndex = movieSubRip?.id ?? movieEmbedded?.index ?? movieAudio?.index
         let unavailableMovieTrack: JellyfinMovieTrackFailure = movieAudio == nil ? .subtitleUnavailable : .audioUnavailable
         if nativeMovieTrackIndex != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {

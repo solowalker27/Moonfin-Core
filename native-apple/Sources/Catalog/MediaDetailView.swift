@@ -49,9 +49,7 @@ struct MediaDetailView: View {
     @AppStorage(JellyfinSeriesPrimarySubtitleChoices.storageKey) private var primarySeriesSubtitleChoices = Data()
     @AppStorage(JellyfinSeriesAudioChoices.storageKey) private var seriesAudioChoices = Data()
     @State private var explicitSeriesAudioScope: PreplaySubtitleScope?
-    #if os(iOS)
     @State private var explicitMovieAudioScope: PreplaySubtitleScope?
-    #endif
     @State private var explicitPrimarySubtitleScope: PreplaySubtitleScope?
 
     private struct ApprovedPreplaySubtitleSearch {
@@ -281,9 +279,7 @@ struct MediaDetailView: View {
             trackSelection.changeSource(to: sourceID)
             explicitPrimarySubtitleScope = nil
             explicitSeriesAudioScope = nil
-            #if os(iOS)
             explicitMovieAudioScope = nil
-            #endif
         }
         .onChange(of: premiereSourceDetails?.plexPreplayCaptions) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.plexPreplayAudio) { resetTrackSelection() }
@@ -612,9 +608,7 @@ struct MediaDetailView: View {
                 trackSelection.changeSource(to: sourceID)
                 trackSelection.audioIndex = index
                 explicitSeriesAudioScope = primarySeriesSubtitleContext?.source
-                #if os(iOS)
                 if current.type == "Movie" { explicitMovieAudioScope = scope }
-                #endif
             }
         )
     }
@@ -675,9 +669,7 @@ struct MediaDetailView: View {
         trackSelection.changeSource(to: premiereSourceDetails?.sourceID)
         explicitPrimarySubtitleScope = nil
         explicitSeriesAudioScope = nil
-        #if os(iOS)
         explicitMovieAudioScope = nil
-        #endif
     }
 
     private var hasPremiereSections: Bool {
@@ -1386,9 +1378,7 @@ struct MediaDetailView: View {
                         break
                     }
                 }
-                #endif
-                #if os(iOS)
-                if current.type == "Movie", let scope = phonePreplayTrackScope, explicitMovieAudioScope == scope,
+                if current.type == "Movie", let scope = preplaySubtitleScope, explicitMovieAudioScope == scope,
                    scope.sourceID == choices.sourceID, scope.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,
                    details.container == "MP4", choices.subtitles == .automatic, let index = choices.audioIndex,
                    let sources = current.mediaSources?.filter({ $0.id == scope.sourceID }), sources.count == 1,
