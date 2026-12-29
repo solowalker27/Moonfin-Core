@@ -348,7 +348,7 @@ extension LiveTVClient {
         return updated
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @MainActor
     func standaloneGuideSeriesAiring(_ target: LiveTVStandaloneGuideSeries, isCurrent: () -> Bool) async throws
         -> LiveTVProgram {

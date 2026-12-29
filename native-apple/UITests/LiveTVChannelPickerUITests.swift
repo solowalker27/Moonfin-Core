@@ -8666,6 +8666,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let other: Airing
             let single: Airing
             let rule: String
+            let skipped: Bool?
         }
 
         struct Receipt: Decodable {
@@ -8674,6 +8675,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 let path: String
                 let status: Int
                 let authorized: Bool
+                let mismatched: Bool?
             }
 
             let reads: [Event]
@@ -8713,6 +8715,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let cancelRow = app.cells["Cancel Series Recording"].firstMatch
         let confirm = element("liveGuide.standalone.confirmCancelSeriesRecording", in: app)
         let settings = app.cells["Series Settings"].firstMatch
+        let record = app.cells["Record"].firstMatch
+        let skipped = stock.skipped == true
+        let skipStatus = app.staticTexts["liveGuide.standalone.seriesSkippedAiring"].firstMatch
 
         func card(_ airing: Stock.Airing) -> XCUIElement {
             let title = NSPredicate(format: "label BEGINSWITH %@", airing.title)
@@ -8745,6 +8750,35 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let title = app.staticTexts["liveGuide.standalone.focus.title"].firstMatch
             XCTAssertTrue(title.wait(for: \.label, toEqual: airing.title, timeout: 8), app.debugDescription)
         }
+        func focusAction(_ row: XCUIElement) {
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<7 where !hasFocus(row) { remote.press(.down) }
+            for _ in 0..<7 where !hasFocus(row) { remote.press(.up) }
+            XCTAssertTrue(hasFocus(row), app.debugDescription)
+        }
+
+        func expectUnavailableBadge(_ phase: String, status: Int, mismatched: Bool = false) async throws {
+            let initial = try await receipt(phase, method: "POST")
+            let details = open(stock.selected)
+            func sawExpectedRead(_ snapshot: Receipt) -> Bool {
+                snapshot.reads.dropFirst(initial.reads.count).contains {
+                    $0.path == rulePath && $0.status == status && $0.authorized
+                        && ($0.mismatched == true) == mismatched
+                }
+            }
+            var snapshot = try await receipt()
+            for _ in 0..<20 where !sawExpectedRead(snapshot) {
+                try await Task.sleep(for: .milliseconds(200))
+                snapshot = try await receipt()
+            }
+            XCTAssertTrue(sawExpectedRead(snapshot))
+            XCTAssertFalse(skipStatus.exists, app.debugDescription)
+            XCTAssertTrue(record.exists && !cancelSingle.exists, app.debugDescription)
+            XCTAssertTrue(snapshot.writes.isEmpty && snapshot.playback.isEmpty)
+            back(details, to: stock.selected)
+            _ = try await receipt("allow-current", method: "POST")
+        }
+
         func openConfirmation() {
             XCTAssertTrue(cancelSeries.waitForExistence(timeout: 8), app.debugDescription)
             for _ in 0..<7 where !hasFocus(cancelSeries) && !hasFocus(cancelRow) { remote.press(.down) }
@@ -8771,12 +8805,48 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         let channel = guide.buttons["liveGuide.channel." + stock.selected.channelID].firstMatch
         XCTAssertTrue(channel.waitForExistence(timeout: 12), app.debugDescription)
         focusGuideChannel(channel, in: app, with: remote)
+        if skipped {
+            focus(stock.sibling, moving: .right)
+            let sibling = open(stock.sibling)
+            XCTAssertTrue(cancelSingle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(cancelSeries.exists && settings.exists, app.debugDescription)
+            XCTAssertFalse(skipStatus.exists, app.debugDescription)
+            back(sibling, to: stock.sibling)
+        }
         focus(stock.selected, moving: .right)
+        if skipped {
+            try await expectUnavailableBadge("deny-current", status: 403)
+            try await expectUnavailableBadge("mismatch-current", status: 200, mismatched: true)
+        }
+
         let selected = open(stock.selected)
         XCTAssertTrue(cancelSeries.waitForExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(cancelSingle.exists && settings.exists, app.debugDescription)
-
+        XCTAssertEqual(cancelSingle.exists, !skipped, app.debugDescription)
+        XCTAssertTrue(settings.exists, app.debugDescription)
+        if skipped {
+            XCTAssertTrue(skipStatus.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(skipStatus.label, "The series recording will skip this airing")
+            focusAction(record)
+            focusAction(settings)
+            remote.press(.select)
+            let settingsBar = app.navigationBars["Series Settings"]
+            XCTAssertTrue(settingsBar.waitForExistence(timeout: 8), app.debugDescription)
+            let episodes = element("dvr.series.episodes", in: app)
+            XCTAssertTrue(episodes.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(episodes.label.contains("New Episodes Only")
+                          || (episodes.value as? String)?.contains("New Episodes Only") == true,
+                          episodes.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(settingsBar.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(selected.exists, app.debugDescription)
+            XCTAssertTrue(skipStatus.waitForExistence(timeout: 8), app.debugDescription)
+        }
         let initial = try await receipt()
+        if skipped {
+            XCTAssertTrue(initial.reads.contains { $0.path == rulePath && $0.status == 200 && $0.authorized
+                && $0.mismatched != true })
+            XCTAssertTrue(initial.reads.contains { $0.path == programPath && $0.status == 200 && $0.authorized })
+        }
         openConfirmation()
         remote.press(.menu)
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 8), app.debugDescription)
@@ -8795,7 +8865,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         expectFocus(refusal.buttons["OK"].firstMatch)
         remote.press(.select)
         XCTAssertTrue(refusal.waitForNonExistence(timeout: 8), app.debugDescription)
-        XCTAssertTrue(cancelSeries.exists && cancelSingle.exists, app.debugDescription)
+        XCTAssertTrue(cancelSeries.exists, app.debugDescription)
+        XCTAssertEqual(cancelSingle.exists, !skipped, app.debugDescription)
         let denied = try await receipt()
         XCTAssertTrue(denied.reads.dropFirst(dismissed.reads.count).contains {
             $0.path == rulePath && $0.status == 403 && $0.authorized
@@ -8807,7 +8878,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         confirmCancellation()
         XCTAssertTrue(cancelSeries.waitForNonExistence(timeout: 12), app.debugDescription)
         XCTAssertTrue(deniedDetails.exists, app.debugDescription)
-        XCTAssertFalse(settings.exists, app.debugDescription)
+        XCTAssertFalse(settings.exists || skipStatus.exists, app.debugDescription)
         XCTAssertFalse(cancelSingle.exists, app.debugDescription)
         XCTAssertTrue(app.cells["Record Series"].firstMatch.exists, app.debugDescription)
         let saved = try await receipt()

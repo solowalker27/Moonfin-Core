@@ -1055,7 +1055,7 @@ struct LiveTVProgramView: View {
     @State private var confirmedGuideCancellation: GuideCancellation?
     @State private var cancelledGuideTimerID: String?
     @State private var updatedGuideProgram: LiveTVProgram?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var confirmedSkippedSeries: LiveTVStandaloneGuideSeries?
     #endif
 
@@ -1089,7 +1089,8 @@ struct LiveTVProgramView: View {
         List {
             ProgramLabel(program: program)
                 #if os(tvOS)
-                .focusable(closeStandaloneGuide != nil && (cancelledGuideTimerID != nil || updatedGuideProgram != nil))
+                .focusable(closeStandaloneGuide != nil && (cancelledGuideTimerID != nil ||
+                    updatedGuideProgram.map { $0.seriesTimerID != program.seriesTimerID } == true))
                 .focused($standaloneProgramFocused)
                 #endif
             if let overview = program.overview, !overview.isEmpty {
@@ -1120,7 +1121,8 @@ struct LiveTVProgramView: View {
         .navigationTitle(program.name)
         #if os(tvOS)
         .onExitCommand(perform: closeStandaloneGuide == nil ? nil : closeStandaloneProgram)
-        #elseif os(iOS)
+        #endif
+        #if os(iOS) || os(tvOS)
         .task(id: skippedSeriesCandidate) { [candidate = skippedSeriesCandidate] in
             await checkSkippedSeriesAiring(candidate)
         }
@@ -1208,7 +1210,7 @@ struct LiveTVProgramView: View {
     }
     #endif
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var skippedSeriesCandidate: LiveTVStandaloneGuideSeries? {
         let airing = updatedGuideProgram ?? program
         guard allowsRecording, !scheduled, airing.timerID == nil, airing.end.map({ $0 > .now }) == true,
@@ -1268,7 +1270,7 @@ struct LiveTVProgramView: View {
 
     @ViewBuilder
     private var seriesRecordingStatus: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let confirmedSkippedSeries, skippedSeriesCandidate == confirmedSkippedSeries {
             Label("The series recording will skip this airing", systemImage: "calendar.badge.exclamationmark")
                 .accessibilityIdentifier("liveGuide.standalone.seriesSkippedAiring")

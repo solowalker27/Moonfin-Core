@@ -156,27 +156,47 @@ def snapshot(viewer, viewer_id, stock):
 
 
 class SeriesCancellationRelay(GUIDE["GuideCancellationRelay"]):
-    def observe_response(self, path, query, body, status):
+    def do_GET(self):
+        if self.server.mismatch_current and self.path == self.server.current_timer:
+            self.observe_response(self.path, {}, None, 200, mismatched=True)
+            return self.reply(200, self.server.mismatched_rule)
+        return super().do_GET()
+
+    def do_POST(self):
+        server = self.server
+        if self.path == "/fixture/mismatch-current":
+            if self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+                return self.reply(404)
+            with server.lock:
+                server.mismatch_current = True
+                snapshot = json.dumps(server.receipt)
+            return self.reply(200, snapshot.encode())
+        if self.path == "/fixture/allow-current" and self.headers.get("X-Moonfin-Fixture-Key") == server.fixture_key:
+            with server.lock:
+                server.mismatch_current = False
+        return super().do_POST()
+
+    def observe_response(self, path, query, body, status, mismatched=False):
         super().observe_response(path, query, body, status)
         if self.command != "GET" or not path.startswith("/LiveTv/SeriesTimers/"):
             return
         token = self.headers.get("Authorization", "").split('Token="')[-1].split('"')[0]
         with self.server.lock:
-            self.server.receipt["reads"].append(dict(method=self.command, path=path, status=status,
-                                                     authorized=token in self.server.tokens))
+            event = dict(method=self.command, path=path, status=status, authorized=token in self.server.tokens)
+            if mismatched:
+                event["mismatched"] = True
+            self.server.receipt["reads"].append(event)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
-    parser.add_argument("--skip-repeat", action="store_true", help="Verify the iPhone Guide when the exact rule skips a repeat.")
+    parser.add_argument("--skip-repeat", action="store_true", help="Verify the standalone Guide when the exact rule skips a repeat.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
-    if options.skip_repeat and options.platform != "iphone":
-        parser.error("--skip-repeat requires the iPhone Guide selector")
     with fixture(options.receipt.resolve().parent, options.skip_repeat) as (address, admin, admin_id):
         version = admin.request("/System/Info/Public")["Version"]
         viewer, viewer_id, password, token = ACTIVE["authorize_viewer"](admin, address, can_manage=True)
@@ -190,6 +210,8 @@ def main():
             relay.tokens = {token}
             relay.viewer_id = viewer_id
             relay.deny_current = False
+            relay.mismatch_current = False
+            relay.mismatched_rule = json.dumps(other_rule).encode()
             relay.current_timer = "/LiveTv/SeriesTimers/" + stock["rule"]
             relay.allowed_deletes = {relay.current_timer}
             relay.receipt = {key: [] for key in ("reads", "writes", "playback")}
