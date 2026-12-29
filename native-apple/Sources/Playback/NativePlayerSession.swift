@@ -3786,14 +3786,15 @@ final class NativePlayerSession {
             return .secondarySubRip(secondary)
         }
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone, request.isEpisode, request.episodeContext != nil,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        if request.isEpisode, request.episodeContext != nil,
            request.trackSelection?.subtitles == .off, selectedSecondaryExternalSubtitle == nil,
            let stream, stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
            server?.jellyfinCleanHLSAudioTrack(in: stream) != nil, authorizedSecondaryChoiceScope(for: stream) != nil,
            case .embeddedPGS(let track) = activeJellyfinHLSAudioSubtitle(in: stream) {
             return .primaryEmbeddedPGS(track)
         }
-        #endif
         return nil
     }
 

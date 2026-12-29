@@ -217,9 +217,9 @@ def write_quality_caption(root):
 
 
 
-def verify(args, address, stock, password, *, iphone_primary_pgs_quality=False):
+def verify(args, address, stock, password, *, primary_pgs_quality=False):
     is_tv = args.apple_tv or args.apple_tv_quality
-    quality = args.iphone_quality or args.apple_tv_quality or iphone_primary_pgs_quality
+    quality = args.iphone_quality or args.apple_tv_quality or primary_pgs_quality
     handler = SecondaryQualityRelay if quality else SecondaryAudioRelay
     with (ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay,
           ThreadPoolExecutor(max_workers=3) as samples):
@@ -247,9 +247,14 @@ def verify(args, address, stock, password, *, iphone_primary_pgs_quality=False):
             scheme = "MoonfinNative"
             selectors = [QUALITY_SELECTOR if quality else IPHONE_SELECTOR]
             fixture_variable = "MOONFIN_IPHONE_SECONDARY_HLS_QUALITY" if quality else "MOONFIN_IPHONE_SECONDARY_HLS_AUDIO"
-        if iphone_primary_pgs_quality:
-            selectors = ["MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneHLSQualityRetainsExactPrimaryPGSAndDelay"]
-            fixture_variable = "MOONFIN_IPHONE_PRIMARY_PGS_HLS_QUALITY"
+        if primary_pgs_quality:
+            test = "HLSQualityRetainsExactPrimaryPGSAndDelay"
+            if is_tv:
+                selectors = [TV_SEED, f"MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTV{test}"]
+                fixture_variable = "MOONFIN_TV_PRIMARY_PGS_HLS_QUALITY"
+            else:
+                selectors = [f"MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhone{test}"]
+                fixture_variable = "MOONFIN_IPHONE_PRIMARY_PGS_HLS_QUALITY"
             fixture.update({key: stock[key] for key in ("seriesTitle", "audioName", "bitmap")})
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",

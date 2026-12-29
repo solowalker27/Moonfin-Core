@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact canonical Episode embedded PGS and native Quality on stock Jellyfin."""
+"""Verify canonical Episode embedded PGS and native Quality on iPhone or Apple TV against stock Jellyfin."""
 
 import argparse
 from hashlib import sha256
@@ -196,6 +196,7 @@ def prepare(address):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
+    parser.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
@@ -218,8 +219,8 @@ def main():
             stock, password = prepare(address)
             print(json.dumps({"stockPrimaryPGSQuality": stock["probe"]}, sort_keys=True), flush=True)
             if args.device:
-                args.apple_tv = args.apple_tv_quality = args.iphone_quality = False
-                HANDOFF["verify"](args, address, stock, password, iphone_primary_pgs_quality=True)
+                args.apple_tv_quality = args.iphone_quality = False
+                HANDOFF["verify"](args, address, stock, password, primary_pgs_quality=True)
         finally:
             subprocess.run(["docker", "stop", container], stdout=subprocess.DEVNULL, check=True)
 
