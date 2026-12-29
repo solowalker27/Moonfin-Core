@@ -35,19 +35,21 @@ struct PlaybackNavigationMetadata {
 
     let chapters: [PlaybackChapter]
     let verifiedChapterSourceID: String?
+    let canonicalChapterSourceID: String?
     let chapterArtwork: [PlaybackChapterArtwork]
     let previewManifest: PlaybackPreviewManifest?
     let embyMarkers: [PlaybackServer.Segment]
 
     init(chapters: [PlaybackChapter] = [], previewManifest: PlaybackPreviewManifest? = nil, runtime: Double? = nil,
          embyMarkers: [PlaybackServer.Segment] = [], verifiedChapterSourceID: String? = nil,
-         chapterArtwork: [PlaybackChapterArtwork] = []) {
+         chapterArtwork: [PlaybackChapterArtwork] = [], canonicalChapterSourceID: String? = nil) {
         var starts = Set<Double>()
         self.chapters = chapters.filter { chapter in
             chapter.start.isFinite && chapter.start >= 0 && (runtime.map { chapter.start < $0 } ?? true)
                 && starts.insert(chapter.start).inserted
         }.sorted { $0.start < $1.start }
         self.verifiedChapterSourceID = verifiedChapterSourceID
+        self.canonicalChapterSourceID = canonicalChapterSourceID
         self.chapterArtwork = chapterArtwork
         self.previewManifest = previewManifest
         self.embyMarkers = embyMarkers
@@ -183,6 +185,10 @@ struct PlaybackNavigationMetadata {
         } else {
             verifiedSource = nil
         }
+        let canonicalSource = source.flatMap { selected in
+            item.id?.caseInsensitiveCompare(selected.id) == .orderedSame
+                && item.sources.count == 1 ? selected.id : nil
+        }
         let chapters = selectedChapters.isEmpty ? defaultChapters : selectedChapters
         let artwork: [PlaybackChapterArtwork]
         if let expected = jellyfinArtworkItemID, item.id?.caseInsensitiveCompare(expected) == .orderedSame,
@@ -202,7 +208,8 @@ struct PlaybackNavigationMetadata {
             artwork = []
         }
         return Self(chapters: chapters, previewManifest: manifest, runtime: runtime, embyMarkers: markers,
-                    verifiedChapterSourceID: verifiedSource, chapterArtwork: artwork)
+                    verifiedChapterSourceID: verifiedSource, chapterArtwork: artwork,
+                    canonicalChapterSourceID: canonicalSource)
     }
 }
 

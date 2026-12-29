@@ -1156,13 +1156,27 @@ final class NativePlayerSession {
         await seek(to: target)
     }
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     var offersVideoSteps: Bool {
         navigationLoaded && !isLoading && !isFinished && prompt == nil && player.currentItem?.status == .readyToPlay
     }
 
     var canStepVideo: Bool { offersVideoSteps && !seeking }
+    #endif
 
+    #if os(iOS)
+    var hasExactIPhoneEpisodeChapters: Bool {
+        guard let stream, let base = request.serverURL, PlaybackHTTP.sameOrigin(base, stream.url),
+              stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame else { return false }
+        return navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
+    }
+
+    func retireJellyfinPlaybackForEpisodeStep() async -> JellyfinQueueRetirement {
+        await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: true)
+    }
+    #endif
+
+    #if os(tvOS)
     var tvPlaybackChapters: [TVPlaybackChapter] {
         guard stream?.url.pathExtension.lowercased() == "m3u8" else { return [] }
         return verifiedTVPlaybackChapters
@@ -2413,7 +2427,7 @@ final class NativePlayerSession {
         lastReportedPause = nil
     }
 
-    private enum JellyfinQueueRetirement {
+    enum JellyfinQueueRetirement {
         case stopped, stopRejected, encoderReleaseRejected
     }
 

@@ -36,7 +36,8 @@ struct PlaybackNavigationClient {
         return PlaybackNavigationMetadata(chapters: metadata.chapters, previewManifest: metadata.previewManifest ?? frames,
                                           runtime: runtime, embyMarkers: metadata.embyMarkers,
                                           verifiedChapterSourceID: metadata.verifiedChapterSourceID,
-                                          chapterArtwork: metadata.chapterArtwork)
+                                          chapterArtwork: metadata.chapterArtwork,
+                                          canonicalChapterSourceID: metadata.canonicalChapterSourceID)
     }
 
     func isInMusicLibrary() async -> Bool {

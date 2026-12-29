@@ -468,6 +468,7 @@ struct QueuePlayerView: View {
                    showsQueue = true
                } : nil,
            tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
+           iPhoneEpisodeSteps: iPhoneEpisodeSteps(for: request, playbackID: playbackID),
            titleFavorite: titleFavorite(for: request, playbackID: playbackID),
            iPhonePlaybackCast: iPhonePlaybackCast(for: request, playbackID: playbackID),
            tvPlaybackCast: playbackCast(for: request, playbackID: playbackID),
@@ -1079,6 +1080,44 @@ struct QueuePlayerView: View {
         }
     }
 
+    private func iPhoneEpisodeSteps(for request: PlaybackRequest, playbackID: UUID) -> NativePlayerView.IPhoneEpisodeSteps? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, !allowRepeats, !offersNativeQueue,
+              !kidsModePolicy.enabled, request.isEpisode, request.supportsTimedNextUpPreview,
+              request.serverKind == .jellyfin, request.episodeContext != nil, let viewer = episodeBrowserProfile,
+              request.matchesServerSession(viewer), request.mediaSourceID == nil || request.mediaSourceID == request.itemID
+        else { return nil }
+
+        func isCurrent() -> Bool {
+            queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing && !playbackStopUnconfirmed
+                && !showsEpisodes && !showsQueue && stillWatching.pending == nil
+                && episodeBrowserAccess() && authorizesAutomation()
+        }
+        guard isCurrent() else { return nil }
+
+        func select(_ direction: PlaybackQueue.AdjacentDirection) -> NativePlayerView.EpisodeStep? {
+            guard let target = queue.adjacentOccurrence(direction),
+                  target.request.mediaSourceID == nil || target.request.mediaSourceID == target.request.itemID,
+                  JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: request, to: target.request, viewer: viewer) != nil
+            else { return nil }
+            return { retire in
+                confirmQueueSelection(playbackID: playbackID, retire: retire, stillEligible: {
+                    isCurrent() && queue.adjacentOccurrence(direction)?.id == target.id
+                }) {
+                    queue.playAdjacentOccurrence(direction, matching: target.id)
+                }
+            }
+        }
+        return .init(next: select(.next), previous: select(.previous), isCurrent: {
+            isCurrent() && episodeTransition == nil && nextUpTransition == nil
+        }, isAtEnd: {
+            isCurrent() && (finishedLoadingQueue || hasReplacedEpisodeQueue) && queue.adjacentOccurrence(.next) == nil
+        })
+        #else
+        nil
+        #endif
+    }
+
     private func tvPlaylistSteps(for request: PlaybackRequest, playbackID: UUID) -> NativePlayerView.TVVideoSteps? {
         #if os(tvOS)
         guard allowRepeats, finishedLoadingQueue, stillWatching.pending == nil,
@@ -1120,6 +1159,13 @@ struct QueuePlayerView: View {
 
     private func confirmQueueSelection(playbackID: UUID, stop: @escaping NativePlayerView.QueueSelectionStop,
                                        stillEligible: @escaping () -> Bool = { true }, select: @escaping () -> Bool) {
+        confirmQueueSelection(playbackID: playbackID, retire: {
+            await stop() ? .stopped : .stopRejected
+        }, stillEligible: stillEligible, select: select)
+    }
+
+    private func confirmQueueSelection(playbackID: UUID, retire: @escaping NativePlayerView.EpisodeStepRetirement,
+                                       stillEligible: @escaping () -> Bool, select: @escaping () -> Bool) {
         func isCurrent() -> Bool {
             queue.playbackID == playbackID && !isClosing && authorizesAutomation() && stillEligible()
         }
@@ -1128,13 +1174,17 @@ struct QueuePlayerView: View {
         episodeTransition = Task {
             defer { episodeTransition = nil }
             guard !Task.isCancelled, isCurrent() else { return }
-            let accepted = await stop()
+            let result = await retire()
             guard !Task.isCancelled, isCurrent() else { return }
-            guard accepted else {
+            switch result {
+            case .stopped:
+                if select() { stillWatching.noteActivity() }
+            case .stopRejected:
                 queueSelectionStopRejected = true
+            case .encoderReleaseRejected:
+                // The player already presents the exact encoder failure and dismissal.
                 return
             }
-            if select() { stillWatching.noteActivity() }
         }
     }
 
