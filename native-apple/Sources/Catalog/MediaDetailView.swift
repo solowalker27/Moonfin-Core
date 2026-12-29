@@ -1992,8 +1992,13 @@ struct MediaDetailView: View {
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
+                #if os(iOS) || os(tvOS)
                 #if os(iOS)
-                if offersMusicPlaylistBrowsing, UIDevice.current.userInterfaceIdiom == .phone, container.type == "Playlist",
+                let supportsMusicPlaylistBrowsing = UIDevice.current.userInterfaceIdiom == .phone
+                #else
+                let supportsMusicPlaylistBrowsing = true
+                #endif
+                if offersMusicPlaylistBrowsing, supportsMusicPlaylistBrowsing, container.type == "Playlist",
                    loadedChildren.allSatisfy({ $0.type == "Audio" && !$0.isAudiobook }),
                    let accounts, let profileRevision, let server = catalog.server, server.session.kind == .jellyfin,
                    !kidsModePolicy.enabled, syncPlay?.group == nil {

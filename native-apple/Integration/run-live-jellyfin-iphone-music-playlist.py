@@ -25,7 +25,7 @@ MOVIE = "Separate Stock Picture"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistRetainsItsExactRepeatedOccurrences"
 
 
-def stock_catalog(cleanup):
+def stock_catalog(cleanup, viewer_name=VIEWER):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-music-playlist-")))
     album_folder = root / "media" / "music" / STOCK["ARTIST"] / STOCK["ALBUM"]
     album_folder.mkdir(parents=True)
@@ -61,7 +61,7 @@ def stock_catalog(cleanup):
     stock["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
     admin.add_library(STOCK["MUSIC_LIBRARY"], "music", "/media/music")
     admin.add_library("Separate Stock Films", "movies", "/media/films")
-    viewer, user, password = stock["viewer"](admin, address, VIEWER, "JoinGroups")
+    viewer, user, password = stock["viewer"](admin, address, viewer_name, "JoinGroups")
     admin.request("/Library/Refresh", "POST")
     query = urlencode(dict(Recursive="true", IncludeItemTypes="MusicAlbum,Movie"))
 

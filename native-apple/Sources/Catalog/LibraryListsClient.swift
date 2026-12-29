@@ -803,7 +803,7 @@ struct LibraryListsClient {
     }
     #endif
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @MainActor
     func ownedPrivateMusicPlaylistEntries(in list: MediaItem, whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem]? {
         try checkPlaylistScope(whileCurrent)

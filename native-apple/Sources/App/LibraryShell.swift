@@ -1503,7 +1503,8 @@ struct MoonfinLibraryShell: View {
         }
         #elseif os(tvOS)
         if let session, session.kind == .jellyfin, accounts.active == session, request.matchesServerSession(session),
-           request.serverURL != nil, request.localURL == nil, containerKind == .album, request.isAudio, !request.isAudiobook,
+           request.serverURL != nil, request.localURL == nil,
+           containerKind == .album || (containerKind == .playlist && retainsMusicPlaylist), request.isAudio, !request.isAudiobook,
            !request.isLive, !kidsModePolicy.enabled, syncPlay == nil, watchParty == nil, self.syncPlay?.group == nil, quickLook == nil {
             tvAlbumBrowsing = AlbumBrowsing(presentationID: presented.tvPresentationID, owner: session,
                                             revision: accounts.activeProfileRevision)
