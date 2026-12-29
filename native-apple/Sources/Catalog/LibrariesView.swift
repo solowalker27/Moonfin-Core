@@ -384,6 +384,15 @@ struct JellyfinFolderBrowse {
         let directoriesFirst: Bool
         let groupsItemsIntoCollections: Bool
 
+        var activitySortScope: GenreScope? {
+            guard !folderView, !groupsItemsIntoCollections else { return nil }
+            switch kind {
+            case .movies: return .movies
+            case .series: return .shows
+            case .mixed, .homeVideos: return nil
+            }
+        }
+
         init(kind: LibraryKind, options: LibraryBrowsingPreferences.Options, allowsCollectionGrouping: Bool = false,
              collectionGroupingDefault: Bool = false) {
             self.kind = kind
@@ -430,7 +439,9 @@ struct JellyfinFolderBrowse {
         guard server.session.kind == .jellyfin, !folderID.isEmpty else { throw MediaServerError.invalidURL }
         guard !server.session.userID.isEmpty, !server.session.token.isEmpty else { throw MediaServerError.http(401) }
         let directoryTypes = "Folder,CollectionFolder,UserView,PhotoAlbum"
-        let sort: LibrarySort = library.map { $0.mode.directoriesFirst ? .title : $0.sort } ?? .title
+        let sort: LibrarySort = library.map {
+            $0.mode.directoriesFirst ? .title : $0.sort.limitingActivity(to: $0.mode.activitySortScope)
+        } ?? .title
         let sortKey = sort.mediaSortKey
         let sortBy = sortKey.contains("SortName") ? sortKey : sortKey + ",SortName"
         let cardFields = sort.browseCardFields
@@ -857,7 +868,18 @@ struct LibraryItemsView: View {
         return LibrarySort.supportsCriticRating(for: [kind], genreScope: genreScope, collectionType: library?.collectionType)
     }
 
-    private var effectiveSort: LibrarySort { options.sort.limitingCriticRating(to: supportsCriticRating) }
+    private var activitySortScope: GenreScope? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, folderProfileRevision != nil else { return nil }
+        return folderMode?.activitySortScope
+        #else
+        return nil
+        #endif
+    }
+
+    private var effectiveSort: LibrarySort {
+        options.sort.limitingCriticRating(to: supportsCriticRating).limitingActivity(to: activitySortScope)
+    }
 
     private var query: Query {
         let filters = options.filters.restrictingVideoQuality(to: videoQualityOptions)
@@ -1166,7 +1188,7 @@ struct LibraryItemsView: View {
                 }
             }
             LibrarySortMenu(selection: browseSortSelection, supportsCriticRating: supportsCriticRating,
-                            folderOrdering: folderMode?.folderView == true
+                            activityScope: activitySortScope, folderOrdering: folderMode?.folderView == true
                               ? (folderMode?.directoriesFirst == true, selectDirectoriesFirst) : nil)
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)

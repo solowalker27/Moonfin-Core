@@ -118,7 +118,8 @@ enum PlexCatalog {
             case .lastPlayedDescending: "lastViewedAt:desc,titleSort:desc"
             case .runtime: "duration,titleSort"
             case .runtimeDescending: "duration:desc,titleSort:desc"
-            case .criticRating, .criticRatingDescending: throw MediaServerError.invalidURL
+            case .criticRating, .criticRatingDescending, .playCount, .playCountDescending,
+                 .dateEpisodeAdded, .dateEpisodeAddedDescending: throw MediaServerError.invalidURL
             }
             if path.hasSuffix("/all") {
                 parameters.append(URLQueryItem(name: "sort", value: order))

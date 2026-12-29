@@ -71,13 +71,24 @@ enum LibrarySort: String, CaseIterable, Identifiable {
     case lastPlayed = "DatePlayed,SortName", lastPlayedDescending = "DatePlayed,SortName:Descending"
     case runtime = "Runtime,SortName", runtimeDescending = "Runtime,SortName:Descending"
     case criticRating = "CriticRating,SortName", criticRatingDescending = "CriticRating,SortName:Descending"
+    case playCount = "PlayCount,SortName", playCountDescending = "PlayCount,SortName:Descending"
+    case dateEpisodeAdded = "DateLastContentAdded,SortName", dateEpisodeAddedDescending = "DateLastContentAdded,SortName:Descending"
 
     var id: Self { self }
 
     var isLastPlayed: Bool { self == .lastPlayed || self == .lastPlayedDescending }
     var isCriticRating: Bool { self == .criticRating || self == .criticRatingDescending }
-    var isDirectional: Bool { isLastPlayed || isCriticRating || self == .runtime || self == .runtimeDescending }
-    var isDescending: Bool { self != .title && self != .lastPlayed && self != .runtime && self != .criticRating }
+    private var isPlayCount: Bool { self == .playCount || self == .playCountDescending }
+    private var isDateEpisodeAdded: Bool { self == .dateEpisodeAdded || self == .dateEpisodeAddedDescending }
+    var isDirectional: Bool {
+        isLastPlayed || isCriticRating || isPlayCount || isDateEpisodeAdded || self == .runtime || self == .runtimeDescending
+    }
+    var isDescending: Bool {
+        switch self {
+        case .title, .lastPlayed, .runtime, .criticRating, .playCount, .dateEpisodeAdded: false
+        default: true
+        }
+    }
     var mediaSortOrder: String { isDescending ? "Descending" : "Ascending" }
 
     static func supportsCriticRating(for kinds: [ServerKind], genreScope: GenreScope? = nil,
@@ -90,17 +101,25 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         isCriticRating && !supported ? .title : self
     }
 
+    func limitingActivity(to scope: GenreScope?) -> Self {
+        if isPlayCount && scope != .movies && scope != .shows { return .title }
+        if isDateEpisodeAdded && scope != .shows { return .title }
+        return self
+    }
+
     var mediaSortKey: String {
         switch self {
         case .lastPlayedDescending: Self.lastPlayed.rawValue
         case .runtimeDescending: Self.runtime.rawValue
         case .criticRatingDescending: Self.criticRating.rawValue
+        case .playCountDescending: Self.playCount.rawValue
+        case .dateEpisodeAddedDescending: Self.dateEpisodeAdded.rawValue
         default: rawValue
         }
     }
 
     var browseCardFields: String {
-        if isLastPlayed { return "Overview,Genres,SortName,UserData" }
+        if isLastPlayed || isPlayCount { return "Overview,Genres,SortName,UserData" }
         return self == .title || isDirectional ? "Overview,Genres,SortName" : "Overview,Genres"
     }
 
@@ -113,6 +132,8 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .lastPlayed, .lastPlayedDescending: "Last Played"
         case .runtime, .runtimeDescending: "Runtime"
         case .criticRating, .criticRatingDescending: "Critic Rating"
+        case .playCount, .playCountDescending: "Play Count"
+        case .dateEpisodeAdded, .dateEpisodeAddedDescending: "Date Episode Added"
         }
     }
 }

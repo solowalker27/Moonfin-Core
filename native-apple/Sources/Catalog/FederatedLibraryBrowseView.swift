@@ -98,7 +98,9 @@ struct FederatedLibraryBrowseView: View {
     private var activeGrouping: LibraryBrowsingPreferences.Grouping { canGroupLibrary ? options.grouping : .none }
     private var showsGroupedResults: Bool { activeGrouping != .none }
 
-    private var effectiveSort: LibrarySort { options.sort.limitingCriticRating(to: group.supportsCriticRating) }
+    private var effectiveSort: LibrarySort {
+        options.sort.limitingCriticRating(to: group.supportsCriticRating).limitingActivity(to: nil)
+    }
 
     private var query: Query {
         let filters = group.supportedBrowseFilters(options.filters)

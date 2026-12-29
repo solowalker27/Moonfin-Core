@@ -1434,6 +1434,174 @@ final class FederatedSearchUITests: XCTestCase {
 
     // test/data/viewmodels/library_browse_filters_test.dart
     @MainActor
+    func testStockJellyfinIPhoneLibraryActivitySortPreservesScopeAndBack() async throws {
+        struct Stock: Decodable {
+            struct Library: Decodable {
+                let id: String
+                let title: String
+                let ids: [String: String]
+                let orders: [String: [String]]
+            }
+            let libraries: [String: Library]
+            let denied: String
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let parent: String
+                let itemType: String
+                let sort: String
+                let direction: String
+                let favorite: Bool
+                let recursive: Bool
+                let collapses: Bool
+                let ids: [String]
+            }
+            let pages: [Page]
+            let details: [String]
+            let wrongViewer: Int
+            let writes: [String]
+            let playback: [String]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LIBRARY_ACTIVITY_SORT_"
+        guard let origin = env[prefix + "URL"], let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run the ordinary stock Jellyfin iPhone Library activity sort fixture.")
+        }
+        continueAfterFailure = false
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let movies = try XCTUnwrap(stock.libraries["Movie"])
+        let shows = try XCTUnwrap(stock.libraries["Series"])
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        defer { app.terminate() }
+        let options = app.buttons["catalog.view-options"].firstMatch
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+
+        func open(_ library: Stock.Library) throws {
+            tap(app.buttons["catalog.library." + library.id].firstMatch)
+            XCTAssertTrue(app.navigationBars[library.title].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(try XCTUnwrap(library.ids["A Archive"])).waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func favorites(_ library: Stock.Library) throws {
+            tap(options)
+            tap(app.buttons["Favorites Only"].firstMatch)
+            let excluded = card(try XCTUnwrap(library.ids["Unfavorited Archive"]))
+            XCTAssertTrue(excluded.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        func choose(_ title: String, direction: String, dateAvailable: Bool) {
+            tap(options)
+            tap(app.buttons["Sort By"].firstMatch)
+            XCTAssertEqual(app.buttons["Date Episode Added"].firstMatch.exists, dateAvailable, app.debugDescription)
+            tap(app.buttons[title].firstMatch)
+            tap(app.buttons[direction].firstMatch)
+        }
+
+        func order(_ ids: [String], in library: Stock.Library) throws {
+            let cards = ids.map(card)
+            for tile in cards { XCTAssertTrue(tile.waitForExistence(timeout: 8), app.debugDescription) }
+            let expected = ids.map { "catalog.item." + $0 }
+            let layout = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                cards.sorted {
+                    let left = $0.frame
+                    let right = $1.frame
+                    return abs(left.midY - right.midY) < 20 ? left.midX < right.midX : left.midY < right.midY
+                }.map(\.identifier) == expected
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [layout], timeout: 8), .completed, app.debugDescription)
+            XCTAssertFalse(card(try XCTUnwrap(library.ids["Unfavorited Archive"])).exists)
+            XCTAssertFalse(card(stock.denied).exists)
+        }
+
+        func verify(_ library: Stock.Library, type: String, key: String, direction: String) async throws {
+            let prefixCount = try await receipt().pages.count
+            let date = key == "DateLastContentAdded,SortName"
+            let descending = direction == "Descending"
+            let label = date ? (descending ? "Most Recent First" : "Oldest First") : (descending ? "Highest First" : "Lowest First")
+            choose(date ? "Date Episode Added" : "Play Count", direction: label, dateAvailable: type == "Series")
+            var loaded = try await receipt()
+            let deadline = ContinuousClock.now + .seconds(8)
+            while loaded.pages.count <= prefixCount && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                loaded = try await receipt()
+            }
+            let reads = loaded.pages.dropFirst(prefixCount)
+            XCTAssertEqual(reads.count, 1)
+            let query = try XCTUnwrap(reads.first)
+            XCTAssertEqual(query.parent, library.id)
+            XCTAssertEqual(query.itemType, type)
+            XCTAssertEqual(query.sort, key)
+            XCTAssertEqual(query.direction, direction)
+            XCTAssertTrue(query.favorite && query.recursive && !query.collapses)
+            let expected = try XCTUnwrap(library.orders[key + ":" + direction])
+            XCTAssertEqual(query.ids, expected)
+            try order(expected, in: library)
+        }
+
+        func detailsAndBack(_ library: Stock.Library, expected: [String]) async throws {
+            let baseline = try await receipt()
+            let id = try XCTUnwrap(library.ids["B Archive"])
+            tap(card(id))
+            let details = app.navigationBars["Details"].firstMatch
+            XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+            let title = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", "B Archive"
+            )).firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+            tap(details.buttons["BackButton"].firstMatch)
+            XCTAssertTrue(app.navigationBars[library.title].waitForExistence(timeout: 8), app.debugDescription)
+            try order(expected, in: library)
+            let after = try await receipt()
+            XCTAssertEqual(after.pages.count, baseline.pages.count)
+            XCTAssertTrue(after.details.contains(id))
+        }
+
+        try open(movies)
+        try favorites(movies)
+        try await verify(movies, type: "Movie", key: "PlayCount,SortName", direction: "Ascending")
+        try await verify(movies, type: "Movie", key: "PlayCount,SortName", direction: "Descending")
+        let savedMovies = try XCTUnwrap(movies.orders["PlayCount,SortName:Descending"])
+        try await detailsAndBack(movies, expected: savedMovies)
+        tap(app.navigationBars[movies.title].buttons["BackButton"].firstMatch)
+
+        try open(shows)
+        let startingShows = try await receipt()
+        let initial = try XCTUnwrap(startingShows.pages.last)
+        XCTAssertEqual(initial.parent, shows.id)
+        XCTAssertEqual(initial.sort, "SortName")
+        XCTAssertFalse(initial.favorite)
+        try favorites(shows)
+        try await verify(shows, type: "Series", key: "PlayCount,SortName", direction: "Ascending")
+        try await verify(shows, type: "Series", key: "PlayCount,SortName", direction: "Descending")
+        try await verify(shows, type: "Series", key: "DateLastContentAdded,SortName", direction: "Ascending")
+        try await verify(shows, type: "Series", key: "DateLastContentAdded,SortName", direction: "Descending")
+        let savedShows = try XCTUnwrap(shows.orders["DateLastContentAdded,SortName:Descending"])
+        try await detailsAndBack(shows, expected: savedShows)
+        tap(app.navigationBars[shows.title].buttons["BackButton"].firstMatch)
+
+        try open(movies)
+        try order(savedMovies, in: movies)
+        let reopened = try await receipt()
+        XCTAssertEqual(reopened.pages.last?.sort, "PlayCount,SortName")
+        XCTAssertEqual(reopened.pages.last?.direction, "Descending")
+        XCTAssertTrue(reopened.pages.last?.favorite == true)
+        XCTAssertEqual(reopened.wrongViewer, 0)
+        XCTAssertTrue(reopened.writes.isEmpty && reopened.playback.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let origin = environment["MOONFIN_BROWSE_SEARCH_URL"],

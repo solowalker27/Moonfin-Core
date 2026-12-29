@@ -29,6 +29,69 @@ final class LibraryCriticSortTests: XCTestCase {
         }
     }
 
+    // Pinned LibrarySortBy: stable typed episode-added and viewer play-count directions.
+    func testJellyfinLibraryActivitySortPreservesExactRequestAndPreferences() throws {
+        let server = MediaServer(session: session("viewer", kind: .jellyfin))
+        let browser = JellyfinFolderBrowse(server: server)
+        let filters = LibraryBrowseFilters(playedStatus: .played, favoritesOnly: true, years: [2024])
+        let requests: [(LibrarySort, JellyfinFolderBrowse.LibraryKind, String, String, String)] = [
+            (.playCount, .movies, "movies", "Movie", "PlayCount,SortName"),
+            (.playCountDescending, .movies, "movies", "Movie", "PlayCount,SortName"),
+            (.playCount, .series, "shows", "Series", "PlayCount,SortName"),
+            (.playCountDescending, .series, "shows", "Series", "PlayCount,SortName"),
+            (.dateEpisodeAdded, .series, "shows", "Series", "DateLastContentAdded,SortName"),
+            (.dateEpisodeAddedDescending, .series, "shows", "Series", "DateLastContentAdded,SortName"),
+        ]
+        for (index, (sort, kind, library, itemType, key)) in requests.enumerated() {
+            let options = LibraryBrowsingPreferences.Options(sort: sort, filters: filters, layout: .grid)
+            let mode = JellyfinFolderBrowse.LibraryMode(kind: kind, options: options)
+            let request = try browser.request(folderID: library, group: .media(offset: 60),
+                                              library: .init(mode: mode, sort: sort, filters: filters))
+            let query = try parameters(request)
+            XCTAssertEqual(request.url?.path, "/Users/viewer/Items")
+            XCTAssertEqual(query["ParentId"], library)
+            XCTAssertEqual(query["IncludeItemTypes"], itemType)
+            XCTAssertEqual(query["StartIndex"], "60")
+            XCTAssertEqual(query["Limit"], "60")
+            XCTAssertEqual(query["Recursive"], "true")
+            XCTAssertEqual(query["CollapseBoxSetItems"], "false")
+            XCTAssertEqual(query["SortBy"], key)
+            XCTAssertEqual(query["SortOrder"], index.isMultiple(of: 2) ? "Ascending" : "Descending")
+            XCTAssertEqual(query["Filters"], "IsPlayed")
+            XCTAssertEqual(query["IsFavorite"], "true")
+            XCTAssertEqual(query["Years"], "2024")
+            XCTAssertTrue(query["Fields"]?.split(separator: ",").contains("SortName") == true)
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
+
+            XCTAssertEqual(sort.limitingActivity(to: itemType == "Movie" ? .movies : .shows), sort)
+            XCTAssertEqual(sort.limitingActivity(to: nil), .title)
+            XCTAssertEqual(sort.limitingActivity(to: .songs), .title)
+            let own = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: library, genreID: nil)
+            let differentLibrary = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: "other-library", genreID: nil)
+            let peer = LibraryBrowsingPreferences.Scope(accountID: "peer", libraryID: library, genreID: nil)
+            var preferences = LibraryBrowsingPreferences()
+            preferences.save(options, scope: own)
+            let reopened = LibraryBrowsingPreferences(data: preferences.data)
+            XCTAssertEqual(reopened.options(scope: own, initialFilter: .all), options)
+            XCTAssertEqual(reopened.options(scope: differentLibrary, initialFilter: .all).sort, .title)
+            XCTAssertEqual(reopened.options(scope: peer, initialFilter: .all).sort, .title)
+        }
+        XCTAssertEqual(LibrarySort.dateEpisodeAdded.limitingActivity(to: .movies), .title)
+        XCTAssertEqual(LibrarySort.dateEpisodeAddedDescending.limitingActivity(to: .moviesAndShows), .title)
+
+        let folders = LibraryBrowsingPreferences.Options(sort: .playCountDescending, filters: .init(),
+                                                        layout: .grid, folderView: true)
+        let collections = LibraryBrowsingPreferences.Options(sort: .playCountDescending, filters: .init(),
+                                                            layout: .grid, collectionGroupingOverride: true)
+        for nonflat in [folders, collections] {
+            let mode = JellyfinFolderBrowse.LibraryMode(kind: .movies, options: nonflat, allowsCollectionGrouping: true)
+            XCTAssertNil(mode.activitySortScope)
+            let request = try browser.request(folderID: "movies", group: .media(offset: 0),
+                                              library: .init(mode: mode, sort: nonflat.sort, filters: nonflat.filters))
+            XCTAssertEqual(try parameters(request)["SortBy"], "SortName")
+        }
+    }
+
     func testAvailabilityOmitsPlexAndMusicWithoutChangingCommunityRating() throws {
         XCTAssertTrue(LibrarySort.supportsCriticRating(for: [.jellyfin, .emby]))
         XCTAssertFalse(LibrarySort.supportsCriticRating(for: []))

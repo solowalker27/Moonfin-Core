@@ -3,10 +3,12 @@ import SwiftUI
 struct LibrarySortMenu: View {
     @Binding var selection: LibrarySort
     let supportsCriticRating: Bool
+    var activityScope: GenreScope?
     var folderOrdering: (selected: Bool, select: () -> Void)?
 
     private var effectiveSelection: LibrarySort? {
-        folderOrdering?.selected == true ? nil : selection.limitingCriticRating(to: supportsCriticRating)
+        folderOrdering?.selected == true ? nil :
+            selection.limitingCriticRating(to: supportsCriticRating).limitingActivity(to: activityScope)
     }
 
     var body: some View {
@@ -24,6 +26,18 @@ struct LibrarySortMenu: View {
             Menu("Last Played") {
                 choice(.lastPlayed, title: "Oldest First")
                 choice(.lastPlayedDescending, title: "Most Recent First")
+            }
+            if activityScope == .movies || activityScope == .shows {
+                Menu("Play Count") {
+                    choice(.playCount, title: "Lowest First")
+                    choice(.playCountDescending, title: "Highest First")
+                }
+            }
+            if activityScope == .shows {
+                Menu("Date Episode Added") {
+                    choice(.dateEpisodeAdded, title: "Oldest First")
+                    choice(.dateEpisodeAddedDescending, title: "Most Recent First")
+                }
             }
             Menu("Runtime") {
                 choice(.runtime, title: "Shortest First")
