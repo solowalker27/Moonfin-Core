@@ -77,6 +77,7 @@ struct NativeSearchSections: Sendable {
     struct Group: Identifiable {
         let category: Category
         let matches: [Match]
+        var copiesByResult: [Match.ID: [Match]] = [:]
         var id: Category { category }
     }
 
@@ -101,13 +102,42 @@ struct NativeSearchSections: Sendable {
         }
     }
 
-    static func groups(titles: [Match], people: [Match], channels: [Match]) -> [Group] {
+    static func groups(titles: [Match], people: [Match], channels: [Match], foldLinkedJellyfinTitles: Bool = false) -> [Group] {
         var known = Set<Match.ID>()
         var matches: [Category: [Match]] = [:]
         for match in titles + people + channels where known.insert(match.id).inserted {
             matches[Category(type: match.item.type), default: []].append(match)
         }
-        return Category.allCases.compactMap { category in matches[category].map { Group(category: category, matches: $0) } }
+        return Category.allCases.compactMap { category in
+            guard let matches = matches[category] else { return nil }
+            if foldLinkedJellyfinTitles, category == .movies || category == .shows {
+                return foldLinkedTitles(matches, category: category)
+            }
+            return Group(category: category, matches: matches)
+        }
+    }
+
+    private static func foldLinkedTitles(_ matches: [Match], category: Category) -> Group {
+        var index = FederatedLibrary.CardIndex()
+        for match in matches {
+            if let session = match.session, session.kind == .jellyfin {
+                index.insert(.init(session: session, item: match.item))
+            }
+        }
+
+        var copies: [Match.ID: [Match]] = [:]
+        var folded = Set<Match.ID>()
+        for card in index.cards where card.copies.count > 1 {
+            let sessions = Set(card.copies.map(\.session.accountID))
+            guard sessions.count == card.copies.count else { continue }
+            let alternatives = card.copies.map { Match(item: $0.item, session: $0.session) }
+            if let first = alternatives.first {
+                copies[first.id] = alternatives
+                folded.formUnion(alternatives.dropFirst().map(\.id))
+            }
+        }
+        let visible = Array(matches.lazy.filter { !folded.contains($0.id) }.prefix(JellyfinGlobalSearch.visibleGroupLimit))
+        return Group(category: category, matches: visible, copiesByResult: copies)
     }
 
     static func channelMatches(_ term: String, in lineup: [Match]) -> [Match] {

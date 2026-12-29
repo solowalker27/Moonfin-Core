@@ -19,7 +19,10 @@ struct SearchView: View {
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var voiceSearch = NativeVoiceSearch.make()
+    @State private var searchCopies: SearchCopies?
+    @State private var chosenSearchCopy: (selection: SearchCopies, match: NativeSearchSections.Match)?
     #endif
     #if os(tvOS)
     @Environment(\.catalogOpenFullDetails) private var openFullDetails
@@ -104,8 +107,16 @@ struct SearchView: View {
     private var searchQuery: SearchQuery {
         let library = scopedLibrary
         let sources = library == nil && canSearchOtherServers && searchOtherOpenServers ? accounts.federatedSearchSources : []
+        #if os(iOS)
+        let includesProviderIDs = UIDevice.current.userInterfaceIdiom == .phone && mergeOpenServerLibraries
+            && sources.count > 1 && sources.allSatisfy { $0.kind == .jellyfin }
+            && accounts.active == catalog.server?.session
+        #else
+        let includesProviderIDs = false
+        #endif
         return SearchQuery(term: term, sources: sources, library: library, visibility: kidsModePolicy,
-                           channelSearchAllowed: library == nil && kidsModePolicy.allows(.liveTV))
+                           channelSearchAllowed: library == nil && kidsModePolicy.allows(.liveTV),
+                           includesProviderIDs: includesProviderIDs)
     }
 
     private struct SearchQuery: Equatable, Sendable {
@@ -114,7 +125,18 @@ struct SearchView: View {
         let library: CatalogSearchLibrary?
         let visibility: KidsModePolicy
         let channelSearchAllowed: Bool
+        let includesProviderIDs: Bool
     }
+
+    #if os(iOS)
+    private struct SearchCopies: Identifiable {
+        let id: NativeSearchSections.Match.ID
+        let matches: [NativeSearchSections.Match]
+        let request: SearchQuery
+        let category: ResultCategory?
+        let profileRevision: UUID
+    }
+    #endif
 
     #if os(tvOS)
     private struct JellyfinSuggestionRequest: Equatable {
@@ -195,6 +217,12 @@ struct SearchView: View {
             .onChange(of: searchQuery) { searchPlaylist = nil }
             .onChange(of: categorySelection) { searchPlaylist = nil }
             .onChange(of: accounts.activeProfileRevision) { searchPlaylist = nil }
+        #if os(iOS)
+            .onChange(of: searchQuery) { clearSearchCopies() }
+            .onChange(of: categorySelection) { clearSearchCopies() }
+            .onChange(of: accounts.activeProfileRevision) { clearSearchCopies() }
+            .sheet(item: $searchCopies, onDismiss: openChosenSearchCopy, content: searchCopiesPicker)
+        #endif
         #if os(tvOS)
             .onChange(of: contextPlaybackIsAtSearchRoot) { if !contextPlaybackIsAtSearchRoot { searchPlaylist = nil } }
             .sheet(item: $searchPlaylist, onDismiss: restoreSearchPlaylistFocus, content: searchPlaylistPicker)
@@ -211,7 +239,8 @@ struct SearchView: View {
         let groups = NativeSearchSections.groups(
             titles: visible(current[.titles]?.matches ?? [], excluding: relevantIDs),
             people: visible(current[.people]?.matches ?? [], excluding: relevantIDs),
-            channels: searchQuery.channelSearchAllowed ? visible(current[.channels]?.matches ?? [], excluding: relevantIDs) : []
+            channels: searchQuery.channelSearchAllowed ? visible(current[.channels]?.matches ?? [], excluding: relevantIDs) : [],
+            foldLinkedJellyfinTitles: searchQuery.includesProviderIDs
         )
         let requests = seerrQuery
         let ordinary = requests == seerrResults?.query ? seerrResults?.titles ?? [] : []
@@ -549,7 +578,7 @@ struct SearchView: View {
     private func resultGroup(_ group: NativeSearchSections.Group) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(group.category.rawValue).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-            resultCards(group.matches)
+            resultCards(group)
         }
         #if os(tvOS)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -557,9 +586,9 @@ struct SearchView: View {
         #endif
     }
 
-    @ViewBuilder private func resultCards(_ matches: [NativeSearchSections.Match]) -> some View {
+    @ViewBuilder private func resultCards(_ group: NativeSearchSections.Group) -> some View {
         #if os(tvOS)
-        if matches.count == 1, let match = matches.first {
+        if group.matches.count == 1, let match = group.matches.first {
             resultTile(match)
                 .containerRelativeFrame(.horizontal) { length, _ in
                     let available = max(CatalogLayout.gridMinimum, length - 2 * CatalogLayout.inset)
@@ -568,25 +597,34 @@ struct SearchView: View {
                     return (available - CGFloat(columns - 1) * spacing) / CGFloat(columns)
                 }
         } else {
-            resultGrid(matches)
+            resultGrid(group)
         }
         #else
-        resultGrid(matches)
+        resultGrid(group)
         #endif
     }
 
-    private func resultGrid(_ matches: [NativeSearchSections.Match]) -> some View {
+    private func resultGrid(_ group: NativeSearchSections.Group) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
-            ForEach(matches, content: resultTile)
+            ForEach(group.matches) { match in
+                resultTile(match, copies: group.copiesByResult[match.id] ?? [])
+            }
         }
     }
 
-    private func resultTile(_ match: NativeSearchSections.Match) -> some View {
+    private func resultTile(_ match: NativeSearchSections.Match, copies: [NativeSearchSections.Match] = []) -> some View {
         let foreignSession = match.session.flatMap { $0.accountID == accountID ? nil : $0 }
-        let playbackSource = contextPlaybackSource(for: match)
+        let playbackSource = copies.isEmpty ? contextPlaybackSource(for: match) : nil
+        let location = copies.isEmpty ? Text(match.session?.serverName ?? match.item.metadata) : Text("\(copies.count) servers")
         return VStack(alignment: .leading, spacing: 4) {
             MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item,
-                      boundsArtworkInteraction: playbackSource != nil) { item in
+                      boundsArtworkInteraction: playbackSource != nil || !copies.isEmpty) { item in
+                #if os(iOS)
+                if !copies.isEmpty {
+                    presentSearchCopies(for: match, copies: copies)
+                    return
+                }
+                #endif
                 remember(term)
                 if let foreignSession {
                     foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
@@ -605,9 +643,14 @@ struct SearchView: View {
             #if os(tvOS)
             .focused($focusedResult, equals: match.id)
             #endif
-            .accessibilityHint(match.session?.serverName ?? match.item.metadata)
-            .contentShape(playbackSource != nil ? .interaction : [], Rectangle())
+            .accessibilityHint(location)
+            .contentShape(playbackSource != nil || !copies.isEmpty ? .interaction : [], Rectangle())
             .contextMenu {
+                #if os(iOS)
+                if !copies.isEmpty {
+                    Button("Select Server", systemImage: "server.rack") { presentSearchCopies(for: match, copies: copies) }
+                }
+                #endif
                 if let playbackSource { contextPlaybackAction(for: match, source: playbackSource) }
                 if playbackSource == .libraryMovie, offersMovieMutations(for: match) {
                     movieMutationActions(for: match)
@@ -619,8 +662,8 @@ struct SearchView: View {
                     seriesActions(for: match)
                 }
             }
-            if !searchQuery.sources.isEmpty, let session = match.session {
-                Text(session.serverName)
+            if !searchQuery.sources.isEmpty, match.session != nil {
+                location
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -628,6 +671,72 @@ struct SearchView: View {
             }
         }
     }
+
+    #if os(iOS)
+    private func presentSearchCopies(for match: NativeSearchSections.Match, copies: [NativeSearchSections.Match]) {
+        let selection = SearchCopies(id: match.id, matches: copies, request: searchQuery,
+                                     category: categorySelection, profileRevision: accounts.activeProfileRevision)
+        guard canOpenSearchCopy(match, from: selection) else { return }
+        searchCopies = selection
+    }
+
+    private func searchCopiesPicker(_ selection: SearchCopies) -> some View {
+        NavigationStack {
+            List(selection.matches) { match in
+                if let server = match.session?.serverName {
+                    Button {
+                        guard searchCopies?.id == selection.id, canOpenSearchCopy(match, from: selection) else { return }
+                        chosenSearchCopy = (selection, match)
+                        searchCopies = nil
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Open on \(server)")
+                            Text(match.item.name).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityLabel(Text("Open on \(server)"))
+                    .accessibilityHint(Text(match.item.name))
+                }
+            }
+            .navigationTitle("Select Server")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: clearSearchCopies) }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func clearSearchCopies() {
+        chosenSearchCopy = nil
+        searchCopies = nil
+    }
+
+    private func canOpenSearchCopy(_ match: NativeSearchSections.Match, from selection: SearchCopies) -> Bool {
+        guard atCatalogRoot, selection.request.includesProviderIDs, selection.request == searchQuery,
+              selection.request == loadedQuery, selection.category == categorySelection,
+              selection.profileRevision == accounts.activeProfileRevision, accounts.active == catalog.server?.session,
+              let session = match.session, selection.request.sources.contains(session),
+              accounts.federatedSearchSources.contains(session), selection.matches.contains(where: { $0.id == match.id }) else {
+            return false
+        }
+        return responses[.titles]?.matches.contains { current in
+            current.id == match.id && current.session == session && current.item.type == match.item.type
+        } == true
+    }
+
+    private func openChosenSearchCopy() {
+        guard let chosen = chosenSearchCopy else { return }
+        chosenSearchCopy = nil
+        guard canOpenSearchCopy(chosen.match, from: chosen.selection), let session = chosen.match.session else { return }
+        remember(term)
+        if session == catalog.server?.session {
+            open(chosen.match.item)
+        } else {
+            foreignSelection = accounts.federatedTitleSelection(.init(session: session, item: chosen.match.item))
+        }
+    }
+    #endif
 
     private func contextPlaybackSource(for match: NativeSearchSections.Match) -> NativeMediaBarActivation.Source? {
         guard contextPlaybackIsAtSearchRoot else { return nil }
@@ -1188,7 +1297,8 @@ struct SearchView: View {
         }
 
         let loadTitles: FederatedSearch.Loader = { source, term in
-            try await MediaServer(session: source).searchTitles(term, includingSeriesProgress: source == seriesProgressSession) {
+            try await MediaServer(session: source).searchTitles(term, includingSeriesProgress: source == seriesProgressSession,
+                                                                includingProviderIDs: request.includesProviderIDs) {
                 request.visibility.allows($0)
             }
         }

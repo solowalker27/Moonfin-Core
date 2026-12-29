@@ -33,7 +33,7 @@ struct JellyfinGlobalSearch: Sendable {
         let types: [String]
     }
 
-    private static let visibleGroupLimit = 24
+    static let visibleGroupLimit = 24
     private static let groups: [ResultGroup] = {
         let types = MediaServer.searchItemTypes + ["AlbumArtist", "CollectionFolder", "UserView"]
         let requested = Dictionary(grouping: types) { Category(type: $0) }
@@ -90,12 +90,13 @@ struct JellyfinGlobalSearch: Sendable {
 }
 
 extension MediaServer {
-    func searchTitles(_ term: String, includingSeriesProgress: Bool = false,
+    func searchTitles(_ term: String, includingSeriesProgress: Bool = false, includingProviderIDs: Bool = false,
                       allowing isVisible: @escaping @Sendable (MediaItem) -> Bool) async throws -> [MediaItem] {
         guard session.kind == .jellyfin else { return try await page(.search(term)).items }
         guard let query = CatalogSearchTerm(term) else { throw MediaServerError.invalidURL }
         return try await JellyfinGlobalSearch().search(allowing: isVisible) { searchPage in
-            try await page(.jellyfinSearch(query, page: searchPage, includingSeriesProgress: includingSeriesProgress)).items
+            try await page(.jellyfinSearch(query, page: searchPage, includingSeriesProgress: includingSeriesProgress,
+                                         includingProviderIDs: includingProviderIDs)).items
         }
     }
 }

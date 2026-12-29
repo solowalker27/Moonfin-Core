@@ -3,6 +3,68 @@ import XCTest
 @testable import MoonfinNative
 
 final class NativeSearchSectionsTests: XCTestCase {
+    // test/viewmodels/search_view_model_multi_server_test.dart
+    func testJellyfinMergedSearchRequiresSameTypeProviderIdentityAndDistinctSources() {
+        func session(_ name: String, kind: ServerKind = .jellyfin) -> ServerSession {
+            ServerSession(baseURL: URL(string: "https://\(name).example.test")!, serverName: name, kind: kind,
+                          userID: name, userName: name, token: "fixture", deviceID: "native")
+        }
+        func title(_ id: String, _ type: String, _ providerIDs: [String: String], _ source: ServerSession) -> NativeSearchSections.Match {
+            .init(item: MediaItem(id: id, name: "Same name", type: type, providerIDs: providerIDs), session: source)
+        }
+        let here = session("here")
+        let there = session("there")
+        let third = session("third", kind: .emby)
+        let movie = title("movie", "Movie", ["Tmdb": " 3012 "], here)
+        let linkedMovie = title("movie-remote", "Movie", ["TMDB": "3012"], there)
+        let series = title("series", "Series", ["TMDB": "3012"], here)
+        let linkedSeries = title("series", "Series", ["tmdb": "3012"], there)
+        let sameLocalID = title("control", "Movie", ["Tmdb": "11"], here)
+        let sameForeignID = title("control", "Movie", ["Tmdb": "12"], there)
+        let placeholder = title("empty", "Movie", ["Tmdb": "0"], here)
+        let anonymous = title("empty", "Movie", ["Tmdb": "0"], there)
+        let foreignProvider = title("emby", "Movie", ["Tmdb": "3012"], third)
+        let sameSourceEdition = title("second-edition", "Movie", ["Tmdb": "3012"], here)
+        let results = [movie, linkedMovie, series, linkedSeries, sameLocalID, sameForeignID,
+                       placeholder, anonymous, foreignProvider]
+        let raw = NativeSearchSections.groups(titles: results, people: [], channels: [])
+        XCTAssertEqual(raw.first?.matches, [movie, linkedMovie, sameLocalID, sameForeignID, placeholder, anonymous, foreignProvider])
+        XCTAssertTrue(raw.allSatisfy { $0.copiesByResult.isEmpty })
+
+        let folded = NativeSearchSections.groups(titles: results, people: [], channels: [], foldLinkedJellyfinTitles: true)
+        XCTAssertEqual(folded.map(\.category), [.movies, .shows])
+        XCTAssertEqual(folded[0].matches, [movie, sameLocalID, sameForeignID, placeholder, anonymous, foreignProvider])
+        XCTAssertEqual(folded[0].copiesByResult, [movie.id: [movie, linkedMovie]])
+        XCTAssertEqual(folded[1].matches, [series])
+        XCTAssertEqual(folded[1].copiesByResult, [series.id: [series, linkedSeries]])
+
+        let ambiguous = NativeSearchSections.groups(titles: [movie, sameSourceEdition, linkedMovie], people: [], channels: [],
+                                                   foldLinkedJellyfinTitles: true)
+        XCTAssertEqual(ambiguous.first?.matches, [movie, sameSourceEdition, linkedMovie])
+        XCTAssertTrue(ambiguous.first?.copiesByResult.isEmpty == true)
+    }
+
+    func testJellyfinMergedSearchRequestsProviderIDsOnlyWhenOptedIn() throws {
+        let session = ServerSession(baseURL: URL(string: "https://movies.example.test")!, serverName: "Movies",
+                                    kind: .jellyfin, userID: "exact-viewer", userName: "Viewer", token: "fixture", deviceID: "native")
+        let server = MediaServer(session: session)
+        for page in [JellyfinGlobalSearch.Page.initial, .refill(["Series"])] {
+            let standard = try XCTUnwrap(server.request(for: .jellyfinSearch(.title("Orbit"), page: page)).url)
+            let merged = try XCTUnwrap(server.request(for: .jellyfinSearch(.title("Orbit"), page: page,
+                                                                          includingSeriesProgress: true,
+                                                                          includingProviderIDs: true)).url)
+            XCTAssertEqual(merged.path, "/Users/exact-viewer/Items")
+            let query = try XCTUnwrap(URLComponents(url: merged, resolvingAgainstBaseURL: false)?.queryItems)
+            XCTAssertEqual(query.first { $0.name == "SearchTerm" }?.value, "Orbit")
+            XCTAssertEqual(query.first { $0.name == "Limit" }?.value, String(page.limit))
+            XCTAssertEqual(query.first { $0.name == "IncludeItemTypes" }?.value, page.includedTypes)
+            XCTAssertEqual(query.first { $0.name == "ExcludeItemTypes" }?.value, page.excludedTypes)
+            XCTAssertEqual(Set(query.first { $0.name == "Fields" }?.value?.split(separator: ",").map(String.init) ?? []),
+                           ["Overview", "Genres", "RecursiveItemCount", "ProviderIds"])
+            XCTAssertFalse(standard.absoluteString.contains("ProviderIds"))
+        }
+    }
+
     // test/ui/widgets/focus/context_action_play_test.dart
     func testIPhoneSearchTVTitleContextUsesExactProfileAndSupportedResultType() throws {
         func session(_ kind: ServerKind, _ user: String) -> ServerSession {

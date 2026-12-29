@@ -2533,6 +2533,200 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Online Trailer"].exists)
     }
 
+    // The pinned global Search folds exact title copies only when its merged Library preference is active.
+    @MainActor
+    func testStockIPhoneJellyfinSearchChoosesOneExactMergedMovieOrSeriesCopy() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LINKED_SEARCH_"
+        guard let here = fixture[prefix + "ORIGIN_URL"].flatMap(URL.init(string:)), here.host() == "127.0.0.1",
+              let there = fixture[prefix + "OWNER_URL"].flatMap(URL.init(string:)), there.host() == "127.0.0.1",
+              let herePassword = fixture[prefix + "ORIGIN_PASSWORD"], let therePassword = fixture[prefix + "OWNER_PASSWORD"],
+              let key = fixture[prefix + "KEY"], let movieID = fixture[prefix + "MOVIE"], let seriesID = fixture[prefix + "SERIES"] else {
+            throw XCTSkip("Run with two disposable ordinary stock Jellyfin Search profiles.")
+        }
+
+        struct Receipt: Decodable {
+            struct Search: Decodable, Equatable {
+                let term: String
+                let parent: String?
+                let fields: [String]
+            }
+            let searches: [Search]
+            let details: [String]
+            let wrongViewer: Int
+            let writes: Int
+            let playback: Int
+        }
+        func receipt(_ server: URL) async throws -> Receipt {
+            var request = URLRequest(url: server.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let app = launchChooser()
+        defer { app.terminate() }
+        signIn(on: there, with: app, password: therePassword)
+        func openTab(_ name: String) {
+            let button = tab(name, in: app)
+            let bar = app.navigationBars[name]
+            for _ in 0..<4 where !button.isHittable { app.swipeDown() }
+            XCTAssertTrue(button.isHittable, app.debugDescription)
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if !bar.waitForExistence(timeout: 3) {
+                XCUIDevice.shared.press(.home)
+                app.activate()
+                tap(button)
+            }
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        openTab("Settings")
+        let switchAccount = app.buttons["Switch or Add Account"]
+        scrollTo(switchAccount, in: app)
+        tap(switchAccount)
+        signIn(on: here, with: app, password: herePassword)
+
+        func card(_ title: String) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+        }
+        let field = app.searchFields.firstMatch
+        let scope = app.buttons["catalog.search.scope"]
+        let category = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        let details = app.navigationBars["Details"]
+        let chooser = app.navigationBars["Select Server"]
+        let hereChoice = app.buttons["Open on Origin Search"]
+        let thereChoice = app.buttons["Open on Owner Search"]
+        let term = "Orbit"
+
+        func enterQuery() {
+            if field.value as? String != term {
+                tap(field)
+                field.typeText(term + "\n")
+            }
+        }
+        func closeSearchEditor() {
+            let close = app.navigationBars["Search"].buttons["Close"]
+            if close.exists {
+                tap(close)
+                XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+        }
+        func selectScope(_ title: String) {
+            // The active iPhone Search editor replaces the navigation toolbar.
+            closeSearchEditor()
+            XCTAssertTrue(scope.waitForExistence(timeout: 8), app.debugDescription)
+            tap(scope)
+            tap(app.buttons[title].firstMatch)
+            enterQuery()
+        }
+        func selectCategory(_ title: String) {
+            tap(category)
+            tap(app.buttons[title].firstMatch)
+        }
+
+        openTab("Search")
+        enterQuery()
+        XCTAssertTrue(card("Orbit Movie Here").waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(card("Orbit Movie There").exists)
+        selectScope("All Open Servers")
+        XCTAssertTrue(card("Orbit Movie There").waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(card("Orbit Movie Here").exists)
+        selectScope("Current Server")
+        XCTAssertTrue(card("Orbit Movie There").waitForNonExistence(timeout: 10), app.debugDescription)
+        let unmergedOwner = try await receipt(there)
+        XCTAssertTrue(unmergedOwner.searches.contains { $0.term == term && !$0.fields.contains("ProviderIds") })
+
+        closeSearchEditor()
+        openTab("Libraries")
+        tap(app.buttons["catalog.libraries.scope"])
+        tap(app.descendants(matching: .any)["Merge Movie and TV Libraries"].firstMatch)
+        openTab("Search")
+        enterQuery()
+        XCTAssertTrue(card("Orbit Movie Here").waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(card("Orbit Movie There").exists)
+        selectScope("All Open Servers")
+        selectCategory("Movies")
+        let pair = card("Orbit Movie Here")
+        XCTAssertTrue(pair.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(card("Orbit Movie There").exists)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Orbit Same Name")).count, 2)
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Orbit No Catalog Match G71")).count, 2)
+        XCTAssertFalse(card("Orbit Denied").exists)
+
+        let initialHere = try await receipt(here)
+        let initialThere = try await receipt(there)
+        for state in [initialHere, initialThere] {
+            XCTAssertTrue(state.searches.contains { $0.term == term && $0.parent == nil && $0.fields.contains("ProviderIds") })
+        }
+        tap(pair)
+        XCTAssertTrue(chooser.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(hereChoice.exists && thereChoice.exists)
+        tap(chooser.buttons["Cancel"])
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(pair.exists)
+        let canceledHere = try await receipt(here)
+        let canceledThere = try await receipt(there)
+        XCTAssertEqual(canceledHere.details, initialHere.details)
+        XCTAssertEqual(canceledThere.details, initialThere.details)
+
+        tap(pair)
+        tap(hereChoice)
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Orbit Movie Here"].exists)
+        XCTAssertFalse(app.staticTexts["Orbit Movie There"].exists)
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(pair.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, term)
+        XCTAssertEqual(category.value as? String, "Movies")
+        let afterLocal = try await receipt(here)
+        let stillOwner = try await receipt(there)
+        XCTAssertEqual(Set(afterLocal.details), [movieID])
+        XCTAssertEqual(stillOwner.details, canceledThere.details)
+        // Search may refresh on reappearance. Any refresh must preserve the exact authorized query.
+        for (current, before) in [(afterLocal, initialHere), (stillOwner, initialThere)] {
+            XCTAssertTrue(current.searches.starts(with: before.searches))
+            let refreshed = current.searches.dropFirst(before.searches.count)
+            XCTAssertLessThanOrEqual(refreshed.count, 1)
+            XCTAssertTrue(refreshed.allSatisfy { $0 == before.searches.last })
+        }
+
+        selectCategory("TV Shows")
+        let series = card("Orbit Series Here")
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card("Orbit Series There").exists)
+        tap(series)
+        tap(thereChoice)
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+        let confirmation = app.buttons["Open on Owner Search"]
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let dismissPopup = app.otherElements["PopoverDismissRegion"]
+        XCTAssertTrue(dismissPopup.waitForExistence(timeout: 8), app.debugDescription)
+        dismissPopup.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(confirmation.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        let declined = try await receipt(there)
+        XCTAssertEqual(declined.details, canceledThere.details)
+        XCTAssertFalse(details.exists)
+
+        tap(series)
+        tap(thereChoice)
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+        tap(confirmation)
+        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Orbit Series There"].exists)
+        XCTAssertFalse(app.staticTexts["Orbit Series Here"].exists)
+        let endedHere = try await receipt(here)
+        let endedThere = try await receipt(there)
+        XCTAssertEqual(Set(endedHere.details), [movieID])
+        XCTAssertEqual(Set(endedThere.details), [seriesID])
+        for state in [endedHere, endedThere] {
+            XCTAssertEqual(state.wrongViewer, 0)
+            XCTAssertEqual(state.writes, 0)
+            XCTAssertEqual(state.playback, 0)
+        }
+    }
+
     // The pinned merged browse groupings operate on the same authorized, deduplicated result set as flat browse.
     @MainActor
     func testStockIPhoneLinkedJellyfinGroupsMoviesAndSeriesByTheOwningProfile() async throws {

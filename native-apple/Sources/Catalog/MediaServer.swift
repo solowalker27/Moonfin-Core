@@ -164,7 +164,8 @@ struct MediaServer: Sendable {
         case items(parentID: String?, startIndex: Int, sort: LibrarySort, filter: LibraryFilter,
                    browseFilters: LibraryBrowseFilters? = nil)
         case search(String)
-        case jellyfinSearch(CatalogSearchTerm, page: JellyfinGlobalSearch.Page, includingSeriesProgress: Bool = false)
+        case jellyfinSearch(CatalogSearchTerm, page: JellyfinGlobalSearch.Page,
+                            includingSeriesProgress: Bool = false, includingProviderIDs: Bool = false)
         case jellyfinSearchSuggestions(String, parentID: String?)
         case librarySearch(String, scope: CatalogSearchLibrary, itemTypes: [String], includingSeriesProgress: Bool = false)
         case peopleSearch(String)
@@ -353,9 +354,9 @@ struct MediaServer: Sendable {
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"),
                 ("Recursive", "true"), ("Limit", "60"), ("Fields", cardFields),
                 ("IncludeItemTypes", Self.searchItemTypes.joined(separator: ",")))
-        case .jellyfinSearch(let term, let page, let includesSeriesProgress):
+        case .jellyfinSearch(let term, let page, let includesSeriesProgress, let includesProviderIDs):
             guard session.kind == .jellyfin else { throw MediaServerError.invalidURL }
-            let fields = includesSeriesProgress ? cardFields + ",RecursiveItemCount" : cardFields
+            let fields = cardFields + (includesSeriesProgress ? ",RecursiveItemCount" : "") + (includesProviderIDs ? ",ProviderIds" : "")
             return try get(items, term.parameter(title: "SearchTerm", studio: "Studios"),
                            ("Recursive", "true"), ("Limit", String(page.limit)), ("Fields", fields),
                            ("IncludeItemTypes", page.includedTypes), ("ExcludeItemTypes", page.excludedTypes))
