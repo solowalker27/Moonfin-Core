@@ -534,6 +534,28 @@ struct LiveTVClient {
         _ = try await server.send(channelFavoriteRequest(channelID, enabled: enabled))
     }
 
+    @MainActor
+    func standaloneGuideFavoriteChannel(in scope: LiveTVStandaloneGuideRecordingScope) async throws -> LiveTVItem {
+        try Task.checkCancellation()
+        guard session.kind == .jellyfin, scope.authorized(), !scope.channelID.isEmpty else {
+            throw LiveTVGuideProgramWatch.Unavailable.profile
+        }
+        let channel: LiveTVItem = try await exactLiveTVItemResponse(path: ["LiveTv", "Channels", scope.channelID])
+        try Task.checkCancellation()
+        guard scope.authorized() else { throw LiveTVGuideProgramWatch.Unavailable.profile }
+        guard channel.id == scope.channelID, channel.userData?.isFavorite != nil else {
+            throw LiveTVGuideProgramWatch.Unavailable.channel
+        }
+        return channel
+    }
+
+    @MainActor
+    func setStandaloneGuideChannelFavorite(in scope: LiveTVStandaloneGuideRecordingScope, enabled: Bool) async throws {
+        try Task.checkCancellation()
+        guard session.kind == .jellyfin, scope.authorized() else { throw LiveTVGuideProgramWatch.Unavailable.profile }
+        try await submitExactLiveTVUserData(channelFavoriteRequest(scope.channelID, enabled: enabled))
+    }
+
     func programs(channelID: String) async throws -> [LiveTVProgram] {
         let now = Date.now
         let end = now.addingTimeInterval(24 * 60 * 60)
@@ -677,7 +699,7 @@ struct LiveTVClient {
     }
 
     func recordedItem(id: String) async throws -> LiveTVRecordingDetails {
-        let recording: LiveTVRecordingDetails = try await exactRecordingResponse(path: ["LiveTv", "Recordings", id])
+        let recording: LiveTVRecordingDetails = try await exactLiveTVItemResponse(path: ["LiveTv", "Recordings", id])
         guard recording.item.id.caseInsensitiveCompare(id) == .orderedSame else {
             throw MediaServerError.invalidResponse
         }
@@ -689,14 +711,14 @@ struct LiveTVClient {
         guard let timerID = JellyfinActiveRecording.activeTimerID(in: recording) else {
             throw MediaServerError.invalidResponse
         }
-        let timer: LiveTVRecordingTimer = try await exactRecordingResponse(path: ["LiveTv", "Timers", timerID])
+        let timer: LiveTVRecordingTimer = try await exactLiveTVItemResponse(path: ["LiveTv", "Timers", timerID])
         guard let active = JellyfinActiveRecording(recording: recording, timer: timer, session: session) else {
             throw MediaServerError.invalidResponse
         }
         return active
     }
 
-    private func exactRecordingResponse<Value: Decodable>(path: [String]) async throws -> Value {
+    private func exactLiveTVItemResponse<Value: Decodable>(path: [String]) async throws -> Value {
         var request = try server.request(path: path, query: [URLQueryItem(name: "UserId", value: session.userID)])
         guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
             throw MediaServerError.invalidURL
@@ -739,15 +761,7 @@ struct LiveTVClient {
         guard let original = value(recording) else { throw MediaServerError.invalidResponse }
         if original == enabled { return recording }
 
-        var request = try server.request(for: endpoint(recording.item.id))
-        guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
-            throw MediaServerError.invalidURL
-        }
-        request.httpShouldHandleCookies = false
-        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
-        bytes.task.cancel()
-        guard response.url == url else { throw MediaServerError.invalidResponse }
-        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        try await submitExactLiveTVUserData(server.request(for: endpoint(recording.item.id)))
         try Task.checkCancellation()
         guard isCurrent() else { throw CancellationError() }
 
@@ -756,6 +770,18 @@ struct LiveTVClient {
         guard isCurrent() else { throw CancellationError() }
         guard value(updated) == enabled else { throw MediaServerError.invalidResponse }
         return updated
+    }
+
+    private func submitExactLiveTVUserData(_ request: URLRequest) async throws {
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
+            throw MediaServerError.invalidURL
+        }
+        var request = request
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        bytes.task.cancel()
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
     }
 
     func seriesTimers() async throws -> [LiveTVItem] {
@@ -1039,6 +1065,7 @@ struct LiveTVProgramView: View {
     var closeStandaloneGuide: (() -> Void)? = nil
     var onGuideRecordingChanged: (() -> Void)? = nil
     var onGuideFavoriteChanged: (() -> Void)? = nil
+    var onStandaloneGuideFavoriteChanged: ((LiveTVItem) -> Void)? = nil
     var allowsRecording = true
     var watchInProgress = false
     var watchAccessibilityIdentifier = ""
@@ -1129,8 +1156,13 @@ struct LiveTVProgramView: View {
                     .accessibilityIdentifier(watchAccessibilityIdentifier)
             }
             if let guideWatch, program.channelID == guideWatch.channelID {
-                LiveTVGuideFavoriteRow(client: client, scope: guideWatch, onFavoriteChanged: onGuideFavoriteChanged)
+                LiveTVGuideFavoriteRow(client: client, source: .player(guideWatch, onGuideFavoriteChanged))
             }
+            #if os(iOS)
+            if let scope = standaloneRecordingScope, scope.authorized(), program.channelID == scope.channelID {
+                LiveTVGuideFavoriteRow(client: client, source: .standalone(scope, onStandaloneGuideFavoriteChanged))
+            }
+            #endif
             if allowsRecording { recordingRows }
         }
         .navigationTitle(program.name)

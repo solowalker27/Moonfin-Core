@@ -3953,6 +3953,168 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.invalidRequests, 0)
     }
 
+    // test/viewmodels/live_tv_guide_view_model_test.dart applies a Favorite change to the selected channel.
+    @MainActor
+    func testStockJellyfinStandaloneGuideFavoritesOnlyTheSelectedAiringChannel() async throws {
+        struct Fixture: Decodable {
+            let selected: String
+            let neighbor: String
+            let title: String
+            let channel: String
+            let viewer: String
+        }
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let method: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let viewer: String?
+                let favorite: Bool?
+            }
+
+            struct Window: Decodable, Equatable {
+                let start: String
+                let end: String
+            }
+
+            let reads: [Event]
+            let writes: [Event]
+            let guide: [Window]
+            let playback: [Event]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["MOONFIN_GUIDE_STOCK_FAVORITE_URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = env["MOONFIN_GUIDE_STOCK_FAVORITE_KEY"], let password = env["MOONFIN_GUIDE_STOCK_FAVORITE_PASSWORD"],
+              let raw = env["MOONFIN_GUIDE_STOCK_FAVORITE_AIRING"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin standalone Guide Favorites fixture.")
+        }
+        let stock = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+        let channelPath = "/LiveTv/Channels/" + stock.selected
+        let favoritePath = "/UserFavoriteItems/" + stock.selected
+
+        func receipt(_ phase: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: url.absoluteString,
+                             username: "guide-viewer", password: password)
+        defer { app.terminate() }
+        let libraries = app.navigationBars["Libraries"]
+        let libraryTab = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(libraryTab.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<3 where !libraries.exists {
+            let window = app.windows.firstMatch
+            let frame = libraryTab.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).tap()
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraries.exists, app.debugDescription)
+        tap(app.buttons["Live TV"].firstMatch)
+        tap(app.buttons["Program Guide"])
+        chooseStandaloneGuideGrid(in: app)
+
+        let schedule = app.scrollViews["liveGuide.standalone.schedule"]
+        let selected = schedule.buttons["liveGuide.channel." + stock.selected].firstMatch
+        let neighbor = schedule.buttons["liveGuide.channel." + stock.neighbor].firstMatch
+        let card = schedule.buttons[stock.title + ", " + stock.channel].firstMatch
+        let title = app.navigationBars[stock.title].firstMatch
+        let favorite = app.buttons["liveGuide.standalone.favoriteChannel"].firstMatch
+        let watch = app.buttons["Watch Live"].firstMatch
+        let filter = "liveGuide.standalone.filter"
+
+        func open(expect label: String) {
+            XCTAssertTrue(card.waitForExistence(timeout: 8) && card.isHittable, app.debugDescription)
+            tap(card)
+            XCTAssertTrue(title.waitForExistence(timeout: 8) && watch.exists, app.debugDescription)
+            XCTAssertTrue(favorite.wait(for: \.label, toEqual: label, timeout: 8), app.debugDescription)
+        }
+
+        func backIfNeeded() {
+            if title.exists {
+                let back = title.buttons["BackButton"].firstMatch
+                tap(back.exists ? back : title.buttons.firstMatch)
+            }
+            XCTAssertTrue(schedule.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func verifyMutation(_ state: Receipt, since before: Receipt, method: String, value: Bool) throws {
+            let writes = state.writes.dropFirst(before.writes.count)
+            XCTAssertEqual(writes.count, 1)
+            let write = try XCTUnwrap(writes.first)
+            XCTAssertEqual(write.method, method)
+            XCTAssertEqual(write.path, favoritePath)
+            XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+            let reads = state.reads.dropFirst(before.reads.count).filter {
+                $0.path == channelPath && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+            }
+            XCTAssertTrue(reads.contains { $0.favorite == !value })
+            XCTAssertEqual(reads.last?.favorite, value)
+            XCTAssertTrue(state.playback.isEmpty)
+        }
+
+        XCTAssertTrue(selected.waitForExistence(timeout: 8) && neighbor.exists, app.debugDescription)
+        let initial = try await receipt()
+        let guideWindow = try XCTUnwrap(initial.guide.first)
+        open(expect: "Favorite Channel")
+        backIfNeeded()
+        let cancelled = try await receipt()
+        XCTAssertTrue(cancelled.writes.isEmpty && cancelled.playback.isEmpty)
+
+        open(expect: "Favorite Channel")
+        _ = try await receipt("deny-channel", method: "POST")
+        tap(favorite)
+        let refused = app.alerts["Favorite Channel"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 8), app.debugDescription)
+        tap(refused.buttons["OK"])
+        XCTAssertTrue(favorite.exists && favorite.label == "Favorite Channel", app.debugDescription)
+        let denied = try await receipt()
+        XCTAssertTrue(denied.writes.isEmpty && denied.playback.isEmpty)
+        XCTAssertTrue(denied.reads.dropFirst(cancelled.reads.count).contains {
+            $0.path == channelPath && $0.viewer == stock.viewer && $0.status == 403 && $0.authorized
+        })
+
+        _ = try await receipt("allow-channel", method: "POST")
+        tap(favorite)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Unfavorite Channel", timeout: 8), app.debugDescription)
+        let added = try await receipt()
+        try verifyMutation(added, since: denied, method: "POST", value: true)
+        backIfNeeded()
+
+        selectGuideFilter("Favorites", identifier: filter, in: app)
+        XCTAssertTrue(selected.waitForExistence(timeout: 8) && neighbor.exists, app.debugDescription)
+        open(expect: "Unfavorite Channel")
+        tap(favorite)
+        let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !title.exists || (favorite.exists && favorite.label == "Favorite Channel")
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [settled], timeout: 8), .completed, app.debugDescription)
+        backIfNeeded()
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 8) && !selected.exists, app.debugDescription)
+        let removed = try await receipt()
+        try verifyMutation(removed, since: added, method: "DELETE", value: false)
+
+        selectGuideFilter("All", identifier: filter, in: app)
+        XCTAssertTrue(selected.waitForExistence(timeout: 8) && neighbor.exists, app.debugDescription)
+        open(expect: "Favorite Channel")
+        backIfNeeded()
+        let final = try await receipt()
+        XCTAssertEqual(final.writes.count, 2)
+        XCTAssertTrue(final.playback.isEmpty)
+        XCTAssertTrue(final.guide.allSatisfy { $0 == guideWindow })
+    }
+
     @MainActor
     func testStandaloneGuideFavoritesLoadsOnlyTheMissingConfirmedOffPageChannel() async throws {
         let environment = ProcessInfo.processInfo.environment

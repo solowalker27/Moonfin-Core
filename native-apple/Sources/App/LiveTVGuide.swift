@@ -72,8 +72,8 @@ struct LiveTVGuideProgramPage {
         let channelIDs: [String]
     }
 
-    let identity: Identity
-    let channels: [LiveTVItem]
+    private(set) var identity: Identity
+    private(set) var channels: [LiveTVItem]
     let id = UUID()
     private let authorizedIDs: Set<String>
     private(set) var cells: [String: [LiveTVGuideCell]] = [:]
@@ -90,6 +90,16 @@ struct LiveTVGuideProgramPage {
 
     func favoriteChannelIDs(orderedBy sort: LiveTVChannelSort) -> [String] {
         sort.ordered(channels.filter(\.isFavorite)).map(\.id)
+    }
+
+    mutating func confirmFavorite(_ channel: LiveTVItem, lineupRevision: Int) -> Bool {
+        guard let index = channels.firstIndex(where: { $0.id == channel.id }), channel.userData?.isFavorite != nil else {
+            return false
+        }
+        channels[index].userData = channel.userData
+        identity = Identity(accountID: identity.accountID, window: identity.window,
+                            recordingRevision: identity.recordingRevision, lineupRevision: lineupRevision)
+        return true
     }
 
     func nextBatch(in orderedIDs: [String], limit: Int? = nil) -> Batch? {
@@ -710,37 +720,67 @@ final class LiveTVChannelFavoriteCoordinator {
     }
 
     func perform(_ operation: Operation, client: LiveTVClient, scope: LiveTVGuideProgramWatch) async -> Bool {
-        guard self.operation == operation else { return false }
+        let updated = await perform(operation, read: {
+            let channel = try await scope.confirmedChannel {
+                try await client.channels(cachePolicy: .reloadIgnoringLocalCacheData)
+            }
+            try scope.requireAuthorization()
+            return channel
+        }, write: { channel, desired in
+            try await client.setChannelFavorite(channel.id, enabled: desired)
+        })
+        return updated != nil
+    }
+
+    func perform(_ operation: Operation, client: LiveTVClient, scope: LiveTVStandaloneGuideRecordingScope) async -> LiveTVItem? {
+        await perform(operation, read: {
+            try await client.standaloneGuideFavoriteChannel(in: scope)
+        }, write: { _, desired in
+            try await client.setStandaloneGuideChannelFavorite(in: scope, enabled: desired)
+        })
+    }
+
+    private func perform(_ operation: Operation, read: () async throws -> LiveTVItem,
+                         write: (LiveTVItem, Bool) async throws -> Void) async -> LiveTVItem? {
+        guard self.operation == operation else { return nil }
         defer { self.operation = nil }
-        let readLineup = { try await client.channels(cachePolicy: .reloadIgnoringLocalCacheData) }
         do {
             if case .set(let desired) = operation {
-                let channel = try await scope.confirmedChannel(in: readLineup)
-                try scope.requireAuthorization()
+                let channel = try await read()
                 guard favorite.beginChange(to: desired, current: channel.isFavorite) else {
-                    if case .confirmed = favorite { return true }
-                    return false
+                    if case .confirmed = favorite { return channel }
+                    return nil
                 }
-                try await client.setChannelFavorite(channel.id, enabled: desired)
+                try await write(channel, desired)
             }
-            let channel = try await scope.confirmedChannel(in: readLineup)
-            try scope.requireAuthorization()
+            let channel = try await read()
             let confirmed = favorite.acceptReadback(channel.isFavorite)
-            return operation != .load && confirmed
+            return operation != .load && confirmed ? channel : nil
         } catch where Task.isCancelled {
-            return false
+            return nil
         } catch {
-            if case .awaitingReadback = favorite { return false }
+            if case .awaitingReadback = favorite { return nil }
             self.error = error.localizedDescription
-            return false
+            return nil
         }
     }
 }
 
 struct LiveTVGuideFavoriteRow: View {
+    enum Source {
+        case player(LiveTVGuideProgramWatch, (() -> Void)?)
+        case standalone(LiveTVStandaloneGuideRecordingScope, ((LiveTVItem) -> Void)?)
+
+        var identifierPrefix: String {
+            switch self {
+            case .player: "playback.guide."
+            case .standalone: "liveGuide.standalone."
+            }
+        }
+    }
+
     let client: LiveTVClient
-    let scope: LiveTVGuideProgramWatch
-    let onFavoriteChanged: (() -> Void)?
+    let source: Source
 
     @State private var coordinator = LiveTVChannelFavoriteCoordinator()
 
@@ -762,7 +802,7 @@ struct LiveTVGuideFavoriteRow: View {
                     }
                 }
                 .disabled(coordinator.operation != nil)
-                .accessibilityIdentifier("playback.guide.favoriteChannel")
+                .accessibilityIdentifier(source.identifierPrefix + "favoriteChannel")
                 .accessibilityValue(isFavorite ? "Favorite" : "Not a favorite")
             case .awaitingReadback:
                 Text("Favorite change pending").foregroundStyle(.secondary)
@@ -775,9 +815,17 @@ struct LiveTVGuideFavoriteRow: View {
             Button("OK", role: .cancel) { coordinator.error = nil }
         } message: { Text(coordinator.error ?? "") }
         .task(id: coordinator.operation) {
-            if let operation = coordinator.operation,
-               await coordinator.perform(operation, client: client, scope: scope) {
-                onFavoriteChanged?()
+            guard let operation = coordinator.operation else { return }
+            switch source {
+            case .player(let scope, let onChange):
+                if await coordinator.perform(operation, client: client, scope: scope) {
+                    onChange?()
+                }
+            case .standalone(let scope, let onChange):
+                if let channel = await coordinator.perform(operation, client: client, scope: scope),
+                   !Task.isCancelled, scope.authorized() {
+                    onChange?(channel)
+                }
             }
         }
     }
@@ -785,7 +833,7 @@ struct LiveTVGuideFavoriteRow: View {
     private var refreshButton: some View {
         Button("Refresh Favorite Status", systemImage: "arrow.clockwise", action: coordinator.refresh)
             .disabled(coordinator.operation != nil)
-            .accessibilityIdentifier("playback.guide.refreshFavorite")
+            .accessibilityIdentifier(source.identifierPrefix + "refreshFavorite")
     }
 }
 
@@ -836,6 +884,7 @@ struct LiveTVGuideView: View {
     @State private var error: String?
     @State private var guideChannels: [LiveTVItem]?
     @State private var loadedLineupRevision: Int?
+    @State private var standaloneFavoriteRevision = 0
     @State private var loadingPage: UUID?
     @State private var nextBatch: LiveTVGuideProgramPage.Batch?
     @State private var categoryPage: LiveTVGuideCategoryPage?
@@ -934,10 +983,12 @@ struct LiveTVGuideView: View {
         let read: ProgramRead
     }
 
+    private var currentLineupRevision: Int { lineupRevision + standaloneFavoriteRevision }
+
     private var loadIdentity: LoadIdentity {
         let identity = LiveTVGuideProgramPage.Identity(accountID: client.session.accountID, window: window,
                                                        recordingRevision: recordingRevision + standaloneRecordingRevision,
-                                                       lineupRevision: lineupRevision)
+                                                       lineupRevision: currentLineupRevision)
         if currentChannelID == nil, filteredChannelAuthorization != nil {
             if filter == .all { return LoadIdentity(page: identity, read: .all(channelSort)) }
             if filter == .favorites { return LoadIdentity(page: identity, read: .favorites(channelSort)) }
@@ -986,7 +1037,7 @@ struct LiveTVGuideView: View {
         if filter == .all {
             return page.isComplete || error == nil ? page : nil
         }
-        guard loadedLineupRevision == lineupRevision else { return nil }
+        guard loadedLineupRevision == currentLineupRevision else { return nil }
         if case .favorites(let sort) = loadIdentity.read {
             return page.favoriteChannelIDs(orderedBy: sort).allSatisfy { page.cells[$0] != nil } ? page : nil
         }
@@ -1050,7 +1101,7 @@ struct LiveTVGuideView: View {
             }
         }
         .task(id: loadIdentity) {
-            await load(window, refreshChannels: loadedLineupRevision != lineupRevision)
+            await load(window, refreshChannels: loadedLineupRevision != currentLineupRevision)
         }
         .task(id: nextBatch) { await loadNextBatch(nextBatch) }
         .task(id: nextCategoryBatch) { await loadNextCategoryBatch(nextCategoryBatch) }
@@ -1378,7 +1429,7 @@ struct LiveTVGuideView: View {
 
     private func standaloneFocusedDetails(at now: Date) -> LiveTVGuideFocusDetails? {
         guard authorizesFilteredChannelWatch?() == true, let focusedTarget, let page = visiblePage,
-              page.identity == loadIdentity.page, loadedLineupRevision == lineupRevision else { return nil }
+              page.identity == loadIdentity.page, loadedLineupRevision == currentLineupRevision else { return nil }
         return LiveTVGuideFocusDetails(target: focusedTarget, channels: displayedChannels(in: page),
                                        cells: page.cells[focusedTarget.channelID] ?? [], filter: filter, at: now)
     }
@@ -1395,7 +1446,7 @@ struct LiveTVGuideView: View {
 
     private func focusedDetails(at now: Date) -> LiveTVGuideFocusDetails? {
         guard authorizesChannelWatch?() == true, let focusedTarget, let page, page.window == window,
-              loadedLineupRevision == lineupRevision else { return nil }
+              loadedLineupRevision == currentLineupRevision else { return nil }
         return LiveTVGuideFocusDetails(target: focusedTarget, channels: page.channels,
                                        cells: page.cells[focusedTarget.channelID] ?? [], at: now)
     }
@@ -1654,7 +1705,19 @@ struct LiveTVGuideView: View {
                           closeStandaloneGuide: closeStandalone, onGuideRecordingChanged: {
                               if currentChannelID == nil { standaloneRecordingRevision += 1 }
                               onRecordingChanged?()
-                          }, onGuideFavoriteChanged: onFavoriteChanged)
+                          }, onGuideFavoriteChanged: onFavoriteChanged,
+                          onStandaloneGuideFavoriteChanged: applyConfirmedStandaloneFavorite)
+    }
+
+    private func applyConfirmedStandaloneFavorite(_ channel: LiveTVItem) {
+        guard standaloneRecordingScope(for: channel.id)?.authorized() == true,
+              let index = guideChannels?.firstIndex(where: { $0.id == channel.id }),
+              var page, page.window == window, page.identity.accountID == client.session.accountID,
+              page.confirmFavorite(channel, lineupRevision: currentLineupRevision + 1) else { return }
+        guideChannels?[index].userData = channel.userData
+        standaloneFavoriteRevision += 1
+        loadedLineupRevision = currentLineupRevision
+        self.page = page
     }
 
     private func channelRow(_ channel: LiveTVItem, cells: [LiveTVGuideCell], rail: LiveTVGuideChannelRail) -> some View {
