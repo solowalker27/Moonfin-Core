@@ -22,6 +22,8 @@ TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
         "testStockJellyfinIPhoneSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
 EPISODE_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
               "testStockJellyfinIPhoneSearchEpisodeAddsOnlyTheSelectedLeafToThePrivatePlaylist")
+DETAILS_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+              "testStockJellyfinIPhoneEpisodeDetailCardsUseOnlyTheSelectedChildren")
 CREATE_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
              "testStockJellyfinIPhoneSearchCreatesPrivatePlaylistsWithExactlyOneMovieOrEpisode")
 TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
@@ -55,7 +57,7 @@ def arrange_episode_choices(root, administrator, viewer, viewer_id):
     raise RuntimeError("Stock Jellyfin did not index the exact searchable playlist Episodes.")
 
 
-def prepare(root, address, *, search_person, episode, create_playlists):
+def prepare(root, address, *, search_person, episode, create_playlists, episode_details=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     configuration = admin.request("/System/Configuration")
@@ -74,7 +76,37 @@ def prepare(root, address, *, search_person, episode, create_playlists):
 
     movies = (arrange_episode_choices(root, admin, viewer, viewer_id) if episode
               else BROWSE["arrange_library_card_play"](root, admin, viewer, viewer_id, search_person=search_person))
-    lists, initial, snapshot = BROWSE["arrange_library_card_playlists"](address, admin, viewer, viewer_id, movies)
+    peer_account = BROWSE["ordinary_peer"](address, admin, viewer_id) if episode_details else None
+    lists, initial, snapshot = BROWSE["arrange_library_card_playlists"](
+        address, admin, viewer, viewer_id, movies, peer_account=peer_account)
+    details = None
+    if peer_account is not None:
+        peer, _ = peer_account
+        target, adjacent = (viewer.request(f"/Users/{viewer_id}/Items/{movies[key]}?Fields=MediaSources")
+                            for key in ("RESUME", "FRESH"))
+        series = viewer.request(f"/Users/{viewer_id}/Items/{target['SeriesId']}")
+        season = viewer.request(f"/Users/{viewer_id}/Items/{target['SeasonId']}")
+        library, = [row for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"] if row["Name"] == "Search TV Titles"]
+        assert library["CollectionType"] == "tvshows"
+        assert season["SeriesId"] == adjacent["SeriesId"] == target["SeriesId"] == series["Id"]
+        assert target["SeasonId"] == adjacent["SeasonId"] == season["Id"]
+        assert series["Type"] == "Series" and season["Type"] == "Season"
+        parent_listing = viewer.request(f"/Shows/{series['Id']}/Episodes?UserId={viewer_id}&SeasonId={season['Id']}")["Items"]
+        assert {target["Id"], adjacent["Id"]} <= {entry["Id"] for entry in parent_listing}
+        fixture = {key: dict(id=row["Id"], title=row["Name"]) for key, row in
+                   (("series", series), ("season", season), ("target", target), ("adjacent", adjacent), ("library", library))}
+        for key, row in (("target", target), ("adjacent", adjacent)):
+            fixture[key]["source"] = row["MediaSources"][0]["Id"]
+        peer.request(f"/UserItems/{target['Id']}/UserData", "POST", {"PlaybackPositionTicks": 350_000_000})
+        peer.request(f"/UserFavoriteItems/{adjacent['Id']}", "POST")
+
+        def episode_snapshot():
+            def state(account, item):
+                row = account.request(f"/UserItems/{item['Id']}/UserData")
+                return dict(position=row["PlaybackPositionTicks"], favorite=row["IsFavorite"], watched=row["Played"])
+            return dict(target=state(viewer, target), adjacent=state(viewer, adjacent),
+                        peerTarget=state(peer, target), peerAdjacent=state(peer, adjacent))
+        details = (fixture, episode_snapshot)
     changing = "/Playlists/" + lists["OTHER_PLAYLIST"]
 
     def set_visibility(open_access):
@@ -87,9 +119,10 @@ def prepare(root, address, *, search_person, episode, create_playlists):
         assert updated.get("OpenAccess", updated.get("IsPublic")) is open_access
         assert snapshot()["other"] == initial["other"]
 
-    # Verify the fixture can revoke private eligibility on stock before the application opens the picker.
-    set_visibility(True)
-    set_visibility(False)
+    if not episode_details:
+        # The Search fixtures also check restoring private eligibility before opening the picker.
+        set_visibility(True)
+        set_visibility(False)
     creation = None
     if create_playlists:
         # Movies already hard-link the first template; clear its temporary name before creating Episodes.
@@ -119,7 +152,7 @@ def prepare(root, address, *, search_person, episode, create_playlists):
 
         creation = (episodes, created_playlist)
 
-    return admin, (viewer_id, username, password), movies, lists, initial, snapshot, set_visibility, creation
+    return admin, (viewer_id, username, password), movies, lists, initial, snapshot, set_visibility, creation, details
 
 
 class SearchPlaylistRelay(BROWSE["SearchMoviePlaybackRelay"], BROWSE["TVLibraryCardPlaylistRelay"]):
@@ -136,6 +169,10 @@ class SearchPlaylistRelay(BROWSE["SearchMoviePlaybackRelay"], BROWSE["TVLibraryC
             server.receipt["changedStock"] = True
             body = json.dumps(server.receipt).encode()
         return self.reply(200, body)
+
+
+class DetailsEpisodeCardRelay(SearchPlaylistRelay, BROWSE["IPhoneLibraryMovieActionsRelay"]):
+    pass
 
 
 class CreatePlaylistRelay(SearchPlaylistRelay):
@@ -185,12 +222,47 @@ def verify(receipt, movies, lists):
             for read in receipt["playlistReads"] if read["path"] == path] == [True, True]
 
 
+def verify_details(receipt, fixture, lists):
+    assert receipt["changedStock"] and receipt["wrongViewer"] == 0
+    initially, finally_ = (receipt[key] for key in ("beforeEpisodes", "afterEpisodes"))
+    assert finally_["peerTarget"] == initially["peerTarget"]
+    assert finally_["peerAdjacent"] == initially["peerAdjacent"]
+    assert finally_["target"]["favorite"] is True and finally_["target"]["watched"] is False
+    assert finally_["adjacent"]["favorite"] is False and finally_["adjacent"]["watched"] is False
+    target, adjacent = fixture["target"]["id"], fixture["adjacent"]["id"]
+    checked = [(row["endpoint"], row["method"], row["item"]) for row in receipt["mutationWrites"]]
+    assert checked == [
+        ("/UserFavoriteItems", "POST", target),
+        ("/UserPlayedItems", "POST", adjacent),
+        ("/UserPlayedItems", "DELETE", adjacent),
+    ]
+    for row in receipt["mutationWrites"]:
+        assert row["authorized"] and 200 <= row["status"] < 300
+        assert row["readback"]["peerTarget"] == initially["peerTarget"]
+        assert row["readback"]["peerAdjacent"] == initially["peerAdjacent"]
+    initial, final = (receipt[key] for key in ("initialMembership", "finalMembership"))
+    assert final["selected"] == [*initial["selected"], target]
+    for key in ("other", "public", "peer"):
+        assert final[key] == initial[key]
+    write, = receipt["writes"]
+    path = f"/Playlists/{lists['PLAYLIST']}/Items"
+    assert write["path"] == path and write["item"] == target and write["authorized"] and write["status"] == 204
+    assert write["readback"]["selected"] == final["selected"]
+    assert [(read["authorized"], read["status"]) for read in receipt["playlistReads"]
+            if read["path"] == path] == [(True, 200), (True, 200)]
+    transport = receipt["transport"]
+    for event in ("start", "stop"):
+        assert [row["item"] for row in transport if row["event"] == event] == [target, adjacent]
+    assert all(row["item"] in {target, adjacent} and row["authorized"] for row in transport)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--episode", action="store_true", help="Only verify the Episode playlist workflow.")
+    mode.add_argument("--episode-details", action="store_true", help="Verify the iPhone Episode Details card commands.")
     mode.add_argument("--create", action="store_true", help="Only verify private create with a Movie or Episode seed.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
@@ -198,7 +270,9 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    operation = "create" if args.create else ("episode" if args.episode else "movie")
+    if args.episode_details and args.platform != "iphone":
+        parser.error("--episode-details requires iPhone.")
+    operation = "details-episode" if args.episode_details else "create" if args.create else "episode" if args.episode else "movie"
     with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-{operation}-playlist-",
                             dir=args.receipt.resolve().parent) as temporary:
         root = Path(temporary)
@@ -212,10 +286,11 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            admin, (owner, user, password), movies, lists, initial, snapshot, set_visibility, creation = prepare(
-                root, address, search_person=args.platform == "tvos", episode=args.episode, create_playlists=args.create)
+            admin, (owner, user, password), movies, lists, initial, snapshot, set_visibility, creation, details = prepare(
+                root, address, search_person=args.platform == "tvos", episode=args.episode or args.episode_details,
+                create_playlists=args.create, episode_details=args.episode_details)
             print("Stock Jellyfin " + admin.request("/System/Info/Public")["Version"], flush=True)
-            handler = CreatePlaylistRelay if args.create else SearchPlaylistRelay
+            handler = DetailsEpisodeCardRelay if args.episode_details else CreatePlaylistRelay if args.create else SearchPlaylistRelay
             with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -236,6 +311,12 @@ def main():
                 relay.receipt = dict(initialMembership=initial, pages=[], heldPages=0, outsidePages=0, serverSearches=0,
                                      wrongViewer=0, details=[], lists=[], playlistReads=[], writes=[], transport=[],
                                      changedStock=False)
+                if details is not None:
+                    fixture, relay.action_readback = details
+                    relay.movie_ids.update(fixture[key]["id"] for key in ("season", "series"))
+                    relay.resume_id, relay.fresh_id, relay.private_playlist = movies["RESUME"], movies["FRESH"], lists["PLAYLIST"]
+                    relay.owned = fixture["library"]["id"]
+                    relay.receipt.update(beforeEpisodes=relay.action_readback(), mutationWrites=[], stock=fixture)
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 prefix = "TEST_RUNNER_MOONFIN_SEARCH_MOVIE_PLAYLIST_"
@@ -245,6 +326,8 @@ def main():
                 if args.episode:
                     env.update({prefix + "MODE": "episode",
                                 "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_EPISODE_PARENT": movies["EPISODE_PARENT"]})
+                if details is not None:
+                    env.update({prefix + "MODE": "episode-details", prefix + "STOCK": json.dumps(fixture)})
                 if args.create:
                     env.update({prefix + "MODE": "create",
                                 "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_CREATE_EPISODE": episodes["RESUME"],
@@ -261,7 +344,7 @@ def main():
                         "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": owner,
                     })
                 else:
-                    selector = CREATE_UI if args.create else (EPISODE_UI if args.episode else TEST)
+                    selector = DETAILS_UI if args.episode_details else CREATE_UI if args.create else EPISODE_UI if args.episode else TEST
                     scheme, tests = "MoonfinNative", (selector,)
                 try:
                     subprocess.run([
@@ -278,8 +361,12 @@ def main():
                     relay.shutdown()
                     thread.join()
                     relay.receipt["finalMembership"] = snapshot()
+                    if details is not None:
+                        relay.receipt["afterEpisodes"] = relay.action_readback()
                     args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
-                if args.create:
+                if details is not None:
+                    verify_details(relay.receipt, fixture, lists)
+                elif args.create:
                     verify_creation(relay.receipt, movies, episodes)
                 else:
                     verify(relay.receipt, movies, lists)

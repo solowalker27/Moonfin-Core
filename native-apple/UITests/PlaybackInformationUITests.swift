@@ -1578,6 +1578,355 @@ final class PlaybackInformationUITests: XCTestCase {
 
     // The pinned Episode Search menu passes a single leaf ID to Add to Playlist.
     @MainActor
+    func testStockJellyfinIPhoneEpisodeDetailCardsUseOnlyTheSelectedChildren() async throws {
+        struct Stock: Decodable {
+            struct Item: Decodable {
+                let id: String
+                let title: String
+                let source: String?
+            }
+            let series: Item
+            let season: Item
+            let target: Item
+            let adjacent: Item
+            let library: Item
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct Write: Decodable {
+                let method: String
+                let path: String
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+            struct Mutation: Decodable {
+                let method: String
+                let endpoint: String
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+            let details: [SearchPlaybackReceipt.Detail]
+            let writes: [Write]
+            let mutationWrites: [Mutation]
+            let playlistReads: [Read]
+            let transport: [TransportReport]
+            let changedStock: Bool
+            let wrongViewer: Int
+        }
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_SEARCH_MOVIE_PLAYLIST_"
+        guard fixture[prefix + "MODE"] == "episode-details",
+              let address = fixture[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture[prefix + "KEY"], let user = fixture[prefix + "USER"],
+              let password = fixture[prefix + "PASSWORD"], let raw = fixture[prefix + "STOCK"],
+              let destination = fixture[prefix + "PLAYLIST"], let stale = fixture[prefix + "OTHER_PLAYLIST"],
+              let publicID = fixture[prefix + "PUBLIC_PLAYLIST"], let peer = fixture[prefix + "PEER_PLAYLIST"] else {
+            throw XCTSkip("Run the disposable stock iPhone Episode Details card commands fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let target = stock.target
+        let fresh = stock.adjacent
+
+        func control(_ path: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func observed(_ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(10)
+            var receipt = try await control()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await control()
+            }
+            XCTAssertTrue(predicate(receipt))
+            return receipt
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES", "-applyEDL", "NO", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+        let back = app.buttons["BackButton"].firstMatch
+        let details = app.navigationBars["Details"]
+        let picker = app.navigationBars["Add to Playlist"]
+        let selected = app.buttons["library-list.item." + destination].firstMatch
+        let staleList = app.buttons["library-list.item." + stale].firstMatch
+
+        func card(_ item: Stock.Item) -> XCUIElement { app.buttons["catalog.item." + item.id].firstMatch }
+        func action(_ name: String, for item: Stock.Item) -> XCUIElement {
+            app.buttons["detail.episode." + name + "." + item.id].firstMatch
+        }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.waitForExistence(timeout: 8) && element.isHittable, app.debugDescription)
+        }
+        func openVisibleTab(_ name: String) {
+            let button = app.tabBars.buttons[name].firstMatch
+            for _ in 0..<6 where !button.exists { app.swipeDown() }
+            openStockTab(name, in: app)
+        }
+        func openSeries() {
+            openVisibleTab("Libraries")
+            let library = app.buttons["catalog.library." + stock.library.id].firstMatch
+            reveal(library)
+            library.tap()
+            XCTAssertTrue(app.navigationBars[stock.library.title].waitForExistence(timeout: 8), app.debugDescription)
+            reveal(card(stock.series))
+            card(stock.series).tap()
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts[stock.series.title].firstMatch.exists, app.debugDescription)
+        }
+        func openSeason() {
+            reveal(card(stock.season))
+            card(stock.season).tap()
+            XCTAssertTrue(app.staticTexts[stock.season.title].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func leaveLibraries() {
+            let root = app.navigationBars["Libraries"]
+            for _ in 0..<4 where !root.exists { back.tap() }
+            XCTAssertTrue(root.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func changeStyle(_ style: String) {
+            openVisibleTab("Settings")
+            let preference = app.descendants(matching: .any).matching(identifier: "settings.detailStyle").firstMatch
+            reveal(preference)
+            preference.tap()
+            let option = app.buttons["settings.detailStyle.style." + style].firstMatch
+            reveal(option)
+            option.tap()
+            back.tap()
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func revealEpisode(_ item: Stock.Item) {
+            let target = card(item)
+            let heading = app.staticTexts["catalog.shelf.heading.Episodes"].firstMatch
+            func onScreen() -> Bool {
+                guard target.exists else { return false }
+                let viewport = app.frame.insetBy(dx: 7, dy: 90)
+                return viewport.contains(CGPoint(x: target.frame.midX, y: target.frame.midY))
+            }
+            for _ in 0..<6 where !onScreen() {
+                let frame = app.frame
+                let railY = heading.exists ? heading.frame.maxY + 75 : -1
+                if railY > frame.minY + 95, railY < frame.maxY - 95 {
+                    let right = target.exists ? target.frame.midX > frame.midX : item.id == fresh.id
+                    let y = (railY - frame.minY) / frame.height
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.86 : 0.16, dy: y))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.16 : 0.86, dy: y))
+                    start.press(forDuration: 0.05, thenDragTo: end)
+                } else if target.exists && target.frame.midY < frame.minY + 90 {
+                    app.swipeDown()
+                } else {
+                    app.swipeUp()
+                }
+            }
+            XCTAssertTrue(onScreen(), app.debugDescription)
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+        }
+        func openMenu(_ item: Stock.Item, playbackTitle: String? = nil) {
+            revealEpisode(item)
+            card(item).press(forDuration: 0.9)
+            let play = action("play", for: item)
+            XCTAssertTrue(play.waitForExistence(timeout: 6), app.debugDescription)
+            if let playbackTitle { XCTAssertEqual(play.label, playbackTitle) }
+            XCTAssertTrue(action("favorite", for: item).exists)
+            XCTAssertTrue(action("watched", for: item).exists)
+            XCTAssertTrue(action("playlist", for: item).exists)
+            XCTAssertTrue(action("hide-next-up", for: item).exists)
+        }
+        func dismissMenu(_ item: Stock.Item) {
+            let episodeSheetBar = app.navigationBars["Episodes"].firstMatch
+            let bar = episodeSheetBar.exists ? episodeSheetBar : app.navigationBars.firstMatch
+            bar.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5)).tap()
+            XCTAssertTrue(action("play", for: item).waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        func mutate(_ name: String, item: Stock.Item, label: String, count: Int) async throws {
+            openMenu(item)
+            let command = action(name, for: item)
+            XCTAssertEqual(command.label, label)
+            command.tap()
+            XCTAssertTrue(command.waitForNonExistence(timeout: 6), app.debugDescription)
+            let receipt = try await observed { $0.mutationWrites.count >= count }
+            let write = try XCTUnwrap(receipt.mutationWrites.last)
+            XCTAssertEqual(write.item, item.id)
+            XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+        }
+        func openPicker() {
+            openMenu(target, playbackTitle: "Resume")
+            action("playlist", for: target).tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(selected.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(staleList.exists)
+            XCTAssertFalse(app.buttons["library-list.item." + publicID].exists)
+            XCTAssertFalse(app.buttons["library-list.item." + peer].exists)
+            XCTAssertFalse(app.buttons["library-list.create"].exists)
+        }
+        func play(_ item: Stock.Item, label: String, ticks: Int64, expectedReads: [String]) async throws -> String {
+            let before = try await control()
+            openMenu(item, playbackTitle: label)
+            action("play", for: item).tap()
+            let started = try await observed { $0.transport.dropFirst(before.transport.count).contains { $0.event == "start" } }
+            XCTAssertTrue(started.transport.dropFirst(before.transport.count).contains {
+                $0.event == "stream" && $0.item == item.id && $0.authorized && $0.status == 206
+            })
+            let start = try XCTUnwrap(started.transport.dropFirst(before.transport.count).first { $0.event == "start" })
+            XCTAssertEqual(start.item, item.id)
+            XCTAssertEqual(start.source, item.source)
+            XCTAssertEqual(start.position, ticks)
+            XCTAssertTrue(start.authorized && start.status == 204)
+            XCTAssertEqual(start.method, "DirectPlay")
+            let reads = Array(started.details.dropFirst(before.details.count).prefix(expectedReads.count))
+            XCTAssertEqual(reads.map(\.item), expectedReads)
+            XCTAssertTrue(reads.allSatisfy { $0.authorized && $0.status == 200 && $0.beforeNegotiation })
+            let session = try XCTUnwrap(start.session)
+            let closeButtons = app.buttons.matching(NSPredicate(format: "identifier IN %@",
+                                                                  ["playback-close", "Close Button"]))
+            func visibleCloseFrame() -> CGRect? {
+                let viewport = app.frame
+                let frames = closeButtons.allElementsBoundByAccessibilityElement.map(\.frame)
+                return frames.first { frame in
+                    !frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY))
+                        && app.showsPlaybackControl(in: frame)
+                }
+            }
+            try await Task.sleep(for: .milliseconds(650))
+            var closeFrame = visibleCloseFrame()
+            let revealPoints = [CGVector(dx: 0.27, dy: 0.60), CGVector(dx: 0.50, dy: 0.51), CGVector(dx: 0.64, dy: 0.55)]
+            for point in revealPoints where closeFrame == nil {
+                app.coordinate(withNormalizedOffset: point).tap()
+                try await Task.sleep(for: .milliseconds(350))
+                closeFrame = visibleCloseFrame()
+            }
+            tap(try XCTUnwrap(closeFrame, app.debugDescription), in: app)
+            XCTAssertTrue(app.playerCloseControl.waitForNonExistence(timeout: 8), app.debugDescription)
+            let finished = try await observed { $0.transport.dropFirst(before.transport.count).contains { $0.event == "stop" } }
+            let stop = try XCTUnwrap(finished.transport.dropFirst(before.transport.count).first { $0.event == "stop" })
+            XCTAssertEqual(stop.item, item.id)
+            XCTAssertEqual(stop.source, item.source)
+            XCTAssertEqual(stop.session, session)
+            XCTAssertTrue(stop.authorized && stop.status == 204)
+            XCTAssertTrue(card(item).waitForExistence(timeout: 8), app.debugDescription)
+            return session
+        }
+
+        openSeries()
+        openSeason()
+        let beforeDismissal = try await control()
+        openMenu(target, playbackTitle: "Resume")
+        XCTAssertTrue(action("hide-resume", for: target).exists)
+        dismissMenu(target)
+        let menuDismissed = try await control()
+        XCTAssertEqual(menuDismissed.details, beforeDismissal.details)
+        XCTAssertTrue(menuDismissed.writes.isEmpty && menuDismissed.mutationWrites.isEmpty && menuDismissed.transport.isEmpty)
+        card(target).tap()
+        XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(app.buttons["detail.play"].firstMatch.label, "Resume")
+        let shortTap = try await control()
+        XCTAssertTrue(shortTap.transport.isEmpty)
+        back.tap()
+        XCTAssertTrue(card(target).waitForExistence(timeout: 8), app.debugDescription)
+
+        try await mutate("favorite", item: target, label: "Add to Favorites", count: 1)
+        openMenu(target)
+        XCTAssertEqual(action("favorite", for: target).label, "Remove from Favorites")
+        dismissMenu(target)
+
+        try await mutate("watched", item: fresh, label: "Mark Watched", count: 2)
+        try await mutate("watched", item: fresh, label: "Mark Unwatched", count: 3)
+
+        openPicker()
+        picker.buttons["Cancel"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 6), app.debugDescription)
+        let cancelled = try await control()
+        XCTAssertTrue(cancelled.writes.isEmpty)
+
+        openPicker()
+        let changed = try await control("change-playlist", method: "POST")
+        XCTAssertTrue(changed.changedStock)
+        staleList.tap()
+        XCTAssertTrue(app.staticTexts["This account doesn’t have permission for that action."].waitForExistence(timeout: 8),
+                      app.debugDescription)
+        let denied = try await control()
+        XCTAssertTrue(denied.writes.isEmpty && picker.exists)
+        selected.tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 10), app.debugDescription)
+        let added = try await control()
+        let write = try XCTUnwrap(added.writes.first)
+        XCTAssertEqual(added.writes.count, 1)
+        XCTAssertEqual(write.item, target.id)
+        XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+        XCTAssertEqual(write.path, "/Playlists/" + destination + "/Items")
+        let reads = added.details.dropFirst(denied.details.count)
+        XCTAssertEqual(reads.map(\.item), [target.id, stock.series.id, stock.season.id])
+        XCTAssertTrue(reads.allSatisfy { $0.authorized && $0.status == 200 })
+
+        let resumed = try await play(target, label: "Resume", ticks: 180_000_000,
+                                     expectedReads: [target.id, stock.series.id, stock.season.id])
+        leaveLibraries()
+        changeStyle("modern")
+        openSeries()
+        let episodes = app.buttons["detail.tabs.episodes"].firstMatch
+        reveal(episodes)
+        episodes.tap()
+        openMenu(fresh, playbackTitle: "Play")
+        XCTAssertFalse(action("hide-resume", for: fresh).exists)
+        dismissMenu(fresh)
+        let started = try await play(fresh, label: "Play", ticks: 0, expectedReads: [fresh.id, stock.series.id])
+        XCTAssertNotEqual(resumed, started)
+        XCTAssertTrue(episodes.isSelected)
+        leaveLibraries()
+
+        changeStyle("spotlight")
+        openSeries()
+        let seasonsCard = app.buttons["detail.spotlight.card.seasons"].firstMatch
+        reveal(seasonsCard)
+        seasonsCard.tap()
+        let seasonsSheet = app.descendants(matching: .any).matching(identifier: "detail.spotlight.section.seasons").firstMatch
+        XCTAssertTrue(seasonsSheet.waitForExistence(timeout: 8), app.debugDescription)
+        openSeason()
+        XCTAssertTrue(seasonsSheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        let episodesCard = app.buttons["detail.spotlight.card.episodes"].firstMatch
+        reveal(episodesCard)
+        episodesCard.tap()
+        let episodesSheet = app.descendants(matching: .any).matching(identifier: "detail.spotlight.section.episodes").firstMatch
+        XCTAssertTrue(episodesSheet.waitForExistence(timeout: 8), app.debugDescription)
+        let beforeGrid = try await control()
+        openMenu(target)
+        XCTAssertEqual(action("favorite", for: target).label, "Remove from Favorites")
+        dismissMenu(target)
+        let final = try await control()
+        XCTAssertEqual(final.details, beforeGrid.details)
+        XCTAssertEqual(final.transport.count, beforeGrid.transport.count)
+        XCTAssertEqual(final.writes.count, 1)
+        XCTAssertEqual(final.mutationWrites.count, 3)
+        XCTAssertEqual(final.wrongViewer, 0)
+        openMenu(target)
+        action("playlist", for: target).tap()
+        XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(selected.waitForExistence(timeout: 8), app.debugDescription)
+        picker.buttons["Cancel"].tap()
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(card(target).exists)
+        let spotlightCancelled = try await control()
+        XCTAssertEqual(spotlightCancelled.writes.count, 1)
+        XCTAssertEqual(spotlightCancelled.transport.count, final.transport.count)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneSearchEpisodeAddsOnlyTheSelectedLeafToThePrivatePlaylist() async throws {
         struct Receipt: Decodable {
             struct Read: Decodable {

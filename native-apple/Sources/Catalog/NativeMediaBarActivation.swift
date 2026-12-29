@@ -57,14 +57,17 @@ enum NativeMediaBarActivation {
         let item: MediaItem
         let accountID: String
         private let source: Source
+        private let acceptsItem: @MainActor (MediaItem) -> Bool
         private let authorizes: @MainActor () -> Bool
         private var consumed = false
 
         init(item: MediaItem, accountID: String, source: Source = .featured,
+             acceptsItem: @escaping @MainActor (MediaItem) -> Bool = { _ in true },
              authorizes: @escaping @MainActor () -> Bool = { true }) {
             self.item = item
             self.accountID = accountID
             self.source = source
+            self.acceptsItem = acceptsItem
             self.authorizes = authorizes
         }
 
@@ -81,7 +84,7 @@ enum NativeMediaBarActivation {
         }
 
         func take(authorized candidate: MediaItem, accountID: String, policy: KidsModePolicy) -> Bool {
-            guard !consumed, authorizes(), self.accountID == accountID, candidate.id == item.id, candidate.type == item.type,
+            guard !consumed, authorizes(), self.accountID == accountID, candidate.id == item.id, candidate.type == item.type, acceptsItem(candidate),
                   NativeMediaBarActivation.allowsPlayback(candidate, source: source, policy: policy) else { return false }
             consumed = true
             return true

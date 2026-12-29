@@ -733,7 +733,7 @@ final class CatalogModel {
         favorites[itemID] ?? initial
     }
 
-    func updateJellyfinFavorite(itemID: String, type: String, seriesID: String? = nil, enabled: Bool,
+    func updateJellyfinFavorite(itemID: String, type: String, seriesID: String? = nil, seasonID: String? = nil, enabled: Bool,
                                 isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readFavorite() async throws -> Bool {
@@ -742,6 +742,7 @@ final class CatalogModel {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
             guard item.id == itemID, item.type == type, seriesID == nil || item.seriesID == seriesID,
+                  seasonID == nil || item.seasonID == seasonID,
                   let favorite = item.userData?.isFavorite else {
                 throw MediaServerError.invalidResponse
             }
@@ -780,7 +781,8 @@ final class CatalogModel {
         playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: enabled)
     }
 
-    func updateJellyfinEpisodeWatched(itemID: String, seriesID: String, enabled: Bool, isCurrent: () -> Bool) async throws {
+    func updateJellyfinEpisodeWatched(itemID: String, seriesID: String, seasonID: String? = nil,
+                                     enabled: Bool, isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
         func readEpisode() async throws -> MediaItem.UserData {
             guard isCurrent() else { throw CancellationError() }
@@ -788,6 +790,7 @@ final class CatalogModel {
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
             guard episode.id == itemID, episode.type == "Episode", episode.seriesID == seriesID,
+                  seasonID == nil || episode.seasonID == seasonID,
                   let userData = episode.userData, userData.played != nil else {
                 throw MediaServerError.invalidResponse
             }

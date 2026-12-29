@@ -354,8 +354,10 @@ struct LibraryListsClient {
 
     @MainActor
     func addToOwnedPrivatePlaylist(_ item: MediaItem, list: MediaItem, verifiesMembership: Bool = false,
+                                  episodeSeasonID: String? = nil,
                                   whileCurrent: @MainActor () -> Bool) async throws {
-        let exact = try await exactPlaylistSeed(item, allowsEpisode: verifiesMembership, whileCurrent: whileCurrent)
+        let exact = try await exactPlaylistSeed(item, allowsEpisode: verifiesMembership, seasonID: episodeSeasonID,
+                                                whileCurrent: whileCurrent)
         guard try await isOwnedPrivatePlaylist(list) else { throw MediaServerError.http(403) }
         try Task.checkCancellation()
         guard whileCurrent() else { throw CancellationError() }
@@ -478,7 +480,7 @@ struct LibraryListsClient {
     }
 
     @MainActor
-    private func exactPlaylistSeed(_ item: MediaItem, allowsEpisode: Bool,
+    private func exactPlaylistSeed(_ item: MediaItem, allowsEpisode: Bool, seasonID: String? = nil,
                                    whileCurrent: @MainActor () -> Bool) async throws -> MediaItem {
         guard whileCurrent() else { throw CancellationError() }
         let expectedSeriesID: String?
@@ -500,7 +502,8 @@ struct LibraryListsClient {
         try Task.checkCancellation()
         guard whileCurrent() else { throw CancellationError() }
         if let expectedSeriesID {
-            guard exact.seriesID == expectedSeriesID, EpisodeQueuePlanner.isEligible(exact), !exact.isTrailer else {
+            guard exact.seriesID == expectedSeriesID, seasonID == nil || exact.seasonID == seasonID,
+                  EpisodeQueuePlanner.isEligible(exact), !exact.isTrailer else {
                 throw MediaServerError.invalidResponse
             }
             let parent = try await server.item(expectedSeriesID)
@@ -508,6 +511,13 @@ struct LibraryListsClient {
             guard whileCurrent() else { throw CancellationError() }
             guard parent.type == "Series", parent.id.caseInsensitiveCompare(expectedSeriesID) == .orderedSame else {
                 throw MediaServerError.invalidResponse
+            }
+            if let seasonID {
+                let season = try await server.item(seasonID)
+                try checkPlaylistScope(whileCurrent)
+                guard season.id == seasonID, season.type == "Season", season.seriesID == expectedSeriesID else {
+                    throw MediaServerError.invalidResponse
+                }
             }
         }
         return exact

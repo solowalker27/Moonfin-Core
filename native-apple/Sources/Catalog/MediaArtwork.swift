@@ -148,18 +148,43 @@ struct DetailEpisodeActivityMenu {
     let episodeID: String
     let offersResume: Bool
     let offersNextUp: Bool
-    let disabled: Bool
-    let hide: (Row) -> Void
-
-    @ViewBuilder var actions: some View {
-        if offersResume { button("Hide from Continue Watching", row: .resume) }
-        if offersNextUp { button("Hide from Next Up", row: .nextUp) }
+    struct Commands {
+        let play: (() -> Void)?
+        let playTitle: LocalizedStringKey
+        let watched: Bool
+        let favorite: Bool
+        let setWatched: () -> Void
+        let setFavorite: () -> Void
+        let addToPlaylist: (() -> Void)?
     }
 
-    private func button(_ title: LocalizedStringKey, row: Row) -> some View {
-        Button(title, systemImage: "eye.slash") { hide(row) }
+    let disabled: Bool
+    let hide: (Row) -> Void
+    var commands: Commands? = nil
+
+    @ViewBuilder var actions: some View {
+        if let commands, let play = commands.play {
+            button(commands.playTitle, icon: "play.fill", id: "play", action: play)
+        }
+        if let commands {
+            button(commands.watched ? "Mark Unwatched" : "Mark Watched",
+                   icon: commands.watched ? "eye.slash" : "eye", id: "watched", action: commands.setWatched)
+        }
+        if offersResume { button("Hide from Continue Watching", icon: "eye.slash", id: "hide-\(Row.resume.rawValue)") { hide(.resume) } }
+        if offersNextUp { button("Hide from Next Up", icon: "eye.slash", id: "hide-\(Row.nextUp.rawValue)") { hide(.nextUp) } }
+        if let commands {
+            button(commands.favorite ? "Remove from Favorites" : "Add to Favorites",
+                   icon: commands.favorite ? "heart.fill" : "heart", id: "favorite", action: commands.setFavorite)
+            if let add = commands.addToPlaylist {
+                button("Add to Playlist", icon: "music.note.list", id: "playlist", action: add)
+            }
+        }
+    }
+
+    private func button(_ title: LocalizedStringKey, icon: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: icon, action: action)
             .disabled(disabled)
-            .accessibilityIdentifier("detail.episode.hide-\(row.rawValue).\(episodeID)")
+            .accessibilityIdentifier("detail.episode.\(id).\(episodeID)")
     }
 }
 

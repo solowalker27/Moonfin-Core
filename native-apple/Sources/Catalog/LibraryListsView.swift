@@ -50,6 +50,7 @@ struct AddToLibraryListView: View {
     var verifiesPrivatePlaylistMembership = false
     var allowsPrivatePlaylistCreation = false
     var addsSeriesToPrivatePlaylist = false
+    var privatePlaylistEpisodeSeasonID: String? = nil
     @State private var pendingSeriesAddition: LibraryListsClient.SeriesPlaylistAddition?
 
     private var selectsPrivatePlaylist: Bool { privatePlaylistIsCurrent != nil }
@@ -83,6 +84,7 @@ struct AddToLibraryListView: View {
                                     if let privatePlaylistIsCurrent {
                                         try await client.addToOwnedPrivatePlaylist(
                                             item, list: list, verifiesMembership: verifiesPrivatePlaylistMembership,
+                                            episodeSeasonID: privatePlaylistEpisodeSeasonID,
                                             whileCurrent: privatePlaylistIsCurrent
                                         )
                                     } else {

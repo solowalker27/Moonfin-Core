@@ -938,7 +938,8 @@ struct MoonfinLibraryShell: View {
                 #if os(iOS)
                 MediaDetailView(catalog: catalog, item: item, play: play, open: open,
                                 download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay,
-                                trailerContext: trailerContext, playFromChapter: playFromChapter)
+                                trailerContext: trailerContext, playFromChapter: playFromChapter,
+                                playEpisodeFromDetailsMenu: playAuthorizedSearchTVTitle)
                 #else
                 MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
                                 trailerContext: trailerContext, playFromChapter: playFromChapter,
