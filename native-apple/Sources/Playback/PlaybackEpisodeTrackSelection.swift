@@ -452,7 +452,7 @@ struct JellyfinEpisodeStepHLS: Hashable, Sendable {
 
 enum JellyfinEpisodeStepIntent {
     case direct(PlaybackEpisodeTrackSelection)
-    case hlsOff(PlaybackEpisodeTrackIdentity?)
+    case hls(audio: PlaybackEpisodeTrackIdentity?, primarySubRip: PlaybackEpisodeTrackIdentity? = nil)
 }
 
 struct JellyfinEpisodeStepStartup {
@@ -498,7 +498,8 @@ struct JellyfinEpisodeStepStartup {
     }
 
     static func approveHLS(_ audio: PlaybackEpisodeTrackIdentity?, from current: PlaybackRequest,
-                           to next: PlaybackRequest, viewer: ServerSession) async -> PlaybackTrackSelection? {
+                           to next: PlaybackRequest, viewer: ServerSession,
+                           primarySubRip: PlaybackEpisodeTrackIdentity? = nil) async -> PlaybackTrackSelection? {
         guard current.maxStreamingBitrate == nil, next.maxStreamingBitrate == nil,
               next.trackSelection?.audioIndex == nil, next.trackSelection?.subtitles.needsEncoding != true,
               let (_, source) = await exactSuccessor(from: current, to: next, viewer: viewer),
@@ -510,8 +511,29 @@ struct JellyfinEpisodeStepStartup {
         selection.audioIndex = descriptor?.index
         selection.subtitles = .off
         selection.jellyfinEpisodeStepHLS = JellyfinEpisodeStepHLS(audio: descriptor)
+        #if os(iOS)
+        if let primarySubRip, let streams = source.subtitleStreams, let tracks = source.mediaInformation?.tracks {
+            selection.jellyfinExternalSubRip = exactHLSPrimarySubRip(primarySubRip, in: streams.tracks, provider: tracks)
+        }
+        #endif
         return selection
     }
+
+    #if os(iOS)
+    static func exactHLSPrimarySubRip(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackSubtitleTrack],
+                                      provider: [PlaybackInformation.Track]) -> PlaybackSubtitleTrack? {
+        guard !identity.isForced else { return nil }
+        let matches = tracks.filter {
+            $0.isJellyfinExternalSubRip && $0.episodeIdentity?.language == identity.language
+                && $0.episodeIdentity?.isForced == identity.isForced
+        }
+        guard matches.count == 1, var caption = matches.first, caption.episodeIdentity == identity else { return nil }
+        let source = provider.filter { $0.kind == .subtitle && $0.id == caption.id }
+        guard source.count == 1, source.first?.isExternal == true else { return nil }
+        caption.supportsSecondary = false
+        return caption
+    }
+    #endif
 
     private static func exactAudio(_ identity: PlaybackEpisodeTrackIdentity?, in source: MediaItem.Source)
         -> JellyfinMovieNativeAudio? {

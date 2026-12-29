@@ -27,6 +27,7 @@ IPHONE_TEXT_SELECTORS = [
     "MoonfinNativeTests/PlaybackInformationTests/testStockIPhoneJellyfinNativeTextEpisodeStepCarryRendersExactNativeAAC",
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle",
 ]
+IPHONE_HLS_SUBRIP_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimarySubRip"
 APPLE_TV_HLS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
 APPLE_TV_TEXT_SELECTORS = [
     STEPS["TV_SEED"],
@@ -69,7 +70,14 @@ NATIVE_TEXT = (
 )
 
 
-def write_media(root, *, hls=False, native_text=False):
+HLS_SUBRIP = (
+    {"spa": "AUTHORIZED RIP FIRST", "fra.forced": "FORCED RIP FIRST"},
+    {"spa": "AUTHORIZED RIP SECOND", "fra.forced": "FORCED RIP SECOND", "ita": "ITALIAN RIP DECOY"},
+    {"spa": "AMBIGUOUS RIP ONE", "es": "AMBIGUOUS RIP TWO"},
+)
+
+
+def write_media(root, *, hls=False, native_text=False, hls_subrip=False):
     series = root / "media" / SERIES
     season = series / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -81,7 +89,7 @@ def write_media(root, *, hls=False, native_text=False):
     )
     caption = root / "forced.srt"
     caption.write_text("1\n00:00:00,200 --> 00:01:27,000\nAUTOMATIC CARRIER CAPTION\n")
-    episodes = NATIVE_TEXT_EPISODES if native_text else EPISODES
+    episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip else EPISODES
     for ordinal, (title, opening, audio, has_chapters) in enumerate(episodes, 1):
         stem = season / f"{SERIES} S01E{ordinal:02}"
         source = ["-f", "lavfi", "-i", f"color=c=0x{(23 * ordinal):02x}262f:size=320x180:rate=24:duration=90"]
@@ -125,9 +133,12 @@ def write_media(root, *, hls=False, native_text=False):
             f"<episodedetails><title>{title}</title><season>1</season><episode>{ordinal}</episode>"
             f"<aired>2025-01-{ordinal:02}</aired></episodedetails>\n")
         (season / "edl" / f"{stem.name}.edl").write_text(f"0 {opening} 0\n" + ("14 19 0\n" if has_chapters else ""))
+        if hls_subrip:
+            for extension, cue in HLS_SUBRIP[ordinal - 1].items():
+                (season / f"{stem.name}.{extension}.srt").write_text(f"1\n00:00:00,200 --> 00:01:27,000\n{cue}\n")
 
 
-def prepare(address, *, hls=False, native_text=False):
+def prepare(address, *, hls=False, native_text=False, hls_subrip=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     version = administrator.request("/System/Info/Public")["Version"]
@@ -155,7 +166,7 @@ def prepare(address, *, hls=False, native_text=False):
     else:
         raise RuntimeError("Stock Jellyfin did not index all three authored episodes.")
     records = []
-    fixture_episodes = NATIVE_TEXT_EPISODES if native_text else EPISODES
+    fixture_episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip else EPISODES
     for ordinal, (title, opening, audio, has_chapters) in enumerate(fixture_episodes, 1):
         item = episodes[ordinal]["Id"]
         detail = viewer.request(f"/Users/{owner}/Items/{item}?Fields=MediaSources,Chapters")
@@ -174,6 +185,11 @@ def prepare(address, *, hls=False, native_text=False):
                 (language, name, disposition == "forced") for language, name, disposition, _ in expected
             ]
             caption = next(row for row in captions if row["IsDefault"] is True)
+        elif hls_subrip:
+            caption, = (row for row in captions if row["IsExternal"] is False)
+            external = [row for row in captions if row["IsExternal"] is True]
+            spanish = [row for row in external if row["Language"] == "spa" and not row["IsForced"]]
+            assert len(external) == len(HLS_SUBRIP[ordinal - 1]) and len(spanish) == (2 if ordinal == 3 else 1)
         else:
             caption, = captions
             assert caption.get("IsExternal") is False and caption.get("IsDefault") is True
@@ -183,6 +199,8 @@ def prepare(address, *, hls=False, native_text=False):
         records.append({"item": item, "source": source["Id"], "title": title, "opening": opening * 10_000_000,
                         "primary": caption["Index"], "audio": [{"index": row["Index"], "language": language,
                         "name": row["DisplayTitle"], "tone": frequency} for row, (language, frequency, _) in zip(tracks, audio)]})
+        if hls_subrip:
+            records[-1]["subRipIndices"] = [row["Index"] for row in spanish]
     assert records[0]["audio"][-1]["index"] != records[1]["audio"][-1]["index"]
     series, = {row["SeriesId"] for row in episodes.values()}
     library, = [entry["Id"] for entry in viewer.request(f"/Users/{owner}/Views")["Items"] if entry["Name"] == LIBRARY]
@@ -352,8 +370,23 @@ class HLSCarryRelay(CarryRelay):
             return
 
 
+class HLSSubRipCarryRelay(HLSCarryRelay):
+    def observe_response(self, path, query, body, status):
+        parts = path.strip("/").split("/")
+        if self.command == "GET" and len(parts) == 6 and parts[0].lower() == "videos" and parts[3].lower() == "subtitles":
+            with self.server.lock:
+                self.server.receipt["transport"].append(dict(
+                    event="subtitleRead", item=parts[1], source=parts[2], subtitleIndex=int(parts[4]),
+                    status=status, authorized=self.authenticated(query),
+                ))
+            return
+        super().observe_response(path, query, body, status)
+
+
 def verify(args, address, stock, password):
-    relay_type = HLSCarryRelay if args.hls else NativeTextCarryRelay if args.native_text else CarryRelay
+    relay_type = HLSSubRipCarryRelay if args.hls_subrip else (
+        HLSCarryRelay if args.hls else NativeTextCarryRelay if args.native_text else CarryRelay
+    )
     with ExitStack() as cleanup:
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), relay_type))
         if args.hls:
@@ -374,6 +407,9 @@ def verify(args, address, stock, password):
         elif args.apple_tv:
             selectors = [STEPS["TV_SEED"], APPLE_TV_HLS_SELECTOR] if args.hls else APPLE_TV_SELECTORS
             fixture_key = "MOONFIN_TV_HLS_EPISODE_STEP_CARRY" if args.hls else "MOONFIN_TV_EPISODE_STEP_CARRY"
+        elif args.hls_subrip:
+            selectors = [IPHONE_HLS_SUBRIP_SELECTOR]
+            fixture_key = "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
         elif args.native_text:
             selectors = IPHONE_TEXT_SELECTORS
             fixture_key = "MOONFIN_IPHONE_NATIVE_TEXT_EPISODE_STEP_CARRY"
@@ -415,11 +451,14 @@ def main():
     parser.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--hls", action="store_true")
     parser.add_argument("--native-text", action="store_true")
+    parser.add_argument("--hls-subrip", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
+    if args.hls_subrip and (not args.hls or args.apple_tv):
+        parser.error("External SubRip step carry uses iPhone clean HLS.")
     if args.native_text and args.hls:
         parser.error("Native text step carry uses Direct Play.")
     if args.device and (not args.derived_data or not args.result_bundle or args.result_bundle.exists()
@@ -427,7 +466,7 @@ def main():
         parser.error("The simulator requires DerivedData and fresh result and receipt paths.")
     with TemporaryDirectory(prefix="moonfin-stock-iphone-episode-step-tracks-") as temporary:
         root = Path(temporary)
-        write_media(root, hls=args.hls, native_text=args.native_text)
+        write_media(root, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         container = subprocess.check_output([
@@ -438,7 +477,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, hls=args.hls, native_text=args.native_text)
+            stock, password = prepare(address, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip)
             print(json.dumps({key: stock[key] for key in ("series", "version", "episodes")}, sort_keys=True), flush=True)
             if args.device:
                 verify(args, address, stock, password)

@@ -1273,8 +1273,10 @@ struct QueuePlayerView: View {
                         let startup = await JellyfinEpisodeStepStartup.approve(selection, from: request, to: target.request, viewer: viewer)
                         guard advance() else { return false }
                         if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
-                    case .hlsOff(let audio):
-                        let tracks = await JellyfinEpisodeStepStartup.approveHLS(audio, from: request, to: target.request, viewer: viewer)
+                    case .hls(let audio, let primarySubRip):
+                        let tracks = await JellyfinEpisodeStepStartup.approveHLS(
+                            audio, from: request, to: target.request, viewer: viewer, primarySubRip: primarySubRip
+                        )
                         guard advance() else { return false }
                         if let tracks { hlsEpisodeStepStartup = (queue.playbackID, tracks) }
                     }
