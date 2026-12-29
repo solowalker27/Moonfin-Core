@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Rewatch library visibility | Catalog workstream. Audit how Apple TV honors the viewer's stock Show in Navigation setting. | Verify the exact visible library scope and Siri navigation on the supported settings route. |
+| Jellyfin iPhone library visibility in Since You Watched | Catalog workstream. Scope watched seeds and Moonfin-ranked candidates to the viewer's visible libraries. | Verify the exact visible Movie and Episode parents and prevent hidden candidates from returning through Similar. |
 | Jellyfin iPhone SyncPlay Join during album playback | SyncPlay workstream. Compare the Flutter confirmation and exact stock group handoff with the signed Create path. | Verify that Cancel and refusal keep local audio and accepted Join adopts the group's existing queue. |
 | Jellyfin Apple TV Quality changes with a primary text subtitle | Playback workstream. Audit the existing native External Subtitles and Quality routes for shared exact SubRip carry. | Verify both qualities with one or two independent subtitle delays and exact session ownership. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin Apple TV Rewatch library visibility and focus, `a86b46c2a`. Two focused signed stock checks verified the Siri-accessible Library Navigation list row, real Hide and Restore with exact own-viewer preferences, and the resulting Movie and Episode parent scopes. Menu returned from exact Details to the same selected card. The test started no playback. Dedicated resources were retired.
 - Jellyfin iPhone clean HLS Episode Quality with primary and secondary SubRip, `7fbd06398`. One focused signed stock test verified exact French at +500 ms through the capped change, then French and Spanish at independent +500 ms and −300 ms delays on return to Automatic. Each mismatched descriptor preserved the original. Audible Japanese, exact edited clock and ownership, one authenticated read per subtitle, and native Close passed. Dedicated resources were retired.
 
 - Jellyfin iPhone Watch Together Create and Start Together from an active album, `884923242`. One focused signed stock test verified Cancel and refusal on the same local track and clock, exact cleanup after a refused queue write, and acceptance only after Jellyfin confirmed the album order, selected occurrence, and position. The original Stop preceded synchronized Start at the same exact ticks. The new sheet copy currently uses English fallback. Dedicated resources were retired.
