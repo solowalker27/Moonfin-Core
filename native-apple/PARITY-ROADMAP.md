@@ -12,12 +12,12 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Movies Library Group by Parental Rating | Audit the pinned severity order and exact authorized stock OfficialRating values | Verify native groups and Unrated, exact bookmark playback and focus, saved scope, and independent Years and Folder View. |
+| Jellyfin Apple TV Movies Library Group by Parental Rating | Audit the pinned severity order and exact authorized stock OfficialRating values | Verify ordered groups and Unrated, Details and Back focus, saved viewer and library scope, and independent Years and Folder View. |
 | Jellyfin iPhone HLS Audio choice after a manual Episode pick | Audit the exact phone Episodes picker and reuse verified manual ownership | Verify exact selected Episode, reordered authorized audio, unchanged Cancel, and owed Stop and encoder cleanup. |
 | Jellyfin Apple TV HLS Audio with active embedded PGS | Audit exact authenticated streamed SUP and the verified HLS Audio handoff | Verify a retained original bitmap, genuine alternate audio, refused or mismatched safe path, original source time and native controls. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
-At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
+At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
 
