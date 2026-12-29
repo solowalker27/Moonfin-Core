@@ -2281,6 +2281,49 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
 
 @MainActor
 final class JellyfinTVSearchFixtureTests: XCTestCase {
+    func testSeedStockJellyfinMergedSearchViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_LINKED_SEARCH_KEY"] != nil else {
+            throw XCTSkip("Seed only the two disposable ordinary Jellyfin Search viewers.")
+        }
+        func signIn(_ role: String) async throws -> ServerSession {
+            let prefix = "MOONFIN_LINKED_SEARCH_\(role.uppercased())_"
+            let address = try XCTUnwrap(environment[prefix + "URL"].flatMap(URL.init(string:)))
+            XCTAssertEqual(address.host, "127.0.0.1")
+            let password = try XCTUnwrap(environment[prefix + "PASSWORD"])
+            let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "fixture-viewer",
+                                                      password: password, deviceID: "moonfin-stock-linked-search-tv")
+            XCTAssertEqual(viewer.userID, environment[prefix + "VIEWER"])
+            XCTAssertEqual(viewer.serverName, role + " Search")
+            return viewer
+        }
+        let origin = try await signIn("Origin")
+        let owner = try await signIn("Owner")
+        XCTAssertNotEqual(origin.accountID, owner.accountID)
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(true, forKey: "mergeOpenServerLibraries")
+        defaults.set(false, forKey: "searchOtherOpenServers")
+        var mediaBar = NativeMediaBarPreferences(data: Data())
+        var styles = NativeDetailStylePreferences(data: Data())
+        for viewer in [origin, owner] {
+            mediaBar.set(.off, for: viewer.accountID)
+            styles.set(.nouveau, for: viewer.accountID)
+        }
+        defaults.set(mediaBar.data, forKey: NativeMediaBarPreferences.storageKey)
+        defaults.set(styles.data, forKey: NativeDetailStylePreferences.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        for saved in accounts.saved where saved.baseURL.host == "127.0.0.1"
+            && [origin.serverName, owner.serverName].contains(saved.serverName) {
+            accounts.remove(saved)
+        }
+        try accounts.add(origin)
+        try accounts.add(owner)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, owner)
+    }
+
     func testSeedStockJellyfinSearchCategoriesViewer() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let url = environment["MOONFIN_TV_SEARCH_CATEGORIES_URL"],

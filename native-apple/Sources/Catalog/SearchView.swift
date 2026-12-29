@@ -16,13 +16,13 @@ struct SearchView: View {
     @State private var searchPlaylist: SearchPlaylistSelection?
     @AppStorage(HomeVisibility.storageKey) private var hiddenHomeTitles = Data()
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
+    @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
+    @State private var searchCopies: SearchCopies?
+    @State private var chosenSearchCopy: (selection: SearchCopies, match: NativeSearchSections.Match)?
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("mergeOpenServerLibraries") private var mergeOpenServerLibraries = false
     @State private var voiceSearch = NativeVoiceSearch.make()
-    @State private var searchCopies: SearchCopies?
-    @State private var chosenSearchCopy: (selection: SearchCopies, match: NativeSearchSections.Match)?
     #endif
     #if os(tvOS)
     @Environment(\.catalogOpenFullDetails) private var openFullDetails
@@ -30,10 +30,13 @@ struct SearchView: View {
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var focusedResult: NativeSearchSections.Match.ID?
     @FocusState private var focusedCategory: ResultCategory?
+    @FocusState private var focusedSearchCopy: NativeSearchSections.Match.ID?
     @Namespace private var jellyfinCategoryFocus
+    @Namespace private var jellyfinCopyPickerFocus
     @State private var jellyfinReturnFocus: JellyfinReturnFocus?
     @State private var jellyfinPlaybackReturnFocus: JellyfinReturnFocus?
     @State private var searchPlaylistReturnFocus: SearchPlaylistSelection?
+    @State private var searchCopiesReturnFocus: SearchCopies?
     @State private var typedSuggestions: (request: JellyfinSuggestionRequest, names: [String])?
     #endif
     @State private var query = ""
@@ -104,16 +107,35 @@ struct SearchView: View {
     }
 
     private var canSearchOtherServers: Bool { !kidsModePolicy.enabled && accounts.federatedSearchSources.count > 1 }
+
+    #if os(tvOS)
+    private var showsInlineJellyfinSearchScope: Bool {
+        requestsFirstScope == nil && scopedLibrary == nil && canSearchOtherServers && activeJellyfinSession != nil
+            && accounts.federatedSearchSources.allSatisfy { $0.kind == .jellyfin }
+    }
+    #endif
+
+    private var showsSearchScopeToolbar: Bool {
+        guard canSearchOtherServers, scopedLibrary == nil else { return false }
+        #if os(tvOS)
+        return !showsInlineJellyfinSearchScope
+        #else
+        return true
+        #endif
+    }
     private var searchQuery: SearchQuery {
         let library = scopedLibrary
         let sources = library == nil && canSearchOtherServers && searchOtherOpenServers ? accounts.federatedSearchSources : []
         #if os(iOS)
-        let includesProviderIDs = UIDevice.current.userInterfaceIdiom == .phone && mergeOpenServerLibraries
+        let supportsMergedResults = UIDevice.current.userInterfaceIdiom == .phone
+        #elseif os(tvOS)
+        let supportsMergedResults = requestsFirstScope == nil
+        #else
+        let supportsMergedResults = false
+        #endif
+        let includesProviderIDs = supportsMergedResults && mergeOpenServerLibraries
             && sources.count > 1 && sources.allSatisfy { $0.kind == .jellyfin }
             && accounts.active == catalog.server?.session
-        #else
-        let includesProviderIDs = false
-        #endif
         return SearchQuery(term: term, sources: sources, library: library, visibility: kidsModePolicy,
                            channelSearchAllowed: library == nil && kidsModePolicy.allows(.liveTV),
                            includesProviderIDs: includesProviderIDs)
@@ -128,7 +150,6 @@ struct SearchView: View {
         let includesProviderIDs: Bool
     }
 
-    #if os(iOS)
     private struct SearchCopies: Identifiable {
         let id: NativeSearchSections.Match.ID
         let matches: [NativeSearchSections.Match]
@@ -136,7 +157,6 @@ struct SearchView: View {
         let category: ResultCategory?
         let profileRevision: UUID
     }
-    #endif
 
     #if os(tvOS)
     private struct JellyfinSuggestionRequest: Equatable {
@@ -217,14 +237,20 @@ struct SearchView: View {
             .onChange(of: searchQuery) { searchPlaylist = nil }
             .onChange(of: categorySelection) { searchPlaylist = nil }
             .onChange(of: accounts.activeProfileRevision) { searchPlaylist = nil }
-        #if os(iOS)
             .onChange(of: searchQuery) { clearSearchCopies() }
             .onChange(of: categorySelection) { clearSearchCopies() }
             .onChange(of: accounts.activeProfileRevision) { clearSearchCopies() }
             .sheet(item: $searchCopies, onDismiss: openChosenSearchCopy, content: searchCopiesPicker)
-        #endif
         #if os(tvOS)
-            .onChange(of: contextPlaybackIsAtSearchRoot) { if !contextPlaybackIsAtSearchRoot { searchPlaylist = nil } }
+            .onChange(of: contextPlaybackIsAtSearchRoot) {
+                if !contextPlaybackIsAtSearchRoot {
+                    searchPlaylist = nil
+                    clearSearchCopies()
+                }
+            }
+            .onChange(of: foreignSelection?.id) { previous, current in
+                if previous != nil, current == nil { restoreSearchCopiesFocus() }
+            }
             .sheet(item: $searchPlaylist, onDismiss: restoreSearchPlaylistFocus, content: searchPlaylistPicker)
         #else
             .sheet(item: $searchPlaylist, content: searchPlaylistPicker)
@@ -346,6 +372,12 @@ struct SearchView: View {
                 if !libraryScopes.isEmpty { libraryScopeMenu }
                 voiceSearchStatus
             }
+            #elseif os(tvOS)
+            if showsInlineJellyfinSearchScope {
+                libraryScopeMenu.focusSection()
+            } else if !libraryScopes.isEmpty {
+                libraryScopeMenu
+            }
             #else
             if !libraryScopes.isEmpty { libraryScopeMenu }
             #endif
@@ -354,16 +386,8 @@ struct SearchView: View {
             #if os(iOS)
             ToolbarItem(placement: .topBarTrailing) { voiceSearchButton }
             #endif
-            if canSearchOtherServers && scopedLibrary == nil {
-                ToolbarItem {
-                    Menu("Search Scope", systemImage: "server.rack") {
-                        Picker("Search Scope", selection: $searchOtherOpenServers) {
-                            Text("Current Server").tag(false)
-                            Text("All Open Servers").tag(true)
-                        }
-                    }
-                    .accessibilityIdentifier("catalog.search.scope")
-                }
+            if showsSearchScopeToolbar {
+                ToolbarItem { searchScopeMenu }
             }
         }
         .modifier(FederatedTitleGate(accounts: accounts, tab: .search, selection: $foreignSelection))
@@ -502,23 +526,38 @@ struct SearchView: View {
     }
     #endif
 
+    private var searchScopeMenu: some View {
+        Menu("Search Scope", systemImage: "server.rack") {
+            Picker("Search Scope", selection: $searchOtherOpenServers) {
+                Text("Current Server").tag(false)
+                Text("All Open Servers").tag(true)
+            }
+        }
+        .accessibilityIdentifier("catalog.search.scope")
+    }
+
     private var libraryScopeMenu: some View {
         HStack {
-            Menu {
-                Picker("Search Library", selection: $selectedLibraryID) {
-                    Text("All Libraries").tag(nil as String?)
-                    ForEach(libraryScopes) { library in
-                        Text(library.title).tag(Optional(library.id))
+            if !libraryScopes.isEmpty {
+                Menu {
+                    Picker("Search Library", selection: $selectedLibraryID) {
+                        Text("All Libraries").tag(nil as String?)
+                        ForEach(libraryScopes) { library in
+                            Text(library.title).tag(Optional(library.id))
+                        }
+                    }
+                } label: {
+                    Label {
+                        if let scopedLibrary { Text(scopedLibrary.title) } else { Text("All Libraries") }
+                    } icon: {
+                        Image(systemName: "books.vertical")
                     }
                 }
-            } label: {
-                Label {
-                    if let scopedLibrary { Text(scopedLibrary.title) } else { Text("All Libraries") }
-                } icon: {
-                    Image(systemName: "books.vertical")
-                }
+                .accessibilityIdentifier("catalog.search.library-scope")
             }
-            .accessibilityIdentifier("catalog.search.library-scope")
+            #if os(tvOS)
+            if showsInlineJellyfinSearchScope { searchScopeMenu }
+            #endif
             Spacer(minLength: 0)
         }
         .padding(.horizontal, CatalogLayout.inset)
@@ -589,7 +628,7 @@ struct SearchView: View {
     @ViewBuilder private func resultCards(_ group: NativeSearchSections.Group) -> some View {
         #if os(tvOS)
         if group.matches.count == 1, let match = group.matches.first {
-            resultTile(match)
+            resultTile(match, copies: group.copiesByResult[match.id] ?? [])
                 .containerRelativeFrame(.horizontal) { length, _ in
                     let available = max(CatalogLayout.gridMinimum, length - 2 * CatalogLayout.inset)
                     let spacing = CatalogLayout.spacing
@@ -619,12 +658,10 @@ struct SearchView: View {
         return VStack(alignment: .leading, spacing: 4) {
             MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item,
                       boundsArtworkInteraction: playbackSource != nil || !copies.isEmpty) { item in
-                #if os(iOS)
                 if !copies.isEmpty {
                     presentSearchCopies(for: match, copies: copies)
                     return
                 }
-                #endif
                 remember(term)
                 if let foreignSession {
                     foreignSelection = accounts.federatedTitleSelection(.init(session: foreignSession, item: item))
@@ -646,11 +683,9 @@ struct SearchView: View {
             .accessibilityHint(location)
             .contentShape(playbackSource != nil || !copies.isEmpty ? .interaction : [], Rectangle())
             .contextMenu {
-                #if os(iOS)
                 if !copies.isEmpty {
                     Button("Select Server", systemImage: "server.rack") { presentSearchCopies(for: match, copies: copies) }
                 }
-                #endif
                 if let playbackSource { contextPlaybackAction(for: match, source: playbackSource) }
                 if playbackSource == .libraryMovie, offersMovieMutations(for: match) {
                     movieMutationActions(for: match)
@@ -672,11 +707,13 @@ struct SearchView: View {
         }
     }
 
-    #if os(iOS)
     private func presentSearchCopies(for match: NativeSearchSections.Match, copies: [NativeSearchSections.Match]) {
         let selection = SearchCopies(id: match.id, matches: copies, request: searchQuery,
                                      category: categorySelection, profileRevision: accounts.activeProfileRevision)
         guard canOpenSearchCopy(match, from: selection) else { return }
+        #if os(tvOS)
+        searchCopiesReturnFocus = selection
+        #endif
         searchCopies = selection
     }
 
@@ -696,24 +733,38 @@ struct SearchView: View {
                     }
                     .accessibilityLabel(Text("Open on \(server)"))
                     .accessibilityHint(Text(match.item.name))
+                    #if os(tvOS)
+                    .focused($focusedSearchCopy, equals: match.id)
+                    #endif
                 }
             }
             .navigationTitle("Select Server")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: clearSearchCopies) }
             }
+            #elseif os(tvOS)
+            .defaultFocus($focusedSearchCopy, selection.matches.first?.id)
+            .focusScope(jellyfinCopyPickerFocus)
+            .onExitCommand { searchCopies = nil }
+            #endif
         }
+        #if os(iOS)
         .presentationDetents([.medium, .large])
+        #endif
     }
 
     private func clearSearchCopies() {
         chosenSearchCopy = nil
         searchCopies = nil
+        #if os(tvOS)
+        searchCopiesReturnFocus = nil
+        #endif
     }
 
     private func canOpenSearchCopy(_ match: NativeSearchSections.Match, from selection: SearchCopies) -> Bool {
-        guard atCatalogRoot, selection.request.includesProviderIDs, selection.request == searchQuery,
+        guard atCatalogRoot, contextPlaybackIsAtSearchRoot, selection.request.includesProviderIDs, selection.request == searchQuery,
               selection.request == loadedQuery, selection.category == categorySelection,
               selection.profileRevision == accounts.activeProfileRevision, accounts.active == catalog.server?.session,
               let session = match.session, selection.request.sources.contains(session),
@@ -726,14 +777,41 @@ struct SearchView: View {
     }
 
     private func openChosenSearchCopy() {
-        guard let chosen = chosenSearchCopy else { return }
+        guard let chosen = chosenSearchCopy else {
+            #if os(tvOS)
+            restoreSearchCopiesFocus()
+            #endif
+            return
+        }
         chosenSearchCopy = nil
         guard canOpenSearchCopy(chosen.match, from: chosen.selection), let session = chosen.match.session else { return }
         remember(term)
         if session == catalog.server?.session {
+            #if os(tvOS)
+            searchCopiesReturnFocus = nil
+            if quickLookRouter?.style.opensQuickLook(for: chosen.match.item.type) != true {
+                jellyfinReturnFocus = .init(result: chosen.selection.id, query: chosen.selection.request,
+                                            category: chosen.selection.category, session: session,
+                                            profileRevision: chosen.selection.profileRevision)
+            }
+            #endif
             open(chosen.match.item)
         } else {
             foreignSelection = accounts.federatedTitleSelection(.init(session: session, item: chosen.match.item))
+        }
+    }
+
+    #if os(tvOS)
+    private func restoreSearchCopiesFocus() {
+        guard searchCopies == nil, foreignSelection == nil, let selection = searchCopiesReturnFocus,
+              let primary = selection.matches.first, canOpenSearchCopy(primary, from: selection) else { return }
+        searchCopiesReturnFocus = nil
+        focusedResult = nil
+        Task {
+            await Task.yield()
+            if searchCopies == nil, foreignSelection == nil, canOpenSearchCopy(primary, from: selection) {
+                focusedResult = selection.id
+            }
         }
     }
     #endif

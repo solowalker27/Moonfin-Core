@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify iPhone Jellyfin's exact merged Search copies against two ordinary stock viewers."""
+"""Verify iPhone and Apple TV exact merged Search copies against two ordinary stock Jellyfin viewers."""
 
 import argparse
 from contextlib import ExitStack, contextmanager
@@ -19,6 +19,8 @@ NATIVE = Path(__file__).resolve().parents[1]
 BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 DVR = BROWSE["DVR"]
 UI = "MoonfinNativeUITests/FederatedSearchUITests/testStockIPhoneJellyfinSearchChoosesOneExactMergedMovieOrSeriesCopy"
+TV_UI = "MoonfinNativeTVUITests/MoonfinUITests/testStockAppleTVJellyfinMergedSearchChoosesExactCopiesAndRestoresSiriFocus"
+TV_SEED = "MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/testSeedStockJellyfinMergedSearchViewers"
 MODEL = "MoonfinNativeTests/NativeSearchSectionsTests/"
 TESTS = (UI, MODEL + "testJellyfinMergedSearchRequiresSameTypeProviderIdentityAndDistinctSources",
          MODEL + "testJellyfinMergedSearchRequestsProviderIDsOnlyWhenOptedIn")
@@ -172,6 +174,7 @@ def stock_server(root, template, role, key):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -180,8 +183,13 @@ def main():
     args = parser.parse_args()
     if not args.probe_only and not all((args.device, args.derived_data, args.result_bundle)):
         parser.error("Use a dedicated simulator, derived data and fresh result bundle.")
-    tests = (UI,) if args.ui_only else TESTS
-    with TemporaryDirectory(prefix="stock-iphone-linked-search-") as temporary, ExitStack() as stack:
+    if args.platform == "tvos":
+        if args.ui_only:
+            parser.error("The Apple TV workflow needs its signed two-viewer seed.")
+        scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_UI)
+    else:
+        scheme, tests = "MoonfinNative", (UI,) if args.ui_only else TESTS
+    with TemporaryDirectory(prefix=f"stock-{args.platform}-linked-search-") as temporary, ExitStack() as stack:
         root = Path(temporary)
         template = BROWSE["create_template"](root)
         key = secrets.token_urlsafe(24)
@@ -208,10 +216,12 @@ def main():
             prefix = "TEST_RUNNER_MOONFIN_LINKED_SEARCH_" + role.upper()
             env[prefix + "_URL"] = "http://127.0.0.1:" + str(relay.server_port)
             env[prefix + "_PASSWORD"] = password
+            if args.platform == "tvos":
+                env[prefix + "_VIEWER"] = relay.viewer_id
         try:
             subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
                 *("-only-testing:" + test for test in tests),

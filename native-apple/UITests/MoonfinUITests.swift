@@ -1428,6 +1428,233 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(activity.invalid.isEmpty, "\(activity.invalid)")
     }
 
+    // Pinned Search typed tabs select an exact copy before opening linked Details.
+    @MainActor
+    func testStockAppleTVJellyfinMergedSearchChoosesExactCopiesAndRestoresSiriFocus() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LINKED_SEARCH_"
+        guard let origin = environment[prefix + "ORIGIN_URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let owner = environment[prefix + "OWNER_URL"].flatMap(URL.init(string:)), owner.host == "127.0.0.1",
+              origin.port != owner.port, let key = environment[prefix + "KEY"],
+              let movieID = environment[prefix + "MOVIE"], let seriesID = environment[prefix + "SERIES"] else {
+            throw XCTSkip("Run the two disposable stock Jellyfin Search origins and ordinary Apple TV viewer seed.")
+        }
+        struct Receipt: Decodable {
+            struct Search: Decodable {
+                let term: String
+                let parent: String?
+                let fields: [String]
+            }
+            let searches: [Search]
+            let details: [String]
+            let wrongViewer: Int
+            let writes: Int
+            let playback: Int
+        }
+        func receipt(_ server: URL) async throws -> Receipt {
+            var request = URLRequest(url: server.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+
+        func control(_ id: String) -> XCUIElement { element(id, in: app) }
+        func cards(_ name: String) -> XCUIElementQuery {
+            app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "catalog.item.", name))
+        }
+        func card(_ name: String) -> XCUIElement { cards(name).firstMatch }
+        func expectFocus(_ target: XCUIElement) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                focused(target)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+        func menuFocused(_ title: String) -> Bool {
+            guard let snapshot = try? app.snapshot() else { return false }
+            func contains(_ item: any XCUIElementSnapshot) -> Bool {
+                item.label == title || item.identifier == title || item.children.contains(where: contains)
+            }
+            var pending: [(any XCUIElementSnapshot, (any XCUIElementSnapshot)?)] = [(snapshot, nil)]
+            while let (item, parent) = pending.popLast() {
+                let cell = item.elementType == .cell ? item : parent
+                if item.hasFocus && (contains(item) || cell.map(contains) == true) { return true }
+                pending.append(contentsOf: item.children.map { ($0, cell) })
+            }
+            return false
+        }
+        func focused(_ target: XCUIElement) -> Bool {
+            guard target.exists else { return false }
+            if hasTVPlaylistFocus(target) { return true }
+            let identity = target.identifier.isEmpty ? target.label : target.identifier
+            return !identity.isEmpty && menuFocused(identity)
+        }
+        func selectMenu(_ title: String) {
+            XCTAssertTrue(control(title).waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<10 where !menuFocused(title) { remote.press(.down) }
+            for _ in 0..<10 where !menuFocused(title) { remote.press(.up) }
+            XCTAssertTrue(menuFocused(title), app.debugDescription)
+            remote.press(.select)
+        }
+
+        let tabs = ["Home", "Libraries", "Settings", "Search"].map { app.tabBars.buttons[$0].firstMatch }
+        let settings = tabs[2]
+        let searchTab = tabs[3]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where !tabs.contains(where: focused) { remote.press(.up) }
+        for _ in 0..<5 where !focused(settings) {
+            remote.press(focused(searchTab) ? .left : .right)
+        }
+        expectFocus(settings)
+        let switchAccount = control("Switch or Add Account")
+        if !switchAccount.waitForExistence(timeout: 2) { remote.press(.select) }
+        selectMenu("Switch or Add Account")
+        let ownProfile = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Origin Search")).firstMatch
+        XCTAssertTrue(ownProfile.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<8 where !focused(ownProfile) { remote.press(.down) }
+        for _ in 0..<8 where !focused(ownProfile) { remote.press(.up) }
+        expectFocus(ownProfile)
+        remote.press(.select)
+        XCTAssertTrue(ownProfile.waitForNonExistence(timeout: 10), app.debugDescription)
+
+        let term = "Orbit"
+        let field = searchAppleTVCatalog("", in: app, remote: remote, launch: false)
+        let scope = control("catalog.search.scope")
+        let libraryScope = control("catalog.search.library-scope")
+        let all = control("catalog.search.category.All Results")
+        let movies = control("catalog.search.category.Movies")
+        let shows = control("catalog.search.category.TV Shows")
+        let categories = [all, movies, shows]
+        let movie = card("Orbit Movie Here")
+        let series = card("Orbit Series Here")
+        expectFocus(libraryScope)
+        for _ in 0..<3 where !field.debugDescription.contains("Keyboard Focused") {
+            remote.press(field.hasFocus ? .select : .down)
+        }
+        XCTAssertTrue(field.debugDescription.contains("Keyboard Focused"), app.debugDescription)
+        field.typeText(term)
+        XCTAssertEqual(field.value as? String, term)
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(card("Orbit Movie There").exists || card("Orbit Series There").exists)
+        XCTAssertTrue(scope.waitForExistence(timeout: 8),
+                      "Apple TV must expose the ordinary Search Scope while more than one Jellyfin viewer is open. \(app.debugDescription)")
+        // End editing without clearing the exact ordinary Search query.
+        remote.press(.menu)
+        XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, term)
+        for _ in 0..<8 where !focused(scope) {
+            if focused(libraryScope) {
+                remote.press(.right)
+            } else {
+                remote.press(focused(searchTab) ? .down : .up)
+            }
+        }
+        expectFocus(scope)
+        remote.press(.select)
+        selectMenu("All Open Servers")
+        XCTAssertTrue(control("All Open Servers").waitForNonExistence(timeout: 8), app.debugDescription)
+
+        func selectCategory(_ target: XCUIElement, moving direction: XCUIRemote.Button) {
+            for _ in 0..<8 where !categories.contains(where: focused) { remote.press(direction) }
+            XCTAssertTrue(categories.contains(where: focused), app.debugDescription)
+            for _ in 0..<3 where !focused(target) { remote.press(.right) }
+            expectFocus(target)
+        }
+        func focusCard(_ target: XCUIElement) {
+            remote.press(.down)
+            for _ in 0..<5 where !focused(target) { remote.press(.left) }
+            expectFocus(target)
+        }
+        let chooser = app.navigationBars["Select Server"].firstMatch
+        let originChoice = control("Open on Origin Search")
+        let ownerChoice = control("Open on Owner Search")
+        let details = app.navigationBars["Details"].firstMatch
+        func openChooser(first: XCUIElement) {
+            remote.press(.select)
+            XCTAssertTrue(chooser.waitForExistence(timeout: 8), app.debugDescription)
+            expectFocus(first)
+        }
+
+        selectCategory(movies, moving: .down)
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(card("Orbit Movie There").exists)
+        XCTAssertEqual(cards("Orbit Same Name").count, 2)
+        XCTAssertEqual(cards("Orbit No Catalog Match G71").count, 2)
+        XCTAssertFalse(card("Orbit Denied").exists)
+        let startOrigin = try await receipt(origin)
+        let startOwner = try await receipt(owner)
+        for state in [startOrigin, startOwner] {
+            XCTAssertTrue(state.searches.contains { $0.term == term && $0.parent == nil && $0.fields.contains("ProviderIds") })
+        }
+        XCTAssertTrue(startOrigin.searches.contains { $0.fields.contains("Overview") && !$0.fields.contains("ProviderIds") })
+        focusCard(movie)
+        openChooser(first: originChoice)
+        remote.press(.down)
+        expectFocus(ownerChoice)
+        remote.press(.menu)
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(movie)
+        XCTAssertEqual(field.value as? String, term)
+        let canceledOrigin = try await receipt(origin)
+        let canceledOwner = try await receipt(owner)
+        XCTAssertEqual(canceledOrigin.details, startOrigin.details)
+        XCTAssertEqual(canceledOwner.details, startOwner.details)
+
+        openChooser(first: originChoice)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 9), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Orbit Movie Here"].exists)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(movie)
+        XCTAssertEqual(field.value as? String, term)
+        XCTAssertFalse(series.exists)
+        let readOrigin = try await receipt(origin)
+        XCTAssertEqual(Set(readOrigin.details), [movieID])
+
+        selectCategory(shows, moving: .up)
+        XCTAssertTrue(series.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(card("Orbit Series There").exists)
+        focusCard(series)
+        func proposeLinkedCopy() {
+            openChooser(first: originChoice)
+            remote.press(.down)
+            expectFocus(ownerChoice)
+            remote.press(.select)
+            XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(control("Switch Server").waitForExistence(timeout: 8), app.debugDescription)
+        }
+        proposeLinkedCopy()
+        let pendingOwner = try await receipt(owner)
+        XCTAssertEqual(pendingOwner.details, canceledOwner.details)
+        remote.press(.menu)
+        XCTAssertTrue(control("Switch Server").waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(series)
+        let declinedOwner = try await receipt(owner)
+        XCTAssertEqual(declinedOwner.details, canceledOwner.details)
+
+        proposeLinkedCopy()
+        selectMenu("Open on Owner Search")
+        XCTAssertTrue(details.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Orbit Series There"].exists)
+        XCTAssertFalse(app.staticTexts["Orbit Series Here"].exists)
+        let endedOrigin = try await receipt(origin)
+        let endedOwner = try await receipt(owner)
+        XCTAssertEqual(Set(endedOrigin.details), [movieID])
+        XCTAssertEqual(Set(endedOwner.details), [seriesID])
+        for state in [endedOrigin, endedOwner] {
+            XCTAssertEqual(state.wrongViewer, 0)
+            XCTAssertEqual(state.writes, 0)
+            XCTAssertEqual(state.playback, 0)
+        }
+    }
+
     // The pinned Series card submits one Series ID to Jellyfin's private playlist picker.
     @MainActor
     func testStockJellyfinAppleTVLibrarySeriesCreatesExactPrivatePlaylist() async throws {
