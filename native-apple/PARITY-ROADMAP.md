@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin iPhone incoming title links | Reuse exact authorized display routing from the pinned app and native Apple TV | Verify Movie, Series and Episode display and Back. |
 | Jellyfin iPhone SyncPlay Ignore Wait | Audit the pinned per-member policy and stock confirmation | Verify exact Guest setting, safe refusal and unchanged host playback. |
-| Jellyfin Apple TV HLS Episode secondary subtitle preferences | Audit existing Siri text controls and reuse verified clean HLS selection | Verify exact stored cue, untouched burned-in playback and native transport. |
+| Jellyfin canonical Movie secondary subtitle choices | Audit exact Direct Play and eligible clean HLS on iPhone and Apple TV | Verify saved viewer and title choice, original EDL and independent primary audio and captions. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV clean HLS Episode secondary subtitles, `e48de8b9e`. Two signed stock checks verified restored visible Spanish, independent burned-in French, explicit Off, unchanged sibling and first Siri Play/Pause. Five exact original sessions stopped and released their encoders. Dedicated resources were retired.
 
 - Jellyfin Apple TV in-player SyncPlay group and Leave, `3fdd40fce`. Two signed stock checks verified exact Group focus and independent Queue, denied Leave with the group intact, accepted guest detach on the same local session, and one resume and pause from two bare presses. Siri Menu reported one local Stop and the owner’s group continued. Dedicated resources were retired.
 
