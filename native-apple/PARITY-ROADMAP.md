@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV filtered Movie and Series Genre Group By | Reuse signed exact typed iPhone Genre and native Apple TV rails | Verify supported four-mode grouping, authorized pages, saved scope and exact remote Back. |
-| Jellyfin Apple TV Episode Search Add to Playlist | Reuse signed iPhone exact leaf checks and the native Siri picker | Verify leaf-only private playlist membership, inert cancellation, current privacy and exact Search focus. |
+| Jellyfin iPhone Search Create Playlist with the selected title | Audit pinned creation and stock private create-with-items | Verify explicit exact Movie or Episode creation, private ownership, fresh membership and inert cancellation. |
 | Jellyfin Apple TV chapter artwork | Audit authorized stock chapter images and native AVKit chapter routes | Verify readable artwork, exact chapter Jump and stable Siri Remote Back and playback on a supported route. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Episode Search Add to Playlist, `51c8a5fb7`. Signed stock verified exact Episode and parent, one accepted Episode-only add to an existing private owned playlist, membership readback, pure Cancel and rejection after a privacy change. Siri Remote returned to the same exact result. The case made zero playback requests. Dedicated resources were retired.
 
 - Jellyfin iPhone Episode Search Add to Playlist, `a1915ed8f`. Signed stock verified the exact leaf and its authorized parent, one private playlist add with fresh membership, inert Cancel, and refusal after the destination became public. Other membership was unchanged. The run made zero playback requests. Dedicated resources were retired.
 
