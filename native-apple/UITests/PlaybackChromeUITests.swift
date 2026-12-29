@@ -584,6 +584,286 @@ final class PlaybackChromeUITests: XCTestCase {
     }
 
     // The pinned queue names each upcoming position and edits by playlist occurrence, including duplicate titles.
+    func testStockJellyfinConfirmsGroupQueueModesWithoutChangingPlayback() async throws {
+        struct Receipt: Decodable {
+            struct Group: Decodable {
+                let id: String
+                let participants: [String]
+                let state: String
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "GroupId", participants = "Participants", state = "State"
+                }
+            }
+
+            struct Queue: Decodable {
+                let group: String
+                let ids: [String]
+                let index: Int
+                let repeatMode: String
+                let shuffleMode: String
+
+                enum CodingKeys: String, CodingKey {
+                    case group, ids, index
+                    case repeatMode = "repeat", shuffleMode = "shuffle"
+                }
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let occurrence: String?
+                let requestedMode: String?
+            }
+
+            let id: String
+            let item: String
+            let title: String
+            let owner: String
+            let guest: String
+            let events: [Event]
+            let stock: Group
+            let otherWrites: [String]
+            let ownerQueue: Queue?
+            let heldModes: [String: Queue]
+
+            var modeChanges: [Event] { events.filter { ["/SyncPlay/SetRepeatMode", "/SyncPlay/SetShuffleMode"].contains($0.path) } }
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var progress: [Event] { events.filter { $0.path == "/Sessions/Playing/Progress" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_SYNCPLAY_QUEUE_FEATURE"] == "modes",
+              let address = env["MOONFIN_SYNCPLAY_QUEUE_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_SYNCPLAY_QUEUE_PASSWORD"], let key = env["MOONFIN_SYNCPLAY_QUEUE_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin queue owner and JoinGroups viewer.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let initial = try await state()
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], initial.guest),
+                              (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(text)
+        }
+        app.buttons["login.signIn"].tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let skipSave = app.buttons["Not Now"]
+        if skipSave.waitForExistence(timeout: 3) { skipSave.tap() }
+        let homeGroup = app.navigationBars["Home"].buttons["syncPlay.home"]
+        XCTAssertTrue(homeGroup.waitForExistence(timeout: 8), app.debugDescription)
+        let groups = app.navigationBars["SyncPlay"]
+        for _ in 0..<3 where !groups.exists {
+            let frame = homeGroup.frame
+            XCTAssertTrue(app.frame.contains(frame) && !frame.isEmpty, app.debugDescription)
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+            if groups.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(groups.exists, app.debugDescription)
+        let join = app.buttons["syncPlay.join." + initial.id]
+        XCTAssertTrue(join.waitForExistence(timeout: 8), app.debugDescription)
+        join.tap()
+        let viewers = Set([initial.owner, initial.guest])
+        _ = try await observed("The stock group contains the exact owner and real JoinGroups guest.") {
+            $0.stock.id == initial.id && Set($0.stock.participants) == viewers
+        }
+
+        let started = try await state("start")
+        let original = try XCTUnwrap(started.ownerQueue?.ids)
+        XCTAssertEqual(original.count, 3)
+        XCTAssertEqual(Set(original).count, 3)
+        let currentIndex = try XCTUnwrap(started.ownerQueue?.index)
+        XCTAssertEqual(currentIndex, 1)
+        let current = original[currentIndex]
+
+        let initialPlayback = try await observed("The exact guest playback started paused at eight seconds.") {
+            $0.starts.count == 1 && $0.progress.contains {
+                $0.authorized && $0.item == initial.item && $0.paused == true && $0.ticks == 80_000_000
+            } && $0.events.contains { $0.path == "/SyncPlay/Ready" && $0.authorized && $0.occurrence == current }
+        }
+        let session = try XCTUnwrap(initialPlayback.starts.first?.session)
+        _ = try await state("prepare-paused")
+        let playing = try await observed("The owner paused the exact original item before the guest queue edits.") {
+            $0.stock.state == "Paused" && $0.progress.last?.authorized == true && $0.progress.last?.paused == true
+        }
+        let pausedTicks = try XCTUnwrap(playing.progress.last?.ticks)
+        XCTAssertLessThan(abs(pausedTicks - 80_000_000), 20_000_000)
+
+        let queue = app.buttons["syncPlay.transport.queue"]
+        let sheet = app.navigationBars["Group Queue"]
+        let repeatPicker = app.buttons["syncPlay.queue.repeat"].firstMatch
+        let shuffleSwitch = app.switches["syncPlay.queue.shuffle"].firstMatch
+        let pending = app.descendants(matching: .any)["syncPlay.queue.modeUpdating"].firstMatch
+        let refusal = app.staticTexts["syncPlay.queue.modeError"]
+
+        func openQueue() {
+            XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
+            queue.tap()
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func chooseRepeat(_ title: String) {
+            XCTAssertTrue(repeatPicker.waitForExistence(timeout: 6) && repeatPicker.isEnabled, app.debugDescription)
+            repeatPicker.tap()
+            let choice = app.buttons[title].firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 6), app.debugDescription)
+            choice.tap()
+        }
+
+        func toggleShuffle() {
+            let enabled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                shuffleSwitch.exists && shuffleSwitch.isEnabled && shuffleSwitch.isHittable
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [enabled], timeout: 6), .completed, app.debugDescription)
+            shuffleSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.89, dy: 0.5)).tap()
+        }
+
+        func expectModes(repeat repeatValue: String, shuffle shuffleValue: String) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                repeatPicker.staticTexts[repeatValue].exists && shuffleSwitch.value as? String == shuffleValue
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 6), .completed, app.debugDescription)
+        }
+
+        func expectSamePlayback(_ receipt: Receipt, index: Int) {
+            XCTAssertEqual(receipt.stock.id, initial.id)
+            XCTAssertEqual(Set(receipt.stock.participants), viewers)
+            XCTAssertEqual(receipt.stock.state, "Paused")
+            XCTAssertEqual(receipt.ownerQueue?.group, initial.id)
+            XCTAssertEqual(receipt.ownerQueue?.index, index)
+            if let ownerQueue = receipt.ownerQueue {
+                XCTAssertTrue(ownerQueue.ids.indices.contains(index))
+                XCTAssertEqual(ownerQueue.ids[index], current)
+                XCTAssertEqual(Set(ownerQueue.ids), Set(original))
+            }
+            XCTAssertEqual(receipt.starts.count, 1)
+            XCTAssertTrue(receipt.otherWrites.isEmpty)
+            XCTAssertFalse(receipt.events.contains {
+                ["/SyncPlay/Leave", "/SyncPlay/Stop", "/SyncPlay/Pause", "/SyncPlay/Unpause", "/SyncPlay/Seek",
+                 "/SyncPlay/MovePlaylistItem", "/SyncPlay/RemoveFromPlaylist", "/Sessions/Playing/Stopped"].contains($0.path)
+            })
+            XCTAssertTrue(receipt.progress.dropFirst(playing.progress.count - 1).allSatisfy {
+                $0.authorized && $0.item == initial.item && $0.session == session && $0.paused == true
+                    && abs(($0.ticks ?? 0) - pausedTicks) < 2_500_000
+            })
+        }
+
+        func expectMode(_ action: String, count: Int, status: Int, value: String,
+                        repeatMode: String, shuffleMode: String, index: Int) async throws -> Receipt {
+            let receipt = try await observed("The exact authorized queue mode change, with independent stock readback.") {
+                $0.modeChanges.count == count && $0.modeChanges.last?.status == status
+                    && $0.ownerQueue?.repeatMode == repeatMode && $0.ownerQueue?.shuffleMode == shuffleMode
+                    && (!action.hasPrefix("hold-") || $0.heldModes[action]?.index == index)
+            }
+            XCTAssertTrue(receipt.modeChanges.allSatisfy(\.authorized))
+            XCTAssertEqual(receipt.modeChanges.last?.requestedMode, value)
+            expectSamePlayback(receipt, index: index)
+            return receipt
+        }
+
+        openQueue()
+        expectModes(repeat: "Off", shuffle: "0")
+        chooseRepeat("Off")
+        let unchanged = try await state()
+        XCTAssertTrue(unchanged.modeChanges.isEmpty)
+        _ = try await state("hold-repeat")
+        chooseRepeat("One")
+        _ = try await expectMode("hold-repeat", count: 1, status: 204, value: "RepeatOne",
+                                 repeatMode: "RepeatOne", shuffleMode: "Sorted", index: 1)
+        XCTAssertTrue(pending.exists && !repeatPicker.isEnabled && !shuffleSwitch.isEnabled, app.debugDescription)
+        XCTAssertTrue(repeatPicker.staticTexts["Off"].exists, app.debugDescription)
+        XCTAssertEqual(shuffleSwitch.value as? String, "0")
+        _ = try await state("release-mode")
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectModes(repeat: "One", shuffle: "0")
+
+        _ = try await state("deny-all")
+        chooseRepeat("All")
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await expectMode("deny-all", count: 2, status: 403, value: "RepeatAll",
+                                 repeatMode: "RepeatOne", shuffleMode: "Sorted", index: 1)
+        expectModes(repeat: "One", shuffle: "0")
+
+        _ = try await state("allow-all")
+        chooseRepeat("All")
+        _ = try await expectMode("allow-all", count: 3, status: 204, value: "RepeatAll",
+                                 repeatMode: "RepeatAll", shuffleMode: "Sorted", index: 1)
+        expectModes(repeat: "All", shuffle: "0")
+        XCTAssertFalse(refusal.exists, app.debugDescription)
+
+        _ = try await state("allow-off")
+        chooseRepeat("Off")
+        _ = try await expectMode("allow-off", count: 4, status: 204, value: "RepeatNone",
+                                 repeatMode: "RepeatNone", shuffleMode: "Sorted", index: 1)
+        expectModes(repeat: "Off", shuffle: "0")
+
+        _ = try await state("hold-shuffle")
+        toggleShuffle()
+        _ = try await expectMode("hold-shuffle", count: 5, status: 204, value: "Shuffle",
+                                 repeatMode: "RepeatNone", shuffleMode: "Shuffle", index: 0)
+        XCTAssertTrue(pending.exists && !repeatPicker.isEnabled && !shuffleSwitch.isEnabled, app.debugDescription)
+        XCTAssertEqual(shuffleSwitch.value as? String, "0")
+        _ = try await state("release-mode")
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectModes(repeat: "Off", shuffle: "1")
+
+        _ = try await state("deny-sorted")
+        toggleShuffle()
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await expectMode("deny-sorted", count: 6, status: 403, value: "Sorted",
+                                 repeatMode: "RepeatNone", shuffleMode: "Shuffle", index: 0)
+        expectModes(repeat: "Off", shuffle: "1")
+
+        _ = try await state("allow-sorted")
+        toggleShuffle()
+        let sorted = try await expectMode("allow-sorted", count: 7, status: 204, value: "Sorted",
+                                          repeatMode: "RepeatNone", shuffleMode: "Sorted", index: 1)
+        XCTAssertEqual(sorted.ownerQueue?.ids, original)
+        expectModes(repeat: "Off", shuffle: "0")
+        XCTAssertFalse(refusal.exists, app.debugDescription)
+
+        sheet.buttons["Done"].tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8) && queue.exists, app.debugDescription)
+        openQueue()
+        expectModes(repeat: "Off", shuffle: "0")
+        let finished = try await state("finish")
+        XCTAssertEqual(finished.modeChanges.map(\.status), [204, 403, 204, 204, 204, 403, 204])
+        XCTAssertEqual(finished.modeChanges.map(\.path), Array(repeating: "/SyncPlay/SetRepeatMode", count: 4)
+                       + Array(repeating: "/SyncPlay/SetShuffleMode", count: 3))
+        expectSamePlayback(finished, index: 1)
+    }
+
     func testStockJellyfinEditsOnlyTheExactUpcomingSyncPlayDuplicate() async throws {
         struct Receipt: Decodable {
             struct Group: Decodable {

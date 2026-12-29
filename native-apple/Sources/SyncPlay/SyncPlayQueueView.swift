@@ -5,6 +5,18 @@ struct SyncPlayQueueView: View {
     var close: (() -> Void)? = nil
     @State private var confirmsClear = false
     @State private var editError: String?
+    #if os(iOS)
+    @State private var queueModeError: String?
+
+    private var usesConfirmedQueueModes: Bool { UIDevice.current.userInterfaceIdiom == .phone }
+    #endif
+
+    private var queueModeControlsDisabled: Bool {
+        #if os(iOS)
+        if usesConfirmedQueueModes { return !coordinator.canChangeQueueMode }
+        #endif
+        return coordinator.queue == nil
+    }
     #if os(tvOS)
     private enum QueueFocus: Hashable {
         case item(String), options(String), repeatMode, shuffle, ignoreWait, clear, done
@@ -25,22 +37,22 @@ struct SyncPlayQueueView: View {
             Section("Playback Options") {
                 Picker("Repeat", selection: Binding(
                     get: { coordinator.queue?.repeatMode ?? .none },
-                    set: { send(.repeatMode($0)) }
+                    set: { changeQueueMode(.repeatMode($0)) }
                 )) {
                     Text("Off").tag(SyncPlayQueue.RepeatMode.none)
                     Text("One").tag(SyncPlayQueue.RepeatMode.one)
                     Text("All").tag(SyncPlayQueue.RepeatMode.all)
                 }
-                .disabled(coordinator.queue == nil)
+                .disabled(queueModeControlsDisabled)
                 .accessibilityIdentifier("syncPlay.queue.repeat")
                 #if os(tvOS)
                 .focused($queueFocus, equals: .repeatMode)
                 #endif
                 Toggle("Shuffle", isOn: Binding(
                     get: { coordinator.queue?.shuffleMode == .shuffled },
-                    set: { send(.shuffle($0 ? .shuffled : .sorted)) }
+                    set: { changeQueueMode(.shuffle($0 ? .shuffled : .sorted)) }
                 ))
-                .disabled(coordinator.queue == nil)
+                .disabled(queueModeControlsDisabled)
                 .accessibilityIdentifier("syncPlay.queue.shuffle")
                 #if os(tvOS)
                 .focused($queueFocus, equals: .shuffle)
@@ -53,6 +65,19 @@ struct SyncPlayQueueView: View {
                 .accessibilityIdentifier("syncPlay.queue.ignoreWait")
                 #if os(tvOS)
                 .focused($queueFocus, equals: .ignoreWait)
+                #endif
+                #if os(iOS)
+                if usesConfirmedQueueModes {
+                    if coordinator.changingQueueMode {
+                        ProgressView { Text("Updating...") }
+                            .accessibilityIdentifier("syncPlay.queue.modeUpdating")
+                    }
+                    if let queueModeError {
+                        Text(queueModeError)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("syncPlay.queue.modeError")
+                    }
+                }
                 #endif
             }
             Section {
@@ -87,7 +112,13 @@ struct SyncPlayQueueView: View {
                     }
                     #endif
             }
+            #if os(iOS)
+            .disabled(usesConfirmedQueueModes && coordinator.changingQueueMode)
+            #endif
         }
+        #if os(iOS)
+        .onChange(of: coordinator.group?.id) { queueModeError = nil }
+        #endif
         #if os(tvOS)
         .onChange(of: queueFocus) { _, focus in
             if let focus, let editFocus, focus != .options(editFocus.occurrence),
@@ -259,6 +290,27 @@ struct SyncPlayQueueView: View {
             Button("Move Down", systemImage: "arrow.down") { edit(.move(by: 1)) }
         }
         Button("Remove from Queue", systemImage: "trash", role: .destructive) { edit(.remove) }
+    }
+
+    private func changeQueueMode(_ change: SyncPlayCoordinator.QueueModeChange) {
+        #if os(iOS)
+        if usesConfirmedQueueModes {
+            guard coordinator.canChangeQueueMode, let scope = coordinator.queueModeScope,
+                  let queue = coordinator.queue, !change.matches(queue) else { return }
+            Task {
+                guard coordinator.queueModeScope == scope else { return }
+                queueModeError = nil
+                do {
+                    try await coordinator.changeQueueMode(change, scope: scope)
+                } catch is CancellationError {
+                } catch {
+                    queueModeError = error.localizedDescription
+                }
+            }
+            return
+        }
+        #endif
+        send(change.request)
     }
 
     private func send(_ action: SyncPlayRequest) {

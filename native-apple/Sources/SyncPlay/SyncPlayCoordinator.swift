@@ -20,6 +20,7 @@ final class SyncPlayCoordinator {
     private(set) var ignoreWait = false
     private(set) var changingIgnoreWait = false
     private(set) var editingUpcomingOccurrence = false
+    private(set) var changingQueueMode = false
     private(set) var queueTitles: [String: String] = [:]
     var error: String?
 
@@ -246,6 +247,64 @@ final class SyncPlayCoordinator {
         ignoreWait = enabled
     }
 
+    enum QueueModeChange {
+        case repeatMode(SyncPlayQueue.RepeatMode)
+        case shuffle(SyncPlayQueue.ShuffleMode)
+
+        var request: SyncPlayRequest {
+            switch self {
+            case .repeatMode(let mode): .repeatMode(mode)
+            case .shuffle(let mode): .shuffle(mode)
+            }
+        }
+
+        func matches(_ queue: SyncPlayQueue) -> Bool {
+            switch self {
+            case .repeatMode(let mode): queue.repeatMode == mode
+            case .shuffle(let mode): queue.shuffleMode == mode
+            }
+        }
+    }
+
+    struct QueueModeScope: Equatable {
+        fileprivate let groupID: String
+        fileprivate let membershipAttempt: Int
+    }
+
+    var queueModeScope: QueueModeScope? {
+        guard let groupID = group?.id, queue != nil, !changingMembership, !isReconnecting,
+              playbackDeparture == nil else { return nil }
+        return QueueModeScope(groupID: groupID, membershipAttempt: membershipAttempt)
+    }
+
+    var canChangeQueueMode: Bool {
+        queueModeScope != nil && !changingQueueMode && !editingUpcomingOccurrence
+    }
+
+    func changeQueueMode(_ change: QueueModeChange, scope: QueueModeScope) async throws {
+        guard canChangeQueueMode, queueModeScope == scope, let queue, !change.matches(queue) else {
+            throw CancellationError()
+        }
+
+        changingQueueMode = true
+        defer { changingQueueMode = false }
+        do {
+            _ = try await client.send(change.request)
+        } catch {
+            guard queueModeScope == scope else { throw CancellationError() }
+            throw error
+        }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(8)
+        repeat {
+            guard queueModeScope == scope else { throw CancellationError() }
+            if let queue = self.queue, change.matches(queue) { return }
+            try await clock.sleep(for: .milliseconds(100))
+        } while clock.now < deadline
+        throw PlaybackFailure("Jellyfin didn’t confirm the queue edit.")
+    }
+
     enum QueueEdit {
         case move(by: Int)
         case remove
@@ -261,7 +320,7 @@ final class SyncPlayCoordinator {
     func editUpcomingOccurrence(_ occurrence: String, edit: QueueEdit) async throws {
         guard let groupID = group?.id, let queue, let current = queue.currentItem,
               let active = selection, active.item == current, !changingMembership, !isReconnecting,
-              playbackDeparture == nil, !editingUpcomingOccurrence,
+              playbackDeparture == nil, !editingUpcomingOccurrence, !changingQueueMode,
               Set(queue.items.map(\.id)).count == queue.items.count,
               let index = queue.items.firstIndex(where: { $0.id == occurrence }), index > queue.index else {
             throw CancellationError()

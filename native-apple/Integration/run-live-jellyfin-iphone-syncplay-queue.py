@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify iPhone and Apple TV SyncPlay editing of an exact duplicate occurrence on stock Jellyfin."""
+"""Verify the native SyncPlay queue on stock Jellyfin with a separate owner and exact JoinGroups viewer."""
 
 import argparse
 from contextlib import ExitStack
@@ -22,10 +22,23 @@ LEAVE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-syncpl
 SyncPlayRelay = LEAVE["SyncPlayRelay"]
 GROUP, OWNER, GUEST, TITLE = (LEAVE[key] for key in ("GROUP", "OWNER", "GUEST", "TITLE"))
 TEST = "MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinEditsOnlyTheExactUpcomingSyncPlayDuplicate"
+MODE_TEST = "MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinConfirmsGroupQueueModesWithoutChangingPlayback"
 TV_TEST = "MoonfinNativeTVUITests/TVSyncPlayPlaybackUITests/testAppleTVEditsOnlyTheExactUpcomingSyncPlayDuplicate"
 TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 MOVE, REMOVE = "/SyncPlay/MovePlaylistItem", "/SyncPlay/RemoveFromPlaylist"
-CONTROLS = {"start", "prepare-paused", "hold-move", "release-move", "allow-move", "deny-remove", "allow-remove", "finish"}
+REPEAT, SHUFFLE = "/SyncPlay/SetRepeatMode", "/SyncPlay/SetShuffleMode"
+MODE_STEPS = {
+    "hold-repeat": (REPEAT, "RepeatOne", True),
+    "deny-all": (REPEAT, "RepeatAll", False),
+    "allow-all": (REPEAT, "RepeatAll", True),
+    "allow-off": (REPEAT, "RepeatNone", True),
+    "hold-shuffle": (SHUFFLE, "Shuffle", True),
+    "deny-sorted": (SHUFFLE, "Sorted", False),
+    "allow-sorted": (SHUFFLE, "Sorted", True),
+}
+OCCURRENCE_CONTROLS = {"hold-move", "release-move", "allow-move", "deny-remove", "allow-remove"}
+MODE_CONTROLS = set(MODE_STEPS) | {"release-mode"}
+CONTROLS = {"start", "prepare-paused", "finish"} | OCCURRENCE_CONTROLS | MODE_CONTROLS
 
 OWNER_SOCKET = """
 const socket = new WebSocket(process.env.MOONFIN_FIXTURE_OWNER_SOCKET);
@@ -38,7 +51,9 @@ socket.addEventListener("message", event => {
     console.log(JSON.stringify({group: update.GroupId,
       ids: queue.Playlist.map(item => item.PlaylistItemId),
       items: queue.Playlist.map(item => item.ItemId),
-      index: queue.PlayingItemIndex}));
+      index: queue.PlayingItemIndex,
+      repeat: queue.RepeatMode, shuffle: queue.ShuffleMode,
+      position: queue.StartPositionTicks, reason: queue.Reason}));
   }
 });
 socket.addEventListener("close", () => process.exit(0));
@@ -109,7 +124,8 @@ def queue_event(payload):
     if envelope.get("MessageType") == "SyncPlayGroupUpdate" and update.get("Type") == "PlayQueue":
         snapshot = update["Data"]
         return dict(group=update["GroupId"], ids=[item["PlaylistItemId"] for item in snapshot["Playlist"]],
-                    index=snapshot["PlayingItemIndex"])
+                    index=snapshot["PlayingItemIndex"], repeat=snapshot.get("RepeatMode"),
+                    shuffle=snapshot.get("ShuffleMode"), reason=snapshot.get("Reason"))
     return None
 
 
@@ -134,6 +150,9 @@ class QueueRelay(SyncPlayRelay):
             if self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != fixture.fixture_key:
                 return self.reply(404)
             action = path.rsplit("/", 1)[1]
+            if (action in MODE_CONTROLS and fixture.feature != "modes"
+                    or action in OCCURRENCE_CONTROLS and fixture.feature != "occurrence"):
+                return self.reply(404)
             if action == "start":
                 fixture.start_group()
             elif action == "prepare-paused":
@@ -144,10 +163,17 @@ class QueueRelay(SyncPlayRelay):
                 assert initial["index"] == 0 and set(initial["items"]) == {fixture.receipt["item"]}
                 with fixture.lock:
                     fixture.receipt.update(initialOrder=initial["ids"], target=target, current=current, survivingDuplicate=first)
-                    fixture.hold_order = [current, target, first]
+                    fixture.hold_match = {"ids": [current, target, first]}
             with fixture.lock:
                 fixture.mode = action
-            if action == "release-move":
+                fixture.mode_dispatched = False
+                if action == "hold-repeat":
+                    fixture.hold_match = {"repeat": "RepeatOne", "reason": "RepeatMode"}
+                    fixture.release_queue.clear()
+                elif action == "hold-shuffle":
+                    fixture.hold_match = {"shuffle": "Shuffle", "reason": "ShuffleMode"}
+                    fixture.release_queue.clear()
+            if action in {"release-move", "release-mode"}:
                 fixture.release_queue.set()
             return self.reply(200, json.dumps(fixture.snapshot()).encode())
         if path == "/fixture/state":
@@ -159,7 +185,7 @@ class QueueRelay(SyncPlayRelay):
         return super().exchange()
 
     def bridge_socket(self):
-        # Relay stock bytes unchanged, holding only the exact approved move broadcast.
+        # Relay stock bytes unchanged, holding only the approved queue broadcast.
         self.close_connection = True
         fixture = self.server
         endpoint = fixture.upstream
@@ -208,17 +234,21 @@ class QueueRelay(SyncPlayRelay):
                                     break
                                 packet = bytes(buffer[:end])
                                 del buffer[:end]
-                                if packet[0] == 0x81 and not (packet[1] & 128) and fixture.hold_order:
+                                if packet[0] == 0x81 and not (packet[1] & 128) and fixture.hold_match:
                                     try:
                                         update = queue_event(packet[start:])
                                     except (UnicodeDecodeError, json.JSONDecodeError):
                                         update = None
-                                    if (update and update["group"] == fixture.group_id and update["ids"] == fixture.hold_order
-                                            and not fixture.release_queue.is_set()):
-                                        with fixture.lock:
-                                            fixture.receipt["heldQueue"] = update
-                                        held.append(packet)
-                                        continue
+                                    with fixture.lock:
+                                        if (update and update["group"] == fixture.group_id
+                                                and all(update[key] == value for key, value in fixture.hold_match.items())
+                                                and not fixture.release_queue.is_set()):
+                                            if fixture.feature == "modes":
+                                                fixture.receipt["heldModes"][fixture.mode] = update
+                                            else:
+                                                fixture.receipt["heldQueue"] = update
+                                            held.append(packet)
+                                            continue
                                 if held:
                                     held.append(packet)
                                 else:
@@ -228,6 +258,17 @@ class QueueRelay(SyncPlayRelay):
 
     def request_rejection(self, path, query, payload):
         fixture = self.server
+        if self.command == "POST" and path in {REPEAT, SHUFFLE} and fixture.feature == "modes":
+            body = json.loads(payload or b"{}")
+            with fixture.lock:
+                expected = MODE_STEPS.get(fixture.mode)
+                allowed = (expected and self.authorized() and not fixture.mode_dispatched
+                           and path == expected[0] and body == {"Mode": expected[1]})
+                if allowed:
+                    fixture.mode_dispatched = True
+            if not allowed or not expected[2]:
+                self.record(path, body, 403)
+                return 403
         if self.command == "POST" and path in {MOVE, REMOVE}:
             body = json.loads(payload or b"{}")
             target = fixture.receipt.get("target")
@@ -247,8 +288,9 @@ class QueueRelay(SyncPlayRelay):
         if self.command not in {"POST", "DELETE", "PUT", "PATCH"}:
             return
         allowed = {"/Users/AuthenticateByName", "/Sessions/Capabilities", "/Sessions/Capabilities/Full",
-                   "/SyncPlay/Join", "/SyncPlay/Ping", "/SyncPlay/Ready", "/SyncPlay/Buffering", MOVE, REMOVE,
+                   "/SyncPlay/Join", "/SyncPlay/Ping", "/SyncPlay/Ready", "/SyncPlay/Buffering",
                    "/Sessions/Playing", "/Sessions/Playing/Progress"}
+        allowed.update({REPEAT, SHUFFLE} if self.server.feature == "modes" else {MOVE, REMOVE})
         if path not in allowed and not path.endswith("/PlaybackInfo"):
             with self.server.lock:
                 self.server.receipt["otherWrites"].append(path)
@@ -259,7 +301,8 @@ class QueueRelay(SyncPlayRelay):
                 item=payload.get("ItemId"), session=payload.get("PlaySessionId"), ticks=payload.get("PositionTicks"),
                 paused=payload.get("IsPaused"), occurrence=payload.get("PlaylistItemId"),
                 index=payload.get("NewIndex"), removals=payload.get("PlaylistItemIds"),
-                clear=payload.get("ClearPlaylist"), clearPlaying=payload.get("ClearPlayingItem")))
+                clear=payload.get("ClearPlaylist"), clearPlaying=payload.get("ClearPlayingItem"),
+                requestedMode=payload.get("Mode")))
 
     do_GET = do_POST = do_HEAD = do_DELETE = exchange
 
@@ -271,10 +314,14 @@ def main():
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
+    parser.add_argument("--feature", choices=("occurrence", "modes"), default="occurrence")
     args = parser.parse_args()
     apple_tv = args.platform == "tvos"
+    mode_test = args.feature == "modes"
+    if apple_tv and mode_test:
+        parser.error("The signed mode controls are currently scoped to iPhone.")
     scheme = "MoonfinNativeTV" if apple_tv else "MoonfinNative"
-    tests = [TV_SEED, TV_TEST] if apple_tv else [TEST]
+    tests = [TV_SEED, TV_TEST] if apple_tv else [MODE_TEST if mode_test else TEST]
 
     with ExitStack() as cleanup:
         admin, address, owner, guest, guest_id, password, group_id, item = LEAVE["stock"](cleanup)
@@ -289,17 +336,22 @@ def main():
         relay.mode = "allow"
         relay.refuse_leave = True
         relay.release_queue = Event()
-        relay.hold_order = None
+        relay.hold_match = {}
+        relay.feature = args.feature
+        relay.mode_dispatched = False
         relay.companion = None
         companion_cleanup = cleanup.enter_context(ExitStack())
         relay.receipt = dict(version=admin.request("/System/Info/Public")["Version"], id=group_id, name=GROUP,
                              item=item, title=TITLE, owner=OWNER, guest=GUEST, events=[], otherWrites=[], ownerSetup=[])
+        if mode_test:
+            relay.receipt["heldModes"] = {}
 
         def start_group():
             assert set(LEAVE["group"](owner, group_id)["Participants"]) == {OWNER, GUEST}
             relay.companion = OwnerObserver(companion_cleanup, address, owner, group_id)
             owner.request("/SyncPlay/SetNewQueue", "POST",
-                          {"PlayingQueue": [item, item, item], "PlayingItemPosition": 0, "StartPositionTicks": LEAVE["POSITION"]})
+                          {"PlayingQueue": [item, item, item], "PlayingItemPosition": 1 if mode_test else 0,
+                           "StartPositionTicks": LEAVE["POSITION"]})
             relay.receipt["ownerSetup"].append("SetNewQueue")
             wait_for(relay.companion.latest, "The stock owner did not receive the exact real queue.")
 
@@ -328,6 +380,8 @@ def main():
         environment = dict(os.environ, TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_URL=url,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_PASSWORD=password,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_KEY=relay.fixture_key)
+        if mode_test:
+            environment["TEST_RUNNER_MOONFIN_SYNCPLAY_QUEUE_FEATURE"] = "modes"
         if apple_tv:
             guest_token = re.search(r'\bToken="([^"]+)"', guest.authorization)[1]
             relay.tokens.add(guest_token)
@@ -350,7 +404,11 @@ def main():
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
             assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
-            assert not relay.receipt["otherWrites"] and relay.receipt["heldQueue"]["ids"] == relay.hold_order
+            assert not relay.receipt["otherWrites"]
+            if mode_test:
+                assert set(relay.receipt["heldModes"]) == {"hold-repeat", "hold-shuffle"}
+            else:
+                assert relay.receipt["heldQueue"]["ids"] == relay.hold_match["ids"]
         return status
 
 
