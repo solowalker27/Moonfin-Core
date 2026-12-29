@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin owned private playlist Rename | Audit exact ordinary-owner stock update and pinned Details action | Verify name only, preserved membership and native Back. |
+| Jellyfin iPhone title sharing and deep links | Audit pinned Details sharing and supported existing exact routes | Verify one regular native sharing action when the stock contract supports it. |
 | Jellyfin Apple TV SyncPlay group sheet and in-place Leave | Reuse verified viewer and group handoff with native Siri controls | Verify same item and original clock, preserved host and local transport. |
 | Jellyfin iPhone HLS Episode secondary subtitle preferences | Audit exact same-source HLS and original EDL clock | Verify enabled ranking and saved per-Episode cue without affecting primary playback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone and Apple TV private playlist Rename, `dfeee2e68`. Three signed stock checks verified one owner name-only update, unchanged ordered duplicates and sharing, read-only Verify, refusal and cancellation without writes, and Back to the same renamed playlist. No playback ran. Dedicated resources were retired.
 
 - Jellyfin iPhone in-player SyncPlay group and Leave, `11e51e7e6`. Signed stock with a real owner and guest verified group information, refusal without leaving, one accepted guest Leave, and the same local video at eight seconds. A later owner Seek stayed on the host. One local Stop closed playback without a group-wide command. Dedicated resources were retired.
 
