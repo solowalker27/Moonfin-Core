@@ -1186,7 +1186,7 @@ struct NativePlayerView: View {
                 #else
                 if usesTVCinemaControls {
                     EmptyView()
-                } else if isCollectionQueue && showsJellyfinMusicNowPlaying && onShowQueue != nil {
+                } else if albumBrowsing != nil || (isCollectionQueue && showsJellyfinMusicNowPlaying && onShowQueue != nil) {
                     separateActions.focusSection()
                 } else {
                     separateActions
@@ -1406,7 +1406,7 @@ struct NativePlayerView: View {
             else if showsSubtitleAdjustmentPanel { closeSubtitleAdjustmentPanel() }
             else if usesTVCinemaControls, showsCinemaSkip { cinemaSkipHidden = true }
             else if let marker = visibleTVMarker { dismissTVMarker(marker) }
-            else if onDismissPlaybackPrompt?() != true { close() }
+            else if onDismissPlaybackPrompt?() != true, albumBrowsing?.minimizeAppleTV(player: session) != true { close() }
         }
         .onChange(of: session.marker) { _, marker in
             if marker != dismissedTVMarker { dismissedTVMarker = nil }
@@ -1460,7 +1460,20 @@ struct NativePlayerView: View {
             }
         }
         #else
-        let visiblePresentation = liveTVPresentation(playerPresentation)
+        let tvPlayerPresentation = liveTVPresentation(playerPresentation)
+        let visiblePresentation = Group {
+            if let albumBrowsing {
+                ZStack {
+                    if albumBrowsing.isMinimized {
+                        Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    } else {
+                        tvPlayerPresentation
+                    }
+                }
+            } else {
+                tvPlayerPresentation
+            }
+        }
         #endif
         return visiblePresentation.sheet(isPresented: $showsNavigation, onDismiss: finishPlaybackNavigation) {
             #if os(tvOS)

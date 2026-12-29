@@ -26,8 +26,11 @@ struct MoonfinLibraryShell: View {
         let session: ServerSession
         let companion: PlexMoonbaseEndpoint?
     }
-    private enum DestinationTab: Hashable {
+    fileprivate enum DestinationTab: Hashable {
         case home, libraries, downloads, settings, search
+        #if os(tvOS)
+        case nowPlaying
+        #endif
     }
 
     #if os(iOS)
@@ -72,6 +75,9 @@ struct MoonfinLibraryShell: View {
     @State private var playback: PresentedPlayback?
     #if os(tvOS)
     @State private var tvGuidePlaybackReturn: LiveTVGuidePlaybackReturn?
+    @State private var tvAlbumBrowsing: AlbumBrowsing?
+    @State private var tvAlbumReturnTab = DestinationTab.home
+    @FocusedValue(\.tvAlbumBrowseTab) private var focusedTVAlbumBrowseTab
     #endif
     @State private var quickLook: PresentedQuickLook?
     @State private var quickLookPlacement = NativeQuickLookPlacement.sheet
@@ -443,20 +449,46 @@ struct MoonfinLibraryShell: View {
 
     @ViewBuilder private var playbackSurface: some View {
         #if os(tvOS)
+        let album = tvAlbumBrowsing.flatMap { authorizesTVAlbumBrowsing($0) ? $0 : nil }
+        let blocksBrowsing = playback != nil && album?.isMinimized != true
         ZStack {
             browsingSurface
-                .environment(\.tvPlaybackIsPresented, playback != nil)
+                .environment(\.tvPlaybackIsPresented, blocksBrowsing)
                 .environment(\.tvGuidePlaybackReturn, playback == nil ? tvGuidePlaybackReturn : nil)
-                .disabled(playback != nil)
-                .opacity(playback == nil ? 1 : 0)
-                .accessibilityHidden(playback != nil)
-            if let playback {
+                .disabled(blocksBrowsing)
+                .opacity(blocksBrowsing ? 0 : 1)
+                .accessibilityHidden(blocksBrowsing)
+            if let playback, let album {
+                queuePlayer(for: playback, onClose: dismissTVPlayback, albumBrowsing: .init(
+                    scope: album, authorizes: { authorizesTVAlbumBrowsing(album) }
+                ))
+                .id(album.presentationID)
+                .environment(\.colorScheme, .dark)
+                .preferredColorScheme(album.isMinimized ? nil : .dark)
+                .frame(width: album.isMinimized ? 0 : nil, height: album.isMinimized ? 0 : nil)
+                .opacity(album.isMinimized ? 0 : 1)
+                .allowsHitTesting(!album.isMinimized)
+                .accessibilityHidden(album.isMinimized)
+            } else if let playback, tvAlbumBrowsing?.presentationID != playback.tvPresentationID {
                 player(for: playback, onClose: dismissTVPlayback)
                     .id(playback.id)
             }
         }
         .onChange(of: playback?.id) { previous, current in
             if previous != nil && current == nil { playbackDismissed() }
+        }
+        .onChange(of: playback?.tvPresentationID) {
+            if let tvAlbumBrowsing, tvAlbumBrowsing.presentationID != playback?.tvPresentationID { clearTVAlbumBrowsing() }
+        }
+        .onChange(of: accounts.activeProfileRevision) {
+            if let tvAlbumBrowsing, !authorizesTVAlbumBrowsing(tvAlbumBrowsing) {
+                if playback?.tvPresentationID == tvAlbumBrowsing.presentationID { playback = nil }
+                clearTVAlbumBrowsing()
+            }
+        }
+        .onChange(of: focusedTVAlbumBrowseTab) { _, destination in
+            guard let destination, selectedTab == destination, let album, album.isMinimized else { return }
+            tvAlbumReturnTab = destination
         }
         #else
         let album = albumBrowsing.flatMap { authorizesAlbumBrowsing($0) ? $0 : nil }
@@ -533,6 +565,8 @@ struct MoonfinLibraryShell: View {
     private var playbackObscuresBrowsing: Bool {
         #if os(iOS)
         if let albumBrowsing, albumBrowsing.isMinimized, authorizesAlbumBrowsing(albumBrowsing) { return false }
+        #elseif os(tvOS)
+        if let tvAlbumBrowsing, tvAlbumBrowsing.isMinimized, authorizesTVAlbumBrowsing(tvAlbumBrowsing) { return false }
         #endif
         return playback != nil
     }
@@ -744,6 +778,47 @@ struct MoonfinLibraryShell: View {
 
     #if os(tvOS)
     private func dismissTVPlayback() { playback = nil }
+
+    private func authorizesTVAlbumBrowsing(_ album: AlbumBrowsing) -> Bool {
+        tvAlbumBrowsing === album && playback?.tvPresentationID == album.presentationID && session == album.owner
+            && accounts.active == album.owner && accounts.activeProfileRevision == album.revision && !kidsModePolicy.enabled
+    }
+
+    private func clearTVAlbumBrowsing() {
+        if selectedTab == .nowPlaying { selectedTab = tvAlbumReturnTab }
+        tvAlbumBrowsing = nil
+    }
+
+    private func reopenTVAlbum(_ album: AlbumBrowsing, player: NativePlayerSession) {
+        guard authorizesTVAlbumBrowsing(album), selectedTab == .nowPlaying, album.isMinimized, album.player === player else { return }
+        selectedTab = tvAlbumReturnTab
+        album.isMinimized = false
+    }
+
+    private func tvNowPlaying(_ album: AlbumBrowsing) -> some View {
+        NavigationStack {
+            VStack(alignment: .leading) {
+                if let player = album.player {
+                    Button { reopenTVAlbum(album, player: player) } label: {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(player.request.title).font(.title2.weight(.semibold))
+                            Label("Open player", systemImage: "play.rectangle")
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                    }
+                    .accessibilityLabel("Open player")
+                    .accessibilityValue(player.request.title)
+                    .accessibilityIdentifier("playback.tv.album.reopen")
+                } else {
+                    ProgressView()
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .focusSection()
+            .navigationTitle("Now Playing")
+        }
+    }
     #endif
 
     private func guideRecordingsAction(for presented: PresentedPlayback) -> (() -> Void)? {
@@ -914,6 +989,9 @@ struct MoonfinLibraryShell: View {
                         opensInitialFederatedHomeActivityDetails = false
                     }
                 }
+                #if os(tvOS)
+                .focusedValue(\.tvAlbumBrowseTab, DestinationTab.home)
+                #endif
             }
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
@@ -948,6 +1026,9 @@ struct MoonfinLibraryShell: View {
                             }
                     }
                     .task { if selectedTab == .libraries { initialFederatedItem = nil } }
+                    #if os(tvOS)
+                    .focusedValue(\.tvAlbumBrowseTab, DestinationTab.libraries)
+                    #endif
                 }
             }
             #if os(iOS)
@@ -969,6 +1050,9 @@ struct MoonfinLibraryShell: View {
                     guard let session, session.kind == .jellyfin else { return }
                     openLibraryItem(.init(item: item, session: session, companion: nil))
                 })
+                #if os(tvOS)
+                .focusedValue(\.tvAlbumBrowseTab, DestinationTab.settings)
+                #endif
             }
             #if os(iOS)
             Tab(value: DestinationTab.search, role: .search) {
@@ -988,6 +1072,14 @@ struct MoonfinLibraryShell: View {
                     makeSearchView(open: open)
                 }
                 .task { if selectedTab == .search { initialFederatedItem = nil } }
+                .focusedValue(\.tvAlbumBrowseTab, DestinationTab.search)
+            }
+            #endif
+            #if os(tvOS)
+            if let tvAlbumBrowsing, tvAlbumBrowsing.isMinimized, authorizesTVAlbumBrowsing(tvAlbumBrowsing) {
+                Tab("Now Playing", systemImage: "music.note", value: DestinationTab.nowPlaying) {
+                    tvNowPlaying(tvAlbumBrowsing)
+                }
             }
             #endif
         }
@@ -1375,6 +1467,16 @@ struct MoonfinLibraryShell: View {
         } else {
             albumBrowsing = nil
         }
+        #elseif os(tvOS)
+        if let session, session.kind == .jellyfin, accounts.active == session, request.matchesServerSession(session),
+           request.serverURL != nil, request.localURL == nil, containerKind == .album, request.isAudio, !request.isAudiobook,
+           !request.isLive, !kidsModePolicy.enabled, syncPlay == nil, watchParty == nil, self.syncPlay?.group == nil, quickLook == nil {
+            tvAlbumBrowsing = AlbumBrowsing(presentationID: presented.tvPresentationID, owner: session,
+                                            revision: accounts.activeProfileRevision)
+            if selectedTab != .nowPlaying { tvAlbumReturnTab = selectedTab }
+        } else {
+            clearTVAlbumBrowsing()
+        }
         #endif
         playback = presented
     }
@@ -1480,6 +1582,9 @@ struct MoonfinLibraryShell: View {
         case .libraries: librariesRemote
         case .search: searchRemote
         case .downloads, .settings: nil
+        #if os(tvOS)
+        case .nowPlaying: nil
+        #endif
         }
     }
 
@@ -1756,6 +1861,12 @@ struct MoonfinLibraryShell: View {
     }
     #endif
 }
+
+#if os(tvOS)
+extension FocusedValues {
+    @Entry fileprivate var tvAlbumBrowseTab: MoonfinLibraryShell.DestinationTab?
+}
+#endif
 
 #if os(iOS)
 private struct IPhoneAlbumAccessory: View {

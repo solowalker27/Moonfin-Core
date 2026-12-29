@@ -6,6 +6,15 @@ struct AlbumBrowsingPlaybackActions {
     let authorizes: () -> Bool
 
     var isMinimized: Bool { scope.isMinimized }
+
+    #if os(tvOS)
+    func minimizeAppleTV(player: NativePlayerSession? = nil) -> Bool {
+        guard authorizes(), let mounted = scope.player, player == nil || mounted === player,
+              mounted.prompt == nil, !mounted.isFinished else { return false }
+        scope.isMinimized = true
+        return true
+    }
+    #endif
 }
 
 @MainActor @Observable
@@ -653,7 +662,17 @@ struct QueuePlayerView: View {
             }
         }
         #endif
-        .sheet(isPresented: $showsQueue, onDismiss: { playlistQueueStop = nil }) { queueSheet }
+        .sheet(isPresented: $showsQueue, onDismiss: { playlistQueueStop = nil }) {
+            #if os(tvOS)
+            if albumBrowsing != nil {
+                queueSheet.onExitCommand { showsQueue = false }
+            } else {
+                queueSheet
+            }
+            #else
+            queueSheet
+            #endif
+        }
         .sheet(isPresented: $showsEpisodes, onDismiss: finishDismissingEpisodes) {
             if let episodeBrowser {
                 PlaybackEpisodeBrowserView(browser: episodeBrowser, onDismiss: { showsEpisodes = false },
@@ -700,7 +719,11 @@ struct QueuePlayerView: View {
         #endif
         #if os(tvOS)
         .onExitCommand {
-            if !dismissPlaybackPrompt() { close() }
+            if albumBrowsing != nil, showsQueue {
+                showsQueue = false
+                return
+            }
+            if !dismissPlaybackPrompt(), albumBrowsing?.minimizeAppleTV() != true { close() }
         }
         #endif
         .preferredColorScheme(albumBrowsing == nil ? .dark : nil)
