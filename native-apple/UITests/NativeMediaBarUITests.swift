@@ -1361,25 +1361,39 @@ final class NativeMediaBarUITests: XCTestCase {
     // The pinned Home rail loads the rest of the Since You Watched row near Siri focus's edge.
     @MainActor
     func testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack() async throws {
-        try await verifyStockJellyfinTVRecommendationRail(series: false)
+        try await verifyStockJellyfinTVRecommendationRail(scope: .movie)
     }
 
     // Recently watched Episodes seed the pinned TV Shows row through their exact Series parent.
     @MainActor
     func testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack() async throws {
-        try await verifyStockJellyfinTVRecommendationRail(series: true)
+        try await verifyStockJellyfinTVRecommendationRail(scope: .series)
     }
 
     @MainActor
-    private func verifyStockJellyfinTVRecommendationRail(series: Bool) async throws {
+    func testStockJellyfinTVMixedRecommendationsPreserveBothAnchorsAndLateFocus() async throws {
+        try await verifyStockJellyfinTVRecommendationRail(scope: .mixed)
+    }
+
+    private enum StockRecommendationScope: String {
+        case movie, series, mixed
+    }
+
+    @MainActor
+    private func verifyStockJellyfinTVRecommendationRail(scope: StockRecommendationScope) async throws {
         struct Stock: Decodable {
-            struct Title: Decodable { let id: String; let title: String }
+            struct Title: Decodable { let id: String; let title: String; let type: String? }
             let anchor: Title
+            let secondAnchor: Title?
             let tail: Title
             let watched: Title
             let hidden: Title
-            let hiddenStatus: Int
+            let hiddenStatus: Int?
+            let hiddenIDs: [String]?
+            let hiddenStatuses: [String: Int]?
             let visibleIDs: [String]
+            let movieIDs: [String]?
+            let seriesIDs: [String]?
             let seedEpisodes: [String]?
         }
         struct Receipt: Decodable {
@@ -1392,13 +1406,14 @@ final class NativeMediaBarUITests: XCTestCase {
             }
             struct Detail: Decodable { let item: String; let authorized: Bool; let status: Int }
             let recommendations: [Read]
+            let mixedRecommendationOffset: Int?
             let playedSeeds: [Read]
             let details: [Detail]
             let playback: [String]
             let writes: [String]
         }
         let env = ProcessInfo.processInfo.environment
-        let prefix = series ? "MOONFIN_TV_SERIES_RECOMMENDATIONS_" : "MOONFIN_TV_MOVIE_RECOMMENDATIONS_"
+        let prefix = "MOONFIN_TV_\(scope.rawValue.uppercased())_RECOMMENDATIONS_"
         guard let address = env[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
             throw XCTSkip("Run with the stock Apple TV Jellyfin recommendation fixture.")
@@ -1422,62 +1437,102 @@ final class NativeMediaBarUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
 
-        func cards() -> [XCUIElement] {
-            guard heading.exists else { return [] }
-            let top = heading.frame.maxY
-            if series {
+        func cards(in railHeading: XCUIElement) -> [XCUIElement] {
+            guard railHeading.exists else { return [] }
+            let top = railHeading.frame.maxY
+            if scope != .movie {
                 guard let rail = app.scrollViews.allElementsBoundByAccessibilityElement.first(where: {
                     $0.exists && $0.frame.minY >= top - 1 && $0.frame.minY < top + 65
                 }) else { return [] }
-                let ids = stock.visibleIDs + [stock.hidden.id] + (stock.seedEpisodes ?? [])
+                let ids = stock.visibleIDs + (stock.hiddenIDs ?? [stock.hidden.id]) + (stock.seedEpisodes ?? [])
                 return ids.map { rail.buttons[cardPrefix + $0].firstMatch }.filter(\.exists)
             }
             return app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", cardPrefix))
                 .allElementsBoundByAccessibilityElement.filter { $0.exists && $0.frame.midY > top && $0.frame.midY < top + 425 }
         }
-        func focusedCard() -> XCUIElement? {
-            cards().first { card in
+        func focusedCard(in railHeading: XCUIElement) -> XCUIElement? {
+            cards(in: railHeading).first { card in
                 guard card.exists, card.frame.intersects(app.frame) else { return false }
                 return card.hasFocus || card.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus)
             }
         }
         func expectFocus(_ identifier: String) {
-            let predicate = NSPredicate { _, _ in focusedCard()?.identifier == identifier }
+            let predicate = NSPredicate { _, _ in focusedCard(in: heading)?.identifier == identifier }
             let expectation = XCTNSPredicateExpectation(predicate: predicate, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
         }
 
-        XCTAssertEqual(stock.hiddenStatus, 404)
+        if scope == .mixed {
+            XCTAssertEqual(Set(try XCTUnwrap(stock.hiddenIDs)), Set(try XCTUnwrap(stock.hiddenStatuses).keys))
+            XCTAssertEqual(try XCTUnwrap(stock.hiddenStatuses).values.sorted(), [404, 404])
+        } else {
+            XCTAssertEqual(stock.hiddenStatus, 404)
+        }
         XCTAssertGreaterThan(eligible.count, 15)
         XCTAssertTrue(app.navigationBars["Home"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
-        for _ in 0..<12 where focusedCard() == nil { remote.press(.down) }
+        for _ in 0..<12 where focusedCard(in: heading) == nil { remote.press(.down) }
         XCTAssertTrue(heading.exists, app.debugDescription)
-        XCTAssertTrue(heading.label.contains(stock.anchor.title))
-        for _ in 0..<18 {
-            let current = try XCTUnwrap(focusedCard(), app.debugDescription).identifier
-            remote.press(.left)
-            if focusedCard()?.identifier == current { break }
+        if scope == .mixed {
+            XCTAssertEqual(heading.label, "Since you watched \(stock.anchor.title)")
+            let series = try XCTUnwrap(stock.secondAnchor)
+            let secondHeading = app.staticTexts["catalog.shelf.heading.recommendations:2"].firstMatch
+            func move(_ direction: XCUIRemote.Button, into rail: XCUIElement) {
+                remote.press(direction)
+                let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    focusedCard(in: rail) != nil
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed, app.debugDescription)
+            }
+            move(.down, into: secondHeading)
+            XCTAssertEqual(secondHeading.label, "Since you watched \(series.title)")
+            move(.up, into: heading)
+        } else {
+            XCTAssertTrue(heading.label.contains(stock.anchor.title))
         }
-        let first = try XCTUnwrap(focusedCard(), app.debugDescription)
+        for _ in 0..<18 {
+            let current = try XCTUnwrap(focusedCard(in: heading), app.debugDescription).identifier
+            remote.press(.left)
+            if focusedCard(in: heading)?.identifier == current { break }
+        }
+        let first = try XCTUnwrap(focusedCard(in: heading), app.debugDescription)
         XCTAssertNotEqual(first.identifier, tailIdentifier)
         let before = try await receipt()
         XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
         XCTAssertTrue(before.recommendations.allSatisfy { $0.authorized && $0.status == 200 })
-        let seedType = series ? "Episode" : "Movie"
+        let seedType: String
+        switch scope {
+        case .movie: seedType = "Movie"
+        case .series: seedType = "Episode"
+        case .mixed: seedType = "Movie,Episode"
+        }
         XCTAssertTrue(before.playedSeeds.contains { $0.types == seedType && $0.authorized && $0.status == 200 })
-        if series {
+        if scope == .series {
             let seeds = try XCTUnwrap(stock.seedEpisodes)
             XCTAssertEqual(seeds.count, 2)
             XCTAssertTrue(before.details.contains { $0.item == stock.anchor.id && $0.authorized && $0.status == 200 })
             XCTAssertTrue(before.recommendations.contains { $0.kind == "similar" && $0.anchor == stock.anchor.id })
             XCTAssertTrue(before.recommendations.contains { $0.kind == "candidates" && $0.types == "Series" })
-            XCTAssertFalse(cards().contains { seeds.contains(String($0.identifier.dropFirst(cardPrefix.count))) })
+            XCTAssertFalse(cards(in: heading).contains { seeds.contains(String($0.identifier.dropFirst(cardPrefix.count))) })
+        }
+        if scope == .mixed {
+            let series = try XCTUnwrap(stock.secondAnchor)
+            let seeds = try XCTUnwrap(stock.seedEpisodes)
+            XCTAssertEqual(stock.anchor.type, "Movie")
+            XCTAssertEqual(series.type, "Series")
+            XCTAssertEqual(stock.tail.type, "Series")
+            XCTAssertEqual(seeds.count, 2)
+            XCTAssertEqual(before.mixedRecommendationOffset, 0)
+            XCTAssertEqual(before.recommendations.filter { $0.kind == "candidates" }.map(\.types), ["Movie,Series", "Movie,Series"])
+            XCTAssertEqual(Set(before.recommendations.compactMap(\.anchor)), Set([stock.anchor.id, series.id]))
+            XCTAssertEqual(before.recommendations.count, 4)
+            XCTAssertTrue(before.details.contains { $0.item == series.id && $0.authorized && $0.status == 200 })
+            XCTAssertFalse(cards(in: heading).contains { seeds.contains(String($0.identifier.dropFirst(cardPrefix.count))) })
         }
 
         var visited = Set<String>()
         var previous: String?
         for _ in 0..<24 {
-            let id = try XCTUnwrap(focusedCard(), app.debugDescription).identifier
+            let id = try XCTUnwrap(focusedCard(in: heading), app.debugDescription).identifier
             XCTAssertTrue(eligible.contains(String(id.dropFirst(cardPrefix.count))))
             visited.insert(id)
             if id == tailIdentifier { break }
@@ -1486,8 +1541,16 @@ final class NativeMediaBarUITests: XCTestCase {
         }
         expectFocus(tailIdentifier)
         XCTAssertGreaterThan(visited.count, 15)
-        XCTAssertFalse(cards().contains { $0.identifier == cardPrefix + stock.watched.id })
-        XCTAssertFalse(cards().contains { $0.identifier == cardPrefix + stock.hidden.id })
+        XCTAssertFalse(cards(in: heading).contains { $0.identifier == cardPrefix + stock.watched.id })
+        for hidden in stock.hiddenIDs ?? [stock.hidden.id] {
+            XCTAssertFalse(cards(in: heading).contains { $0.identifier == cardPrefix + hidden })
+        }
+        if scope == .mixed {
+            let movies = try XCTUnwrap(stock.movieIDs).map { cardPrefix + $0 }
+            let series = try XCTUnwrap(stock.seriesIDs).map { cardPrefix + $0 }
+            XCTAssertFalse(visited.isDisjoint(with: movies))
+            XCTAssertFalse(visited.isDisjoint(with: series))
+        }
         let scrolled = try await receipt()
         XCTAssertEqual(scrolled.recommendations.count, before.recommendations.count)
 

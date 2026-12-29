@@ -27,6 +27,7 @@ MIXED_ORDER = "MoonfinNativeTests/HomeRecommendationTests/testMixedRecommendatio
 ORDER = "MoonfinNativeTests/HomeRecommendationTests/testExpandedMovieShelfPreservesItsPreviewOrderForBothSources"
 TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
 TV_SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack"
+TV_MIXED_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMixedRecommendationsPreserveBothAnchorsAndLateFocus"
 ANCHOR = "Atlas"
 TAIL = "Orchard Signal"
 WATCHED = "Atlas Previously Watched"
@@ -200,7 +201,9 @@ def prepare_mixed(root, origin):
     stock = dict(anchor=title(ANCHOR), secondAnchor=title(series_anchor), tail=title(TAIL), watched=title(WATCHED),
                  hidden=title(HIDDEN), hiddenIDs=list(hidden_status), hiddenStatuses=hidden_status,
                  seedEpisodes=[seeds[1]["Id"], seeds[0]["Id"]], allowedLibraries=allowed_libraries,
-                 content=content, visibleIDs=sorted(item["Id"] for item in visible))
+                 content=content, visibleIDs=sorted(item["Id"] for item in visible),
+                 movieIDs=sorted(item["Id"] for item in visible if item["Type"] == "Movie"),
+                 seriesIDs=sorted(item["Id"] for item in visible if item["Type"] == "Series"))
     return viewer, username, password, stock
 
 
@@ -285,7 +288,7 @@ def main():
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     media_options = parser.add_mutually_exclusive_group()
     media_options.add_argument("--series", action="store_true", help="Run only the TV Shows recommendation case for the selected platform.")
-    media_options.add_argument("--mixed", action="store_true", help="Run the iPhone Movies and TV Shows recommendation case.")
+    media_options.add_argument("--mixed", action="store_true", help="Run the Movies and TV Shows recommendation case for the selected platform.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -293,8 +296,6 @@ def main():
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    if args.mixed and args.platform != "iphone":
-        parser.error("The mixed recommendation fixture requires iPhone.")
     media = "mixed" if args.mixed else ("series" if args.series else "movie")
     with TemporaryDirectory(prefix=f"stock-{args.platform}-{media}-recommendations-") as temporary:
         root = Path(temporary)
@@ -326,7 +327,8 @@ def main():
                            for key, value in {"URL": relay_url, "KEY": relay.fixture_key,
                                               "USER": username, "PASSWORD": password, "STOCK": json.dumps(stock)}.items()})
                 if args.platform == "tvos":
-                    scheme, tests = "MoonfinNativeTV", (SERIES["TV_SEED"], TV_SERIES_UI if args.series else TV_UI)
+                    tv_selector = {"movie": TV_UI, "series": TV_SERIES_UI, "mixed": TV_MIXED_UI}[media]
+                    scheme, tests = "MoonfinNativeTV", (SERIES["TV_SEED"], tv_selector)
                     env.update({"TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": relay_url,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": username,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
