@@ -10092,8 +10092,17 @@ final class MoonfinUITests: XCTestCase {
         try await verifyAppleTVJellyfinGroupedLibrary(.homeGenreLibraryFilter)
     }
 
+    @MainActor
+    func testAppleTVJellyfinFlatLibraryCollections() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_BROWSE_SEARCH_MOVIE_COLLECTION"] != nil else {
+            throw XCTSkip("Run the stock Apple TV Library Collections fixture.")
+        }
+        try await verifyAppleTVJellyfinGroupedLibrary(.flatCollections)
+    }
+
     private enum StockLibraryGrouping {
         case decade, rating, metadata, series, favoriteFocus, typedGenre, genreLibraryFilter, homeGenreLibraryFilter
+        case flatCollections
     }
 
     @MainActor
@@ -10170,6 +10179,27 @@ final class MoonfinUITests: XCTestCase {
             struct HomeRead: Decodable { let authorized: Bool }
             let homeGenres: [HomeRead]?
             let homeLibraryViews: [HomeRead]?
+            struct CollectionPage: Decodable, Equatable {
+                let parent: String
+                let status: Int
+                let authorized: Bool
+                let collapse: String
+                let offset: Int
+                let count: Int
+                let total: Int?
+                let types: String
+                let recursive: String
+                let boxes: [String]
+            }
+            struct CollectionMembers: Decodable {
+                let parent: String
+                let status: Int
+                let authorized: Bool
+                let recursive: String
+                let ids: [String]
+            }
+            let collectionPages: [CollectionPage]?
+            let collectionMembers: [CollectionMembers]?
             let genrePages: [GenrePage]?
             let heldGenrePages: [HeldGenrePage]?
             let genreReplies: [GenreReply]?
@@ -10282,7 +10312,8 @@ final class MoonfinUITests: XCTestCase {
         }
         func openOptions() {
             let headers = [search, genres, libraryFilter, options, jump]
-            for _ in 0..<8 where !headers.contains(where: focused) {
+            let maximumVerticalMoves = grouping == .flatCollections ? 14 : 8
+            for _ in 0..<maximumVerticalMoves where !headers.contains(where: focused) {
                 remote.press(focused(genreOriginTab) ? .down : .up)
             }
             for _ in 0..<5 where !focused(options) {
@@ -10337,6 +10368,125 @@ final class MoonfinUITests: XCTestCase {
             XCTAssertTrue(focused(account) || focused(profileRow), app.debugDescription)
             remote.press(.select)
             XCTAssertTrue(account.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+
+        if grouping == .flatCollections {
+            let movieBox = try id("MOVIE_COLLECTION")
+            let seriesBox = try id("SERIES_COLLECTION")
+            let outsideBox = try id("OUTSIDE_COLLECTION")
+            let loadMore = element("Load More", in: app)
+            let collectionOption = element("catalog.library.group-collections", in: app)
+            let titleCards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.item."))
+
+            func chooseCollections() {
+                openOptions()
+                XCTAssertTrue(collectionOption.waitForExistence(timeout: timeout), app.debugDescription)
+                menuReach("Group Items into Collections")
+                remote.press(.select)
+                closeOptions()
+            }
+
+            func collapsed(parent: String, type: String, collection: String, offsets: [Int]) async throws -> [Receipt.CollectionPage] {
+                let report = try await received("The exact Collection browse cursor must page by occupied Jellyfin rows.") {
+                    ($0.collectionPages ?? []).filter { $0.parent == parent && $0.collapse == "true" }.count >= offsets.count
+                }
+                let pages = (report.collectionPages ?? []).filter { $0.parent == parent && $0.collapse == "true" }
+                XCTAssertEqual(pages.map(\.offset), offsets)
+                XCTAssertTrue(pages.allSatisfy { $0.authorized && $0.status == 200 && $0.recursive == "true" &&
+                    $0.types == type + ",BoxSet" && $0.total == 61 })
+                XCTAssertEqual(pages.map(\.count), Array([60, 1].prefix(offsets.count)))
+                XCTAssertEqual(pages.flatMap(\.boxes), [collection])
+                return pages
+            }
+
+            func verifyLibrary(_ name: String, parent: String, type: String, collection: String, otherBox: String,
+                               members: [String], tail: String, verifiesGrouping: Bool) async throws {
+                let bar = app.navigationBars[name]
+                let firstMember = card(members[0])
+                let box = card(collection)
+                let decade = app.staticTexts["catalog.library.decade.2010"].firstMatch
+                openLibrary(name, id: parent)
+                XCTAssertTrue(firstMember.waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertFalse(box.exists)
+                _ = try await received("The native TV library starts with exact uncollapsed titles.") {
+                    ($0.collectionPages ?? []).contains { $0.parent == parent && $0.collapse == "false" &&
+                        $0.authorized && $0.total == 62 && $0.recursive == "true" && $0.types == type && $0.boxes.isEmpty }
+                }
+                if verifiesGrouping {
+                    chooseGrouping("Decade (Year)")
+                    XCTAssertTrue(decade.waitForExistence(timeout: timeout), app.debugDescription)
+                }
+
+                chooseCollections()
+                XCTAssertTrue(box.waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertFalse(firstMember.exists || card(otherBox).exists || card(outsideBox).exists || decade.exists)
+                let before = try await collapsed(parent: parent, type: type, collection: collection, offsets: [0])
+                for _ in 0..<10 where !focused(box) {
+                    remote.press(titleCards.allElementsBoundByAccessibilityElement.contains(where: focused) ? .left : .down)
+                }
+                try await waitForFocus(box)
+                remote.press(.select)
+                XCTAssertTrue(details.waitForExistence(timeout: timeout), app.debugDescription)
+                _ = try await received("Collection Details must read its exact authorized Collection and direct members.") {
+                    $0.details.contains { $0.item == collection && $0.role == "owner" && $0.authorized && $0.status == 200 } &&
+                        ($0.collectionMembers ?? []).contains { $0.parent == collection && $0.authorized && $0.status == 200 &&
+                            $0.recursive != "true" && Set($0.ids) == Set(members) }
+                }
+                XCTAssertTrue(firstMember.waitForExistence(timeout: timeout), app.debugDescription)
+                for _ in 0..<8 where !focused(play) && !members.map(card).contains(where: focused) { remote.press(.down) }
+                XCTAssertTrue(focused(play) || members.map(card).contains(where: focused), app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(bar.waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertFalse(details.exists)
+                try await waitForFocus(box)
+                let returned = try await collapsed(parent: parent, type: type, collection: collection, offsets: [0])
+                XCTAssertEqual(returned, before)
+
+                for _ in 0..<12 where !focused(loadMore) { remote.press(.down) }
+                // The centered footer sits below the middle of the last grid row.
+                for _ in 0..<7 where !focused(loadMore) {
+                    guard let current = titleCards.allElementsBoundByAccessibilityElement.first(where: focused) else { break }
+                    let footer = loadMore.frame.midX
+                    if current.frame.minX <= footer && footer <= current.frame.maxX {
+                        remote.press(.down)
+                    } else {
+                        remote.press(current.frame.midX < footer ? .right : .left)
+                    }
+                }
+                try await waitForFocus(loadMore)
+                remote.press(.select)
+                _ = try await collapsed(parent: parent, type: type, collection: collection, offsets: [0, 60])
+                XCTAssertTrue(loadMore.waitForNonExistence(timeout: timeout), app.debugDescription)
+                // Removing the focused footer can move focus several lazy rows upward.
+                let last = card(tail)
+                for _ in 0..<12 where !last.exists { remote.press(.down) }
+                XCTAssertTrue(last.exists, app.debugDescription)
+
+                chooseCollections()
+                if verifiesGrouping {
+                    XCTAssertTrue(decade.waitForExistence(timeout: timeout), app.debugDescription)
+                    toggleFolder()
+                    XCTAssertFalse(box.exists)
+                    _ = try await received("Folder View keeps a direct uncollapsed cursor.") {
+                        ($0.collectionPages ?? []).contains { $0.parent == parent && $0.recursive == "false" &&
+                            $0.collapse == "false" && $0.authorized }
+                    }
+                } else {
+                    XCTAssertTrue(firstMember.waitForExistence(timeout: timeout), app.debugDescription)
+                    XCTAssertFalse(box.exists)
+                }
+                returnToLibraries(name)
+            }
+
+            try await verifyLibrary("Metadata Archive", parent: id("OWNED"), type: "Movie", collection: movieBox,
+                                    otherBox: seriesBox, members: [id("NEWEST"), id("MIDDLE")],
+                                    tail: id("MOVIE_COLLECTION_TAIL"), verifiesGrouping: true)
+            try await verifyLibrary("Series Archive", parent: id("SERIES"), type: "Series", collection: seriesBox,
+                                    otherBox: movieBox, members: [id("SERIES_NEWEST"), id("SERIES_LATE")],
+                                    tail: id("SERIES_COLLECTION_TAIL"), verifiesGrouping: false)
+            let final = try await receipt()
+            XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty)
+            return
         }
 
         if fromHome || grouping == .genreLibraryFilter {
@@ -10624,7 +10774,7 @@ final class MoonfinUITests: XCTestCase {
         let libraryName = switch grouping {
         case .decade: "Decade Archive"
         case .rating: "Rating Archive"
-        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter:
+        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter, .flatCollections:
             "Metadata Archive"
         case .series: "Series Archive"
         }

@@ -725,11 +725,10 @@ struct LibraryItemsView: View {
 
     private var allowsCollectionGrouping: Bool {
         #if os(iOS)
-        UIDevice.current.userInterfaceIdiom == .phone && options.filters == LibraryBrowseFilters() &&
-            searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        #else
-        false
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
         #endif
+        return options.filters == LibraryBrowseFilters() &&
+            searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var folderProfileRevision: UUID? {
@@ -1037,13 +1036,11 @@ struct LibraryItemsView: View {
             }
             if folderProfileRevision != nil {
                 Toggle("Folder View", isOn: folderViewSelection)
-                #if os(iOS)
                 if folderMode?.folderView == false, folderMode?.kind.titleItemType != nil {
                     Toggle("Group Items into Collections", isOn: option(\.groupsItemsIntoCollections))
                         .disabled(!allowsCollectionGrouping)
                         .accessibilityIdentifier("catalog.library.group-collections")
                 }
-                #endif
             }
             LibrarySortMenu(selection: browseSortSelection, supportsCriticRating: supportsCriticRating,
                             folderOrdering: folderMode?.folderView == true
