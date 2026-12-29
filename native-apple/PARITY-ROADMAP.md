@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV typed Genre collection grouping | Reuse signed Genre scope and probe same-genre authorized members from another library | Verify exact visible collection membership, occupied pages, saved choice and native Siri Back. |
+| Jellyfin iPhone scoped Genre Collection Play and Shuffle | Audit complete authorized scoped Movie membership and native queue planning | Verify intentional exact filtered queue and original playback while excluding unrelated and unauthorized members. |
 | Jellyfin Apple TV standalone Guide Series Settings refresh | Reuse signed acknowledged iPhone rule save and native Siri Back | Verify both mode directions, exact selected airing refresh, dismissal and unchanged other timers. |
 | Jellyfin Apple TV Direct Play with explicit embedded text captions | Reuse verified iPhone intrinsic descriptor and AVKit option matching | Verify exact visible selected cue, readback, original EDL and precise server fallback with Siri controls. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -21,11 +21,13 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin Apple TV typed Genre collection grouping, `f3abaf5ef`. Signed stock verified exact Movie and Series Genre paging, scoped mixed Collection Details, same Genre members from authorized libraries, wrong-Genre omission and exact Siri Back. An independent stock probe confirmed a restricted viewer did not receive inaccessible linked members. Zero playback or viewer writes. Dedicated resources were retired.
+
 - Jellyfin iPhone Direct Play with explicit embedded MOV_TEXT, `f57f725ed`. Signed stock verified the unique French AVKit option on the exact original Movie with Automatic audio at original EDL time, and exact server Encode for ambiguous or incompatible cases. The shared tvOS app compiled. Dedicated resources were retired.
 
 - Jellyfin iPhone Guide Series Settings refresh, `ef7e07f31`. Signed stock verified exact rule saves in both directions between New Episodes Only and All Episodes, fresh rule and Program readback, immediate Guide status and one-level Back. Dismissal and revoked airing access made no write. Other timers stayed scheduled and no playback started. Dedicated resources were retired.
 
-- Jellyfin iPhone typed Genre collection grouping, `94373681e`. Signed stock verified exact authorized Movie and Series Genre pages, occupied 60+3 paging, viewer settings, mixed Collection Details showing matching members and exact Back. Scoped Details offers individual titles. Same-genre members from other authorized libraries remain to be checked. Zero playback or viewer writes. Dedicated resources were retired.
+- Jellyfin iPhone typed Genre collection grouping, `94373681e`. Signed stock verified exact authorized Movie and Series Genre pages, occupied 60+3 paging, viewer settings, mixed Collection Details showing matching members and exact Back. Scoped Details offers individual titles. The subsequent Apple TV stock probe verified same-genre members from another authorized library and exclusion for a restricted viewer. Zero playback or viewer writes. Dedicated resources were retired.
 
 - Jellyfin Apple TV Guide skipped series airing, `253ddbb7f`. Signed stock verified exact linked/no-timer status, suppression on a refused or mismatched rule response, a scheduled sibling, available Record and Series Settings, exact Series cancellation and Siri Back. No playback requests. Dedicated resources were retired.
 
