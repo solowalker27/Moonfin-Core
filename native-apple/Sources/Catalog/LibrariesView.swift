@@ -440,10 +440,12 @@ struct JellyfinFolderBrowse {
         guard !server.session.userID.isEmpty, !server.session.token.isEmpty else { throw MediaServerError.http(401) }
         let directoryTypes = "Folder,CollectionFolder,UserView,PhotoAlbum"
         let sort: LibrarySort = library.map {
-            $0.mode.directoriesFirst ? .title : $0.sort.limitingActivity(to: $0.mode.activitySortScope)
+            let scope = $0.mode.activitySortScope
+            return $0.mode.directoriesFirst ? .title :
+                $0.sort.limitingActivity(to: scope).limitingRandom(to: scope != nil)
         } ?? .title
         let sortKey = sort.mediaSortKey
-        let sortBy = sortKey.contains("SortName") ? sortKey : sortKey + ",SortName"
+        let sortBy = sort == .random || sortKey.contains("SortName") ? sortKey : sortKey + ",SortName"
         let cardFields = sort.browseCardFields
         var fields = cardFields.contains("SortName") ? cardFields : cardFields + ",SortName"
         let flatTitleType = library.flatMap { $0.mode.folderView ? nil : $0.mode.kind.titleItemType }
@@ -880,8 +882,17 @@ struct LibraryItemsView: View {
         #endif
     }
 
+    private var supportsRandomSort: Bool {
+        #if os(iOS)
+        activitySortScope != nil
+        #else
+        false
+        #endif
+    }
+
     private var effectiveSort: LibrarySort {
         options.sort.limitingCriticRating(to: supportsCriticRating).limitingActivity(to: activitySortScope)
+            .limitingRandom(to: supportsRandomSort)
     }
 
     private var query: Query {
@@ -1009,16 +1020,21 @@ struct LibraryItemsView: View {
         }
     }
 
+    private let browseTop = "catalog.library.top"
+
     private var browseContent: some View {
         ScrollViewReader { proxy in
             catalogScroll
                 #if os(iOS)
                 .onChange(of: selectedLibraryCategory) { _, _ in
-                    if showsGroupedResults { proxy.scrollTo("catalog.library.grouped-top", anchor: .top) }
+                    if showsGroupedResults { proxy.scrollTo(browseTop, anchor: .top) }
                 }
                 .onChange(of: activeGrouping) { _, _ in
                     selectedLibraryCategory = nil
-                    if showsGroupedResults { proxy.scrollTo("catalog.library.grouped-top", anchor: .top) }
+                    if showsGroupedResults { proxy.scrollTo(browseTop, anchor: .top) }
+                }
+                .onChange(of: activeSearch) { _, search in
+                    if search?.scope.query.sort == .random { proxy.scrollTo(browseTop, anchor: .top) }
                 }
                 #endif
                 .task(id: scrollTarget) {
@@ -1191,7 +1207,8 @@ struct LibraryItemsView: View {
                 }
             }
             LibrarySortMenu(selection: browseSortSelection, supportsCriticRating: supportsCriticRating,
-                            activityScope: activitySortScope, folderOrdering: folderMode?.folderView == true
+                            activityScope: activitySortScope, supportsRandom: supportsRandomSort,
+                            folderOrdering: folderMode?.folderView == true
                               ? (folderMode?.directoriesFirst == true, selectDirectoriesFirst) : nil)
             if alphabetApplies { Toggle("Show Alphabet", isOn: option(\.showsAlphabet)) }
             LibraryPlayedFilterMenu(filters: option(\.filters), showsFavoriteToggle: initialFilter != .favorite)
@@ -1295,8 +1312,8 @@ struct LibraryItemsView: View {
         #endif
         return ScrollView {
             #if os(iOS)
-            if showsGroupedResults {
-                Color.clear.frame(height: 0).accessibilityHidden(true).id("catalog.library.grouped-top")
+            if showsGroupedResults || query.sort == .random {
+                Color.clear.frame(height: 0).accessibilityHidden(true).id(browseTop)
             }
             #endif
             if let error, items.isEmpty {
@@ -2104,7 +2121,7 @@ struct LibraryItemsView: View {
             let offset = nextOffset
             let count = items.count
             guard await loadPage(offset: offset, query: scope.query, whileCurrent: isCurrent),
-                  nextOffset > offset, items.count > count else { return }
+                  nextOffset > offset, scope.query.sort == .random || items.count > count else { return }
         }
     }
 
@@ -2156,12 +2173,12 @@ struct LibraryItemsView: View {
             }
             try Task.checkCancellation()
             guard query == self.query, search?.canApplyPage(to: activeSearch) ?? true, whileCurrent() else { return false }
-            let existing = offset == 0 ? [] : items
-            var seen = Set(existing.map(\.id))
-            items = existing + (directories + result.items).filter { seen.insert($0.id).inserted }
+            let contents = JellyfinFolderBrowse.Contents(items: items)
+                .applying(directories: directories, media: result, offset: offset)
+            items = contents.items
             loadedQuery = query
-            nextOffset = offset + result.items.count
-            canLoadMore = !result.items.isEmpty && (result.total.map { nextOffset < $0 } ?? (result.items.count >= MediaServer.pageSize))
+            nextOffset = contents.nextOffset
+            canLoadMore = contents.hasMore
             return true
         } catch where Task.isCancelled {
         } catch {

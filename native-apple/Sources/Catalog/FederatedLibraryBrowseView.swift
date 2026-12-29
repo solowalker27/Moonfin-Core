@@ -100,6 +100,7 @@ struct FederatedLibraryBrowseView: View {
 
     private var effectiveSort: LibrarySort {
         options.sort.limitingCriticRating(to: group.supportsCriticRating).limitingActivity(to: nil)
+            .limitingRandom(to: false)
     }
 
     private var query: Query {

@@ -68,6 +68,7 @@ enum MediaServerError: LocalizedError {
 
 enum LibrarySort: String, CaseIterable, Identifiable {
     case title = "SortName", newest = "DateCreated", released = "PremiereDate", rating = "CommunityRating"
+    case random = "Random"
     case lastPlayed = "DatePlayed,SortName", lastPlayedDescending = "DatePlayed,SortName:Descending"
     case runtime = "Runtime,SortName", runtimeDescending = "Runtime,SortName:Descending"
     case criticRating = "CriticRating,SortName", criticRatingDescending = "CriticRating,SortName:Descending"
@@ -85,7 +86,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
     }
     var isDescending: Bool {
         switch self {
-        case .title, .lastPlayed, .runtime, .criticRating, .playCount, .dateEpisodeAdded: false
+        case .title, .random, .lastPlayed, .runtime, .criticRating, .playCount, .dateEpisodeAdded: false
         default: true
         }
     }
@@ -105,6 +106,10 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         if isPlayCount && scope != .movies && scope != .shows { return .title }
         if isDateEpisodeAdded && scope != .shows { return .title }
         return self
+    }
+
+    func limitingRandom(to supported: Bool) -> Self {
+        self == .random && !supported ? .title : self
     }
 
     var mediaSortKey: String {
@@ -129,6 +134,7 @@ enum LibrarySort: String, CaseIterable, Identifiable {
         case .newest: "Date Added"
         case .released: "Release Date"
         case .rating: "Rating"
+        case .random: "Random"
         case .lastPlayed, .lastPlayedDescending: "Last Played"
         case .runtime, .runtimeDescending: "Runtime"
         case .criticRating, .criticRatingDescending: "Critic Rating"

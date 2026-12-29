@@ -162,6 +162,7 @@ struct FederatedLibrary: Sendable {
              browseFilters: LibraryBrowseFilters? = nil, includesGroupingMetadata: Bool = false,
              loadPage: Loader? = nil) {
             self.sort = sort.limitingCriticRating(to: group.supportsCriticRating).limitingActivity(to: nil)
+                .limitingRandom(to: false)
             self.filter = filter
             self.pageSize = pageSize
             let availableFilters = browseFilters.map { group.supportedBrowseFilters($0) }
@@ -234,7 +235,7 @@ struct FederatedLibrary: Sendable {
             case .lastPlayed, .lastPlayedDescending, .runtime, .runtimeDescending, .criticRating, .criticRatingDescending:
                 let order = LibraryDirectionalSortOrdering.compare(a, b, sort: sort)
                 return order == .orderedSame ? lhs < rhs : order == .orderedAscending
-            case .title, .playCount, .playCountDescending, .dateEpisodeAdded, .dateEpisodeAddedDescending:
+            case .title, .random, .playCount, .playCountDescending, .dateEpisodeAdded, .dateEpisodeAddedDescending:
                 break
             }
             let names = (a.sortName ?? a.name).localizedStandardCompare(b.sortName ?? b.name)

@@ -281,7 +281,7 @@ final class CatalogModel {
             (genre.map { item.genres?.contains($0.name) == true } ?? true) && filters.includes(item)
         }
         let sorted = switch sort {
-        case .title, .playCount, .playCountDescending, .dateEpisodeAdded, .dateEpisodeAddedDescending:
+        case .title, .random, .playCount, .playCountDescending, .dateEpisodeAdded, .dateEpisodeAddedDescending:
             matching.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         case .newest, .released: matching.sorted { ($0.productionYear ?? 0) > ($1.productionYear ?? 0) }
         case .rating: matching.sorted { ($0.communityRating ?? 0) > ($1.communityRating ?? 0) }

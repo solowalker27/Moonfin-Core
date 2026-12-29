@@ -1145,6 +1145,191 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertTrue(final.writes.isEmpty && final.serverSearches == 0)
     }
 
+    // test/data/viewmodels/library_browse_random_paging_test.dart
+    @MainActor
+    func testStockJellyfinIPhoneLibraryRandomUsesRawPagesAndRestoresExactTitle() async throws {
+        struct Stock: Decodable {
+            let movie: String
+            let series: String
+            let movies: [String: String]
+            let shows: [String: String]
+            let excluded: String
+            let denied: String
+        }
+        struct Receipt: Decodable {
+            struct Window: Decodable, Equatable {
+                let parent: String
+                let type: String
+                let years: String
+                let offset: Int
+                let limit: Int
+                let total: Int
+                let direction: String
+                let recursive: Bool
+                let collapsed: Bool
+                let ids: [String]
+            }
+            let randomWindows: [Window]
+            let details: [String]
+            let wrongViewer: Int
+            let serverSearches: Int
+            let writes: [String]
+            let playback: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LIBRARY_RANDOM_"
+        guard let origin = env[prefix + "URL"], let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run with the ordinary stock Jellyfin iPhone Library Random fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func window(_ index: Int, parent: String, offset: Int, type: String, years: String) async throws -> Receipt.Window {
+            let deadline = ContinuousClock.now + .seconds(10)
+            var loaded = try await receipt()
+            while loaded.randomWindows.count <= index && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(120))
+                loaded = try await receipt()
+            }
+            XCTAssertEqual(loaded.randomWindows.count, index + 1)
+            let next = try XCTUnwrap(loaded.randomWindows.last)
+            XCTAssertEqual(next.parent, parent)
+            XCTAssertEqual(next.type, type)
+            XCTAssertEqual(next.years, years)
+            XCTAssertEqual(next.offset, offset)
+            XCTAssertEqual(next.limit, 60)
+            XCTAssertEqual(next.direction, "Ascending")
+            XCTAssertTrue(next.recursive && !next.collapsed)
+            return next
+        }
+
+        continueAfterFailure = false
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        defer { app.terminate() }
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let alphabet = app.buttons["catalog.alphabet.jump"].firstMatch
+        let more = app.buttons["Load More"].firstMatch
+        let search = app.searchFields.firstMatch
+        let movies = app.navigationBars["Owned Archive"].firstMatch
+        let shows = app.navigationBars["Search TV Titles"].firstMatch
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func open(_ id: String, heading: XCUIElement) {
+            tap(app.buttons["catalog.library." + id].firstMatch)
+            XCTAssertTrue(heading.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func chooseRandom() {
+            tap(options)
+            tap(app.buttons["Sort By"].firstMatch)
+            tap(app.buttons["Random"].firstMatch)
+        }
+        func expectFirstRow(_ ordered: [String]) {
+            let ids = Array(ordered.prefix(3))
+            let tiles = ids.map(card)
+            for tile in tiles { XCTAssertTrue(tile.waitForExistence(timeout: 8), app.debugDescription) }
+            let firstRow = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                zip(tiles, tiles.dropFirst()).allSatisfy { left, right in
+                    left.frame.midX < right.frame.midX && abs(left.frame.midY - right.frame.midY) < 20
+                }
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [firstRow], timeout: 8), .completed, app.debugDescription)
+        }
+        func loadMore() {
+            for _ in 0..<22 where !more.isHittable { app.swipeUp() }
+            XCTAssertTrue(more.isHittable, app.debugDescription)
+            tap(more)
+        }
+        func find(_ id: String, replacing: Bool = false) throws -> String {
+            let name = try XCTUnwrap(stock.movies[id])
+            for _ in 0..<22 where !search.isHittable { app.swipeDown() }
+            if replacing {
+                tap(search.buttons["Clear text"].firstMatch)
+            } else {
+                tap(search)
+            }
+            search.typeText(name)
+            XCTAssertEqual(search.value as? String, name)
+            XCTAssertTrue(card(id).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(app.buttons.matching(identifier: "catalog.item." + id).count, 1)
+            return name
+        }
+
+        open(stock.movie, heading: movies)
+        tap(options)
+        tap(app.buttons["Show Alphabet"].firstMatch)
+        XCTAssertTrue(alphabet.waitForExistence(timeout: 8), app.debugDescription)
+        tap(options)
+        tap(app.buttons["Years"].firstMatch)
+        tap(app.buttons["2025"].firstMatch)
+        chooseRandom()
+        let first = try await window(0, parent: stock.movie, offset: 0, type: "Movie", years: "2025")
+        XCTAssertEqual(first.ids.count, 60)
+        XCTAssertEqual(first.total, stock.movies.count)
+        XCTAssertTrue(alphabet.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFirstRow(first.ids)
+
+        loadMore()
+        let second = try await window(1, parent: stock.movie, offset: 60, type: "Movie", years: "2025")
+        XCTAssertEqual(second.ids.count, 60)
+        let repeated = try XCTUnwrap(second.ids.first { first.ids.contains($0) })
+        let late = try XCTUnwrap(second.ids.first { !first.ids.contains($0) })
+        loadMore()
+        let final = try await window(2, parent: stock.movie, offset: 120, type: "Movie", years: "2025")
+        XCTAssertEqual(final.ids.count, 2)
+        XCTAssertTrue(more.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(stock.excluded).exists || card(stock.denied).exists)
+
+        _ = try find(repeated)
+        let lateQuery = try find(late, replacing: true)
+        tap(card(late))
+        let details = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        let exact = app.staticTexts.matching(NSPredicate(
+            format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", lateQuery
+        )).firstMatch
+        XCTAssertTrue(exact.waitForExistence(timeout: 8), app.debugDescription)
+        tap(details.buttons["BackButton"].firstMatch)
+        XCTAssertTrue(movies.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(search.value as? String, lateQuery)
+        XCTAssertTrue(card(late).waitForExistence(timeout: 8), app.debugDescription)
+        let returned = try await receipt()
+        XCTAssertEqual(returned.randomWindows, [first, second, final])
+        XCTAssertEqual(Set(returned.details), [late])
+        XCTAssertTrue(returned.writes.isEmpty && returned.playback.isEmpty)
+        if !movies.buttons["BackButton"].firstMatch.exists {
+            let close = movies.buttons["Close"].firstMatch
+            if close.exists { tap(close) } else {
+                let cancel = app.buttons["Cancel"].firstMatch
+                if cancel.exists { tap(cancel) }
+            }
+        }
+        tap(movies.buttons["BackButton"].firstMatch)
+
+        open(stock.series, heading: shows)
+        let startingShows = try await receipt()
+        XCTAssertEqual(startingShows.randomWindows, [first, second, final])
+        chooseRandom()
+        let series = try await window(3, parent: stock.series, offset: 0, type: "Series", years: "")
+        XCTAssertEqual(Set(series.ids), Set(stock.shows.keys))
+        expectFirstRow(series.ids)
+        tap(shows.buttons["BackButton"].firstMatch)
+
+        open(stock.movie, heading: movies)
+        let reopened = try await window(4, parent: stock.movie, offset: 0, type: "Movie", years: "2025")
+        expectFirstRow(reopened.ids)
+        let last = try await receipt()
+        XCTAssertEqual(last.randomWindows, [first, second, final, series, reopened])
+        XCTAssertEqual(last.wrongViewer, 0)
+        XCTAssertEqual(last.serverSearches, 0)
+        XCTAssertTrue(last.writes.isEmpty && last.playback.isEmpty)
+    }
+
     // test/data/viewmodels/library_browse_search_test.dart
     @MainActor
     func testStockJellyfinBrowseSearchKeepsTheExactLibraryPagesAndQueryOnBack() async throws {

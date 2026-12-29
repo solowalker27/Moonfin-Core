@@ -4,11 +4,13 @@ struct LibrarySortMenu: View {
     @Binding var selection: LibrarySort
     let supportsCriticRating: Bool
     var activityScope: GenreScope?
+    var supportsRandom = false
     var folderOrdering: (selected: Bool, select: () -> Void)?
 
     private var effectiveSelection: LibrarySort? {
         folderOrdering?.selected == true ? nil :
             selection.limitingCriticRating(to: supportsCriticRating).limitingActivity(to: activityScope)
+                .limitingRandom(to: supportsRandom)
     }
 
     var body: some View {
@@ -20,7 +22,7 @@ struct LibrarySortMenu: View {
                 }
                 .accessibilityAddTraits(folderOrdering.selected ? .isSelected : [])
             }
-            ForEach(LibrarySort.allCases.filter { !$0.isDirectional }) { sort in
+            ForEach(LibrarySort.allCases.filter { !$0.isDirectional && ($0 != .random || supportsRandom) }) { sort in
                 choice(sort, title: sort.title)
             }
             Menu("Last Played") {

@@ -221,6 +221,77 @@ final class LibraryAlphabetTests: XCTestCase {
         XCTAssertFalse(result.hasMore)
     }
 
+    // The pinned random browse tests count raw windows independently of repeated titles.
+    func testJellyfinLibraryRandomKeepsRawCursorAndExactTypedScope() throws {
+        let browser = JellyfinFolderBrowse(server: .init(session: session("random-owner")))
+        let filters = LibraryBrowseFilters(years: [2025])
+        let options = LibraryBrowsingPreferences.Options(sort: .random, filters: filters, layout: .grid)
+        let page = try items(#"[{"Id":"1","Name":"A","Type":"Movie"},{"Id":"2","Name":"B","Type":"Movie"},{"Id":"3","Name":"C","Type":"Movie"},{"Id":"4","Name":"D","Type":"Movie"}]"#)
+        let later = try items(#"[{"Id":"4","Name":"D","Type":"Movie"},{"Id":"5","Name":"E","Type":"Movie"}]"#)
+        let first = JellyfinFolderBrowse.Contents().applying(directories: [],
+            media: MediaPage(items: page, total: 10), offset: 0)
+        let repeated = first.applying(directories: [], media: MediaPage(items: Array(page.reversed()), total: 10),
+                                      offset: first.nextOffset)
+        XCTAssertEqual(first.items.map(\.id), ["1", "2", "3", "4"])
+        XCTAssertEqual(first.nextOffset, 4)
+        XCTAssertEqual(repeated.items.map(\.id), ["1", "2", "3", "4"])
+        XCTAssertEqual(repeated.nextOffset, 8)
+        XCTAssertTrue(repeated.hasMore)
+        let tail = repeated.applying(directories: [], media: MediaPage(items: later, total: 10), offset: repeated.nextOffset)
+        XCTAssertEqual(tail.items.map(\.id), ["1", "2", "3", "4", "5"])
+        XCTAssertEqual(tail.nextOffset, 10)
+        XCTAssertFalse(tail.hasMore)
+        let empty = repeated.applying(directories: [], media: MediaPage(items: [], total: 10), offset: repeated.nextOffset)
+        XCTAssertEqual(empty.nextOffset, 8)
+        XCTAssertFalse(empty.hasMore)
+
+        func parameters(_ request: URLRequest) throws -> [String: String] {
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/media/Users/owner/Items")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("random-owner") == true)
+            return Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
+                .map { ($0.name, $0.value ?? "") })
+        }
+        let libraries: [(JellyfinFolderBrowse.LibraryKind, String, String)] = [
+            (.movies, "movie-root", "Movie"), (.series, "series-root", "Series")
+        ]
+        for (kind, id, type) in libraries {
+            let mode = JellyfinFolderBrowse.LibraryMode(kind: kind, options: options)
+            for offset in [0, first.nextOffset, repeated.nextOffset] {
+                let request = try browser.request(folderID: id, group: .media(offset: offset),
+                                                  library: .init(mode: mode, sort: .random, filters: filters))
+                let query = try parameters(request)
+                XCTAssertEqual(query["ParentId"], id)
+                XCTAssertEqual(query["Recursive"], "true")
+                XCTAssertEqual(query["IncludeItemTypes"], type)
+                XCTAssertEqual(query["ExcludeItemTypes"], "BoxSet")
+                XCTAssertEqual(query["SortBy"], "Random")
+                XCTAssertEqual(query["SortOrder"], "Ascending")
+                XCTAssertEqual(query["StartIndex"], String(offset))
+                XCTAssertEqual(query["Limit"], "60")
+                XCTAssertEqual(query["Years"], "2025")
+                XCTAssertNil(query["SearchTerm"])
+            }
+        }
+        var folder = options
+        folder.folderView = true
+        let folderMode = JellyfinFolderBrowse.LibraryMode(kind: .movies, options: folder)
+        let request = try browser.request(folderID: "movie-root", group: .media(offset: 0),
+                                          library: .init(mode: folderMode, sort: .random, filters: filters))
+        XCTAssertEqual(try parameters(request)["SortBy"], "SortName")
+        XCTAssertEqual(LibrarySort.random.limitingRandom(to: false), .title)
+        XCTAssertFalse(LibraryAlphabet.applies(sort: .random, genreScope: .movies))
+        let owner = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: "movie-root", genreID: nil)
+        let peer = LibraryBrowsingPreferences.Scope(accountID: "peer", libraryID: "movie-root", genreID: nil)
+        let other = LibraryBrowsingPreferences.Scope(accountID: "viewer", libraryID: "series-root", genreID: nil)
+        var preferences = LibraryBrowsingPreferences()
+        preferences.save(options, scope: owner)
+        let restored = LibraryBrowsingPreferences(data: preferences.data)
+        XCTAssertEqual(restored.options(scope: owner, initialFilter: .all), options)
+        XCTAssertEqual(restored.options(scope: peer, initialFilter: .all).sort, .title)
+        XCTAssertEqual(restored.options(scope: other, initialFilter: .all).sort, .title)
+    }
+
     func testJellyfinFolderRefusesResultsFromRetiredOrRestrictedProfiles() {
         let owner = session("current")
         let revision = UUID()
