@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin iPhone Series Library card actions | Reuse verified native Series playback, mutations and owned playlist expansion | Verify touch context, exact episode and ordered membership, dismissal and same-card Back. |
-| Jellyfin iPhone standalone Guide channel Favorites | Audit pinned exact-channel Favorite toggle and the native in-player row | Verify stock Add and Remove, scoped refresh and no playback. |
+| Jellyfin Apple TV standalone Guide channel Favorites | Reuse verified exact-channel Favorite and the retained Guide window | Verify both changes, Siri focus and zero playback. |
 | Jellyfin alternate Movie Direct Play with explicit AAC and caption choices | Audit Off, exact embedded captions and authenticated sidecars for alternate editions | Verify original edition, selected tracks and safe exact fallback on both platforms. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone standalone timeline Guide channel Favorites, `72e719785`. A signed stock case verified one exact Favorite and Unfavorite, fresh viewer and channel readback, and Favorites membership in the same Guide window with one initial timeline fetch. Refusal and dismissal made no writes. Neighbor and peer state stayed unchanged, with no playback or tuner. Dedicated resources were retired.
 
 - Jellyfin Apple TV Direct Play with explicit AAC on an alternate Movie edition, `fbe15b724`. Four signed stock checks verified exact original bytes and range, native Siri edition and audio choice, audible output, Automatic subtitles and source-specific EDL. Switching to the primary edition restored Automatic audio. The incompatible edition kept its exact AAC through confirmed releases. Dedicated resources were retired.
 
