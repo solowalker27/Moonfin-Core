@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Home recommendations across Movies and Shows | Catalog workstream. Compare the mixed Flutter shelf with the native viewer-scoped shelves. | Confirm the seed, ranking and continuation before changing the iPhone shelf. |
-| Jellyfin iPhone SyncPlay group discovery | SyncPlay workstream. Show each stock group's participants and disable selection during refresh. | Distinguish groups with the same name and verify idle Join and Back with the correct group. |
+| Jellyfin Apple TV SyncPlay group discovery | SyncPlay workstream. Verify the shared participant lists and refresh protection on the native Siri Remote path. | Distinguish groups with the same name, refuse stale Join, and check focus and Menu around exact idle Join and Leave. |
 | Jellyfin Apple TV Quality switch with an active secondary cue | Playback workstream. Reuse the verified iPhone handoff in the native Siri Quality tab. | Verify capped and Automatic playback with the original EDL, the same caption delay, and working Siri Play/Pause. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone SyncPlay group discovery, `5d223acab`. A focused signed stock Jellyfin 12.4 test distinguished two groups with the same name by their participant lists. A pending or refused refresh prevented stale joins, and a fresh list enabled one exact idle Join and Leave. Jellyfin received no playback requests. Dedicated resources were retired.
 - Jellyfin Apple TV Home Series recommendations beyond item 15, `02b5c2b28`. On stock Jellyfin 12.4.0, two watched Episodes resolved to the same exact authorized Series parent. Siri Remote opened the intended Series, Menu restored the same card, and Left and Right reached its neighbors. The test observed one Series candidate read and one parent Similar read, with no playback or writes. Both targeted signed tests passed. Dedicated resources were retired.
 - Jellyfin iPhone clean HLS Episode Quality switch with an active secondary cue, `603bea88c`. Signed stock verified Automatic to 2 Mbps and back, unchanged audible Japanese, visible delayed Spanish, Primary Off and both original session ownership checks. A descriptor mismatch left the original session intact. Dedicated resources were retired.
 
