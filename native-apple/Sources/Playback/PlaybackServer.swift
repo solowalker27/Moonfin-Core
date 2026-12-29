@@ -667,7 +667,7 @@ struct PlaybackServer {
     }
     #endif
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func replacingJellyfinHLSQuality(_ choice: StreamingQuality, in previous: Stream,
                                      retaining subtitle: PlaybackSubtitleTrack, position: Double) async throws -> Stream {
         guard let source = previous.sourceID,

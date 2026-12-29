@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify stock HLS audio switching or iPhone Quality with a selected secondary SubRip."""
+"""Verify stock Apple TV or iPhone HLS audio and Quality with a selected secondary SubRip."""
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -23,10 +23,10 @@ AUDIO = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-hls-audi
 IPHONE_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneHLSAudioRetainsExactSecondarySubtitle"
 QUALITY_SELECTOR = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                     "testStockIPhoneHLSQualityRetainsExactSecondarySubtitleAndDelay")
-TV_SELECTORS = [
-    "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinSecondaryHLSViewer",
-    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVHLSAudioRetainsExactSecondarySubtitle",
-]
+TV_SEED = "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinSecondaryHLSViewer"
+TV_AUDIO_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVHLSAudioRetainsExactSecondarySubtitle"
+TV_QUALITY_SELECTOR = ("MoonfinNativeTVUITests/PlaybackInformationUITests/"
+                       "testStockAppleTVHLSQualityRetainsExactSecondarySubtitleAndDelay")
 
 
 def probe_stock(viewer, user, episode, audio, caption):
@@ -218,7 +218,9 @@ def write_quality_caption(root):
 
 
 def verify(args, address, stock, password):
-    handler = SecondaryQualityRelay if args.iphone_quality else SecondaryAudioRelay
+    is_tv = args.apple_tv or args.apple_tv_quality
+    quality = args.iphone_quality or args.apple_tv_quality
+    handler = SecondaryQualityRelay if quality else SecondaryAudioRelay
     with (ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay,
           ThreadPoolExecutor(max_workers=3) as samples):
         relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
@@ -237,11 +239,14 @@ def verify(args, address, stock, password):
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         fixture = {key: stock[key] for key in ("item", "source", "series", "season", "title", "startTicks", "audio", "caption")}
-        scheme = "MoonfinNativeTV" if args.apple_tv else "MoonfinNative"
-        selectors = TV_SELECTORS if args.apple_tv else [QUALITY_SELECTOR if args.iphone_quality else IPHONE_SELECTOR]
-        fixture_variable = "MOONFIN_TV_SECONDARY_HLS_AUDIO" if args.apple_tv else "MOONFIN_IPHONE_SECONDARY_HLS_AUDIO"
-        if args.iphone_quality:
-            fixture_variable = "MOONFIN_IPHONE_SECONDARY_HLS_QUALITY"
+        if is_tv:
+            scheme = "MoonfinNativeTV"
+            selectors = [TV_SEED, TV_QUALITY_SELECTOR if quality else TV_AUDIO_SELECTOR]
+            fixture_variable = "MOONFIN_TV_SECONDARY_HLS_QUALITY" if quality else "MOONFIN_TV_SECONDARY_HLS_AUDIO"
+        else:
+            scheme = "MoonfinNative"
+            selectors = [QUALITY_SELECTOR if quality else IPHONE_SELECTOR]
+            fixture_variable = "MOONFIN_IPHONE_SECONDARY_HLS_QUALITY" if quality else "MOONFIN_IPHONE_SECONDARY_HLS_AUDIO"
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": SECONDARY["VIEWER"],
@@ -277,6 +282,7 @@ def main():
     platform = parser.add_mutually_exclusive_group()
     platform.add_argument("--apple-tv", action="store_true")
     platform.add_argument("--iphone-quality", action="store_true")
+    platform.add_argument("--apple-tv-quality", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
@@ -286,7 +292,7 @@ def main():
     with TemporaryDirectory(prefix="moonfin-stock-secondary-hls-audio-") as temporary:
         root = Path(temporary)
         SECONDARY["write_episodes"](root)
-        if args.iphone_quality:
+        if args.iphone_quality or args.apple_tv_quality:
             write_quality_caption(root)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()

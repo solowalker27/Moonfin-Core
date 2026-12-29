@@ -3965,7 +3965,7 @@ final class NativePlayerSession {
         streamingQualityError = nil
         defer { if generation == attempt { isChangingStreamingQuality = false } }
 
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let secondary = activeJellyfinHLSSecondarySubtitle,
            selectedEmbeddedSubtitle == nil, selectedBurnedSubtitleID == nil {
             try await changeJellyfinHLSQuality(choice, retaining: secondary, previous: previous,
@@ -4039,7 +4039,7 @@ final class NativePlayerSession {
         if let secondary, secondarySubtitleTracks.contains(where: { $0.id == secondary }) { selectSecondaryExternalSubtitle(secondary) }
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func changeJellyfinHLSQuality(_ choice: StreamingQuality, retaining secondary: PlaybackSubtitleTrack,
                                           previous: PlaybackServer.Stream, previousItem: AVPlayerItem,
                                           server: PlaybackServer, attempt: Int) async throws {
