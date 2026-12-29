@@ -1432,6 +1432,260 @@ final class SyncPlayDiscoveryUITests: XCTestCase {
 import XCTest
 
 @MainActor
+final class TVSyncPlayDiscoveryUITests: XCTestCase {
+    func testAppleTVDiscoversSameNameSyncPlayGroupsByExactRoster() async throws {
+        struct Receipt: Decodable {
+            struct Group: Decodable {
+                let id: String
+                let name: String
+                let state: String
+                let participants: [String]
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "GroupId", name = "GroupName", state = "State", participants = "Participants"
+                }
+            }
+
+            struct ListRead: Decodable {
+                let status: Int
+                let authorized: Bool
+                let groups: [String: Group]?
+            }
+
+            struct Membership: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let group: String?
+            }
+
+            let selected: String
+            let other: String
+            let name: String
+            let guest: String
+            let owner: String
+            let neighbor: String
+            let friend: String
+            let lists: [ListRead]
+            let heldList: ListRead?
+            let refusedLists: [ListRead]
+            let membership: [Membership]
+            let playback: [String]
+            let otherWrites: [String]
+            let stock: [String: Group]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_SYNCPLAY_DISCOVERY_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let userID = env["MOONFIN_SYNCPLAY_DISCOVERY_USER"], let key = env["MOONFIN_SYNCPLAY_DISCOVERY_KEY"] else {
+            throw XCTSkip("Run with the stock same-name fixture and signed Apple TV JoinGroups seed.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ message: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(10)
+            var current = try await state()
+            while !predicate(current) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await state()
+            }
+            XCTAssertTrue(predicate(current), message)
+            return current
+        }
+
+        let initial = try await state()
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(userID)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        let home = app.navigationBars["Home"]
+        let groupLink = home.buttons["Watch Together"].firstMatch
+        let discovery = app.navigationBars["SyncPlay"]
+        let refresh = app.buttons["syncPlay.refresh"].firstMatch
+        let selected = app.buttons["syncPlay.join." + initial.selected].firstMatch
+        let other = app.buttons["syncPlay.join." + initial.other].firstMatch
+        let create = app.buttons["syncPlay.create"].firstMatch
+        let reconnect = app.buttons["syncPlay.reconnect"].firstMatch
+        let leave = app.buttons["syncPlay.leave"].firstMatch
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            return element.hasFocus || element.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(element.elementType, identifier: element.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func expectFocus(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 6), .completed, app.debugDescription, file: file, line: line)
+        }
+
+        func select(_ element: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(element) { remote.press(direction) }
+            expectFocus(element, file: file, line: line)
+            remote.press(.select)
+        }
+
+        let featured = app.buttons["catalog.featured"].firstMatch
+        let homeTab = app.buttons["house"].firstMatch
+
+        func openDiscovery() {
+            XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+            let directions: [XCUIRemote.Button] = focused(featured)
+                ? [.up, .right, .right, .down, .up, .right, .right]
+                : [.down, .up, .right, .right, .down, .up, .right, .right]
+            select(groupLink, moving: directions)
+            XCTAssertTrue(discovery.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func goBack() {
+            remote.press(.menu)
+            XCTAssertTrue(home.waitForExistence(timeout: 8) && !discovery.exists, app.debugDescription)
+            let nativeLanding = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                focused(featured) || focused(homeTab) || focused(groupLink)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [nativeLanding], timeout: 6), .completed, app.debugDescription)
+        }
+
+        func refreshDirectory() {
+            let directions: [XCUIRemote.Button] = focused(create)
+                ? [.down]
+                : [.up, .up, .down, .down, .up, .down]
+            select(refresh, moving: directions)
+        }
+
+        func contains(_ name: String, in row: XCUIElement) -> Bool {
+            row.label.contains(name) || row.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists
+        }
+
+        func expectRows(friendPresent: Bool, enabled: Bool) {
+            let match = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                selected.exists && other.exists && contains(initial.name, in: selected) && contains(initial.name, in: other)
+                    && contains(initial.owner, in: selected) && contains(initial.neighbor, in: other)
+                    && !contains(initial.neighbor, in: selected) && !contains(initial.owner, in: other)
+                    && contains(initial.friend, in: selected) == friendPresent && !contains(initial.friend, in: other)
+                    && !contains(initial.guest, in: selected) && !contains(initial.guest, in: other)
+                    && selected.isEnabled == enabled && other.isEnabled == enabled
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [match], timeout: 7), .completed, app.debugDescription)
+        }
+
+        func tryCachedSelection() {
+            XCTAssertFalse(selected.isEnabled, app.debugDescription)
+            XCTAssertFalse(other.isEnabled, app.debugDescription)
+            remote.press(.down)
+            if focused(selected) || focused(other) { remote.press(.select) }
+            XCTAssertTrue(discovery.exists && !leave.exists, app.debugDescription)
+        }
+
+        func expectIdleWithoutPlayback(_ receipt: Receipt) {
+            XCTAssertEqual(receipt.stock.count, 2)
+            XCTAssertEqual(receipt.stock[initial.selected]?.state, "Idle")
+            XCTAssertEqual(receipt.stock[initial.other]?.state, "Idle")
+            XCTAssertEqual(receipt.stock[initial.other]?.participants, [initial.neighbor])
+            XCTAssertTrue(receipt.playback.isEmpty)
+            XCTAssertTrue(receipt.otherWrites.isEmpty)
+        }
+
+        openDiscovery()
+        expectRows(friendPresent: false, enabled: true)
+        goBack()
+        let passive = try await state()
+        XCTAssertTrue(passive.membership.isEmpty)
+        XCTAssertTrue(passive.lists.contains { read in
+            read.authorized && read.groups?[initial.selected]?.participants == [initial.owner]
+                && read.groups?[initial.other]?.participants == [initial.neighbor]
+        })
+
+        openDiscovery()
+        expectRows(friendPresent: false, enabled: true)
+        _ = try await state("hold-refresh")
+        refreshDirectory()
+        let held = try await observed("Stock listed the exact changed roster before the response reached the app.") {
+            $0.heldList?.authorized == true
+        }
+        XCTAssertEqual(Set(held.heldList?.groups?[initial.selected]?.participants ?? []), Set([initial.owner, initial.friend]))
+        XCTAssertEqual(held.heldList?.groups?[initial.other]?.participants, [initial.neighbor])
+        expectRows(friendPresent: false, enabled: false)
+        expectFocus(refresh)
+        remote.press(.select)
+        tryCachedSelection()
+        XCTAssertTrue(focused(refresh) || focused(create), app.debugDescription)
+        let whileHeld = try await state()
+        XCTAssertEqual(whileHeld.lists.count, held.lists.count)
+        XCTAssertTrue(whileHeld.membership.isEmpty)
+        _ = try await state("release-refresh")
+        expectRows(friendPresent: true, enabled: true)
+
+        _ = try await state("deny-refresh")
+        refreshDirectory()
+        let denied = try await observed("Stock discovery was refused for this authorized viewer.") {
+            $0.refusedLists.count == 1
+        }
+        XCTAssertEqual(denied.refusedLists.first?.status, 403)
+        XCTAssertEqual(denied.refusedLists.first?.authorized, true)
+        let failure = app.alerts.firstMatch
+        XCTAssertTrue(failure.waitForExistence(timeout: 7), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(failure.waitForNonExistence(timeout: 8) && discovery.exists, app.debugDescription)
+        expectRows(friendPresent: true, enabled: false)
+        tryCachedSelection()
+        let afterRefusal = try await state()
+        XCTAssertTrue(afterRefusal.membership.isEmpty)
+
+        _ = try await state("allow-refresh")
+        refreshDirectory()
+        expectRows(friendPresent: true, enabled: true)
+        select(selected, moving: [.down, .down, .down, .down, .up, .up, .down])
+        XCTAssertTrue(leave.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@ AND label CONTAINS %@",
+            initial.owner, initial.friend, initial.guest)).firstMatch.exists, app.debugDescription)
+        let joined = try await observed("The exact idle group accepted the only authorized join.") {
+            $0.membership.count == 1 && Set($0.stock[initial.selected]?.participants ?? []) == Set([initial.owner, initial.friend, initial.guest])
+        }
+        XCTAssertEqual(joined.membership.first?.group, initial.selected)
+        XCTAssertEqual(joined.membership.first?.status, 204)
+        XCTAssertEqual(joined.membership.first?.authorized, true)
+        expectIdleWithoutPlayback(joined)
+        expectFocus(reconnect)
+
+        goBack()
+        let returnedWhileJoined = try await state()
+        XCTAssertEqual(returnedWhileJoined.membership.count, 1)
+        XCTAssertTrue(returnedWhileJoined.stock[initial.selected]?.participants.contains(initial.guest) == true)
+        openDiscovery()
+        XCTAssertTrue(leave.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(reconnect)
+        select(leave, moving: [.down, .down, .down, .up, .down])
+        expectRows(friendPresent: true, enabled: true)
+        expectFocus(refresh)
+        for _ in 0..<2 where !focused(selected) { remote.press(.down) }
+        expectFocus(selected)
+        goBack()
+        let final = try await state("finish")
+        XCTAssertEqual(final.membership.map(\.path), ["/SyncPlay/Join", "/SyncPlay/Leave"])
+        XCTAssertEqual(final.membership.map(\.status), [204, 204])
+        XCTAssertTrue(final.membership.allSatisfy(\.authorized))
+        XCTAssertEqual(Set(final.stock[initial.selected]?.participants ?? []), Set([initial.owner, initial.friend]))
+        expectIdleWithoutPlayback(final)
+    }
+}
+
+@MainActor
 final class TVSyncPlayPlaybackUITests: XCTestCase {
     func testAppleTVConfirmsGroupQueueModesWithoutChangingPlayback() async throws {
         struct Receipt: Decodable {

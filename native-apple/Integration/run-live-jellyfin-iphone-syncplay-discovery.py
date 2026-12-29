@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify native iPhone SyncPlay discovery against two same-name stock groups."""
+"""Verify native Apple SyncPlay discovery against two same-name stock groups."""
 
 import argparse
 from contextlib import ExitStack
@@ -7,6 +7,7 @@ from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import subprocess
@@ -18,6 +19,8 @@ LEAVE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-syncpl
 JOIN, LEAVE_GROUP, LIST = "/SyncPlay/Join", "/SyncPlay/Leave", "/SyncPlay/List"
 OTHER, FRIEND = "neighbor-owner", "roster-friend"
 TEST = "MoonfinNativeUITests/SyncPlayDiscoveryUITests/testStockJellyfinDiscoversSameNameSyncPlayGroupsByExactRoster"
+TV_TEST = "MoonfinNativeTVUITests/TVSyncPlayDiscoveryUITests/testAppleTVDiscoversSameNameSyncPlayGroupsByExactRoster"
+TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 
 
 def groups(entries):
@@ -116,7 +119,11 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     args = parser.parse_args()
+    apple_tv = args.platform == "tvos"
+    scheme = "MoonfinNativeTV" if apple_tv else "MoonfinNative"
+    tests = [TV_SEED, TV_TEST] if apple_tv else [TEST]
 
     with ExitStack() as cleanup:
         admin, address, _, guest, guest_id, password, selected, _ = LEAVE["stock"](cleanup)
@@ -169,19 +176,26 @@ def main():
         environment = dict(os.environ, TEST_RUNNER_MOONFIN_SYNCPLAY_DISCOVERY_URL=url,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_DISCOVERY_PASSWORD=password,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_DISCOVERY_KEY=relay.fixture_key)
+        if apple_tv:
+            guest_token = re.search(r'\bToken="([^"]+)"', guest.authorization)[1]
+            relay.tokens.add(guest_token)
+            environment.update(TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_URL=url,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_USER=guest_id,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_TOKEN=guest_token,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_DISCOVERY_USER=guest_id)
         try:
             status = subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST,
+                *["-only-testing:" + test for test in tests],
             ], env=environment).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")
         if status == 0:
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
             assert not relay.receipt["playback"] and not relay.receipt["otherWrites"]
         return status
 

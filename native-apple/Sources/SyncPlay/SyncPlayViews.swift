@@ -4,9 +4,19 @@ struct SyncPlayGroupsView: View {
     @Bindable var coordinator: SyncPlayCoordinator
     @State private var groupName = ""
     @State private var showsCreateGroup = false
+    #if os(tvOS)
+    private enum DirectoryFocus: Hashable {
+        case reconnect, refresh
+    }
+
+    @FocusState private var directoryFocus: DirectoryFocus?
+    @State private var appeared = false
+    #endif
 
     private var usesConfirmedGroupDirectory: Bool {
-        #if os(iOS)
+        #if os(tvOS)
+        true
+        #elseif os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone
         #else
         false
@@ -15,6 +25,13 @@ struct SyncPlayGroupsView: View {
 
     private var canJoinDisplayedGroups: Bool {
         !usesConfirmedGroupDirectory || (coordinator.confirmedAvailableGroups && !coordinator.loading)
+    }
+
+    private var refreshGroupsButton: some View {
+        Button("Refresh Groups", systemImage: "arrow.clockwise") {
+            Task { await coordinator.refresh() }
+        }
+        .accessibilityIdentifier("syncPlay.refresh")
     }
 
     var body: some View {
@@ -31,6 +48,9 @@ struct SyncPlayGroupsView: View {
                     }
                     .disabled(coordinator.isReconnecting)
                     .accessibilityIdentifier("syncPlay.reconnect")
+                    #if os(tvOS)
+                    .focused($directoryFocus, equals: .reconnect)
+                    #endif
                     Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
                         Task { await coordinator.leave() }
                     }
@@ -57,6 +77,9 @@ struct SyncPlayGroupsView: View {
                         showsCreateGroup = true
                     }
                     .accessibilityIdentifier("syncPlay.create")
+                    #if os(tvOS)
+                    refreshGroupsButton.focused($directoryFocus, equals: .refresh)
+                    #endif
                 }
                 Section("Available Groups") {
                     if coordinator.loading, coordinator.groups.isEmpty || usesConfirmedGroupDirectory {
@@ -100,15 +123,22 @@ struct SyncPlayGroupsView: View {
                 ProgressView().padding().background(.regularMaterial, in: .rect(cornerRadius: 14))
             }
         }
+        #if os(tvOS)
+        .onAppear {
+            guard !appeared else { return }
+            appeared = true
+            if coordinator.group != nil { restoreMembershipFocus() }
+        }
+        .onChange(of: coordinator.changingMembership) { _, changing in
+            if !changing { restoreMembershipFocus() }
+        }
+        #else
         .toolbar {
             ToolbarItem {
-                Button("Refresh Groups", systemImage: "arrow.clockwise") {
-                    Task { await coordinator.refresh() }
-                }
-                .disabled(coordinator.loading)
-                .accessibilityIdentifier("syncPlay.refresh")
+                refreshGroupsButton.disabled(coordinator.loading)
             }
         }
+        #endif
         .task { await coordinator.refresh() }
         .alert("New SyncPlay Group", isPresented: $showsCreateGroup) {
             TextField("Group Name", text: $groupName)
@@ -120,6 +150,16 @@ struct SyncPlayGroupsView: View {
             .disabled(groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
+
+    #if os(tvOS)
+    private func restoreMembershipFocus() {
+        Task { @MainActor in
+            await Task.yield()
+            guard !coordinator.changingMembership else { return }
+            directoryFocus = coordinator.group == nil ? .refresh : .reconnect
+        }
+    }
+    #endif
 }
 
 struct SyncPlayPlayback {
