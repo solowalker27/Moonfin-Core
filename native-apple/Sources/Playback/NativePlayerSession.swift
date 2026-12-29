@@ -125,7 +125,8 @@ final class NativePlayerSession {
                                     plexSplitChild: finishedPlexNextUpSplitChild,
                                     jellyfinPrimarySubtitle: finishedJellyfinPrimarySubtitle,
                                     jellyfinEmbeddedTracks: finishedJellyfinEmbeddedTracks,
-                                    jellyfinHLSAudio: finishedJellyfinHLSAudio)
+                                    jellyfinHLSAudio: finishedJellyfinHLSAudio,
+                                    jellyfinHLSExternalSubRip: finishedJellyfinHLSExternalSubRip)
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -480,6 +481,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var finishedJellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle?
     @ObservationIgnored private var finishedJellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var finishedJellyfinHLSAudio: PlaybackEpisodeTrackIdentity?
+    @ObservationIgnored private var finishedJellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity?
     #if os(iOS) || os(tvOS)
     @ObservationIgnored private var chosenJellyfinHLSAudio: (session: String, track: PlaybackEpisodeTrackIdentity, captionsOff: Bool)?
     #endif
@@ -2063,6 +2065,7 @@ final class NativePlayerSession {
         finishedJellyfinPrimarySubtitle = nil
         finishedJellyfinEmbeddedTracks = nil
         finishedJellyfinHLSAudio = nil
+        finishedJellyfinHLSExternalSubRip = nil
         #if os(iOS) || os(tvOS)
         chosenJellyfinHLSAudio = nil
         #endif
@@ -2245,14 +2248,7 @@ final class NativePlayerSession {
             let hlsAudio = activeJellyfinHLSAudioForHandoff()
             #endif
             #if os(iOS)
-            let externalSubRip: (audio: PlaybackEpisodeTrackIdentity, subtitle: PlaybackEpisodeTrackIdentity)? =
-                if UIDevice.current.userInterfaceIdiom == .phone, permitsEpisodeTracks, let stream,
-                   case .externalSubRip(let sidecar) = activeJellyfinHLSAudioSubtitle(in: stream),
-                   externalSubtitleTracks.contains(sidecar), let subtitle = sidecar.episodeIdentity,
-                   recordedEpisodeTracks.subtitle == .track(subtitle),
-                   let audio = activeJellyfinHLSAudioForHandoff(retaining: .externalSubRip) {
-                    (audio, subtitle)
-                } else { nil }
+            let externalSubRip = activeJellyfinHLSExternalSubRipForHandoff()
             let requiresEncoderRelease = embedded != nil || hlsAudio != nil || externalSubRip != nil
             #elseif os(tvOS)
             let requiresEncoderRelease = hlsAudio != nil
@@ -4509,6 +4505,11 @@ final class NativePlayerSession {
         finishedJellyfinHLSAudio = trigger == .playbackEnd && carriesJellyfinNextUpTracks
             ? activeJellyfinHLSAudioForHandoff() : nil
         #endif
+        #if os(iOS)
+        let externalSubRip = carriesJellyfinNextUpTracks ? activeJellyfinHLSExternalSubRipForHandoff() : nil
+        finishedJellyfinHLSExternalSubRip = externalSubRip?.subtitle
+        if let externalSubRip { finishedJellyfinHLSAudio = externalSubRip.audio }
+        #endif
         finishedPlexNextUpFile = verifiedPlexNextUpFile
         finishedPlexNextUpSplitChild = verifiedPlexNextUpSplitChild
         if finishedPlexNextUpFile != nil {
@@ -4570,6 +4571,18 @@ final class NativePlayerSession {
             }
         }
         return chosen.track
+    }
+    #endif
+
+    #if os(iOS)
+    private func activeJellyfinHLSExternalSubRipForHandoff()
+        -> (audio: PlaybackEpisodeTrackIdentity, subtitle: PlaybackEpisodeTrackIdentity)? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, permitsEpisodeTracks, let stream,
+              case .externalSubRip(let sidecar) = activeJellyfinHLSAudioSubtitle(in: stream),
+              externalSubtitleTracks.contains(sidecar), let subtitle = sidecar.episodeIdentity,
+              recordedEpisodeTracks.subtitle == .track(subtitle),
+              let audio = activeJellyfinHLSAudioForHandoff(retaining: .externalSubRip) else { return nil }
+        return (audio, subtitle)
     }
     #endif
 

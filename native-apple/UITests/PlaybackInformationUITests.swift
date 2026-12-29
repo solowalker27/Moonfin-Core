@@ -2600,7 +2600,7 @@ final class PlaybackInformationUITests: XCTestCase {
             try JSONDecoder().decode(Episode.self, from: Data($0.utf8))
         }
         let episodeCaption = episode != nil && (activeSRT || activePGS)
-        let manualSRT = activeSRT && manualPick
+        let carriesSRT = activeSRT && episode?.next != nil
         let earlyCredits = episode?.creditsStart != nil
         let timeoutSeconds = earlyCredits ? 15 : 9
         let expectsReplacement = mode == "held" || episode?.next != nil
@@ -2954,7 +2954,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 }?.ticks, originalClock)
                 reveal(audio, message: "Cancel must return to the original Japanese audio control.")
                 XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true)
-                if carriesBitmap || manualSRT {
+                if carriesBitmap || carriesSRT {
                     XCTAssertTrue(app.buttons["Play/Pause"].firstMatch.exists)
                     try await checkActiveCue(at: "after dismissing Episodes")
                 } else {
@@ -2985,7 +2985,11 @@ final class PlaybackInformationUITests: XCTestCase {
                     XCTAssertLessThan(clock, originalClock)
                     XCTAssertFalse(credits.events.contains { $0.event.hasPrefix("stop") && $0.session == active })
                     XCTAssertFalse(credits.events.contains { $0.item == next.item || $0.source == next.source })
-                    try await assertExternalPGSPixels(.green, in: app, stage: "original Japanese episode paused during Credits")
+                    if let caption {
+                        try checkCue(caption, at: "original Japanese episode paused during Credits")
+                    } else {
+                        try await assertExternalPGSPixels(.green, in: app, stage: "original Japanese episode paused during Credits")
+                    }
                     print("The original Episode paused in its authenticated Outro at source ticks \(clock).")
                 } else {
                     _ = try await wait("The Japanese original Episode must naturally finish at its exact source end.",
@@ -3033,7 +3037,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 return
             }
             _ = try await receipt("release-next", method: "POST")
-            if earlyCredits || manualSRT {
+            if earlyCredits || carriesSRT {
                 let pendingEncoder = try await wait("The exact accepted old Stop must be followed by the held encoder release.") {
                     $0.events.contains { $0.event == "encoderPending" && exact($0, in: active) }
                 }
@@ -3042,6 +3046,9 @@ final class PlaybackInformationUITests: XCTestCase {
                 })
                 XCTAssertFalse(pendingEncoder.events.contains { $0.event == "encoderRelease" && $0.session == active })
                 XCTAssertFalse(pendingEncoder.events.contains(where: nextPlaybackEvent))
+                if !manualPick {
+                    XCTAssertFalse(pendingEncoder.events.contains { $0.item == next.item || $0.source == next.source })
+                }
                 _ = try await receipt("release-next-encoder", method: "POST")
             }
 
@@ -3116,12 +3123,13 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             let frequency = try XCTUnwrap(delivered.signals.first { $0.session == nextSession && $0.source == next.source }?.frequency)
             let ambiguous = mode == "ambiguous"
-            if manualSRT {
+            if carriesSRT {
                 if mode == "missing-srt" {
                     XCTAssertNil(next.sidecar)
                     XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
                 } else {
-                    try checkCue(XCTUnwrap(next.sidecar), at: "manual successor original EDL start")
+                    let stage = manualPick ? "manual successor original EDL start" : "Next Up successor original EDL start"
+                    try checkCue(XCTUnwrap(next.sidecar), at: stage)
                 }
             }
             if nextBitmap != nil {
@@ -3167,11 +3175,11 @@ final class PlaybackInformationUITests: XCTestCase {
             reveal(audio, message: "The successor must offer the native exact-source audio action.")
             XCTAssertTrue((audio.value as? String)?.contains(ambiguous ? "English" : "Japanese") == true)
             if let sidecar = next.sidecar {
-                try checkCue(sidecar, at: "paused manual successor")
+                try checkCue(sidecar, at: manualPick ? "paused manual successor" : "paused Next Up successor")
             } else {
                 XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
             }
-            if (carriesBitmap && nextBitmap == nil) || (manualSRT && next.sidecar == nil) {
+            if (carriesBitmap && nextBitmap == nil) || (carriesSRT && next.sidecar == nil) {
                 reveal(captions, message: "The successor must retain explicit Off without a matching primary caption.")
                 XCTAssertEqual(captions.value as? String, "Off")
             }

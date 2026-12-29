@@ -176,7 +176,7 @@ title=Epilogue
                 stem.with_suffix(".fr.srt").write_text("1\n00:00:04,000 --> 00:01:15,000\nOther language sidecar\n")
         else:
             text = (CAPTION if cut == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
-            end = "00:00:13,000" if with_srt else "00:00:36,000"
+            end = "00:00:13,000" if with_srt and not early_credits else "00:00:36,000"
             selected_chapters = chapters if cut == EDITION else None
             seconds = 30 if next_episode and not selected_chapters else 96
             write_cut(stem, tones, nfo, edl, text, end, seconds=seconds,
@@ -622,12 +622,12 @@ def main():
         parser.error("--tv-caption-pgs requires the Apple TV Movie or same-Episode fixture")
     if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt):
         parser.error("--iphone-caption-pgs requires the iPhone HLS fixture")
-    if args.iphone_terminal_autoplay and not (args.iphone_next_episode and args.iphone_caption_pgs):
-        parser.error("--iphone-terminal-autoplay requires --iphone-next-episode and --iphone-caption-pgs")
+    iphone_next_caption = args.iphone_next_episode and (args.iphone_caption_pgs or args.caption_srt)
+    if args.iphone_terminal_autoplay and not iphone_next_caption:
+        parser.error("--iphone-terminal-autoplay requires --iphone-next-episode with embedded PGS or external SRT")
     early_credits = args.chapter_segments is not None
-    if early_credits and not (args.platform == "iphone" and args.iphone_next_episode and args.iphone_caption_pgs
-                             and not args.iphone_terminal_autoplay):
-        parser.error("--chapter-segments requires the iPhone early Next Up fixture with embedded PGS")
+    if early_credits and not (args.platform == "iphone" and iphone_next_caption and not args.iphone_terminal_autoplay):
+        parser.error("--chapter-segments requires the iPhone early Next Up fixture with embedded PGS or external SRT")
     if args.iphone_credits_autoplay and not early_credits:
         parser.error("--iphone-credits-autoplay requires --chapter-segments")
     if early_credits and sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA256:
@@ -641,15 +641,15 @@ def main():
         parser.error("--tv-episode requires --platform tvos")
     if args.tv_next_episode and (args.platform != "tvos" or args.caption_srt or args.tv_episode):
         parser.error("--tv-next-episode requires tvos and subtitles Off in place of --tv-episode")
-    if args.iphone_next_episode and (args.platform != "iphone" or args.caption_srt or args.iphone_episode):
-        parser.error("--iphone-next-episode requires iphone and subtitles Off in place of --iphone-episode")
+    if args.iphone_next_episode and (args.platform != "iphone" or args.iphone_episode):
+        parser.error("--iphone-next-episode requires iphone in place of --iphone-episode")
     if args.tv_episodes_picker and (args.platform != "tvos" or args.caption_srt or args.tv_episode or args.tv_next_episode):
         parser.error("--tv-episodes-picker requires tvos and subtitles Off in place of other Episode modes")
     if args.iphone_episodes_picker and (args.platform != "iphone" or args.iphone_episode or args.iphone_next_episode):
         parser.error("--iphone-episodes-picker requires iphone in place of other Episode modes")
-    manual_srt = args.iphone_episodes_picker and args.caption_srt
+    successor_srt = (args.iphone_episodes_picker or args.iphone_next_episode) and args.caption_srt
     missing_srt = args.mode == "missing-srt"
-    if missing_srt and not manual_srt:
+    if missing_srt and not (args.iphone_episodes_picker and args.caption_srt):
         parser.error("missing-srt requires the iPhone external SRT Episodes picker fixture")
     episode_picker = args.tv_episodes_picker or args.iphone_episodes_picker
     successor = args.tv_next_episode or args.iphone_next_episode or episode_picker
@@ -696,7 +696,7 @@ def main():
                 print("Stock Chapter Segments published the authenticated original Outro.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
-            if manual_srt:
+            if successor_srt:
                 print("Stock verified the exact successor external SRT or its absence beside a same-language embedded decoy.", flush=True)
             if with_pgs:
                 print("Stock authorized distinct embedded SUP data on the exact edition and its two decoys.", flush=True)
@@ -705,7 +705,7 @@ def main():
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
                 relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
                 relay.lock, relay.released, relay.released_next = Lock(), Event(), Event()
-                relay.released_next_encoder = Event() if early_credits or manual_srt else None
+                relay.released_next_encoder = Event() if early_credits or successor_srt else None
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None

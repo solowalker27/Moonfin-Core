@@ -111,6 +111,7 @@ struct PlaybackFinishReport {
     var jellyfinPrimarySubtitle: PlaybackEpisodeTrackSelection.Subtitle? = nil
     var jellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection? = nil
     var jellyfinHLSAudio: PlaybackEpisodeTrackIdentity? = nil
+    var jellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity? = nil
 
     func tracks(matching file: PlexDirectEpisodeFile?) -> PlaybackEpisodeTrackSelection? {
         guard let file, file == plexFile else { return nil }

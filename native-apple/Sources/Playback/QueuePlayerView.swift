@@ -1407,7 +1407,8 @@ struct QueuePlayerView: View {
                 let successor = await verifiedNextUpEpisode()
                 guard !Task.isCancelled, !isClosing, authorizesAutomation(), queue.nextUp == prompt else { return }
                 if let successor, let selection = JellyfinSeriesAudioChoices.hlsEpisodeSelection(
-                    audio, episode: successor.item, sourceID: successor.sourceID
+                    audio, episode: successor.item, sourceID: successor.sourceID,
+                    externalSubRip: stopReport.report.jellyfinHLSExternalSubRip
                 ) {
                     guard queue.advance(prompt, applyingJellyfinTracks: selection) else { return }
                     episodeSeriesStartup = nil
