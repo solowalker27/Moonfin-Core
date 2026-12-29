@@ -834,6 +834,7 @@ The inventory compares the checked-in Flutter app, the native implementation, tr
 | Workstream | Current evidence | Remaining before integration |
 | --- | --- | --- |
 | **iPhone system playback actions on hardware** | Signed iPhone Direct Play and capped HLS verified one native AirPlay and Close with one-tap reveal. The application-owned toolbar retains signed coverage for the optional timeline, and an error can still close to Details. | Confirm physical receiver selection, Picture in Picture and iPhone hardware rotation. |
+| **Jellyfin iPhone in-player SyncPlay group and Leave** | Signed stock verified real members, one acknowledged guest Leave and the same local playback item at its original clock. Later owner movement stayed with the group. The local Close sent one Stop. Dedicated resources were retired. |
 | **Stock Jellyfin SyncPlay reconnect** | Eight signed hosted cases passed on five fresh stock Jellyfin 12.4 servers, with zero skips. The join-only guest preserved the exact paused playlist occurrence, AVPlayer item, play session and eight-second source clock after reconnect, and followed the next owner seek. Stock Jellyfin denied guest creation and outsider join. | Retain this separate-viewer regression and reopen the intermittent failure if it recurs. |
 
 ## Where to inspect the evidence
