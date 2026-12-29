@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin iPhone Movie library Suggestions | Audit pinned Suggestions and existing native recommendation shelves | Verify exact authorized stock recommendations and same-library Back. |
 | Jellyfin iPhone in-player SyncPlay group queue | Audit pinned occurrence controls and existing native stock evidence | Verify one exact missing live queue operation and preserve the current session. |
-| Jellyfin canonical Movie secondary subtitle choices | Audit exact Direct Play and eligible clean HLS on iPhone and Apple TV | Verify saved viewer and title choice, original EDL and independent primary audio and captions. |
+| Jellyfin iPhone HLS Audio switch with an active secondary cue | Audit exact same-source audio and caption ownership | Verify the selected audio and unchanged secondary cue through original-clock handoff. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin canonical Movie secondary subtitles, `a01d38f15`. Three signed stock checks verified saved independent Spanish cues and explicit Off on iPhone Direct Play and clean HLS and Apple TV clean HLS. Burned-in French stayed separate, the original tracks and EDL stayed exact, and all adopted sessions stopped and released their encoders. Dedicated resources were retired.
 
 - Jellyfin iPhone incoming title links on cold startup, `079b639c2`. A signed stock case verified that an exact saved viewer restores before full Movie Details opens and that one Back returns Home. Signed-out, mismatched, unbound and PIN-protected cases were refused, with the optional PIN status supplied by the fixture. No playback or writes. Dedicated resources were retired.
 
