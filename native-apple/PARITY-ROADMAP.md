@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Apple TV linked Details Back after owner confirmation | Reproduce immediate and settled Menu on the authorized replacement profile | Verify one-level owner navigation, with no unexpected profile switch or loss of the local Back path. |
 | Jellyfin iPhone Episode Search quick actions | Audit pinned Episode actions and exact authorized native mutation routes | Verify supported per-episode actions, exact readback, preserved siblings and ordinary Details and Back. |
-| Jellyfin iPhone Next Up HLS audio and external SRT carry | Audit terminal and Credits transitions and reuse verified manual successor SRT startup | Verify exact authorized audio and sidecar after accepted original Stop and encoder release on supported Next Up routes. |
+| Jellyfin Apple TV Episode HLS audio and embedded PGS carry | Audit the existing signed TV caption startup and episode transition scopes | Verify both identities and exact old cleanup on the supported TV manual and Next Up routes. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Next Up HLS audio and external SRT carry, `985c79064`. Two signed stock cases verified terminal Play Next and early Credits autoplay. Each held original Stop and encoder cleanup separately, then carried 960 Hz and one visible authorized SRT at original successor second 9. The exact successor stopped once on Close. Dedicated resources were retired.
 
 - Jellyfin Apple TV Movie Search Add to Playlist, `ca3489784`. Signed stock verified exact owned private playlist add, before and after membership, pure Menu and Cancel, rejection after a privacy change, exact Siri Remote card return, and zero playback or wrong-viewer requests. Dedicated resources were retired.
 
