@@ -14,6 +14,8 @@ struct MediaDetailView: View {
     var playEpisodeFromCard: ((MediaItem) -> Bool)? = nil
     #endif
 
+    @Environment(\.libraryGenreCollectionScope) private var libraryGenreCollectionScope
+
     @State private var fetched: MediaItem?
     @State private var children: [MediaItem] = []
     @State private var related: [MediaItem] = []
@@ -1215,8 +1217,19 @@ struct MediaDetailView: View {
         })
     }
 
+    private var genreCollectionScope: LibraryGenreCollectionScope? {
+        guard item.type == "BoxSet", libraryGenreCollectionScope?.collectionID == item.id else { return nil }
+        return libraryGenreCollectionScope
+    }
+
+    private func authorizesGenreCollection(_ scope: LibraryGenreCollectionScope) -> Bool {
+        catalog.server?.session == scope.session && scope.permits(active: accounts?.active, revision: accounts?.activeProfileRevision,
+                                                                 restricted: kidsModePolicy.enabled)
+    }
+
     private var containerPlaybackKind: ContainerPlaybackPlan.Kind? {
-        ContainerPlaybackPlan.Kind(current, serverKind: catalog.server?.session.kind)
+        guard genreCollectionScope == nil else { return nil }
+        return ContainerPlaybackPlan.Kind(current, serverKind: catalog.server?.session.kind)
     }
 
     @ViewBuilder private var primaryPlaybackAction: some View {
@@ -1842,17 +1855,25 @@ struct MediaDetailView: View {
     }
 
     private func load() async {
-        guard kidsModePolicy.allows(item) else { return }
+        let collectionScope = genreCollectionScope
+        guard kidsModePolicy.allows(item), collectionScope.map(authorizesGenreCollection) ?? true else { return }
         checkedTrailersFor = nil
         let showChildren = item.hasChildren
         loadingChildren = showChildren
         defer { loadingChildren = false }
-        async let matching = kidsModePolicy.enabled ? [] : catalog.related(to: item)
-        async let bonus = kidsModePolicy.enabled ? [] : catalog.extras(for: item)
-        async let previews = kidsModePolicy.enabled ? [] : catalog.trailers(for: item)
+        let loadsRelatedItems = !kidsModePolicy.enabled && collectionScope == nil
+        async let matching = loadsRelatedItems ? catalog.related(to: item) : []
+        async let bonus = loadsRelatedItems ? catalog.extras(for: item) : []
+        async let previews = loadsRelatedItems ? catalog.trailers(for: item) : []
         do {
             var loaded = try await catalog.details(for: item)
             try Task.checkCancellation()
+            if let collectionScope {
+                guard authorizesGenreCollection(collectionScope) else { return }
+                guard loaded.id == collectionScope.collectionID, loaded.type == "BoxSet" else {
+                    throw MediaServerError.invalidResponse
+                }
+            }
             loaded.seasonContextID = item.seasonContextID
             loaded.seasonContextNumber = item.seasonContextNumber
             fetched = loaded
@@ -1864,10 +1885,20 @@ struct MediaDetailView: View {
             return
         } catch {
             message = error.localizedDescription
+            if collectionScope != nil { return }
         }
         if kidsModePolicy.allows(current), current.hasChildren {
             do {
-                let entries = try await catalog.children(of: current)
+                let entries: [MediaItem]
+                if let collectionScope {
+                    guard authorizesGenreCollection(collectionScope), let server = catalog.server else { return }
+                    entries = try await GenreBrowser(server: server).collectionMembers(collectionID: collectionScope.collectionID,
+                        genre: collectionScope.genre, scope: collectionScope.type) {
+                            authorizesGenreCollection(collectionScope)
+                        }
+                } else {
+                    entries = try await catalog.children(of: current)
+                }
                 try Task.checkCancellation()
                 children = kidsModePolicy.visibleItems(entries)
             } catch where Task.isCancelled {

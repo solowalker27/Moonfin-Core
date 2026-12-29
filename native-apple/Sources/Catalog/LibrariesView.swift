@@ -587,6 +587,23 @@ private enum TypedLibraryGenreRoute: Hashable {
     case titles(GenreCategory)
 }
 
+struct LibraryGenreCollectionScope: Equatable {
+    let session: ServerSession
+    let profileRevision: UUID
+    let libraryID: String
+    let genre: GenreCategory
+    let type: GenreScope
+    let collectionID: String
+
+    func permits(active: ServerSession?, revision: UUID?, restricted: Bool) -> Bool {
+        !restricted && session.kind == .jellyfin && active == session && revision == profileRevision
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var libraryGenreCollectionScope: LibraryGenreCollectionScope?
+}
+
 struct LibraryItemsView: View {
     let catalog: CatalogModel
     let library: MediaItem?
@@ -604,6 +621,8 @@ struct LibraryItemsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var selectedLibraryCategory: String?
+    @Environment(\.catalogDetailDestination) private var genreCollectionDestination
+    @State private var genreCollection: (item: MediaItem, scope: LibraryGenreCollectionScope)?
     #else
     @Environment(\.catalogPlayLibraryMovie) private var catalogPlayLibraryMovie
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
@@ -697,6 +716,7 @@ struct LibraryItemsView: View {
         var folderMode: JellyfinFolderBrowse.LibraryMode?
         var folderProfileRevision: UUID?
         var genreGroupingProfileRevision: UUID?
+        var collapsesGenreCollections = false
     }
 
     private struct ScrollTarget: Equatable {
@@ -810,7 +830,8 @@ struct LibraryItemsView: View {
         return Query(sort: effectiveSort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
                      genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled,
                      folderMode: folderMode, folderProfileRevision: folderProfileRevision,
-                     genreGroupingProfileRevision: genreGroupingProfileRevision)
+                     genreGroupingProfileRevision: genreGroupingProfileRevision,
+                     collapsesGenreCollections: groupsTypedGenreCollections)
     }
     private var alphabetApplies: Bool {
         folderMode?.directoriesFirst != true && LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope)
@@ -842,7 +863,20 @@ struct LibraryItemsView: View {
             (folderProfileRevision != nil && folderMode?.kind.titleItemType != nil && folderMode?.folderView == false)
     }
 
-    private var groupsItemsIntoCollections: Bool { folderMode?.groupsItemsIntoCollections == true }
+    private var groupsTypedGenreCollections: Bool {
+        #if os(iOS)
+        if genreGroupingProfileRevision != nil, allowsCollectionGrouping, initialFilter == .all {
+            let scope = LibraryBrowsingPreferences.Scope(accountID: preferenceScope.accountID, libraryID: library?.id, genreID: nil)
+            let base = LibraryBrowsingPreferences(data: browsingData).options(scope: scope, initialFilter: .all)
+            return base.collectionGroupingOverride ?? collectionGroupingDefault
+        }
+        #endif
+        return false
+    }
+
+    private var groupsItemsIntoCollections: Bool {
+        folderMode?.groupsItemsIntoCollections == true || groupsTypedGenreCollections
+    }
     private var activeGrouping: LibraryBrowsingPreferences.Grouping {
         canGroupLibrary && !groupsItemsIntoCollections ? options.grouping : .none
     }
@@ -942,6 +976,17 @@ struct LibraryItemsView: View {
         .navigationTitle(title)
         #if os(iOS)
         .toolbar { browseActions }
+        .navigationDestination(isPresented: Binding(get: { genreCollection != nil }, set: { if !$0 { genreCollection = nil } })) {
+            if let selection = genreCollection, let genreCollectionDestination, groupsTypedGenreCollections,
+               selection.scope.libraryID == library?.id, selection.scope.genre.id == genre?.id, selection.scope.type == genreScope,
+               selection.scope.permits(active: accounts?.active, revision: accounts?.activeProfileRevision,
+                                       restricted: kidsModePolicy.enabled) {
+                genreCollectionDestination(selection.item)
+                    .environment(\.libraryGenreCollectionScope, selection.scope)
+            } else {
+                ContentUnavailableView("Collection Unavailable", systemImage: "rectangle.stack")
+            }
+        }
         #endif
         #if os(tvOS)
         .sheet(isPresented: $showsAlphabetPicker, onDismiss: {
@@ -1287,6 +1332,20 @@ struct LibraryItemsView: View {
     }
     #endif
 
+    private func openFlatBrowseItem(_ item: MediaItem) {
+        #if os(iOS)
+        if item.type == "BoxSet", groupsTypedGenreCollections {
+            guard loadedQuery == query, visibleItems.contains(where: { $0.id == item.id && $0.type == "BoxSet" }),
+                  let viewer = catalog.server?.session, let revision = genreGroupingProfileRevision,
+                  let library, let genre, let genreScope else { return }
+            genreCollection = (item, .init(session: viewer, profileRevision: revision, libraryID: library.id,
+                                           genre: genre, type: genreScope, collectionID: item.id))
+            return
+        }
+        #endif
+        open(item)
+    }
+
     @ViewBuilder private func flatResults(_ items: [MediaItem], groupID: String? = nil) -> some View {
         let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
         switch options.layout {
@@ -1295,7 +1354,7 @@ struct LibraryItemsView: View {
                 ForEach(items) { item in
                     browseTile(item, groupID: groupID) { _ in
                         MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: boundsArtworkInteraction,
-                                  accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" }, open: open)
+                                  accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" }, open: openFlatBrowseItem)
                     }
                 }
             }
@@ -1305,7 +1364,7 @@ struct LibraryItemsView: View {
                     let current = catalog.resolved(item)
                     browseTile(current, groupID: groupID) { showsFavorite in
                         Button {
-                            open(current)
+                            openFlatBrowseItem(current)
                         } label: {
                             HStack(spacing: 12) {
                                 MediaArtwork(catalog: catalog, item: current, wide: false)
@@ -1633,7 +1692,8 @@ struct LibraryItemsView: View {
                 result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
                                                   filter: .all, genre: query.genre, genreScope: query.genreScope,
                                                   browseFilters: query.filters, studioName: query.studioName,
-                                                  includesGenreGroupingMetadata: query.genreGroupingProfileRevision != nil)
+                                                  includesGenreGroupingMetadata: query.genreGroupingProfileRevision != nil,
+                                                  collapsesGenreCollections: query.collapsesGenreCollections)
             }
             try Task.checkCancellation()
             guard query == self.query, search?.canApplyPage(to: activeSearch) ?? true, whileCurrent() else { return false }

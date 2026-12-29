@@ -219,6 +219,50 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         XCTAssertFalse(try query(.mixed, folders: false, group: .media(offset: 0))["Fields"]?.contains("Studios") ?? true)
     }
 
+    func testJellyfinGenreCollectionRequestsKeepTypedParentAndMemberScope() throws {
+        func browser(_ kind: ServerKind) throws -> GenreBrowser {
+            let session = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://media.example")), serverName: "Fixture",
+                                        kind: kind, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "genre")
+            return GenreBrowser(server: .init(session: session))
+        }
+        func parameters(_ request: URLRequest) throws -> [String: String] {
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/Users/viewer/Items")
+            let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+        }
+        let genre = GenreCategory(id: "showcase", name: "Showcase", count: nil)
+        let jellyfin = try browser(.jellyfin)
+        for scope in [GenreScope.movies, .shows] {
+            let browse = try parameters(jellyfin.itemRequest(parentID: "exact-library", genre: genre, scope: scope,
+                offset: 60, sort: .title, filter: .all, collapsesCollections: true))
+            XCTAssertEqual(browse["ParentId"], "exact-library")
+            XCTAssertEqual(browse["GenreIds"], genre.id)
+            XCTAssertEqual(browse["IncludeItemTypes"], scope.itemTypes + ",BoxSet")
+            XCTAssertEqual(browse["CollapseBoxSetItems"], "true")
+            XCTAssertEqual(browse["Recursive"], "true")
+            XCTAssertEqual(browse["StartIndex"], "60")
+            let members = try parameters(jellyfin.collectionMembersRequest(collectionID: "exact-collection", genre: genre,
+                                                                          scope: scope, offset: 60))
+            XCTAssertEqual(members["ParentId"], "exact-collection")
+            XCTAssertEqual(members["GenreIds"], genre.id)
+            XCTAssertEqual(members["IncludeItemTypes"], scope.itemTypes)
+            XCTAssertEqual(members["Recursive"], "false")
+            XCTAssertEqual(members["StartIndex"], "60")
+            XCTAssertNil(members["CollapseBoxSetItems"])
+        }
+        for (server, parent, scope, filters) in [(jellyfin, nil, GenreScope.movies, LibraryBrowseFilters()),
+                  (jellyfin, "library", .moviesAndShows, .init()), (try browser(.emby), "library", .movies, .init()),
+                  (jellyfin, "library", .movies, .init(years: [2001]))] {
+            let plain = try parameters(server.itemRequest(parentID: parent, genre: genre, scope: scope, offset: 0,
+                sort: .title, filter: .all, browseFilters: filters, collapsesCollections: true))
+            XCTAssertEqual(plain["IncludeItemTypes"], scope.itemTypes)
+            XCTAssertNil(plain["CollapseBoxSetItems"])
+        }
+        XCTAssertThrowsError(try jellyfin.collectionMembersRequest(collectionID: "collection", genre: genre,
+                                                                  scope: .moviesAndShows, offset: 0))
+    }
+
     func testGenreGroupingAddsStudiosOnlyToExactTypedJellyfinLibraryRequests() throws {
         func query(_ kind: ServerKind, parent: String?, scope: GenreScope, grouping: Bool) throws -> [String: String] {
             let session = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://media.example")), serverName: "Fixture",
@@ -359,6 +403,18 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
             layout.move(row: HomeLayout.genres, aheadOf: HomeLayout.featured,
                         defaults: [HomeLayout.featured, HomeLayout.genres], accountID: viewer.accountID)
             defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        }
+        if fixture["MOONFIN_IPHONE_GENRE_COLLECTIONS"] == "1" {
+            var defaultsByAccount = LibraryCollectionGroupingDefaults()
+            defaultsByAccount.setEnabled(true, for: viewer.accountID)
+            defaults.set(defaultsByAccount.data, forKey: LibraryCollectionGroupingDefaults.storageKey)
+            let scope = LibraryBrowsingPreferences.Scope(accountID: viewer.accountID,
+                libraryID: try XCTUnwrap(fixture[prefix + "OWNED"]), genreID: nil)
+            var preferences = LibraryBrowsingPreferences()
+            var options = preferences.options(scope: scope, initialFilter: .all)
+            options.collectionGroupingOverride = false
+            preferences.save(options, scope: scope)
+            defaults.set(preferences.data, forKey: LibraryBrowsingPreferences.storageKey)
         }
         XCTAssertEqual(accounts.active, viewer)
     }

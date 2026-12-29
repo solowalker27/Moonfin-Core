@@ -53,6 +53,10 @@ IPHONE_LIBRARY_COLLECTION_DEFAULT_TEST = ("MoonfinNativeUITests/FederatedSearchU
 LIBRARY_COLLECTION_DEFAULT_CONTRACT = "LibraryBrowsingPreferencesTests/testCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides"
 TV_LIBRARY_COLLECTION_DEFAULT_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                       "testAppleTVJellyfinLibraryCollectionDefaultIsProfileScoped")
+IPHONE_GENRE_COLLECTIONS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                                 "testStockIPhoneJellyfinTypedGenreCollectionsKeepExactMembersAndBack")
+IPHONE_GENRE_COLLECTIONS_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                                     "testJellyfinGenreCollectionRequestsKeepTypedParentAndMemberScope")
 TV_LIBRARY_COLLECTIONS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                "testAppleTVJellyfinFlatLibraryCollections")
 IPHONE_LIBRARY_COLLECTIONS_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
@@ -786,13 +790,7 @@ def arrange_playlist_row_play(viewer, viewer_id, movies, only_finale=False):
     return dict(PLAYBACK_PLAYLIST=playlist, PLAYBACK_FINALE_SOURCE=finale), order
 
 
-def arrange_library_collections(administrator, viewer, viewer_id, values):
-    library_scopes = (
-        ("MOVIE", values["OWNED"], "Movie", "AA Movie Collection", [values["NEWEST"], values["MIDDLE"]]),
-        ("SERIES", values["SERIES"], "Series", "AA Series Collection", [values["SERIES_NEWEST"], values["SERIES_LATE"]]),
-    )
-    specs = [(label, members) for _, _, _, label, members in library_scopes]
-    specs.append(("Outside Collection", [values["DECOY"]]))
+def seed_exact_collections(administrator, viewer, viewer_id, specs):
     scan_path = "/ScheduledTasks/" + next(task["Id"] for task in administrator.request("/ScheduledTasks")
                                           if task["Key"] == "RefreshLibrary")
 
@@ -834,6 +832,18 @@ def arrange_library_collections(administrator, viewer, viewer_id, values):
         else:
             raise RuntimeError(f"Stock Jellyfin did not expose the exact members of {name}.")
 
+    return collections
+
+
+def arrange_library_collections(administrator, viewer, viewer_id, values):
+    library_scopes = (
+        ("MOVIE", values["OWNED"], "Movie", "AA Movie Collection", [values["NEWEST"], values["MIDDLE"]]),
+        ("SERIES", values["SERIES"], "Series", "AA Series Collection", [values["SERIES_NEWEST"], values["SERIES_LATE"]]),
+    )
+    specs = [(label, members) for _, _, _, label, members in library_scopes]
+    specs.append(("Outside Collection", [values["DECOY"]]))
+    collections = seed_exact_collections(administrator, viewer, viewer_id, specs)
+    scope = f"/Users/{viewer_id}/Items?"
     result = {"OUTSIDE_COLLECTION": collections["Outside Collection"][0]}
     for label, parent, kind, name, members in library_scopes:
         collection = collections[name][0]
@@ -851,6 +861,68 @@ def arrange_library_collections(administrator, viewer, viewer_id, values):
         assert not set(ids).intersection(members)
         result[f"{label}_COLLECTION"] = collection
         result[f"{label}_COLLECTION_TAIL"] = ids[-1]
+    return result
+
+
+def arrange_genre_collections(root, administrator, viewer, viewer_id, values):
+    for index in range(3):
+        name = f"X Showcase Extra {index}"
+        movie = root / "media" / "decade" / (name + " (2000)")
+        movie.mkdir()
+        os.link(root / "playback-template.mp4", movie / (movie.name + ".mp4"))
+        (movie / (movie.name + ".nfo")).write_text(f"<movie><title>{name}</title><year>2000</year><genre>{GROUPING_GENRE}</genre></movie>")
+        series = root / "media" / "group-series" / (name + " (2000)")
+        season = series / "Season 01"
+        season.mkdir(parents=True)
+        os.link(root / "playback-template.mp4", season / (name + " S01E01.mp4"))
+        (series / "tvshow.nfo").write_text(f"<tvshow><title>{name}</title><year>2000</year><genre>{GROUPING_GENRE}</genre></tvshow>")
+    administrator.request("/Library/Refresh", "POST")
+    path = f"/Users/{viewer_id}/Items?"
+    specs = [("Outside Collection", [values["DECOY"]])]
+    scopes = (("MOVIE", values["OWNED"], "Movie", values["NEWEST"], values["MIDDLE"],
+               values["UNKNOWN"], "Y Decade Evening"),
+              ("SERIES", values["SERIES"], "Series", values["SERIES_NEWEST"], values["SERIES_LATE"],
+               values["SERIES_UNKNOWN"], "Y Archive Series"))
+    result = {}
+    for label, parent, kind, lead, same, unrelated, mixed_name in scopes:
+        scope = dict(ParentId=parent, Recursive="true", IncludeItemTypes=kind, SortBy="SortName", SortOrder="Ascending")
+        genres = viewer.request("/Genres?" + urlencode(scope | dict(UserId=viewer_id)))["Items"]
+        genre = next(item["Id"] for item in genres if item["Name"] == GROUPING_GENRE)
+        params = scope | dict(GenreIds=genre)
+        for _ in range(35):
+            page = viewer.request(path + urlencode(params))
+            if page["TotalRecordCount"] == 64:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError(f"The exact {kind} Genre did not index its three additional matching titles.")
+        matching = {item["Name"]: item["Id"] for item in page["Items"]}
+        mixed = matching[mixed_name]
+        assert lead in matching.values() and same in matching.values() and unrelated not in matching.values()
+        if "COLLECTION_GENRE" in result:
+            assert result["COLLECTION_GENRE"] == genre
+        result.update(COLLECTION_GENRE=genre)
+        result[f"{label}_MIXED_MEMBER"] = mixed
+        result[f"{label}_NONMATCHING_MEMBER"] = unrelated
+        specs.extend([(f"AA {kind} Genre Collection", [lead, same]),
+                      (f"AB {kind} Mixed Genre Collection", [mixed, unrelated]),
+                      (f"AC {kind} Wrong Genre Collection", [unrelated])])
+    boxes = seed_exact_collections(administrator, viewer, viewer_id, specs)
+    result["OUTSIDE_COLLECTION"] = boxes["Outside Collection"][0]
+    for label, parent, kind, _, _, _, _ in scopes:
+        genuine = boxes[f"AA {kind} Genre Collection"][0]
+        mixed = boxes[f"AB {kind} Mixed Genre Collection"][0]
+        wrong = boxes[f"AC {kind} Wrong Genre Collection"][0]
+        result.update({f"{label}_COLLECTION": genuine, f"{label}_MIXED_COLLECTION": mixed,
+                       f"{label}_WRONG_COLLECTION": wrong})
+        params = dict(ParentId=parent, GenreIds=result["COLLECTION_GENRE"], Recursive="true", IncludeItemTypes=kind + ",BoxSet",
+                      CollapseBoxSetItems="true", SortBy="SortName", SortOrder="Ascending", Limit=60)
+        pages = [viewer.request(path + urlencode(params | dict(StartIndex=offset))) for offset in (0, 60)]
+        assert [len(page["Items"]) for page in pages] == [60, 3]
+        assert [page["TotalRecordCount"] for page in pages] == [63, 63]
+        rows = [item for page in pages for item in page["Items"]]
+        assert len({item["Id"] for item in rows}) == 63 and [item["Id"] for item in rows if item["Type"] == "BoxSet"] == [genuine, mixed]
+        result[f"{label}_COLLECTION_TAIL"] = rows[-1]["Id"]
     return result
 
 
@@ -1091,16 +1163,19 @@ class LibraryCollectionBrowseRelay(TVLibraryDecadeRelay):
             parent = query.get("parentid")
             viewer = self.request_viewer()
             authorized = viewer in server.roles and route.path == f"/Users/{viewer}/Items"
-            if parent in server.collection_members or (parent in server.collection_libraries and "collapseboxsetitems" in query):
+            if parent in server.collection_members or (parent in server.collection_libraries and
+                    ("collapseboxsetitems" in query or "genreids" in query)):
                 response = json.loads(body) if status == 200 else {}
                 items = response.get("Items", [])
                 with server.lock:
                     if parent in server.collection_members:
                         server.receipt["collectionMembers"].append(dict(parent=parent, status=status, authorized=authorized,
-                            recursive=query.get("recursive", ""), ids=[item["Id"] for item in items]))
+                            recursive=query.get("recursive", ""), genre=query.get("genreids", ""),
+                            types=query.get("includeitemtypes", ""), ids=[item["Id"] for item in items]))
                     else:
                         server.receipt["collectionPages"].append(dict(parent=parent, status=status, authorized=authorized,
-                            role=server.roles.get(viewer), collapse=query["collapseboxsetitems"], filters=query.get("filters", ""),
+                            role=server.roles.get(viewer), collapse=query.get("collapseboxsetitems", ""),
+                            genre=query.get("genreids", ""), filters=query.get("filters", ""),
                             offset=int(query.get("startindex", "0")), count=len(items), total=response.get("TotalRecordCount"),
                             types=query.get("includeitemtypes", ""), excluded=query.get("excludeitemtypes", ""),
                             recursive=query.get("recursive", ""), boxes=[item["Id"] for item in items if item["Type"] == "BoxSet"]))
@@ -1389,6 +1464,8 @@ def main():
                       help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
                       help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
+    mode.add_argument("--iphone-genre-collections", action="store_true",
+                      help="Exercise scoped stock Movie and Series Collection collapsing inside their exact iPhone Genres.")
     mode.add_argument("--tv-library-collections", action="store_true",
                       help="Exercise opt-in, stock Collection collapsing for local Apple TV Movie and Series Browse.")
     mode.add_argument("--iphone-library-collections", action="store_true",
@@ -1415,7 +1492,7 @@ def main():
     options = parser.parse_args()
     tv_library_collections = options.tv_library_collections or options.tv_library_collection_default
     collection_default = options.iphone_library_collection_default or options.tv_library_collection_default
-    library_collections = options.iphone_library_collections or tv_library_collections or collection_default
+    library_collections = options.iphone_library_collections or tv_library_collections or collection_default or options.iphone_genre_collections
     iphone_genre_library_filter = options.iphone_genre_library_filter or options.iphone_home_genre_library_filter
     tv_genre_library_filter = options.tv_genre_library_filter or options.tv_home_genre_library_filter
     home_genre_library_filter = options.iphone_home_genre_library_filter or options.tv_home_genre_library_filter
@@ -1465,7 +1542,9 @@ def main():
         test = TV_LIBRARY_GENRE_GROUPS_TEST if options.tv_library_genre_groups else IPHONE_LIBRARY_GENRE_GROUPS_TEST
         handler = TypedLibraryGenreGroupingRelay
     elif library_collections:
-        if options.tv_library_collection_default:
+        if options.iphone_genre_collections:
+            fixture, test = "iphone-genre-collections", IPHONE_GENRE_COLLECTIONS_TEST
+        elif options.tv_library_collection_default:
             fixture, test = "tv-library-collection-default", TV_LIBRARY_COLLECTION_DEFAULT_TEST
         elif options.tv_library_collections:
             fixture, test = "tv-library-collections", TV_LIBRARY_COLLECTIONS_TEST
@@ -1557,10 +1636,13 @@ def main():
                 fixture_values, decade_initial, decade_snapshot = arrange_grouped_movies(
                     root, address, administrator, viewer, viewer_id,
                     parental_ratings=options.tv_library_ratings or metadata_groups, metadata_groups=metadata_groups,
-                    stable_favorite_focus=grouped_favorite, filter_genre=genre_groups)
+                    stable_favorite_focus=grouped_favorite, filter_genre=genre_groups or options.iphone_genre_collections)
                 if series_groups:
-                    fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id, filter_genre=genre_groups))
-                if library_collections:
+                    fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id,
+                                                                 filter_genre=genre_groups or options.iphone_genre_collections))
+                if options.iphone_genre_collections:
+                    fixture_values.update(arrange_genre_collections(root, administrator, viewer, viewer_id, fixture_values))
+                elif library_collections:
                     fixture_values.update(arrange_library_collections(administrator, viewer, viewer_id, fixture_values))
                 if genre_groups:
                     for key, parent, kind, first, excluded, tail in (
@@ -1702,6 +1784,9 @@ def main():
                     if library_collections:
                         relay.collection_libraries = {fixture_values["OWNED"], fixture_values["SERIES"]}
                         relay.collection_members = {fixture_values["MOVIE_COLLECTION"], fixture_values["SERIES_COLLECTION"]}
+                        if options.iphone_genre_collections:
+                            relay.collection_members.update(fixture_values[key] for key in (
+                                "MOVIE_MIXED_COLLECTION", "SERIES_MIXED_COLLECTION"))
                         relay.receipt.update(collectionPages=[], collectionMembers=[])
                     if genre_groups:
                         relay.grouping_genres = {fixture_values["OWNED"]: (fixture_values["MOVIE_GENRE"], "Movie"),
@@ -1807,6 +1892,7 @@ def main():
                         "1" if options.iphone_library_collection_default else "",
                     "TEST_RUNNER_MOONFIN_TV_LIBRARY_COLLECTION_DEFAULT":
                         "1" if options.tv_library_collection_default else "",
+                    "TEST_RUNNER_MOONFIN_IPHONE_GENRE_COLLECTIONS": "1" if options.iphone_genre_collections else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
                     "TEST_RUNNER_MOONFIN_TV_SEARCH_MOVIE_CONTEXT": "1" if options.tv_search_movie_context else "",
@@ -1839,7 +1925,8 @@ def main():
                 if library_collections:
                     if not tv:
                         tests.extend(("MoonfinNativeTests/LibraryBrowsingPreferencesTests/testSeedStockIPhoneLibraryGroupingViewers",
-                                      IPHONE_LIBRARY_COLLECTIONS_CONTRACT))
+                                      IPHONE_GENRE_COLLECTIONS_CONTRACT if options.iphone_genre_collections
+                                      else IPHONE_LIBRARY_COLLECTIONS_CONTRACT))
                     if collection_default:
                         tests.append(("MoonfinNativeTVTests/" if tv else "MoonfinNativeTests/") + LIBRARY_COLLECTION_DEFAULT_CONTRACT)
                 elif genre_groups:
@@ -1896,7 +1983,29 @@ def main():
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
-                    if collection_default:
+                    if options.iphone_genre_collections:
+                        genre = fixture_values["COLLECTION_GENRE"]
+                        for label, root_key, kind in (("MOVIE", "OWNED", "Movie"), ("SERIES", "SERIES", "Series")):
+                            parent = fixture_values[root_key]
+                            pages = [page for page in relay.receipt["collectionPages"] if page["parent"] == parent and
+                                     page["genre"] == genre and page["collapse"] == "true"]
+                            assert [page["offset"] for page in pages] == [0, 60]
+                            assert [page["count"] for page in pages] == [60, 3]
+                            assert all(page["authorized"] and page["status"] == 200 and page["total"] == 63 and
+                                       page["role"] == "owner" and page["types"] == kind + ",BoxSet" for page in pages)
+                            assert [box for page in pages for box in page["boxes"]] == [
+                                fixture_values[f"{label}_COLLECTION"], fixture_values[f"{label}_MIXED_COLLECTION"]]
+                            reads = [read for read in relay.receipt["collectionMembers"]
+                                     if read["parent"] == fixture_values[f"{label}_MIXED_COLLECTION"] and read["genre"]]
+                            member, = reads
+                            assert (member["authorized"] and member["status"] == 200 and member["genre"] == genre and
+                                    member["recursive"] == "false" and member["types"] == kind and
+                                    member["ids"] == [fixture_values[f"{label}_MIXED_MEMBER"]])
+                        assert any(page["parent"] == fixture_values["OWNED"] and page["genre"] == genre and
+                                   page["role"] == "peer" and page["authorized"] and page["types"] == "Movie" and
+                                   page["collapse"] != "true" and not page["boxes"] for page in relay.receipt["collectionPages"])
+                        assert not relay.receipt["writes"] and not relay.receipt["transport"]
+                    elif collection_default:
                         pages = relay.receipt["collectionPages"]
                         movie, series = (fixture_values[key] for key in ("OWNED", "SERIES"))
                         collapsed = [page for page in pages if page["collapse"] == "true"]

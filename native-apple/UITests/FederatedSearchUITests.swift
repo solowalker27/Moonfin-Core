@@ -4,6 +4,155 @@ import XCTest
 final class FederatedSearchUITests: XCTestCase {
 
     @MainActor
+    func testStockIPhoneJellyfinTypedGenreCollectionsKeepExactMembersAndBack() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard fixture["MOONFIN_IPHONE_GENRE_COLLECTIONS"] == "1",
+              let url = fixture[prefix + "URL"].flatMap(URL.init(string:)), url.host() == "127.0.0.1",
+              let key = fixture[prefix + "KEY"] else { throw XCTSkip("Run the stock typed Genre Collection fixture.") }
+        func id(_ suffix: String) throws -> String { try XCTUnwrap(fixture[prefix + suffix]) }
+        struct Report: Decodable {
+            struct Page: Decodable, Equatable {
+                let parent: String
+                let role: String?
+                let authorized: Bool
+                let genre: String
+                let types: String
+                let offset: Int
+                let total: Int
+                let count: Int
+                let boxes: [String]
+            }
+            struct Members: Decodable {
+                let parent: String
+                let authorized: Bool
+                let status: Int
+                let genre: String
+                let recursive: String
+                let types: String
+                let ids: [String]
+            }
+            let collectionPages: [Page]
+            let collectionMembers: [Members]
+        }
+        func receipt() async throws -> Report {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Report.self, from: data)
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launch()
+        defer { app.terminate() }
+        let genres = app.buttons["catalog.genres"].firstMatch
+        let listing = app.navigationBars["Showcase"]
+        let index = app.navigationBars["Genres"]
+        let detail = app.navigationBars["Details"]
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let loadMore = app.buttons["Load More"].firstMatch
+        let movieLibrary = try id("OWNED")
+        let seriesLibrary = try id("SERIES")
+        let genre = try id("COLLECTION_GENRE")
+        let outside = try id("OUTSIDE_COLLECTION")
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func back(_ bar: XCUIElement) { tap(bar.buttons["BackButton"]) }
+        func openTab(_ title: String) {
+            let button = app.tabBars.buttons[title].firstMatch
+            for _ in 0..<4 where !button.isHittable { app.swipeDown() }
+            tap(button)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openLibrary(_ id: String, name: String) -> XCUIElement {
+            openTab("Libraries")
+            tap(app.buttons["catalog.library." + id].firstMatch)
+            let bar = app.navigationBars[name]
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+            return bar
+        }
+        func openGenre() {
+            tap(genres)
+            XCTAssertTrue(index.waitForExistence(timeout: 8), app.debugDescription)
+            tap(app.buttons["genre." + genre].firstMatch)
+            XCTAssertTrue(listing.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func verify(_ parent: String, kind: String, fixture type: String, otherBox: String) async throws {
+            let genuine = try id(type + "_COLLECTION")
+            let mixed = try id(type + "_MIXED_COLLECTION")
+            let wrong = try id(type + "_WRONG_COLLECTION")
+            let matching = try id(type + "_MIXED_MEMBER")
+            let nonmatching = try id(type + "_NONMATCHING_MEMBER")
+            let tail = try id(type + "_COLLECTION_TAIL")
+            openGenre()
+            XCTAssertTrue(card(genuine).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(mixed).exists)
+            XCTAssertFalse(card(wrong).exists || card(otherBox).exists || card(outside).exists || card(nonmatching).exists)
+            let before = try await receipt()
+            let start = before.collectionPages.filter { $0.parent == parent && $0.genre == genre && $0.types == kind + ",BoxSet" }
+            XCTAssertEqual(start.map(\.offset), [0])
+            tap(card(mixed))
+            XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(matching).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(card(nonmatching).exists)
+            let members = try await receipt().collectionMembers.dropFirst(before.collectionMembers.count)
+                .filter { $0.parent == mixed }
+            XCTAssertEqual(members.count, 1)
+            XCTAssertTrue(members.allSatisfy { $0.authorized && $0.status == 200 && $0.genre == genre && $0.types == kind &&
+                $0.recursive == "false" && $0.ids == [matching] })
+            back(detail)
+            XCTAssertTrue(listing.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(card(mixed).isHittable, app.debugDescription)
+            let returned = try await receipt().collectionPages.filter { $0.parent == parent && $0.genre == genre && $0.types == kind + ",BoxSet" }
+            XCTAssertEqual(returned, start)
+            scrollTo(loadMore, in: app)
+            tap(loadMore)
+            XCTAssertTrue(card(tail).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(loadMore.exists)
+            let pages = try await receipt().collectionPages.filter { $0.parent == parent && $0.genre == genre && $0.types == kind + ",BoxSet" }
+            XCTAssertEqual(pages.map(\.offset), [0, 60])
+            XCTAssertEqual(pages.map(\.count), [60, 3])
+            XCTAssertEqual(pages.flatMap(\.boxes), [genuine, mixed])
+            XCTAssertTrue(pages.allSatisfy { $0.total == 63 && $0.authorized && $0.role == "owner" })
+            back(listing)
+            back(index)
+        }
+
+        func switchViewer(_ name: String) {
+            openTab("Settings")
+            let switcher = app.buttons["Switch or Add Account"].firstMatch
+            scrollTo(switcher, in: app)
+            tap(switcher)
+            tap(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch)
+        }
+        let movieTitle = try id("NEWEST")
+        switchViewer(try id("DECADE_PEER_NAME"))
+        let peerMovie = openLibrary(movieLibrary, name: "Metadata Archive")
+        openGenre()
+        XCTAssertTrue(card(movieTitle).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(try id("MOVIE_COLLECTION")).exists)
+        back(listing)
+        back(index)
+        back(peerMovie)
+        switchViewer(try id("USER"))
+
+        let movie = openLibrary(movieLibrary, name: "Metadata Archive")
+        openGenre()
+        XCTAssertTrue(card(movieTitle).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(try id("MOVIE_COLLECTION")).exists)
+        back(listing)
+        back(index)
+        tap(options)
+        tap(app.buttons["catalog.library.group-collections"].firstMatch)
+        try await verify(movieLibrary, kind: "Movie", fixture: "MOVIE", otherBox: id("SERIES_COLLECTION"))
+        back(movie)
+        let series = openLibrary(seriesLibrary, name: "Series Archive")
+        try await verify(seriesLibrary, kind: "Series", fixture: "SERIES", otherBox: id("MOVIE_COLLECTION"))
+        back(series)
+
+    }
+
+    @MainActor
     func testStockIPhoneJellyfinLibraryCollectionDefaultIsProfileScoped() async throws {
         let fixture = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"

@@ -66,10 +66,11 @@ struct GenreBrowser: Sendable {
 
     func items(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil,
-               includesGroupingMetadata: Bool = false) async throws -> MediaPage {
+               includesGroupingMetadata: Bool = false, collapsesCollections: Bool = false) async throws -> MediaPage {
         let data = try await server.send(itemRequest(parentID: parentID, genre: genre, scope: scope,
                                                      offset: offset, sort: sort, filter: filter, browseFilters: browseFilters,
-                                                     includesGroupingMetadata: includesGroupingMetadata))
+                                                     includesGroupingMetadata: includesGroupingMetadata,
+                                                     collapsesCollections: collapsesCollections))
         if server.session.kind == .plex {
             return try PlexCatalog.decodePage(data, endpoint: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter))
         }
@@ -194,7 +195,7 @@ struct GenreBrowser: Sendable {
     func itemRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                      sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil,
                      limit: Int = MediaServer.pageSize, excludesEpisodes: Bool = false,
-                     includesGroupingMetadata: Bool = false) throws -> URLRequest {
+                     includesGroupingMetadata: Bool = false, collapsesCollections: Bool = false) throws -> URLRequest {
         if server.session.kind == .plex {
             let browsing = try PlexCatalog.route(for: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter,
                                                               browseFilters: browseFilters))
@@ -205,18 +206,55 @@ struct GenreBrowser: Sendable {
         let includesStudios = includesGroupingMetadata && server.session.kind == .jellyfin
             && parentID?.isEmpty == false && (scope == .movies || scope == .shows)
         let fields = includesStudios ? sort.browseCardFields + ",Studios" : sort.browseCardFields
+        let collapses = collapsesCollections && server.session.kind == .jellyfin && parentID?.isEmpty == false &&
+            !genre.id.isEmpty && (scope == .movies || scope == .shows) && filter == .all &&
+            (browseFilters ?? .init()) == .init()
         return try catalogItemsRequest(parentID: parentID, genre: genre, scope: scope, offset: offset,
                                        sortBy: sort.mediaSortKey, sortOrder: sort.mediaSortOrder, fields: fields,
                                        filters: filter.queryItems(for: server.session.kind, browseFilters: browseFilters),
-                                       limit: limit, excludesEpisodes: excludesEpisodes)
+                                       limit: limit, excludesEpisodes: excludesEpisodes, collapsesCollections: collapses)
+    }
+
+    func collectionMembersRequest(collectionID: String, genre: GenreCategory, scope: GenreScope, offset: Int) throws -> URLRequest {
+        guard server.session.kind == .jellyfin, !collectionID.isEmpty, !genre.id.isEmpty,
+              scope == .movies || scope == .shows else { throw MediaServerError.invalidURL }
+        return try catalogItemsRequest(parentID: collectionID, genre: genre, scope: scope, offset: offset,
+                                       sortBy: LibrarySort.title.mediaSortKey, sortOrder: LibrarySort.title.mediaSortOrder,
+                                       fields: LibrarySort.title.browseCardFields, filters: [], limit: MediaServer.pageSize,
+                                       excludesEpisodes: false, recursive: false)
+    }
+
+    @MainActor
+    func collectionMembers(collectionID: String, genre: GenreCategory, scope: GenreScope,
+                           whileCurrent: () -> Bool) async throws -> [MediaItem] {
+        var members: [MediaItem] = []
+        var seen = Set<String>()
+        var offset = 0
+        while true {
+            try Task.checkCancellation()
+            guard whileCurrent() else { throw CancellationError() }
+            let request = try collectionMembersRequest(collectionID: collectionID, genre: genre, scope: scope, offset: offset)
+            let page = try JSONDecoder().decode(MediaPage.self, from: await server.send(request))
+            try Task.checkCancellation()
+            guard whileCurrent() else { throw CancellationError() }
+            guard page.items.allSatisfy({ $0.type == scope.itemTypes }) else { throw MediaServerError.invalidResponse }
+            let additions = page.items.filter { seen.insert($0.id).inserted }
+            guard !additions.isEmpty else { return members }
+            members.append(contentsOf: additions)
+            offset += page.items.count
+            if page.total.map({ offset >= $0 }) ?? (page.items.count < MediaServer.pageSize) { return members }
+        }
     }
 
     private func catalogItemsRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                                      sortBy: String, sortOrder: String, fields: String, filters: [URLQueryItem],
-                                     limit: Int, excludesEpisodes: Bool) throws -> URLRequest {
+                                     limit: Int, excludesEpisodes: Bool, recursive: Bool = true,
+                                     collapsesCollections: Bool = false) throws -> URLRequest {
         let parameters = query([
-            ("ParentId", parentID), ("Recursive", "true"), ("IncludeItemTypes", scope.itemTypes),
+            ("ParentId", parentID), ("Recursive", recursive ? "true" : "false"),
+            ("IncludeItemTypes", collapsesCollections ? scope.itemTypes + ",BoxSet" : scope.itemTypes),
             ("GenreIds", genre.id), ("ExcludeItemTypes", excludesEpisodes ? "Episode" : nil),
+            ("CollapseBoxSetItems", collapsesCollections ? "true" : nil),
             ("StartIndex", String(max(0, offset))), ("Limit", String(limit)),
             ("SortBy", sortBy), ("SortOrder", sortOrder), ("Fields", fields), ("EnableTotalRecordCount", "true")
         ])
