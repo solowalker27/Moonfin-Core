@@ -713,6 +713,221 @@ final class MoonbaseIncompleteRecordingsUITests: XCTestCase {
     }
 
     #else
+    // The pinned Details Watched action keeps the remote focus when Restart leaves.
+    @MainActor
+    func testAppleTVRemoteTogglesOnlyTheExactCompletedRecordingWatchedStatus() async throws {
+        struct Receipt: Decodable {
+            struct Snapshot: Decodable, Equatable {
+                let watched: Bool?
+                let bookmark: Int64?
+                let favorite: Bool?
+            }
+
+            struct Event: Decodable {
+                let action: String
+                let item: String
+                let status: Int
+                let viewer: String
+                let authorized: Bool
+                let watched: Bool?
+            }
+
+            let viewer: String
+            let recording: String
+            let title: String
+            let liveTitle: String
+            let owner: Snapshot
+            let peer: Snapshot
+            let neighborOwner: Snapshot
+            let neighborPeer: Snapshot
+            let live: Snapshot
+            let liveTimer: String
+            let liveStatus: String
+            let liveBytes: Int
+            let tunerOpens: Int
+            let events: [Event]
+            let playback: [String]
+            let otherWrites: [String]
+
+            var writes: [Event] { events.filter { $0.action == "POST" || $0.action == "DELETE" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_TV_DVR_WATCHED_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = env["MOONFIN_TV_DVR_WATCHED_KEY"] else {
+            throw XCTSkip("Run with the seeded stock Apple TV completed DVR Watched fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let stock = try await state()
+        XCTAssertEqual(stock.owner.watched, false)
+        XCTAssertGreaterThan(stock.owner.bookmark ?? 0, 0)
+        XCTAssertEqual(stock.peer.watched, true)
+        XCTAssertEqual(stock.liveStatus, "InProgress")
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(stock.viewer)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func expectFocus(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription, file: file, line: line)
+        }
+
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            expectFocus(control, file: file, line: line)
+            remote.press(.select)
+        }
+
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<5 where !focused(home) && !focused(libraries) { remote.press(.up) }
+        if !focused(libraries) { remote.press(.right) }
+        expectFocus(libraries)
+        let liveTV = app.navigationBars["Libraries"].buttons
+            .matching(NSPredicate(format: "label IN %@", ["tv", "Live TV"])).firstMatch
+        if !liveTV.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(liveTV, moving: [.down, .up, .left, .left, .left])
+        select(app.cells["Recordings"].firstMatch, moving: [.down, .down, .up])
+        select(app.cells["All Recordings"].firstMatch, moving: [.down, .up])
+
+        let recordings = app.navigationBars["All Recordings"]
+        let details = app.navigationBars[stock.title]
+        let watched = app.buttons["dvr.recording.watched"].firstMatch
+        let restart = app.buttons["dvr.recording.restart"].firstMatch
+        let goToSeries = app.buttons["dvr.recording.goToSeries"].firstMatch
+        let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+        let up = Array(repeating: XCUIRemote.Button.up, count: 6)
+
+        func focusRecordingRow(_ title: String) {
+            let row = app.buttons[title].firstMatch
+            let cell = app.cells[title].firstMatch
+            XCTAssertTrue(row.waitForExistence(timeout: 12), app.debugDescription)
+            for direction in down + up where !focused(row) && !focused(cell) { remote.press(direction) }
+            XCTAssertTrue(focused(row) || focused(cell), app.debugDescription)
+        }
+
+        func openRecording(_ title: String) {
+            focusRecordingRow(title)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func returnToRecordingRow(_ title: String) {
+            remote.press(.menu)
+            XCTAssertTrue(app.navigationBars[title].waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(recordings.exists, app.debugDescription)
+            let row = app.buttons[title].firstMatch
+            let cell = app.cells[title].firstMatch
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(row) || focused(cell) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+
+        func expectIndependentState(_ receipt: Receipt) {
+            XCTAssertEqual(receipt.peer, stock.peer)
+            XCTAssertEqual(receipt.neighborOwner, stock.neighborOwner)
+            XCTAssertEqual(receipt.neighborPeer, stock.neighborPeer)
+            XCTAssertEqual(receipt.live, stock.live)
+            XCTAssertEqual(receipt.liveTimer, stock.liveTimer)
+            XCTAssertEqual(receipt.liveStatus, "InProgress")
+            XCTAssertGreaterThanOrEqual(receipt.liveBytes, stock.liveBytes)
+            XCTAssertEqual(receipt.tunerOpens, stock.tunerOpens)
+            XCTAssertTrue(receipt.playback.isEmpty && receipt.otherWrites.isEmpty)
+        }
+
+        func expectWrite(_ verb: String, watched expected: Bool, count: Int) async throws {
+            let receipt = try await state()
+            XCTAssertEqual(receipt.writes.count, count)
+            let event = try XCTUnwrap(receipt.writes.last)
+            XCTAssertEqual(event.action, verb)
+            XCTAssertEqual(event.item, stock.recording)
+            XCTAssertEqual(event.viewer, stock.viewer)
+            XCTAssertTrue(event.authorized && (200..<300).contains(event.status))
+            XCTAssertEqual(receipt.owner.watched, expected)
+            let writeIndex = try XCTUnwrap(receipt.events.lastIndex { $0.action == verb })
+            XCTAssertTrue(receipt.events.dropFirst(writeIndex + 1).contains {
+                $0.action == "GET" && $0.item == stock.recording && $0.viewer == stock.viewer
+                    && $0.authorized && $0.status == 200 && $0.watched == expected
+            })
+            expectIndependentState(receipt)
+        }
+
+        openRecording(stock.title)
+        XCTAssertTrue(watched.wait(for: \.label, toEqual: "Mark Watched", timeout: 8), app.debugDescription)
+        XCTAssertTrue(restart.exists && goToSeries.exists, app.debugDescription)
+        returnToRecordingRow(stock.title)
+        let passive = try await state()
+        XCTAssertTrue(passive.writes.isEmpty)
+        expectIndependentState(passive)
+
+        openRecording(stock.title)
+        let before = try await state("deny-recording")
+        select(watched, moving: down + up)
+        let alert = app.alerts["Recordings"]
+        XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+        select(alert.buttons["OK"].firstMatch, moving: [.down, .up])
+        XCTAssertTrue(alert.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(details.exists && watched.label == "Mark Watched" && restart.exists, app.debugDescription)
+        let refused = try await state()
+        XCTAssertTrue(refused.writes.isEmpty)
+        XCTAssertTrue(refused.events.dropFirst(before.events.count).contains {
+            $0.action == "GET" && $0.item == stock.recording && $0.viewer == stock.viewer
+                && $0.authorized && $0.status == 403
+        })
+        XCTAssertEqual(refused.owner, stock.owner)
+        expectIndependentState(refused)
+
+        _ = try await state("allow-recording")
+        select(watched, moving: down + up)
+        XCTAssertTrue(watched.wait(for: \.label, toEqual: "Mark Unwatched", timeout: 8), app.debugDescription)
+        XCTAssertTrue(restart.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(watched)
+        try await expectWrite("POST", watched: true, count: 1)
+
+        remote.press(.select)
+        XCTAssertTrue(watched.wait(for: \.label, toEqual: "Mark Watched", timeout: 8), app.debugDescription)
+        expectFocus(watched)
+        XCTAssertTrue(goToSeries.exists, app.debugDescription)
+        try await expectWrite("DELETE", watched: false, count: 2)
+        returnToRecordingRow(stock.title)
+
+        openRecording(stock.liveTitle)
+        XCTAssertTrue(element("dvr.recording.play").exists, app.debugDescription)
+        XCTAssertFalse(watched.exists || goToSeries.exists, app.debugDescription)
+        returnToRecordingRow(stock.liveTitle)
+        let final = try await state()
+        XCTAssertEqual(final.writes.map(\.action), ["POST", "DELETE"])
+        XCTAssertGreaterThan(final.liveBytes, stock.liveBytes)
+        expectIndependentState(final)
+    }
+
     // The pinned TV Select opens saved recording Details, whose Episode action follows its own SeriesId.
     @MainActor
     func testAppleTVRemoteOpensItsExactCompletedDVRSeriesAndReturns() async throws {

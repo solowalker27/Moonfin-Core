@@ -370,6 +370,7 @@ private struct LiveTVSavedRecordingDetail: View {
     #if os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var primaryPlaybackFocused: Bool
+    @FocusState private var watchedActionFocused: Bool
     @FocusState private var seriesActionFocused: Bool
     @State private var restoresPlaybackFocus = false
     @State private var restoresSeriesFocus = false
@@ -417,7 +418,12 @@ private struct LiveTVSavedRecordingDetail: View {
     }
 
     private var watched: Bool? {
-        guard refreshesIPhoneJellyfinDetails, kidsModePolicy.allows(.markWatched) else { return nil }
+        #if os(tvOS)
+        guard client.session.kind == .jellyfin, play != nil, watchInPlayer == nil else { return nil }
+        #else
+        guard refreshesIPhoneJellyfinDetails else { return nil }
+        #endif
+        guard kidsModePolicy.allows(.markWatched) else { return nil }
         return currentRecording.completedWatched
     }
 
@@ -476,7 +482,12 @@ private struct LiveTVSavedRecordingDetail: View {
                             userDataRequest = .played(!watched)
                         }
                         .accessibilityIdentifier("dvr.recording.watched")
+                        #if os(tvOS)
+                        // Keep the Siri Remote's selection while the exact viewer update runs.
+                        .focused($watchedActionFocused)
+                        #else
                         .disabled(actionPending)
+                        #endif
                     }
                     if let status {
                         MoonbaseRecordingStatusView(client: moonbase, snapshot: status, recordingID: recording.item.id) {
@@ -665,7 +676,7 @@ private struct LiveTVSavedRecordingDetail: View {
             if let watchInPlayer {
                 try await watchInPlayer(item, resumeTicks)
             } else {
-                if watched != nil || (refreshesIPhoneJellyfinDetails && item.activeRecording != nil) {
+                if refreshesIPhoneJellyfinDetails && (watched != nil || item.activeRecording != nil) {
                     let recordingReturn = LiveTVRecordingPlaybackReturn(scope: scope, recordingID: item.id)
                     item.recordingPlaybackReturn = recordingReturn
                     recordingPlaybackReturn = recordingReturn
@@ -683,7 +694,7 @@ private struct LiveTVSavedRecordingDetail: View {
         func stillAuthorizes() -> Bool {
             isCurrent && returned.scope == scope && JellyfinActiveRecording.sameID(returned.recordingID, recording.item.id)
                 && recordingPlaybackReturn === returned && !actionPending
-                && (watched != nil || (refreshesIPhoneJellyfinDetails && currentRecording.status == "InProgress"))
+                && refreshesIPhoneJellyfinDetails && (watched != nil || currentRecording.status == "InProgress")
         }
         guard !Task.isCancelled, stillAuthorizes(),
               let updated = try? await client.recordedItem(id: returned.recordingID),
@@ -711,6 +722,13 @@ private struct LiveTVSavedRecordingDetail: View {
             }
             guard !Task.isCancelled, stillAuthorizes() else { return }
             confirmedRecording = updated
+            #if os(tvOS)
+            if case .played = request {
+                await Task.yield()
+                guard !Task.isCancelled, stillAuthorizes() else { return }
+                watchedActionFocused = true
+            }
+            #endif
         } catch {
             guard !Task.isCancelled, stillAuthorizes() else { return }
             actionError = error.localizedDescription
