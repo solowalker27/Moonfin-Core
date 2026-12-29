@@ -14,6 +14,8 @@ struct SearchView: View {
     #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
+    @State private var movieMutationTask: Task<Void, Never>?
+    @State private var movieMutationError: String?
     @State private var voiceSearch = NativeVoiceSearch.make()
     #endif
     #if os(tvOS)
@@ -363,6 +365,17 @@ struct SearchView: View {
         .onDisappear { contextPlaybackTask?.cancel() }
         .onChange(of: accounts.activeProfileRevision) { contextPlaybackTask?.cancel() }
         #if os(iOS)
+        .onDisappear { movieMutationTask?.cancel() }
+        .onChange(of: searchQuery) { movieMutationTask?.cancel() }
+        .onChange(of: categorySelection) { movieMutationTask?.cancel() }
+        .onChange(of: accounts.activeProfileRevision) { movieMutationTask?.cancel() }
+        .alert("Couldn’t Update the Movie", isPresented: Binding(
+            get: { movieMutationError != nil }, set: { if !$0 { movieMutationError = nil } }
+        )) {
+            Button("OK") { movieMutationError = nil }
+        } message: {
+            Text(movieMutationError ?? "")
+        }
         .onDisappear { voiceSearch.cancel() }
         .onChange(of: accounts.active) { _, _ in
             if voiceSearch.phase.isRunning { query = "" }
@@ -576,6 +589,11 @@ struct SearchView: View {
             .contentShape(playbackSource != nil ? .interaction : [], Rectangle())
             .contextMenu {
                 if let playbackSource { contextPlaybackAction(for: match, source: playbackSource) }
+                #if os(iOS)
+                if playbackSource == .libraryMovie, offersMovieMutations(for: match) {
+                    movieMutationActions(for: match)
+                }
+                #endif
             }
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
@@ -637,6 +655,63 @@ struct SearchView: View {
             .accessibilityIdentifier(isMovie ? "catalog.search.movie.play.\(item.id)" : "catalog.search.tv-title.play.\(item.id)")
         }
     }
+
+    #if os(iOS)
+    private enum MovieMutation {
+        case watched(Bool)
+        case favorite(Bool)
+    }
+
+    private func offersMovieMutations(for match: NativeSearchSections.Match) -> Bool {
+        requestsFirstScope == nil && searchQuery.library == nil && searchQuery.sources.isEmpty
+            && !accounts.kidsMode.isEnabled
+            && match.offersMovieContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
+    }
+
+    @ViewBuilder private func movieMutationActions(for match: NativeSearchSections.Match) -> some View {
+        let item = catalog.resolved(match.item)
+        let watched = item.userData?.played == true
+        let favorite = item.userData?.isFavorite == true
+        let request = searchQuery
+        let category = categorySelection
+        let revision = accounts.activeProfileRevision
+        Button(watched ? "Mark Unwatched" : "Mark Watched", systemImage: watched ? "eye.slash" : "eye") {
+            updateMovie(.watched(!watched), match: match, request: request, category: category, revision: revision)
+        }
+        .accessibilityIdentifier("catalog.search.movie.watched.\(item.id)")
+        .disabled(movieMutationTask != nil)
+        Button(favorite ? "Remove from Favorites" : "Add to Favorites", systemImage: favorite ? "heart.fill" : "heart") {
+            updateMovie(.favorite(!favorite), match: match, request: request, category: category, revision: revision)
+        }
+        .accessibilityIdentifier("catalog.search.movie.favorite.\(item.id)")
+        .disabled(movieMutationTask != nil)
+    }
+
+    private func updateMovie(_ mutation: MovieMutation, match: NativeSearchSections.Match, request: SearchQuery,
+                             category: ResultCategory?, revision: UUID) {
+        func isCurrent() -> Bool {
+            accounts.activeProfileRevision == revision && offersMovieMutations(for: match)
+                && searchQuery == request && loadedQuery == request && categorySelection == category
+                && responses[.titles]?.matches.contains(where: { $0.id == match.id && $0.item.type == "Movie" }) == true
+        }
+        guard movieMutationTask == nil, isCurrent() else { return }
+        movieMutationTask = Task {
+            defer { movieMutationTask = nil }
+            do {
+                switch mutation {
+                case .watched(let enabled):
+                    try await catalog.updateJellyfinMovieWatched(itemID: match.item.id, enabled: enabled, isCurrent: isCurrent)
+                case .favorite(let enabled):
+                    try await catalog.updateJellyfinFavorite(itemID: match.item.id, type: match.item.type, enabled: enabled, isCurrent: isCurrent)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled, isCurrent() { movieMutationError = error.localizedDescription }
+            }
+        }
+    }
+    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {

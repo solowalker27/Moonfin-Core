@@ -368,6 +368,153 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(final.wrongViewer, 0)
     }
 
+    // Translates the watched and favorite actions from context_action.dart for a local Search Movie.
+    @MainActor
+    func testStockJellyfinIPhoneSearchMovieContextUpdatesOnlyTheAuthorizedViewer() async throws {
+        struct Receipt: Decodable {
+            struct Write: Decodable {
+                let method: String
+                let endpoint: String
+                let item: String
+                let authorized: Bool
+                let status: Int
+            }
+
+            let details: [SearchPlaybackReceipt.Detail]
+            let writes: [Write]
+            let transport: [TransportReport]
+            let wrongViewer: Int
+            let heldDetails: Int
+        }
+
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_SEARCH_MOVIE_MUTATIONS_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = fixture["MOONFIN_SEARCH_MOVIE_MUTATIONS_KEY"],
+              let username = fixture["MOONFIN_SEARCH_MOVIE_MUTATIONS_USER"],
+              let password = fixture["MOONFIN_SEARCH_MOVIE_MUTATIONS_PASSWORD"],
+              let target = fixture["MOONFIN_SEARCH_MOVIE_MUTATIONS_TARGET"],
+              let adjacent = fixture["MOONFIN_SEARCH_MOVIE_MUTATIONS_ADJACENT"] else {
+            throw XCTSkip("Run the stock Jellyfin iPhone Search Movie mutation fixture.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Search", in: app)
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 6), app.debugDescription)
+        let term = "Amber"
+        search.tap()
+        search.typeText(term)
+        let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+
+        func result(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func action(_ name: String, at id: String) -> XCUIElement {
+            app.buttons["catalog.search.movie." + name + "." + id].firstMatch
+        }
+        func openMenu(_ id: String, playLabel: String, favorite: String, watched: String) {
+            let movie = result(id)
+            XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(movie.isHittable, app.debugDescription)
+            movie.press(forDuration: 0.9)
+            let play = action("play", at: id)
+            XCTAssertTrue(play.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertEqual(play.label, playLabel)
+            XCTAssertEqual(action("favorite", at: id).label, favorite)
+            XCTAssertEqual(action("watched", at: id).label, watched)
+            XCTAssertFalse(app.navigationBars["Details"].exists)
+        }
+        func cancelMenu(_ id: String) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: 0.15)).tap()
+            XCTAssertTrue(action("play", at: id).waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        func control(_ path: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func waitForReceipt(_ matches: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(10)
+            repeat {
+                let receipt = try await control("state")
+                if matches(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(100))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, "Expected the exact stock server readback.")
+        }
+
+        let add = "Add to Favorites"
+        let remove = "Remove from Favorites"
+        let watch = "Mark Watched"
+        let unwatch = "Mark Unwatched"
+        let initial = try await control("state")
+        openMenu(adjacent, playLabel: "Resume", favorite: remove, watched: watch)
+        XCTAssertFalse(action("favorite", at: target).exists)
+        cancelMenu(adjacent)
+        let cancelled = try await control("state")
+        XCTAssertEqual(cancelled.details, initial.details)
+        XCTAssertTrue(cancelled.writes.isEmpty)
+        XCTAssertTrue(cancelled.transport.isEmpty)
+
+        openMenu(target, playLabel: "Play", favorite: add, watched: watch)
+        attach(app.screenshot(), named: "Movie Search actions before Jellyfin changes")
+        action("favorite", at: target).tap()
+        _ = try await waitForReceipt { $0.writes.count == 1 && $0.details.count >= initial.details.count + 2 }
+        openMenu(target, playLabel: "Play", favorite: remove, watched: watch)
+        action("watched", at: target).tap()
+        _ = try await waitForReceipt { $0.writes.count == 2 && $0.details.count >= initial.details.count + 4 }
+        openMenu(target, playLabel: "Play", favorite: remove, watched: unwatch)
+        attach(app.screenshot(), named: "Movie Search actions after Jellyfin readback")
+        action("favorite", at: target).tap()
+        _ = try await waitForReceipt { $0.writes.count == 3 && $0.details.count >= initial.details.count + 6 }
+        openMenu(target, playLabel: "Play", favorite: add, watched: unwatch)
+        action("watched", at: target).tap()
+        let toggled = try await waitForReceipt { $0.writes.count == 4 && $0.details.count >= initial.details.count + 8 }
+        openMenu(target, playLabel: "Play", favorite: add, watched: watch)
+        cancelMenu(target)
+        XCTAssertEqual(toggled.writes.map(\.method), ["POST", "POST", "DELETE", "DELETE"])
+        XCTAssertEqual(toggled.writes.map(\.endpoint), [
+            "/UserFavoriteItems", "/UserPlayedItems", "/UserFavoriteItems", "/UserPlayedItems",
+        ])
+        XCTAssertTrue(toggled.writes.allSatisfy { $0.item == target && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(toggled.details.dropFirst(initial.details.count).allSatisfy {
+            $0.item == target && $0.authorized && $0.status == 200
+        })
+
+        openMenu(adjacent, playLabel: "Resume", favorite: remove, watched: watch)
+        _ = try await control("hold", method: "POST")
+        action("watched", at: adjacent).tap()
+        _ = try await waitForReceipt { $0.heldDetails == 1 }
+        search.tap()
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: term.count) + "Preview")
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        XCTAssertTrue(result(adjacent).waitForNonExistence(timeout: 8), app.debugDescription)
+        _ = try await control("release", method: "POST")
+        _ = try await waitForReceipt { $0.details.last?.item == adjacent && $0.details.count > toggled.details.count }
+        XCTAssertTrue(result(target).waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(search.value as? String, "Preview")
+
+        result(target).tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 6), app.debugDescription)
+        app.buttons["BackButton"].firstMatch.tap()
+        XCTAssertTrue(result(target).waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(search.value as? String, "Preview")
+        let final = try await control("state")
+        XCTAssertEqual(final.writes.count, 4, "An action whose result left the search must send no mutation.")
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.transport.isEmpty)
+    }
+
     @MainActor
     func testHardwareKeyboardOpensPlaybackInformationAndReturnsToTheTitle() {
         continueAfterFailure = false
