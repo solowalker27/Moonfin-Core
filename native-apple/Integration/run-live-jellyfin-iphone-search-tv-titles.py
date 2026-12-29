@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run iPhone Series and Episode Search playback against disposable Jellyfin."""
+"""Run Series and Episode Search playback against disposable Jellyfin."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -22,6 +22,10 @@ UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
       "testStockJellyfinIPhoneSearchSeriesAndEpisodesPlayTheExactAuthorizedChild")
 SCOPE = ("MoonfinNativeTests/NativeSearchSectionsTests/"
          "testIPhoneSearchTVTitleContextUsesExactProfileAndSupportedResultType")
+TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
+         "testStockJellyfinAppleTVSearchSeriesAndEpisodeContextPlaysTheFocusedTitle")
+TV_SEED = ("MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/"
+           "testSeedStockJellyfinSearchCategoriesViewer")
 TERM = "Cobalt"
 SERIES = {
     "NEW": ("Cobalt Launch", ("Opening Coil", "Following Wire")),
@@ -139,14 +143,15 @@ class SeriesSearchRelay(BROWSE["SearchMoviePlaybackRelay"]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="moonfin-live-iphone-search-tv-titles-") as temporary:
+    with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-tv-titles-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -183,17 +188,28 @@ def main():
                     "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_STOCK": json.dumps(stock),
                 })
+                if args.platform == "tvos":
+                    scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_UI)
+                    env.update({
+                        "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_PLATFORM": "tvos",
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": env["TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_URL"],
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": username,
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": owner_id,
+                    })
+                else:
+                    scheme, tests = "MoonfinNative", (UI, SCOPE)
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
-                        "-only-testing:" + UI, "-only-testing:" + SCOPE, "-resultBundlePath", str(args.result_bundle.resolve()),
+                        *("-only-testing:" + test for test in tests), "-resultBundlePath", str(args.result_bundle.resolve()),
                     ], check=True, env=env)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
                     ]))
-                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                    assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
                 finally:
                     relay.shutdown()
                     thread.join()

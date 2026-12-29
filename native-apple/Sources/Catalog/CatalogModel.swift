@@ -568,7 +568,6 @@ final class CatalogModel {
         return try await server.page(.episodes(seriesID: seriesID, seasonID: seasonID)).items
     }
 
-    #if os(iOS)
     func jellyfinSearchSeriesPlayback(for series: MediaItem, resume: Bool, policy: KidsModePolicy,
                                      authorizes: () -> Bool) async throws -> ContainerPlaybackPlan? {
         guard let server, server.session.kind == .jellyfin, series.type == "Series", authorizes() else { return nil }
@@ -597,7 +596,6 @@ final class CatalogModel {
         let bookmark = resumes && member.userData?.played != true ? max(0, member.userData?.positionTicks ?? 0) : 0
         return .init(kind: plan.kind, first: member, preceding: plan.preceding, upcoming: plan.upcoming, resumeTicks: bookmark)
     }
-    #endif
 
     func containerPlayback(
         for container: MediaItem, resume: Bool, loadedChildren: [MediaItem], startsAtFirstEntry: Bool = false,
