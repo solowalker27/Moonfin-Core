@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run local Movie or iPhone Episode Search playlist checks against disposable Jellyfin."""
+"""Run local Movie or Episode Search playlist checks against disposable Jellyfin."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -24,6 +24,8 @@ EPISODE_UI = ("MoonfinNativeUITests/PlaybackInformationUITests/"
               "testStockJellyfinIPhoneSearchEpisodeAddsOnlyTheSelectedLeafToThePrivatePlaylist")
 TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
          "testStockJellyfinAppleTVSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist")
+TV_EPISODE_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                 "testStockJellyfinAppleTVSearchEpisodeAddsOnlyTheFocusedLeafToThePrivatePlaylist")
 TV_SEED = ("MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/"
            "testSeedStockJellyfinSearchCategoriesViewer")
 
@@ -121,15 +123,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
-    parser.add_argument("--episode", action="store_true", help="Only verify the iPhone Episode playlist workflow.")
+    parser.add_argument("--episode", action="store_true", help="Only verify the Episode playlist workflow.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    if args.episode and args.platform != "iphone":
-        parser.error("The Episode playlist scenario currently uses iPhone.")
     title_type = "episode" if args.episode else "movie"
     with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-{title_type}-playlist-",
                             dir=args.receipt.resolve().parent) as temporary:
@@ -174,7 +174,7 @@ def main():
                     env.update({prefix + "MODE": "episode",
                                 "TEST_RUNNER_MOONFIN_SEARCH_PLAYLIST_EPISODE_PARENT": movies["EPISODE_PARENT"]})
                 if args.platform == "tvos":
-                    scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_UI)
+                    scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_EPISODE_UI if args.episode else TV_UI)
                     env.update({
                         prefix + "OUTSIDE": movies["DECOY"],
                         "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": values["URL"],

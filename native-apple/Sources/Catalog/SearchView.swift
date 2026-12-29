@@ -752,12 +752,10 @@ struct SearchView: View {
     }
 
     private func isCurrentPlaylistResult(_ selection: SearchPlaylistSelection) -> Bool {
-        #if os(iOS)
         if let seriesID = selection.match.item.seriesID, selection.match.item.type == "Episode" {
             return isCurrentEpisodeResult(selection.match, seriesID: seriesID, request: selection.query,
                                           category: selection.category, revision: selection.revision)
         }
-        #endif
         return isCurrentMovieResult(selection.match, request: selection.query, category: selection.category, revision: selection.revision)
     }
 
@@ -885,11 +883,9 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.episode.series.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
-        #if os(iOS)
         if kidsModePolicy.allows(.editLibrary) {
             playlistAction(for: match, request: request, category: category, revision: revision)
         }
-        #endif
     }
 
     private func offersSeriesActions(for match: NativeSearchSections.Match) -> Bool {
