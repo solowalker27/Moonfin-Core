@@ -507,6 +507,8 @@ def main():
     parser.add_argument("--tv-episode", action="store_true", help="Use an exact Apple TV Episode, alternate version and sibling.")
     parser.add_argument("--tv-next-episode", action="store_true", help="Verify Episode HLS audio carries through Apple TV Next Up.")
     parser.add_argument("--iphone-next-episode", action="store_true", help="Verify Episode HLS audio carries through iPhone Next Up.")
+    parser.add_argument("--iphone-terminal-autoplay", action="store_true",
+                        help="Use the native terminal countdown for iPhone HLS audio and embedded PGS.")
     parser.add_argument("--tv-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the Apple TV Episodes picker.")
     parser.add_argument("--iphone-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the iPhone Episodes picker.")
     parser.add_argument("--plugin-build", type=Path, required=True)
@@ -521,8 +523,10 @@ def main():
     if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt
                                 or args.tv_next_episode or args.tv_episodes_picker):
         parser.error("--tv-caption-pgs requires the Apple TV Movie or same-Episode fixture")
-    if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt or args.iphone_next_episode):
-        parser.error("--iphone-caption-pgs requires the iPhone Movie, same-Episode, or manual Episodes fixture")
+    if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt):
+        parser.error("--iphone-caption-pgs requires the iPhone HLS fixture")
+    if args.iphone_terminal_autoplay and not (args.iphone_next_episode and args.iphone_caption_pgs):
+        parser.error("--iphone-terminal-autoplay requires --iphone-next-episode and --iphone-caption-pgs")
     with_pgs = args.tv_caption_pgs or args.iphone_caption_pgs
     if args.mode == "mismatched-caption" and not (args.caption_srt or with_pgs):
         parser.error("mismatched-caption requires an SRT or embedded PGS fixture")
@@ -619,6 +623,8 @@ def main():
                         env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_PGS"] = "1"
                 if args.iphone_episodes_picker:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] = "1"
+                if args.iphone_terminal_autoplay:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_HLS_TERMINAL_AUTOPLAY"] = "1"
                 if args.iphone_episode or args.iphone_next_episode or args.iphone_episodes_picker:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"

@@ -2426,6 +2426,8 @@ final class PlaybackInformationUITests: XCTestCase {
         let activeSRT = environment["MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] == "1"
         let activePGS = environment["MOONFIN_IPHONE_JELLYFIN_HLS_PGS"] == "1"
         let manualPick = environment["MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] == "1"
+        let terminalAutoplay = environment["MOONFIN_IPHONE_HLS_TERMINAL_AUTOPLAY"] == "1"
+        let terminalTimeout = 9
         struct Episode: Decodable {
             struct Successor: Decodable {
                 let item: String
@@ -2517,8 +2519,10 @@ final class PlaybackInformationUITests: XCTestCase {
                                "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000",
                                "-playback.skipForwardSeconds", "10"]
         if episode?.next != nil {
-            app.launchArguments += ["-autoplayNextEpisode", "NO", "-playback.nextUpTimeout", "0",
+            app.launchArguments += ["-autoplayNextEpisode", terminalAutoplay ? "YES" : "NO",
+                                    "-playback.nextUpTimeout", terminalAutoplay ? String(terminalTimeout * 1_000) : "0",
                                     "-playback.nextUpDisplay", "extended", "-replace_skip_outro_with_next_up", "NO"]
+            if terminalAutoplay { app.launchArguments += ["-playback.mediaSegmentCountdown", "both"] }
         }
         app.launch()
         defer { app.terminate() }
@@ -2756,7 +2760,7 @@ final class PlaybackInformationUITests: XCTestCase {
             (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
         }
         if let episode, let next = episode.next {
-            let carriesBitmap = manualPick && activePGS
+            let carriesBitmap = activePGS
             let nextBitmap = carriesBitmap && mode != "ambiguous-bitmap" ? try XCTUnwrap(next.bitmapIndex) : nil
             if let nextBitmap {
                 XCTAssertNotEqual(nextBitmap, bitmap?.index, "The successor carries a separately indexed bitmap.")
@@ -2807,7 +2811,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 successorRow.tap()
             } else {
                 originalClock = next.originalEnd
-                PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+                toggleTransport(from: resume, to: pause)
                 _ = try await wait("The Japanese original Episode must naturally finish at its exact source end.",
                                    timeout: .seconds(42)) {
                     $0.events.contains { $0.event == "stopPending" && exact($0, in: active) }
@@ -2815,8 +2819,16 @@ final class PlaybackInformationUITests: XCTestCase {
                 let playNext = app.buttons["playback.next-up.play"].firstMatch
                 XCTAssertTrue(playNext.waitForExistence(timeout: 10) && playNext.isHittable, app.debugDescription)
                 XCTAssertTrue(playNext.label.contains(next.title) || app.staticTexts[next.title].firstMatch.exists)
-                XCTAssertFalse(app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch.exists)
-                playNext.tap()
+                let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+                if terminalAutoplay {
+                    XCTAssertTrue(countdown.waitForExistence(timeout: 4), app.debugDescription)
+                    let remaining = try XCTUnwrap(countdown.label.split(separator: ":").last.flatMap { Int($0) })
+                    XCTAssertTrue((1...terminalTimeout).contains(remaining), countdown.label)
+                    try await Task.sleep(for: .seconds(remaining) + .milliseconds(800))
+                } else {
+                    XCTAssertFalse(countdown.exists)
+                    playNext.tap()
+                }
             }
             let held = try await wait("The exact selected Japanese session must send Stop before the successor can open.") {
                 $0.events.contains { $0.event == "stopPending" && exact($0, in: active) }
@@ -2890,10 +2902,14 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertFalse(closed.events.contains(where: nextPlaybackEvent))
                 XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.session == active }.map(\.status),
                                retainsOriginal ? [409, 204] : [mode == "refused" ? 409 : 204])
-                if manualPick {
-                    XCTAssertEqual(closed.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event), ["metadata"])
+                if manualPick || carriesBitmap {
+                    XCTAssertEqual(closed.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event),
+                                   manualPick ? ["metadata"] : [])
                     XCTAssertEqual(closed.events.filter { $0.event == "encoderRelease" && $0.session == active }.map(\.status),
                                    [mode == "release-refused" ? 409 : 204])
+                }
+                if let bitmap {
+                    XCTAssertEqual(closed.events.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex), [bitmap.index])
                 }
                 XCTAssertEqual(closed.viewerConfigurationWrites, 0)
                 return
@@ -2964,7 +2980,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let resumed = try await wait("Native Play resumes the same successor and its exact source clock.") {
                 $0.events.dropFirst(pausedNext.events.count).contains { nextProgress($0) && $0.paused == false && ($0.ticks ?? 0) > pausedAt }
             }
-            if manualPick {
+            if manualPick || carriesBitmap {
                 toggleTransport(from: pause, to: resume)
                 _ = try await wait("The moving successor must pause on the same advanced source before native Close.") {
                     $0.events.dropFirst(resumed.events.count).contains { nextProgress($0) && $0.paused == true && ($0.ticks ?? 0) > pausedAt }

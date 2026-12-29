@@ -4450,6 +4450,12 @@ final class NativePlayerSession {
             ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesEligibleIPhonePGS) : nil
         let carriesJellyfinNextUpTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinNextUpTracks()
         finishedJellyfinEmbeddedTracks = carriesJellyfinNextUpTracks ? activeJellyfinEmbeddedPGSTracks() : nil
+        #if os(iOS)
+        if trigger == .playbackEnd, case .jellyfinEmbeddedPGS(.some(_)) = finishedJellyfinEmbeddedTracks?.subtitle,
+           let audio = activeJellyfinHLSAudioForHandoff(requiresEmbeddedPGS: true) {
+            finishedJellyfinEmbeddedTracks?.audio = audio
+        }
+        #endif
         #if os(iOS) || os(tvOS)
         finishedJellyfinHLSAudio = trigger == .playbackEnd && carriesJellyfinNextUpTracks
             ? activeJellyfinHLSAudioForHandoff() : nil
