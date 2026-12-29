@@ -221,6 +221,26 @@ final class LiveTVChannelPickerTests: XCTestCase {
         accounts.setStartupBehavior(.useThisProfile)
         XCTAssertEqual(accounts.active, viewer)
 
+        if fixture["MOONFIN_TV_HOME_GENRE_LIBRARY_FILTER"] == "1" {
+            defaults.set(false, forKey: "mergeOpenServerLibraries")
+            var mediaBar = NativeMediaBarPreferences(data: Data())
+            mediaBar.set(.off, for: viewer.accountID)
+            defaults.set(mediaBar.data, forKey: NativeMediaBarPreferences.storageKey)
+
+            var layout = HomeLayout()
+            let libraryRows = ["OWNED", "OTHER", "SERIES"].compactMap { fixture["MOONFIN_BROWSE_SEARCH_" + $0] }
+                .map(HomeLayout.latestInLibrary)
+            for row in [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.latest,
+                        HomeLayout.resume, HomeLayout.nextUp, HomeLayout.rewatch] + libraryRows {
+                layout.setEnabled(false, row: row, accountID: viewer.accountID)
+            }
+            layout.setDiscoversGenreRows(true, accountID: viewer.accountID)
+            layout.setEnabled(true, row: HomeLayout.genres, accountID: viewer.accountID)
+            layout.move(row: HomeLayout.genres, aheadOf: HomeLayout.featured,
+                        defaults: [HomeLayout.featured, HomeLayout.genres], accountID: viewer.accountID)
+            defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        }
+
         var preferences = LibraryBrowsingPreferences()
         for library in libraries {
             let scope = LibraryBrowsingPreferences.Scope(accountID: viewer.accountID, libraryID: library, genreID: nil)

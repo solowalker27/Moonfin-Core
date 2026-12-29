@@ -56,6 +56,8 @@ IPHONE_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests
                                      "testStockIPhoneJellyfinGenreLibraryPickerKeepsExactScopedResults")
 IPHONE_HOME_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                                           "testStockIPhoneJellyfinHomeGenreUsesItsAuthorizedLibraryPicker")
+TV_HOME_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                    "testAppleTVJellyfinHomeGenreUsesItsAuthorizedLibraryPicker")
 TV_GENRE_LIBRARY_FILTER_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                 "testAppleTVJellyfinGenreLibraryPickerKeepsExactScopedResults")
 GROUPING_GENRE = "Showcase"
@@ -1270,6 +1272,8 @@ def main():
                       help="Exercise changing the authorized local Library scope from an iPhone Genre.")
     mode.add_argument("--iphone-home-genre-library-filter", action="store_true",
                       help="Exercise the local iPhone Home Genre shelf and its authorized Library picker.")
+    mode.add_argument("--tv-home-genre-library-filter", action="store_true",
+                      help="Exercise the local Apple TV Home Genre shelf and its authorized Library picker.")
     mode.add_argument("--tv-genre-library-filter", action="store_true",
                       help="Exercise changing the authorized local Library scope from an Apple TV Genre.")
     mode.add_argument("--iphone-library-genre-groups", action="store_true",
@@ -1291,10 +1295,12 @@ def main():
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
     iphone_genre_library_filter = options.iphone_genre_library_filter or options.iphone_home_genre_library_filter
-    genre_library_filter = iphone_genre_library_filter or options.tv_genre_library_filter
+    tv_genre_library_filter = options.tv_genre_library_filter or options.tv_home_genre_library_filter
+    home_genre_library_filter = options.iphone_home_genre_library_filter or options.tv_home_genre_library_filter
+    genre_library_filter = iphone_genre_library_filter or tv_genre_library_filter
     genre_groups = options.iphone_library_genre_groups or options.tv_library_genre_groups or genre_library_filter
     iphone_groups = options.iphone_library_groups or options.iphone_library_genre_groups or iphone_genre_library_filter
-    series_groups = iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups or options.tv_genre_library_filter
+    series_groups = iphone_groups or options.tv_library_series_groups or options.tv_library_genre_groups or tv_genre_library_filter
     grouped_favorite = options.tv_library_grouped_favorite_focus
     grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
                       or grouped_favorite or series_groups)
@@ -1320,9 +1326,12 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
-    elif options.iphone_home_genre_library_filter:
-        fixture, test, handler = ("iphone-home-genre-library-filter", IPHONE_HOME_GENRE_LIBRARY_FILTER_TEST,
-                                  HomeGenreLibraryFilterRelay)
+    elif home_genre_library_filter:
+        if options.tv_home_genre_library_filter:
+            fixture, test = "tv-home-genre-library-filter", TV_HOME_GENRE_LIBRARY_FILTER_TEST
+        else:
+            fixture, test = "iphone-home-genre-library-filter", IPHONE_HOME_GENRE_LIBRARY_FILTER_TEST
+        handler = HomeGenreLibraryFilterRelay
     elif genre_library_filter:
         fixture = "tv-genre-library-filter" if options.tv_genre_library_filter else "iphone-genre-library-filter"
         test = TV_GENRE_LIBRARY_FILTER_TEST if options.tv_genre_library_filter else IPHONE_GENRE_LIBRARY_FILTER_TEST
@@ -1563,7 +1572,7 @@ def main():
                             relay.global_genre = fixture_values["MOVIE_GENRE"]
                             relay.held_movie_parent = fixture_values["OWNED"]
                             relay.receipt.update(heldGenrePages=[], genreReplies=[])
-                            if options.iphone_home_genre_library_filter:
+                            if home_genre_library_filter:
                                 relay.receipt.update(homeGenres=[], homeLibraryViews=[])
                     if grouped_favorite:
                         relay.favorite_item = fixture_values["NEWEST"]
@@ -1651,6 +1660,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": username,
                     "TEST_RUNNER_MOONFIN_IPHONE_HOME_GENRE_LIBRARY_FILTER":
                         "1" if options.iphone_home_genre_library_filter else "",
+                    "TEST_RUNNER_MOONFIN_TV_HOME_GENRE_LIBRARY_FILTER":
+                        "1" if options.tv_home_genre_library_filter else "",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_IPHONE_INFO_TOUCH": options.iphone_info_touch or "",
                     "TEST_RUNNER_MOONFIN_IPHONE_SEARCH_MOVIE_CONTEXT": "1" if options.iphone_search_movie_context else "",
@@ -1747,7 +1758,7 @@ def main():
                             assert [page["offset"] for page in broad] == [0, 0]
                             assert all(page["authorized"] and "Studios" not in page["fields"].split(",") for page in broad)
                             assert relay.receipt["heldGenrePages"] == [dict(parent=relay.held_movie_parent, offset=0)]
-                            if options.iphone_home_genre_library_filter:
+                            if home_genre_library_filter:
                                 assert relay.receipt["homeGenres"] and all(page["authorized"] for page in relay.receipt["homeGenres"])
                                 assert relay.receipt["homeLibraryViews"] and all(view["authorized"] for view in relay.receipt["homeLibraryViews"])
                     if grouped_favorite:

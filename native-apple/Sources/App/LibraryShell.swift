@@ -744,15 +744,16 @@ struct MoonfinLibraryShell: View {
                                 }
                             }
                         }
-                        #if os(iOS)
                         .navigationDestination(for: LocalHomeGenreRoute.self) { route in
                             if accounts.active?.accountID == route.accountID,
                                accounts.activeProfileRevision == route.profileRevision,
                                GenreLibraryFilterView.isAvailable(catalog: catalog, accounts: accounts, policy: kidsModePolicy) {
                                 GenreLibraryFilterView(catalog: catalog, accounts: accounts, genre: route.genre, open: open)
+                                    #if os(tvOS)
+                                    .onExitCommand { _ = homeRemote.back() }
+                                    #endif
                             }
                         }
-                        #endif
                 }
                 .task {
                     if selectedTab == .home {

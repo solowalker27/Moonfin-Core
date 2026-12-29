@@ -94,13 +94,11 @@ struct HomeGenresShelf: View {
 
     private func localJellyfinRoute(for card: FederatedHomeGenres.Card) -> LocalHomeGenreRoute? {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, card.session.kind == .jellyfin,
-              !card.genre.id.isEmpty else { return nil }
-        return LocalHomeGenreRoute(genre: card.genre, accountID: card.session.accountID,
-                                   profileRevision: accounts.activeProfileRevision)
-        #else
-        nil
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         #endif
+        guard card.session.kind == .jellyfin, !card.genre.id.isEmpty else { return nil }
+        return LocalHomeGenreRoute(genre: card.genre, accountID: card.session.accountID,
+                                  profileRevision: accounts.activeProfileRevision)
     }
 
     private func label(_ card: FederatedHomeGenres.Card) -> String {
