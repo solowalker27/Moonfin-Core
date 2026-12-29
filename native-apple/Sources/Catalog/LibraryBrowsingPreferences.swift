@@ -10,7 +10,7 @@ struct LibraryBrowsingPreferences {
     }
 
     enum Grouping: String {
-        case none, decade, parentalRating
+        case none, decade, parentalRating, genres, studio
     }
 
     enum FolderOrder: String, Codable {
@@ -98,11 +98,20 @@ struct LibraryMovieGroup: Identifiable {
     let id: String
     let title: String
     let items: [MediaItem]
+    fileprivate static let catchAllLabels: Set = ["Other", "Unknown", "Unrated"]
 
     static func sections(for items: [MediaItem], grouping: LibraryBrowsingPreferences.Grouping) -> [Self] {
         switch grouping {
         case .none:
             return []
+        case .genres:
+            return namedSections(items, key: "genre", fallback: ("Other", String(localized: "Other"))) {
+                $0.genres ?? []
+            }
+        case .studio:
+            return namedSections(items, key: "studio", fallback: ("Unknown", String(localized: "Unknown"))) {
+                $0.studios?.map(\.name) ?? []
+            }
         case .decade:
             let groups = Dictionary(grouping: items) { $0.productionYear.map { $0 / 10 * 10 } }
             return groups.keys.sorted { ($0 ?? Int.min) > ($1 ?? Int.min) }.map { decade in
@@ -122,6 +131,29 @@ struct LibraryMovieGroup: Identifiable {
             }
         }
     }
+
+    private static func namedSections(_ items: [MediaItem], key: String, fallback: (label: String, title: String),
+                                      names: (MediaItem) -> [String]) -> [Self] {
+        var groups: [String: [MediaItem]] = [:]
+        for item in items {
+            let labels = names(item)
+            if labels.isEmpty {
+                groups[fallback.label, default: []].append(item)
+            } else {
+                for label in Set(labels) where !label.isEmpty {
+                    groups[label, default: []].append(item)
+                }
+            }
+        }
+        return groups.keys.sorted { lhs, rhs in
+            let lhsCatchAll = catchAllLabels.contains(lhs)
+            let rhsCatchAll = catchAllLabels.contains(rhs)
+            if lhsCatchAll != rhsCatchAll { return !lhsCatchAll }
+            return lhs.utf16.lexicographicallyPrecedes(rhs.utf16)
+        }.map { label in
+            Self(id: "\(key).\(label)", title: label == fallback.label ? fallback.title : label, items: groups[label, default: []])
+        }
+    }
 }
 
 private struct ParentalRatingOrder: Comparable {
@@ -131,7 +163,7 @@ private struct ParentalRatingOrder: Comparable {
 
     init(label: String) {
         self.label = label
-        sortsLast = ["Other", "Unknown", "Unrated"].contains(label)
+        sortsLast = LibraryMovieGroup.catchAllLabels.contains(label)
         let unrated = ["UNRATED", "NOT RATED", "NR", "UR", "UNKNOWN", "OTHER"].contains(label.uppercased())
         severity = ParentalRatingSeverity.rankedValue(for: label) ?? (unrated ? 999 : 500)
     }

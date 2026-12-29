@@ -69,4 +69,70 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         XCTAssertEqual(sections.first { $0.title == "R" }?.items.map(\.id), ["1", "5"])
         XCTAssertEqual(sections.last?.items.map(\.id), ["2", "12"])
     }
+
+    func testMovieGenreGroupingKeepsEveryMembershipAndOtherLast() {
+        let movies = [
+            MediaItem(id: "a", name: "Movie A", type: "Movie", genres: ["Comedy", "Western", "Comedy"]),
+            MediaItem(id: "b", name: "Movie B", type: "Movie", genres: ["Comedy"]),
+            MediaItem(id: "c", name: "Movie C", type: "Movie"),
+        ]
+        let groups = LibraryMovieGroup.sections(for: movies, grouping: .genres)
+        XCTAssertEqual(groups.map(\.title), ["Comedy", "Western", "Other"])
+        XCTAssertEqual(groups.map { $0.items.map(\.id) }, [["a", "b"], ["a"], ["c"]])
+    }
+
+    func testMovieStudioGroupingKeepsEveryMembershipAndIgnoresBlankNames() {
+        let movies = [
+            MediaItem(id: "a", name: "Movie A", type: "Movie",
+                      studios: [.init(name: "Warner Bros."), .init(name: "A24"), .init(name: "")]),
+            MediaItem(id: "b", name: "Movie B", type: "Movie", studios: [.init(name: "Warner Bros.")]),
+            MediaItem(id: "c", name: "Movie C", type: "Movie", studios: []),
+            MediaItem(id: "d", name: "Movie D", type: "Movie", studios: [.init(name: "")]),
+        ]
+        let groups = LibraryMovieGroup.sections(for: movies, grouping: .studio)
+        XCTAssertEqual(groups.map(\.title), ["A24", "Warner Bros.", "Unknown"])
+        XCTAssertEqual(groups.map { $0.items.map(\.id) }, [["a"], ["a", "b"], ["c"]])
+    }
+
+    func testMovieGenreAndStudioPreferencesStayScopedAfterReload() {
+        let genreScope = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "movies", genreID: nil)
+        let studioScope = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "archive", genreID: nil)
+        let peerScope = LibraryBrowsingPreferences.Scope(accountID: "peer", libraryID: "movies", genreID: nil)
+        var preferences = LibraryBrowsingPreferences()
+        var choice = preferences.options(scope: genreScope, initialFilter: .all)
+        choice.grouping = .genres
+        preferences.save(choice, scope: genreScope)
+        choice.grouping = .studio
+        preferences.save(choice, scope: studioScope)
+        let reopened = LibraryBrowsingPreferences(data: preferences.data)
+        XCTAssertEqual(reopened.options(scope: genreScope, initialFilter: .all).grouping, .genres)
+        XCTAssertEqual(reopened.options(scope: studioScope, initialFilter: .all).grouping, .studio)
+        XCTAssertEqual(reopened.options(scope: peerScope, initialFilter: .all).grouping, .none)
+    }
+
+    #if os(tvOS)
+    func testMovieGroupingMetadataIsRequestedOnlyOnFlatMoviePages() throws {
+        let session = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://jellyfin.example")), serverName: "Fixture",
+                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "tv")
+        let browser = JellyfinFolderBrowse(server: .init(session: session))
+        func fields(kind: JellyfinFolderBrowse.LibraryKind, folderView: Bool,
+                    group: JellyfinFolderBrowse.Group) throws -> Set<String> {
+            var options = LibraryBrowsingPreferences().options(scope: .init(accountID: "viewer", libraryID: "catalog", genreID: nil),
+                                                               initialFilter: .all)
+            options.folderView = folderView
+            let mode = JellyfinFolderBrowse.LibraryMode(kind: kind, options: options)
+            let request = try browser.request(folderID: "catalog", group: group,
+                                             library: .init(mode: mode, sort: .title, filters: .init()))
+            let query = URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems
+            return Set((query?.first { $0.name == "Fields" }?.value ?? "").components(separatedBy: ","))
+        }
+        for offset in [0, MediaServer.pageSize] {
+            XCTAssertTrue(try fields(kind: .movies, folderView: false, group: .media(offset: offset))
+                .isSuperset(of: ["Genres", "Studios"]))
+        }
+        XCTAssertFalse(try fields(kind: .movies, folderView: true, group: .media(offset: 0)).contains("Studios"))
+        XCTAssertFalse(try fields(kind: .movies, folderView: true, group: .directories).contains("Studios"))
+        XCTAssertFalse(try fields(kind: .mixed, folderView: false, group: .media(offset: 0)).contains("Studios"))
+    }
+    #endif
 }

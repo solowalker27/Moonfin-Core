@@ -38,6 +38,8 @@ TV_LIBRARY_DECADE_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                          "testAppleTVJellyfinMovieLibraryGroupsByDecadeAndPreservesPlaybackFocus")
 TV_LIBRARY_RATINGS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                           "testAppleTVJellyfinMovieLibraryGroupsByParentalRatingAndPersistsScope")
+TV_LIBRARY_METADATA_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                                   "testAppleTVJellyfinMovieLibraryGroupsByGenreAndStudio")
 TV_LIBRARY_DECADE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                          "testSeedAppleTVJellyfinLibraryDecadeViewers")
 IPHONE_INFO_TOUCH_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
@@ -475,16 +477,26 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapter_ti
     raise RuntimeError("Stock Jellyfin did not expose both selectable movies and their ordinary viewer sources.")
 
 
-def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *, parental_ratings):
+def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *, parental_ratings, metadata_groups):
     template = create_playback_template(root)
-    library_name, outside_name = ("Rating Archive", "Other Rating Archive") if parental_ratings else ("Decade Archive", "Other Decade Archive")
+    grouping_name = "Metadata" if metadata_groups else "Rating" if parental_ratings else "Decade"
+    library_name = f"{grouping_name} Archive"
+    outside_name = "Other " + library_name
     folder_name = "Decade Workprints"
     newest, unknown = "A New Tide", "B Uncatalogued Night"
+    if metadata_groups:
+        newest = "AA New Tide"
     older, resume, decoy = "Y Decade Evening", "Z Decade Matinee", "Z Outside Matinee"
     fillers = [(f"C Archive Entry {index:02}", 2004) for index in range(58)]
     years = dict([(newest, 2018), (unknown, None), *fillers, (older, 1999), (resume, 1994)])
     ratings = dict.fromkeys(years, "PG-13")
     ratings.update({newest: "G", older: "R", resume: "R", unknown: None, fillers[1][0]: "NC-17"})
+    genres = dict.fromkeys(years, ("Action",))
+    genres.update({newest: ("Action", "Comedy"), older: ("Comedy",), resume: ("Comedy",),
+                   unknown: (), decoy: ("Western",)})
+    studios = dict.fromkeys(years, ("A24",))
+    studios.update({newest: ("A24", "Warner Bros."), older: ("Warner Bros.",), resume: ("Warner Bros.",),
+                    unknown: (), decoy: ("Outside Studio",)})
 
     def movie(parent, name, year):
         dirname = name if year is None else f"{name} ({year})"
@@ -495,8 +507,12 @@ def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *, p
         year_tag = "" if year is None else f"<year>{year}</year>"
         rating = ratings.get(name) if parental_ratings else None
         rating_tag = f"<mpaa>{rating}</mpaa>" if rating else ""
+        labels = ""
+        if metadata_groups:
+            labels = "".join(f"<genre>{genre}</genre>" for genre in genres[name])
+            labels += "".join(f"<studio>{studio}</studio>" for studio in studios[name])
         plot = "<plot>The exact bookmarked later-page movie.</plot>" if name == resume else ""
-        title.with_suffix(".nfo").write_text(f"<movie><title>{name}</title>{year_tag}{rating_tag}{plot}</movie>\n")
+        title.with_suffix(".nfo").write_text(f"<movie><title>{name}</title>{year_tag}{rating_tag}{labels}{plot}</movie>\n")
 
     owned_root = root / "media" / "decade"
     for name, year in years.items():
@@ -524,15 +540,24 @@ def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *, p
         views = {item["Name"]: item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
         owned, other = views.get(library_name), views.get(outside_name)
         if owned and other:
-            movies = films(viewer, viewer_id, owned, Recursive="true", IncludeItemTypes="Movie", Limit=65)
+            fields = {"Fields": "Genres,Studios"} if metadata_groups else {}
+            movies = films(viewer, viewer_id, owned, Recursive="true", IncludeItemTypes="Movie", Limit=65, **fields)
             outside = films(viewer, viewer_id, other, Recursive="true", IncludeItemTypes="Movie")
             directories = films(viewer, viewer_id, owned, Recursive="false", IncludeItemTypes=DIRECTORIES)
             folder = next((item["Id"] for item in directories if item["Name"] == folder_name), None)
             observed = {item["Name"]: item.get("ProductionYear") for item in movies}
             observed_ratings = {item["Name"]: item.get("OfficialRating") for item in movies}
+            metadata_matches = True
+            if metadata_groups:
+                observed_genres = {item["Name"]: set(item.get("Genres") or []) for item in movies}
+                observed_studios = {item["Name"]: {studio["Name"] for studio in (item.get("Studios") or [])} for item in movies}
+                metadata_matches = (observed_genres == {name: set(genres[name]) for name in years}
+                                    and observed_studios == {name: set(studios[name]) for name in years})
             if (observed == years and len(outside) == 1 and folder and
-                    (not parental_ratings or observed_ratings == ratings)):
+                    (not parental_ratings or observed_ratings == ratings) and metadata_matches):
                 ids = {item["Name"]: item["Id"] for item in movies}
+                if metadata_groups:
+                    assert movies[0]["Name"] == newest, "The repeated Movie must be the lead focusable card."
                 assert [item["Name"] for item in movies[60:]] == [older, resume]
                 assert [item["Id"] for item in films(viewer, viewer_id, owned, Recursive="true", IncludeItemTypes="Movie", Years=1994)] == [ids[resume]]
                 assert [item["Id"] for item in films(peer, peer_id, owned, Recursive="true", IncludeItemTypes="Movie", Limit=65)] == list(ids.values())
@@ -560,7 +585,7 @@ def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *, p
                             MIDDLE=ids[fillers[0][0]], OLDER=ids[older], ADULT_RATING=ids[fillers[1][0]], DECADE_PEER_NAME=peer_name,
                             DECADE_PEER_PASSWORD=peer_password, DECADE_PEER_ID=peer_id), initial, snapshot
         time.sleep(1)
-    raise RuntimeError(f"Stock Jellyfin did not index the expected exact ProductionYears and folder: {observed}")
+    raise RuntimeError(f"Stock Jellyfin did not index the expected Movie grouping metadata and folder: {observed}")
 
 
 def ordinary_peer(address, administrator, viewer_id):
@@ -843,7 +868,7 @@ class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
                     "offset": int(query.get("startindex", "0")), "limit": int(query.get("limit", "0")),
                     "sort": query.get("sortby", ""), "direction": query.get("sortorder", ""),
                     "recursive": query.get("recursive", ""), "types": query.get("includeitemtypes", ""),
-                    "years": query.get("years", ""),
+                    "years": query.get("years", ""), "fields": query.get("fields", ""),
                 })
             if not authorized:
                 return 403
@@ -1016,6 +1041,7 @@ def main():
     mode.add_argument("--tv-library-card-play", action="store_true", help="Exercise Apple TV Movie grid and list context playback.")
     mode.add_argument("--tv-library-decade", action="store_true", help="Exercise Apple TV local Movie browsing grouped by stock ProductionYear.")
     mode.add_argument("--tv-library-ratings", action="store_true", help="Exercise Apple TV local Movie browsing grouped by stock OfficialRating.")
+    mode.add_argument("--tv-library-metadata-groups", action="store_true", help="Exercise Apple TV Movie grouping by stock genres and studios.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
                       help="Verify native iPhone touch controls after Playback Info closes.")
     mode.add_argument("--iphone-search-movie-context", action="store_true", help="Exercise local iPhone Search Movie Play and Resume.")
@@ -1030,7 +1056,7 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    grouped_movies = options.tv_library_decade or options.tv_library_ratings
+    grouped_movies = options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
     playlist_stop_mode = options.tv_playlist_next or options.tv_playlist_previous
     observes_playlist_steps = bool(playlist_stop_mode or options.tv_playlist_terminal_next)
     uses_row_playlist = bool(options.tv_playlist_row_play or observes_playlist_steps)
@@ -1052,6 +1078,8 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
+    elif options.tv_library_metadata_groups:
+        fixture, test, handler = "tv-library-metadata-groups", TV_LIBRARY_METADATA_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_library_ratings:
         fixture, test, handler = "tv-library-ratings", TV_LIBRARY_RATINGS_TEST, TVLibraryDecadeRelay
     elif options.tv_library_decade:
@@ -1122,7 +1150,9 @@ def main():
                 fixture_values = arrange_catalog(root, administrator, viewer, viewer_id, alphabet=True)
             elif grouped_movies:
                 fixture_values, decade_initial, decade_snapshot = arrange_grouped_movies(
-                    root, address, administrator, viewer, viewer_id, parental_ratings=options.tv_library_ratings)
+                    root, address, administrator, viewer, viewer_id,
+                    parental_ratings=options.tv_library_ratings or options.tv_library_metadata_groups,
+                    metadata_groups=options.tv_library_metadata_groups)
             elif uses_playback_movies:
                 chapter_title_key = None
                 if options.tv_playlist_next:
@@ -1281,6 +1311,8 @@ def main():
                     print(f"Stock Jellyfin verified both ordinary viewers and their exact {state_field} states.", flush=True)
                 elif options.tv_library_card_play:
                     print("Stock ordinary viewer verified the two exact playable Movies and the persisted 18-second bookmark.", flush=True)
+                elif options.tv_library_metadata_groups:
+                    print("Stock ordinary viewers verified exact Genres and Studios, multi-membership, missing metadata, and two scoped pages.", flush=True)
                 elif options.tv_library_ratings:
                     print("Stock ordinary viewers verified exact OfficialRatings, a missing rating, and the two scoped pages.", flush=True)
                 elif grouped_movies:
@@ -1331,12 +1363,19 @@ def main():
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
                 if grouped_movies:
                     tests.append(TV_LIBRARY_DECADE_SEED)
-                if options.tv_library_ratings:
+                if options.tv_library_ratings or options.tv_library_metadata_groups:
                     preferences = "MoonfinNativeTVTests/LibraryBrowsingPreferencesTests/"
                     tests.extend(preferences + case for case in (
                         "testMovieGroupingReadsLegacyDecadeAndKeepsEachPreferenceScoped",
                         "testMovieGroupingRanksKnownAndRegionalRatingsBeforeUnrated",
                     ))
+                    if options.tv_library_metadata_groups:
+                        tests.extend(preferences + case for case in (
+                            "testMovieGenreGroupingKeepsEveryMembershipAndOtherLast",
+                            "testMovieStudioGroupingKeepsEveryMembershipAndIgnoresBlankNames",
+                            "testMovieGenreAndStudioPreferencesStayScopedAfterReload",
+                            "testMovieGroupingMetadataIsRequestedOnlyOnFlatMoviePages",
+                        ))
                 if options.xctestrun:
                     command = ["xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve())]
                 else:
@@ -1356,7 +1395,7 @@ def main():
                     if grouped_movies:
                         final = decade_snapshot()
                         relay.receipt["final"] = final
-                        if options.tv_library_ratings:
+                        if options.tv_library_ratings or options.tv_library_metadata_groups:
                             assert final == decade_initial and not relay.receipt["transport"], (decade_initial, final)
                         else:
                             assert final["ownerBookmark"] > decade_initial["ownerBookmark"], (decade_initial, final)

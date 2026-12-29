@@ -54,6 +54,7 @@ struct MediaTile: View {
     var homeImageType: NativeHomeRowImageType? = nil
     var playlistOccurrence: Int? = nil
     var boundsArtworkInteraction = false
+    var accessibilityID: String? = nil
     let open: (MediaItem) -> Void
 
     var body: some View {
@@ -110,7 +111,7 @@ struct MediaTile: View {
         #endif
         .accessibilityLabel(current.name)
         .accessibilityHint(current.metadata)
-        .accessibilityIdentifier(identifier)
+        .accessibilityIdentifier(accessibilityID ?? identifier)
         .modifier(RemoteCatalogTileFocus(activate: activate))
     }
 

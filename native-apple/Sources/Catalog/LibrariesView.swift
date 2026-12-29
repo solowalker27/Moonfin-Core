@@ -362,7 +362,12 @@ struct JellyfinFolderBrowse {
         let sortKey = sort.mediaSortKey
         let sortBy = sortKey.contains("SortName") ? sortKey : sortKey + ",SortName"
         let cardFields = sort.browseCardFields
-        let fields = cardFields.contains("SortName") ? cardFields : cardFields + ",SortName"
+        var fields = cardFields.contains("SortName") ? cardFields : cardFields + ",SortName"
+        #if os(tvOS)
+        if case .media = group, library?.mode.folderView == false, library?.mode.kind == .movies {
+            fields += ",Studios"
+        }
+        #endif
         var parameters = [
             ("ParentId", folderID), ("Recursive", library?.mode.folderView == false ? "true" : "false"),
             ("SortBy", sortBy), ("SortOrder", sort.mediaSortOrder), ("Fields", fields),
@@ -535,13 +540,16 @@ struct LibraryItemsView: View {
     private enum BrowseFocus: Hashable {
         case alphabet
         case options
-        case title(String)
+        case title(String, groupID: String? = nil)
     }
 
     private struct MovieCardSelection: Equatable {
         let itemID: String
         let scope: LibraryBrowseTextQuery.Scope
         let search: LibraryBrowseTextQuery?
+        let groupID: String?
+
+        var focus: BrowseFocus { .title(itemID, groupID: groupID) }
     }
 
     private struct MoviePlaylistSelection: Identifiable {
@@ -875,7 +883,7 @@ struct LibraryItemsView: View {
             await Task.yield()
             guard !Task.isCancelled else { return }
             moviePlaybackReturn = nil
-            if authorizesMovieCard(selection) { browseFocus = .title(selection.itemID) }
+            if authorizesMovieCard(selection) { browseFocus = selection.focus }
         }
         #endif
         .onDisappear {
@@ -905,8 +913,10 @@ struct LibraryItemsView: View {
                 Menu {
                     Picker("Group By", selection: option(\.grouping)) {
                         Text("None").tag(LibraryBrowsingPreferences.Grouping.none)
+                        Text("Genres").tag(LibraryBrowsingPreferences.Grouping.genres)
                         Text("Decade (Year)").tag(LibraryBrowsingPreferences.Grouping.decade)
                         Text("Parental Rating").tag(LibraryBrowsingPreferences.Grouping.parentalRating)
+                        Text("Studio").tag(LibraryBrowsingPreferences.Grouping.studio)
                     }
                     .pickerStyle(.inline)
                 } label: {
@@ -1082,7 +1092,11 @@ struct LibraryItemsView: View {
                         .padding(.horizontal, CatalogLayout.inset)
                     NativeHomeMediaRow(items: group.items, style: .classic, prefersWide: false,
                                        identifier: identifier, media: { $0 }) { item, _, _ in
-                        browseTile(item) { _ in MediaTile(catalog: catalog, item: item, open: open) }
+                        let hasMultipleOccurrences = activeGrouping == .genres || activeGrouping == .studio
+                        browseTile(item, groupID: hasMultipleOccurrences ? group.id : nil) { _ in
+                            MediaTile(catalog: catalog, item: item,
+                                      accessibilityID: hasMultipleOccurrences ? "\(identifier).item.\(item.id)" : nil, open: open)
+                        }
                     }
                 }
                 .focusSection()
@@ -1156,10 +1170,15 @@ struct LibraryItemsView: View {
             visibleItems.contains { $0.id == selection.itemID && $0.type == "Movie" }
     }
 
-    private func startMoviePlayback(_ item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
+    private func movieCards(in groupID: String?) -> [MediaItem] {
+        guard let groupID else { return visibleItems }
+        return LibraryMovieGroup.sections(for: visibleItems, grouping: activeGrouping).first { $0.id == groupID }?.items ?? []
+    }
+
+    private func startMoviePlayback(_ item: MediaItem, scope: LibraryBrowseTextQuery.Scope, groupID: String?) {
         guard let catalogPlayLibraryMovie, let session = scope.query.session,
               !tvPlaybackIsPresented, moviePlaybackTask == nil else { return }
-        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
+        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch, groupID: groupID)
         let intent = NativeMediaBarActivation.Intent(item: item, accountID: session.accountID, source: .libraryMovie) {
             authorizesMovieCard(selection)
         }
@@ -1170,8 +1189,8 @@ struct LibraryItemsView: View {
             moviePlaybackTask = nil
         }
     }
-    private func selectMoviePlaylist(for item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
-        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
+    private func selectMoviePlaylist(for item: MediaItem, scope: LibraryBrowseTextQuery.Scope, groupID: String?) {
+        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch, groupID: groupID)
         guard authorizesMovieCard(selection), kidsModePolicy.allows(.editLibrary),
               moviePlaylist == nil, movieCardTask == nil, !tvPlaybackIsPresented else { return }
         moviePlaylistReturn = selection
@@ -1185,12 +1204,12 @@ struct LibraryItemsView: View {
         browseFocus = nil
         Task {
             await Task.yield()
-            if authorizesMovieCard(selection) { browseFocus = .title(selection.itemID) }
+            if authorizesMovieCard(selection) { browseFocus = selection.focus }
         }
     }
 
-    private func updateMovieCard(_ mutation: MovieCardMutation, item: MediaItem, scope: LibraryBrowseTextQuery.Scope) {
-        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch)
+    private func updateMovieCard(_ mutation: MovieCardMutation, item: MediaItem, scope: LibraryBrowseTextQuery.Scope, groupID: String?) {
+        let selection = MovieCardSelection(itemID: item.id, scope: scope, search: activeSearch, groupID: groupID)
         guard authorizesMovieCard(selection), movieCardTask == nil else { return }
         movieCardTask = Task {
             defer { movieCardTask = nil }
@@ -1216,19 +1235,21 @@ struct LibraryItemsView: View {
     }
 
     private func removeMovieFromFilteredResults(_ selection: MovieCardSelection) {
-        guard let index = visibleItems.firstIndex(where: { $0.id == selection.itemID }) else { return }
-        let returnsFocus = browseFocus == nil || browseFocus == .title(selection.itemID)
+        guard let visibleIndex = visibleItems.firstIndex(where: { $0.id == selection.itemID }) else { return }
+        let index = movieCards(in: selection.groupID).firstIndex(where: { $0.id == selection.itemID }) ?? visibleIndex
+        let returnsFocus = browseFocus == nil || browseFocus == selection.focus
         cancelBrowseWork()
         items.removeAll { $0.id == selection.itemID }
         // Every following server result shifts one position when the movie leaves this filter.
         nextOffset = max(0, nextOffset - 1)
         guard returnsFocus else { return }
-        let remaining = visibleItems
-        browseFocus = remaining.isEmpty ? .options : .title(remaining[min(index, remaining.count - 1)].id)
+        let remaining = movieCards(in: selection.groupID)
+        browseFocus = remaining.isEmpty ? .options : .title(remaining[min(index, remaining.count - 1)].id, groupID: selection.groupID)
     }
     #endif
 
-    private func browseTile<Content: View>(_ item: MediaItem, @ViewBuilder content: (Bool) -> Content) -> some View {
+    private func browseTile<Content: View>(_ item: MediaItem, groupID: String? = nil,
+                                           @ViewBuilder content: (Bool) -> Content) -> some View {
         #if os(tvOS)
         let scope = searchScope
         let movie = library?.collectionType?.lowercased() == "movies" && scope != nil
@@ -1258,37 +1279,37 @@ struct LibraryItemsView: View {
                 }
             }
             .accessibilityValue(status)
-            .focused($browseFocus, equals: .title(item.id))
+            .focused($browseFocus, equals: .title(item.id, groupID: groupID))
             .onExitCommand(perform: returnsToTVAlphabet ? focusTVAlphabet : nil)
             .contextMenu {
                 if let scope, let movie {
                     if catalogPlayLibraryMovie != nil {
                         let hasBookmark = (movie.userData?.positionTicks ?? 0) > 0 && !watched
                         let title: LocalizedStringKey = hasBookmark ? "Resume" : "Play"
-                        Button(title, systemImage: "play.fill") { startMoviePlayback(movie, scope: scope) }
+                        Button(title, systemImage: "play.fill") { startMoviePlayback(movie, scope: scope, groupID: groupID) }
                             .accessibilityIdentifier("catalog.library.play")
                     }
                     let watchTitle = watched
                         ? LocalizedStringKey("Mark Unwatched") : LocalizedStringKey("Mark Watched")
                     Button(watchTitle, systemImage: watched ? "eye.slash" : "eye") {
-                        updateMovieCard(.watched(!watched), item: movie, scope: scope)
+                        updateMovieCard(.watched(!watched), item: movie, scope: scope, groupID: groupID)
                     }
                     .disabled(movieCardTask != nil)
                     let favoriteTitle = favorite
                         ? LocalizedStringKey("Remove from Favorites") : LocalizedStringKey("Add to Favorites")
                     Button(favoriteTitle, systemImage: favorite ? "heart.fill" : "heart") {
-                        updateMovieCard(.favorite(!favorite), item: movie, scope: scope)
+                        updateMovieCard(.favorite(!favorite), item: movie, scope: scope, groupID: groupID)
                     }
                     .disabled(movieCardTask != nil)
                     if kidsModePolicy.allows(.editLibrary) {
                         Button("Add to Playlist", systemImage: "music.note.list") {
-                            selectMoviePlaylist(for: movie, scope: scope)
+                            selectMoviePlaylist(for: movie, scope: scope, groupID: groupID)
                         }
                         .disabled(movieCardTask != nil)
                     }
                 }
             }
-            .id(item.id)
+            .id(groupID.map { "catalog.library.\($0).item.\(item.id)" } ?? item.id)
         #else
         content(false).id(item.id)
         #endif

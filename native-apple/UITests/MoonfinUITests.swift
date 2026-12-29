@@ -8204,17 +8204,26 @@ final class MoonfinUITests: XCTestCase {
     // library_browse_group_by_test.dart covers genuine decade ordering and missing production years.
     @MainActor
     func testAppleTVJellyfinMovieLibraryGroupsByDecadeAndPreservesPlaybackFocus() async throws {
-        try await verifyAppleTVJellyfinGroupedLibrary(byParentalRating: false)
+        try await verifyAppleTVJellyfinGroupedLibrary(.decade)
     }
 
     // library_browse_group_by_test.dart puts recognized ratings mildest first and unrated titles last.
     @MainActor
     func testAppleTVJellyfinMovieLibraryGroupsByParentalRatingAndPersistsScope() async throws {
-        try await verifyAppleTVJellyfinGroupedLibrary(byParentalRating: true)
+        try await verifyAppleTVJellyfinGroupedLibrary(.rating)
     }
 
+    // library_browse_group_by_test.dart puts a Movie in every matching Genre or Studio.
     @MainActor
-    private func verifyAppleTVJellyfinGroupedLibrary(byParentalRating: Bool) async throws {
+    func testAppleTVJellyfinMovieLibraryGroupsByGenreAndStudio() async throws {
+        try await verifyAppleTVJellyfinGroupedLibrary(.metadata)
+    }
+
+    private enum StockMovieGrouping { case decade, rating, metadata }
+
+    @MainActor
+    private func verifyAppleTVJellyfinGroupedLibrary(_ grouping: StockMovieGrouping) async throws {
+        let byParentalRating = grouping == .rating
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"
         guard let address = environment[prefix + "URL"], let url = URL(string: address), url.host == "127.0.0.1",
@@ -8238,6 +8247,7 @@ final class MoonfinUITests: XCTestCase {
                 let recursive: String
                 let types: String
                 let years: String
+                let fields: String
             }
             struct Event: Decodable, Equatable {
                 let event: String
@@ -8401,6 +8411,26 @@ final class MoonfinUITests: XCTestCase {
             remote.press(.select)
             closeOptions()
         }
+        func switchViewer(_ name: String) {
+            focusTopTab(settings)
+            let accountAction = app.buttons["Switch or Add Account"].firstMatch
+            if !accountAction.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(accountAction.waitForExistence(timeout: timeout), app.debugDescription)
+            let accountRow = app.cells["Switch or Add Account"].firstMatch
+            for _ in 0..<18 where !focused(accountAction) && !focused(accountRow) { remote.press(.down) }
+            XCTAssertTrue(focused(accountAction) || focused(accountRow), app.debugDescription)
+            remote.press(.select)
+            let matchingProfile = NSPredicate(format: "label BEGINSWITH %@", name + ",")
+            let account = app.buttons.matching(matchingProfile).firstMatch
+            let profileRow = app.cells.matching(matchingProfile).firstMatch
+            XCTAssertTrue(account.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<7 where !focused(account) && !focused(profileRow) { remote.press(.down) }
+            for _ in 0..<7 where !focused(account) && !focused(profileRow) { remote.press(.up) }
+            XCTAssertTrue(focused(account) || focused(profileRow), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(account.waitForNonExistence(timeout: timeout), app.debugDescription)
+        }
+
         let headingScope = byParentalRating ? "rating" : "decade"
         let firstHeading = byParentalRating ? "G" : "2010"
         let bookmarkHeading = byParentalRating ? "R" : "1990"
@@ -8414,7 +8444,11 @@ final class MoonfinUITests: XCTestCase {
         let unknown = card(try id("UNKNOWN"))
         let folder = card(try id("FOLDER"))
         let outside = card(outsideID)
-        let libraryName = byParentalRating ? "Rating Archive" : "Decade Archive"
+        let libraryName = switch grouping {
+        case .decade: "Decade Archive"
+        case .rating: "Rating Archive"
+        case .metadata: "Metadata Archive"
+        }
         let independentName = "Other " + libraryName
         openLibrary(libraryName, id: libraryID)
         XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
@@ -8423,6 +8457,99 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(flat.pages.map(\.offset), [0])
         XCTAssertTrue(flat.pages.allSatisfy { $0.parent == "owned" && $0.role == "owner" && $0.authorized && $0.years.isEmpty })
         XCTAssertTrue(flat.details.isEmpty && flat.transport.isEmpty && flat.writes.isEmpty)
+
+        if grouping == .metadata {
+            func groupHeading(_ group: String) -> XCUIElement { app.staticTexts["catalog.library.\(group)"].firstMatch }
+            let repeatedID = try id("NEWEST")
+            let laterID = try id("RESUME")
+            let uncataloguedID = try id("UNKNOWN")
+            func groupedCard(_ group: String, _ itemID: String) -> XCUIElement {
+                element("catalog.library.\(group).item.\(itemID)", in: app)
+            }
+            func hasFocusedCard(in group: String) -> Bool {
+                app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "catalog.library.\(group).item."))
+                    .allElementsBoundByAccessibilityElement.contains(where: focused)
+            }
+            func verifyMembership(first: String, second: String, catchAll: String) async throws {
+                XCTAssertTrue(groupHeading(first).waitForExistence(timeout: timeout), app.debugDescription)
+                let firstCard = groupedCard(first, repeatedID)
+                let secondCard = groupedCard(second, repeatedID)
+                for _ in 0..<8 where !focused(firstCard) {
+                    if hasFocusedCard(in: first) {
+                        remote.press(.left)
+                    } else if hasFocusedCard(in: second) || hasFocusedCard(in: catchAll) {
+                        remote.press(.up)
+                    } else {
+                        remote.press(.down)
+                    }
+                }
+                try await waitForFocus(firstCard)
+                remote.press(.down)
+                try await waitForFocus(secondCard)
+                XCTAssertTrue(groupHeading(second).exists)
+                XCTAssertTrue(groupedCard(second, laterID).exists)
+                let before = try await receipt()
+                remote.press(.select)
+                XCTAssertTrue(play.waitForExistence(timeout: timeout), app.debugDescription)
+                XCTAssertTrue(details.exists)
+                remote.press(.menu)
+                XCTAssertTrue(details.waitForNonExistence(timeout: timeout), app.debugDescription)
+                try await waitForFocus(secondCard)
+                XCTAssertFalse(focused(firstCard), "Back must retain the selected occurrence of the same Movie.")
+                let after = try await receipt()
+                XCTAssertEqual(after.pages, before.pages)
+                remote.press(.down)
+                try await waitForFocus(groupedCard(catchAll, uncataloguedID))
+                XCTAssertTrue(groupHeading(catchAll).exists)
+            }
+            chooseGrouping("Genres")
+            let loaded = try await received("The second raw Movie page must contribute members.") {
+                $0.pages.contains { $0.offset == 60 }
+            }
+            XCTAssertEqual(loaded.pages.map(\.offset), [0, 60])
+            XCTAssertTrue(loaded.pages.allSatisfy {
+                $0.authorized && $0.role == "owner" && $0.parent == "owned" && $0.recursive == "true" && $0.types == "Movie"
+                    && Set($0.fields.split(separator: ",")).isSuperset(of: ["Genres", "Studios"])
+            })
+            try await verifyMembership(first: "genre.Action", second: "genre.Comedy", catchAll: "genre.Other")
+            XCTAssertFalse(groupHeading("genre.Western").exists)
+            chooseGrouping("Studio")
+            try await verifyMembership(first: "studio.A24", second: "studio.Warner Bros.", catchAll: "studio.Unknown")
+            XCTAssertFalse(groupHeading("studio.Outside Studio").exists)
+
+            returnToLibraries(libraryName)
+            openLibrary(independentName, id: independentID)
+            XCTAssertTrue(outside.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(groupHeading("studio.Outside Studio").exists)
+            returnToLibraries(independentName)
+            app.terminate()
+            app.launch()
+            openLibrary(libraryName, id: libraryID)
+            XCTAssertTrue(groupHeading("studio.A24").waitForExistence(timeout: timeout), app.debugDescription)
+            returnToLibraries(libraryName)
+            switchViewer(peerName)
+            openLibrary(libraryName, id: libraryID)
+            XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(groupHeading("studio.A24").exists || groupHeading("genre.Action").exists)
+            returnToLibraries(libraryName)
+            switchViewer(try XCTUnwrap(environment[prefix + "USER"]))
+            openLibrary(libraryName, id: libraryID)
+            XCTAssertTrue(groupHeading("studio.A24").waitForExistence(timeout: timeout), app.debugDescription)
+            chooseGrouping("Parental Rating")
+            XCTAssertTrue(groupHeading("rating.G").waitForExistence(timeout: timeout), app.debugDescription)
+            chooseGrouping("Decade (Year)")
+            XCTAssertTrue(groupHeading("decade.2010").waitForExistence(timeout: timeout), app.debugDescription)
+            chooseGrouping("None")
+            XCTAssertTrue(unknown.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(groupHeading("decade.2010").exists)
+            let final = try await receipt()
+            XCTAssertEqual(final.pages.filter { $0.role == "peer" }.map(\.offset), [0])
+            XCTAssertTrue(final.pages.allSatisfy { $0.authorized && ["owned", "other"].contains($0.parent) })
+            XCTAssertFalse(final.details.isEmpty)
+            XCTAssertTrue(final.details.allSatisfy { $0.item == repeatedID && $0.role == "owner" && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(final.transport.isEmpty && final.writes.isEmpty && final.serverSearches == 0)
+            return
+        }
 
         chooseGrouping(byParentalRating ? "Parental Rating" : "Decade (Year)")
         let grouped = try await received("Grouped mode should load the second owned raw page in normal title order.") {
@@ -8560,26 +8687,6 @@ final class MoonfinUITests: XCTestCase {
         openLibrary(libraryName, id: libraryID)
         XCTAssertTrue(heading(firstHeading).waitForExistence(timeout: timeout), app.debugDescription)
         returnToLibraries(libraryName)
-
-        func switchViewer(_ name: String) {
-            focusTopTab(settings)
-            let accountAction = app.buttons["Switch or Add Account"].firstMatch
-            if !accountAction.waitForExistence(timeout: 2) { remote.press(.select) }
-            XCTAssertTrue(accountAction.waitForExistence(timeout: timeout), app.debugDescription)
-            let accountRow = app.cells["Switch or Add Account"].firstMatch
-            for _ in 0..<18 where !focused(accountAction) && !focused(accountRow) { remote.press(.down) }
-            XCTAssertTrue(focused(accountAction) || focused(accountRow), app.debugDescription)
-            remote.press(.select)
-            let matchingProfile = NSPredicate(format: "label BEGINSWITH %@", name + ",")
-            let account = app.buttons.matching(matchingProfile).firstMatch
-            let profileRow = app.cells.matching(matchingProfile).firstMatch
-            XCTAssertTrue(account.waitForExistence(timeout: timeout), app.debugDescription)
-            for _ in 0..<7 where !focused(account) && !focused(profileRow) { remote.press(.down) }
-            for _ in 0..<7 where !focused(account) && !focused(profileRow) { remote.press(.up) }
-            XCTAssertTrue(focused(account) || focused(profileRow), app.debugDescription)
-            remote.press(.select)
-            XCTAssertTrue(account.waitForNonExistence(timeout: timeout), app.debugDescription)
-        }
 
         switchViewer(peerName)
         openLibrary(libraryName, id: libraryID)
