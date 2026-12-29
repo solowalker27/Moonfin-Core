@@ -35,6 +35,8 @@ TV_EDIT_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                    "testSiriRemoteStandaloneGuideSeriesSaveRefreshesTheExactAiringAndGuide")
 TV_RECORD_SKIPPED_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                              "testSiriRemoteStandaloneGuideRecordsOnlyTheExactSkippedFutureAiring")
+TV_RECORD_ORDINARY_UI_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+                              "testSiriRemoteStandaloneGuideRecordsOnlyTheExactOrdinaryFutureAiring")
 AIRINGS = (
     ("sibling", "Harbor Workshop", "Harbor Opening", 18, 1),
     ("selected", "Harbor Workshop", "Harbor Followup", 43, 2),
@@ -313,14 +315,12 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--edit-series", action="store_true", help="Verify the standalone Guide refreshes after each precise edit.")
     action.add_argument("--record-skipped", action="store_true", help="Verify recording one exact future skipped Guide airing.")
-    action.add_argument("--record-ordinary", action="store_true", help="Verify recording one exact ordinary future iPhone Guide airing.")
+    action.add_argument("--record-ordinary", action="store_true", help="Verify recording one exact ordinary future Guide airing.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     options = parser.parse_args()
     skip_repeat = options.skip_repeat or options.edit_series or options.record_skipped
-    if options.record_ordinary and options.platform != "iphone":
-        parser.error("--record-ordinary requires the iPhone Guide selector")
     records_airing = options.record_skipped or options.record_ordinary
     with fixture(options.receipt.resolve().parent, skip_repeat, options.record_ordinary) as (address, admin, admin_id):
         version = admin.request("/System/Info/Public")["Version"]
@@ -378,6 +378,8 @@ def main():
                 tv_test = TV_EDIT_UI_TEST if options.edit_series else TV_UI_TEST
                 if options.record_skipped:
                     tv_test = TV_RECORD_SKIPPED_UI_TEST
+                if options.record_ordinary:
+                    tv_test = TV_RECORD_ORDINARY_UI_TEST
                 scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], tv_test)
                 env.update({
                     "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_URL"],

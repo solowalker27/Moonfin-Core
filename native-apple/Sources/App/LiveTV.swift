@@ -1043,7 +1043,7 @@ struct LiveTVProgramView: View {
     var watchAccessibilityIdentifier = ""
     #if os(tvOS)
     @FocusState private var standaloneProgramFocused: Bool
-    @State private var recordedSkippedGuideAiring = false
+    @State private var recordedStandaloneGuideAiring = false
     #endif
     @State private var scheduled = false
     @State private var scheduledSeries = false
@@ -1093,7 +1093,7 @@ struct LiveTVProgramView: View {
         List {
             ProgramLabel(program: program)
                 #if os(tvOS)
-                .focusable(closeStandaloneGuide != nil && (recordedSkippedGuideAiring || cancelledGuideTimerID != nil ||
+                .focusable(closeStandaloneGuide != nil && (recordedStandaloneGuideAiring || cancelledGuideTimerID != nil ||
                     updatedGuideProgram.map { $0.seriesTimerID != program.seriesTimerID } == true))
                 .focused($standaloneProgramFocused)
                 #endif
@@ -1363,12 +1363,7 @@ struct LiveTVProgramView: View {
 
     private func recordFutureAiring(_ airing: LiveTVProgram) {
         #if os(iOS) || os(tvOS)
-        #if os(tvOS)
-        let supportsStandaloneRecording = airing.seriesTimerID?.isEmpty == false
-        #else
-        let supportsStandaloneRecording = true
-        #endif
-        if let scope = standaloneRecordingScope, supportsStandaloneRecording {
+        if let scope = standaloneRecordingScope {
             guard !saving, requestedFutureGuideRecording == nil else { return }
             guard scope.authorized(), let target = LiveTVStandaloneGuideFutureRecording(program: airing, channelID: scope.channelID)
             else {
@@ -1405,7 +1400,7 @@ struct LiveTVProgramView: View {
             onGuideRecordingChanged?()
             #if os(tvOS)
             if closeStandaloneGuide != nil {
-                recordedSkippedGuideAiring = true
+                recordedStandaloneGuideAiring = true
                 await Task.yield()
                 if !Task.isCancelled { standaloneProgramFocused = true }
             }
