@@ -843,7 +843,7 @@ The inventory compares the checked-in Flutter app, the native implementation, tr
 
 | Workstream | Current evidence | Remaining before integration |
 | --- | --- | --- |
-| **Jellyfin iPhone Library, Search, and Discover** | Signed iPhone and Apple TV verified both directions for supported Library activity sorts, persistent Favorites and exact return from Details. | Choose the next stock-backed gap in ordinary browsing or title actions. |
+| **Jellyfin Apple TV Random Library sort** | Signed iPhone verified exact scoped Random and filters, repeated raw pages with no duplicate cards, and no redraw on Back. | Verify the same supported Library sort with Siri Remote. |
 | **Jellyfin iPhone album mini-player artwork and controls** | Signed iPhone Minimize, accessory Play/Pause and reopen, background audio, exact Close, and profile change while minimized. The iOS 26.0 visual fallback has separate verification scope. | Verify the remaining compact artwork, Next, and explicit Stop actions. |
 | **Jellyfin iPhone primary text subtitles on manual Episode steps** | Signed iPhone and Apple TV Direct Play and clean HLS carry exact reordered AAC and independent Primary Off, with exact Stop and encoder release where applicable. | Verify carrying an exact selected text subtitle through an eligible successor. Live TV track selection requires a supported tuner route. |
 | **iPhone system playback actions on hardware** | Signed iPhone Direct Play and capped HLS verified one native AirPlay and Close with one-tap reveal. The application-owned toolbar retains signed coverage for the optional timeline, and an error can still close to Details. | Confirm physical receiver selection, Picture in Picture and iPhone hardware rotation. |
