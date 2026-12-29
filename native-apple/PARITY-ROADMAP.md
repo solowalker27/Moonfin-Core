@@ -14,12 +14,14 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | --- | --- | --- |
 | Jellyfin Episode card Go to Series | Audit pinned navigation for independently opened Season and ordinary Series Details | Verify exact authorized parent and preserve native Back and Siri focus. |
 | Jellyfin Apple TV DVR completion during playback | Reuse verified iPhone exact active-recording completion and readback | Verify one Stop and completed Details with the same Siri focus. |
-| Jellyfin Apple TV alternate Movie Details Chapters | Reuse exact edition tags, artwork and source time in native Details | Verify selected-edition image, Play From Chapter and Siri Menu return. |
+| Jellyfin Apple TV in-player Chapter Previews for alternate Movie editions | Audit exact edition images and native AVKit chapter transport | Verify original artwork, source-time Jump and first bare Play/Pause. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Nouveau Details alternate Movie Chapters, `a8ed6a7ba`. Two signed stock checks verified the distinct tagged artwork, one original alternate Direct Play from its own EDL boundary. One Siri Menu sent the Stop and restored the same alternate chapter card. Dedicated resources were retired.
 
 - Jellyfin Apple TV completed DVR Watched actions, `0284c8279`. Two signed stock checks verified exact Mark Watched and Mark Unwatched and stable Siri focus as Restart disappeared. Neighbor and peer data stayed intact, the separate active recording kept growing, and no playback started. Dedicated resources were retired.
 
