@@ -1164,8 +1164,8 @@ final class NativePlayerSession {
     var canStepVideo: Bool { offersVideoSteps && !seeking }
     #endif
 
-    #if os(iOS)
-    var hasExactIPhoneEpisodeChapters: Bool {
+    #if os(iOS) || os(tvOS)
+    var hasExactJellyfinEpisodeChapters: Bool {
         guard let stream, let base = request.serverURL, PlaybackHTTP.sameOrigin(base, stream.url),
               stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame else { return false }
         return navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame

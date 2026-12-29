@@ -333,7 +333,7 @@ struct NativePlayerView: View {
     typealias EpisodeStepRetirement = @MainActor () async -> NativePlayerSession.JellyfinQueueRetirement
     typealias EpisodeStep = (@escaping EpisodeStepRetirement) -> Void
 
-    struct IPhoneEpisodeSteps {
+    struct EpisodeVideoSteps {
         let next: EpisodeStep?
         let previous: EpisodeStep?
         let isCurrent: () -> Bool
@@ -341,7 +341,7 @@ struct NativePlayerView: View {
     }
 
     let onShowQueue: ((QueueSelectionStop?) -> Void)?
-    let iPhoneEpisodeSteps: IPhoneEpisodeSteps?
+    let episodeVideoSteps: EpisodeVideoSteps?
     let tvPlaylistSteps: TVVideoSteps?
     let titleFavorite: PlaybackTitleFavorite?
     let iPhonePlaybackCast: IPhonePlaybackCast?
@@ -385,7 +385,7 @@ struct NativePlayerView: View {
         audiobookFileStopRejected: Bool = false,
         onShowQueue: ((QueueSelectionStop?) -> Void)? = nil,
         tvPlaylistSteps: TVVideoSteps? = nil,
-        iPhoneEpisodeSteps: IPhoneEpisodeSteps? = nil,
+        episodeVideoSteps: EpisodeVideoSteps? = nil,
         titleFavorite: PlaybackTitleFavorite? = nil,
         iPhonePlaybackCast: IPhonePlaybackCast? = nil,
         tvPlaybackCast: PlaybackCast? = nil,
@@ -440,7 +440,7 @@ struct NativePlayerView: View {
         self.audiobookFileStopRejected = audiobookFileStopRejected
         self.onShowQueue = onShowQueue
         self.tvPlaylistSteps = tvPlaylistSteps
-        self.iPhoneEpisodeSteps = iPhoneEpisodeSteps
+        self.episodeVideoSteps = episodeVideoSteps
         self.titleFavorite = titleFavorite
         self.iPhonePlaybackCast = iPhonePlaybackCast
         self.tvPlaybackCast = tvPlaybackCast
@@ -2174,23 +2174,27 @@ struct NativePlayerView: View {
         }
     }
 
-    #if os(iOS)
-    private var activeIPhoneEpisodeSteps: IPhoneEpisodeSteps? {
-        guard UIDevice.current.userInterfaceIdiom == .phone, !synchronized, !hasCompatibilityPlayback,
-              !isPresentingNextUp, castReceiver == nil, !session.player.isExternalPlaybackActive,
-              session.offersVideoSteps, session.hasExactIPhoneEpisodeChapters,
-              let steps = iPhoneEpisodeSteps, steps.isCurrent() else { return nil }
+    #if os(iOS) || os(tvOS)
+    private var activeEpisodeVideoSteps: EpisodeVideoSteps? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, castReceiver == nil,
+              !session.player.isExternalPlaybackActive else { return nil }
+        #endif
+        guard !synchronized, !hasCompatibilityPlayback, !isPresentingNextUp,
+              session.offersVideoSteps, session.hasExactJellyfinEpisodeChapters,
+              let steps = episodeVideoSteps, steps.isCurrent() else { return nil }
         return steps
     }
 
+    #if os(iOS)
     @ViewBuilder private var iPhoneEpisodeStepMenu: some View {
-        if let steps = activeIPhoneEpisodeSteps {
+        if let steps = activeEpisodeVideoSteps {
             Menu {
-                Button("Previous", systemImage: "backward.end", action: stepToPreviousIPhoneChapterOrEpisode)
+                Button("Previous", systemImage: "backward.end", action: stepToPreviousChapterOrEpisode)
                     .accessibilityHint(Text("Go to the previous chapter or episode"))
-                Button("Next", systemImage: "forward.end", action: stepToNextIPhoneChapterOrEpisode)
+                Button("Next", systemImage: "forward.end", action: stepToNextChapterOrEpisode)
                     .accessibilityHint(Text("Go to the next chapter or episode"))
-                    .disabled(nextIPhoneVideoStep(using: steps) == nil)
+                    .disabled(nextEpisodeVideoStep(using: steps) == nil)
             } label: {
                 Label("Chapter and Episode Navigation", systemImage: "forward.end")
                     .labelStyle(.iconOnly)
@@ -2201,13 +2205,15 @@ struct NativePlayerView: View {
         }
     }
 
-    private func nextIPhoneVideoStep(using steps: IPhoneEpisodeSteps) -> PlaybackNavigationMetadata.VideoNextStep? {
+    #endif
+
+    private func nextEpisodeVideoStep(using steps: EpisodeVideoSteps) -> PlaybackNavigationMetadata.VideoNextStep? {
         session.navigation.videoNextStep(at: session.navigationPosition, hasNext: steps.next != nil,
                                           terminalDuration: steps.isAtEnd() ? session.navigationDuration : nil)
     }
 
-    private func stepToPreviousIPhoneChapterOrEpisode() {
-        guard session.canStepVideo, let steps = activeIPhoneEpisodeSteps else { return }
+    private func stepToPreviousChapterOrEpisode() {
+        guard session.canStepVideo, let steps = activeEpisodeVideoSteps else { return }
         revealPlayerActions()
         switch session.navigation.videoPreviousStep(at: session.navigationPosition, hasPrevious: steps.previous != nil) {
         case .seek(let position):
@@ -2217,8 +2223,8 @@ struct NativePlayerView: View {
         }
     }
 
-    private func stepToNextIPhoneChapterOrEpisode() {
-        guard session.canStepVideo, let steps = activeIPhoneEpisodeSteps, let target = nextIPhoneVideoStep(using: steps) else { return }
+    private func stepToNextChapterOrEpisode() {
+        guard session.canStepVideo, let steps = activeEpisodeVideoSteps, let target = nextEpisodeVideoStep(using: steps) else { return }
         revealPlayerActions()
         switch target {
         case .seek(let position):
@@ -2228,6 +2234,9 @@ struct NativePlayerView: View {
         }
     }
 
+    #endif
+
+    #if os(iOS)
     private func standalonePhoneSeriesTrackMemory<Choice>(
         _ remember: @escaping (Choice, ServerSession) -> Void
     ) -> ((Choice) -> Void)? {
@@ -2285,6 +2294,9 @@ struct NativePlayerView: View {
     }
 
     private var tvVideoNextAction: (() -> Void)? {
+        if let steps = activeEpisodeVideoSteps {
+            return nextEpisodeVideoStep(using: steps) == nil ? nil : stepToNextChapterOrEpisode
+        }
         func target(for steps: TVVideoSteps) -> PlaybackNavigationMetadata.VideoNextStep? {
             session.navigation.videoNextStep(at: session.navigationPosition, hasNext: steps.next != nil,
                                               terminalDuration: steps.isAtEnd() ? session.navigationDuration : nil)
@@ -2302,6 +2314,7 @@ struct NativePlayerView: View {
     }
 
     private var tvVideoPreviousAction: (() -> Void)? {
+        if activeEpisodeVideoSteps != nil { return stepToPreviousChapterOrEpisode }
         guard activeTVVideoSteps != nil else { return nil }
         return {
             guard session.canStepVideo, let steps = activeTVVideoSteps else { return }

@@ -20,6 +20,10 @@ NATIVE = Path(__file__).resolve().parents[1]
 BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 DVR = BROWSE["DVR"]
 SERIES = "Signal Steps"
+LIBRARY = "Episode Steps Television"
+TV_SEED = "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinLibraryCardPlaybackViewer"
+TV_TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinEpisodeTransportStepsChaptersAndExactQueue"
+IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinEpisodeTransportStepsChaptersAndExactQueue"
 VIEWER = "episode-steps-viewer"
 TICKS = 10_000_000
 EPISODES = (
@@ -68,7 +72,7 @@ def prepare(address):
     assert not login["User"]["Policy"]["IsAdministrator"]
     owner = login["User"]["Id"]
     viewer.authorization += f', Token="{login["AccessToken"]}"'
-    admin.add_library("Episode Steps Television", "tvshows", "/media")
+    admin.add_library(LIBRARY, "tvshows", "/media")
     admin.request("/Library/Refresh", "POST")
     for _ in range(45):
         indexed = viewer.request(f"/Users/{owner}/Items?Recursive=true&IncludeItemTypes=Episode&Fields=MediaSources")
@@ -94,7 +98,11 @@ def prepare(address):
         records.append({"item": item, "source": source["Id"], "title": title, "chapters": expected_chapters,
                         "opening": int(edits[0].split()[1]) * TICKS, "duration": duration * TICKS})
     series, = {episode["SeriesId"] for episode in episodes.values()}
-    return {"viewer": owner, "series": series, "title": SERIES, "version": version, "episodes": records}, password
+    library, = [entry["Id"] for entry in viewer.request(f"/Users/{owner}/Views")["Items"] if entry["Name"] == LIBRARY]
+    seasons = viewer.request(f"/Shows/{series}/Seasons?UserId={owner}")["Items"]
+    season, = [entry["Id"] for entry in seasons if entry.get("IndexNumber") == 1]
+    return {"viewer": owner, "library": library, "series": series, "season": season, "title": SERIES,
+            "version": version, "episodes": records}, password
 
 
 class EpisodeStepRelay(BROWSE["TVLibraryCardPlaybackRelay"]):
@@ -180,21 +188,23 @@ def run_test(args, address, stock, password):
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
-            "TEST_RUNNER_MOONFIN_EPISODE_STEPS": json.dumps(stock),
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
+            "TEST_RUNNER_" + ("MOONFIN_TV_EPISODE_STEPS" if args.apple_tv else "MOONFIN_EPISODE_STEPS"): json.dumps(stock),
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
         })
+        scheme = "MoonfinNativeTV" if args.apple_tv else "MoonfinNative"
+        selectors = [TV_SEED, TV_TEST] if args.apple_tv else [IPHONE_TEST]
         try:
             subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                            "-scheme", "MoonfinNative", "-destination", f"id={args.device}",
+                            "-scheme", scheme, "-destination", f"id={args.device}",
                             "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
                             "COMPILER_INDEX_STORE_ENABLE=NO", "-derivedDataPath", str(args.derived_data),
                             "-resultBundlePath", str(args.result_bundle),
-                            "-only-testing:MoonfinNativeUITests/PlaybackInformationUITests/"
-                            "testStockIPhoneJellyfinEpisodeTransportStepsChaptersAndExactQueue"], env=environment, check=True)
+                            *("-only-testing:" + selector for selector in selectors)], env=environment, check=True)
             result = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
             ]))
-            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (1, 0, 0)
+            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(selectors), 0, 0)
         finally:
             relay.released.set()
             relay.encoder_released.set()
@@ -206,6 +216,7 @@ def run_test(args, address, stock, password):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
+    parser.add_argument("--apple-tv", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)

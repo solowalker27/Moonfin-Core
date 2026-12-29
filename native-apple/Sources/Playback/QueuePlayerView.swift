@@ -468,7 +468,7 @@ struct QueuePlayerView: View {
                    showsQueue = true
                } : nil,
            tvPlaylistSteps: tvPlaylistSteps(for: request, playbackID: playbackID),
-           iPhoneEpisodeSteps: iPhoneEpisodeSteps(for: request, playbackID: playbackID),
+           episodeVideoSteps: episodeVideoSteps(for: request, playbackID: playbackID),
            titleFavorite: titleFavorite(for: request, playbackID: playbackID),
            iPhonePlaybackCast: iPhonePlaybackCast(for: request, playbackID: playbackID),
            tvPlaybackCast: playbackCast(for: request, playbackID: playbackID),
@@ -1080,9 +1080,12 @@ struct QueuePlayerView: View {
         }
     }
 
-    private func iPhoneEpisodeSteps(for request: PlaybackRequest, playbackID: UUID) -> NativePlayerView.IPhoneEpisodeSteps? {
+    private func episodeVideoSteps(for request: PlaybackRequest, playbackID: UUID) -> NativePlayerView.EpisodeVideoSteps? {
+        #if os(iOS) || os(tvOS)
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, !allowRepeats, !offersNativeQueue,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard !allowRepeats, !offersNativeQueue,
               !kidsModePolicy.enabled, request.isEpisode, request.supportsTimedNextUpPreview,
               request.serverKind == .jellyfin, request.episodeContext != nil, let viewer = episodeBrowserProfile,
               request.matchesServerSession(viewer), request.mediaSourceID == nil || request.mediaSourceID == request.itemID
