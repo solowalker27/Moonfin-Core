@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin iPhone Group Items into Collections | Audit pinned collection collapse preference and exact stock typed Browse behavior | Verify supported flat local opt-in, authorized page membership, independent prefs and exact Collection Details return. |
+| Jellyfin Apple TV Group Items into Collections | Reuse signed exact iPhone collection collapse and native Siri browsing | Verify both typed libraries, saved opt-in, occupied paging and focus after Collection Details. |
 | Jellyfin Apple TV standalone Guide Cancel Recording | Reuse the verified exact iPhone future and in-progress timer path | Verify explicit Siri confirmation, refusal, exact timer readback, Guide focus and unchanged tuner. |
 | Jellyfin iPhone Direct Play with an explicit Subtitles Off choice | Audit canonical compatible Movie negotiation and native AVKit subtitle Off | Verify the exact eligible original source and EDL clock, with native Off and no encoder when stock supports it. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Group Items into Collections, `80098571d`. Three focused signed stock checks verified opt-in for exact local Movie and Series libraries, separate viewer and library settings, 60+1 occupied collapsed pages, exact Collection membership and cached Back. The option is off by default and pauses in Folder View, Genre, filters or search. No admin requests, playback or viewer writes. Dedicated resources were retired.
 
 - Jellyfin iPhone standalone Guide Cancel Recording, `f6a00a4d0`. Signed stock verified pure dismissal, an authorization refusal without a write, two exact selected future and in-progress timer cancellations and confirmed Guide readback. The neighboring timer stayed scheduled and no new tuner or app playback started. Dedicated resources were retired.
 
