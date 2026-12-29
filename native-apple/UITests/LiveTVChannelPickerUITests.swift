@@ -9902,11 +9902,18 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         try await runTVStandaloneGuideSeriesFixture(.createSeries)
     }
 
+    // The same pinned chooser applies to a series episode that is already airing.
+    func testSiriRemoteStandaloneGuideCreatesOnlyTheChosenCurrentSeriesRules() async throws {
+        try await runTVStandaloneGuideSeriesFixture(.createSeries, forCurrentAiring: true)
+    }
+
     private enum TVStandaloneGuideSeriesScenario {
         case cancel, edit, recordSkipped, recordOrdinary, createSeries
     }
 
-    private func runTVStandaloneGuideSeriesFixture(_ scenario: TVStandaloneGuideSeriesScenario) async throws {
+    private func runTVStandaloneGuideSeriesFixture(
+        _ scenario: TVStandaloneGuideSeriesScenario, forCurrentAiring: Bool = false
+    ) async throws {
         struct Stock: Decodable {
             struct Airing: Decodable {
                 let title: String
@@ -9930,6 +9937,7 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let recordsSkipped: Bool?
             let recordsOrdinary: Bool?
             let createsSeries: Bool?
+            let createsCurrentSeries: Bool?
         }
 
         struct Receipt: Decodable {
@@ -9997,7 +10005,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         guard (stock.edits == true) == (scenario == .edit),
               (stock.recordsSkipped == true) == (scenario == .recordSkipped),
               (stock.recordsOrdinary == true) == (scenario == .recordOrdinary),
-              (stock.createsSeries == true) == (scenario == .createSeries) else {
+              (stock.createsSeries == true) == (scenario == .createSeries),
+              (stock.createsCurrentSeries == true) == forCurrentAiring else {
             throw XCTSkip("Run with the matching standalone Jellyfin Guide series fixture scenario.")
         }
         let rulePath = "/LiveTv/SeriesTimers/" + stock.rule
@@ -10042,8 +10051,32 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.hasFocus(control) }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
         }
-        func focus(_ airing: Stock.Airing, moving direction: XCUIRemote.Button) {
-            for _ in 0..<10 where !hasFocus(card(airing)) { remote.press(direction) }
+        func focus(_ airing: Stock.Airing, moving direction: XCUIRemote.Button,
+                   offscreenChannelDirection: XCUIRemote.Button = .down) {
+            if forCurrentAiring {
+                let program = card(airing)
+                if !hasFocus(program) {
+                    let rails = guide.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "liveGuide.channel."))
+                    let target = rails["liveGuide.channel." + airing.channelID].firstMatch
+                    func focusedRail() -> XCUIElement? { rails.allElementsBoundByIndex.first(where: hasFocus) }
+                    for _ in 0..<8 where focusedRail() == nil && !hasFocus(program) { remote.press(.left) }
+                    if let source = focusedRail(), !hasFocus(target) {
+                        let vertical: XCUIRemote.Button
+                        if target.exists {
+                            vertical = target.frame.midY < source.frame.midY ? .up : .down
+                        } else {
+                            vertical = offscreenChannelDirection
+                        }
+                        for _ in 0..<6 where !hasFocus(target) { remote.press(vertical) }
+                        expectFocus(target)
+                    } else if !hasFocus(target) && !hasFocus(program) {
+                        focusGuideChannel(target, in: app, with: remote)
+                    }
+                    for _ in 0..<8 where !hasFocus(program) { remote.press(.right) }
+                }
+            } else {
+                for _ in 0..<10 where !hasFocus(card(airing)) { remote.press(direction) }
+            }
             expectFocus(card(airing))
         }
         func open(_ airing: Stock.Airing) -> XCUIElement {
@@ -10132,6 +10165,8 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             let newOnlyChoice = app.buttons["New Episodes Only"].firstMatch
             let allChoice = app.buttons["All Episodes"].firstMatch
             let notRecordedChoice = app.buttons["Episodes Not Already Recorded"].firstMatch
+            let activeRecording = app.staticTexts["Recording in Progress"].firstMatch
+            let heading = app.cells.containing(.staticText, identifier: "liveGuide.standalone.programHeading").firstMatch
 
             func openChoices() {
                 focusAction(recordSeries)
@@ -10160,6 +10195,9 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 if scheduled {
                     XCTAssertTrue(cancelSingle.exists, app.debugDescription)
                     XCTAssertFalse(skipStatus.exists, app.debugDescription)
+                    if forCurrentAiring {
+                        XCTAssertTrue(activeRecording.waitForExistence(timeout: 10), app.debugDescription)
+                    }
                 } else {
                     XCTAssertTrue(skipStatus.waitForExistence(timeout: 8), app.debugDescription)
                     XCTAssertTrue(record.exists, app.debugDescription)
@@ -10171,6 +10209,13 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                                 scheduled: Bool, details: XCUIElement) async throws {
                 expectSeries(scheduled: scheduled)
                 XCTAssertTrue(details.exists, app.debugDescription)
+                if forCurrentAiring {
+                    let focused = NSPredicate { _, _ in
+                        self.hasFocus(heading) || heading.staticTexts.allElementsBoundByIndex.contains(where: \.hasFocus)
+                    }
+                    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: focused, object: nil)],
+                                                  timeout: 8), .completed, app.debugDescription)
+                }
                 back(details, to: airing)
                 var state = try await receipt()
                 func sawGuideRefresh(_ snapshot: Receipt) -> Bool {
@@ -10203,6 +10248,10 @@ final class LiveTVChannelPickerUITests: XCTestCase {
                 back(reopened, to: airing)
             }
 
+            if forCurrentAiring {
+                let initialRail = guide.buttons["liveGuide.channel." + createNew.channelID].firstMatch
+                XCTAssertTrue(initialRail.waitForExistence(timeout: 8), app.debugDescription)
+            }
             focus(createNew, moving: .right)
             let initial = open(createNew)
             XCTAssertTrue(recordSeries.exists && record.exists, app.debugDescription)
@@ -10245,9 +10294,12 @@ final class LiveTVChannelPickerUITests: XCTestCase {
             selectEpisodeChoice(allChoice)
             try await verifyCreation(createAll, count: 2, newOnly: false, skipRecorded: false, scheduled: true, details: allDetails)
 
-            focus(createNotRecorded, moving: .right)
+            focus(createNotRecorded, moving: .right, offscreenChannelDirection: .up)
             let notRecordedDetails = open(createNotRecorded)
             XCTAssertTrue(cancelSingle.waitForExistence(timeout: 8), app.debugDescription)
+            if forCurrentAiring {
+                XCTAssertTrue(activeRecording.exists, app.debugDescription)
+            }
             XCTAssertFalse(cancelSeries.exists, app.debugDescription)
             openChoices()
             selectEpisodeChoice(notRecordedChoice)

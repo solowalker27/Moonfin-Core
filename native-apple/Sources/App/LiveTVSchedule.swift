@@ -182,7 +182,7 @@ struct LiveTVStandaloneGuideSeries: Hashable {
     }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 struct LiveTVStandaloneGuideCurrentSeries: Hashable {
     let airing: ScheduledLiveTVRecording.Airing
     let end: Date
@@ -477,7 +477,6 @@ extension LiveTVClient {
         return fresh
     }
 
-    #if os(iOS)
     @MainActor
     func createStandaloneCurrentSeries(
         _ target: LiveTVStandaloneGuideCurrentSeries, episodes: SeriesRecordingEpisodes, isCurrent: () -> Bool
@@ -556,7 +555,6 @@ extension LiveTVClient {
         }
         throw unconfirmed
     }
-    #endif
 
     private func verifyCreatedGuideSeriesRule(
         _ linked: LiveTVStandaloneGuideSeries, end: Date?, episodes: SeriesRecordingEpisodes

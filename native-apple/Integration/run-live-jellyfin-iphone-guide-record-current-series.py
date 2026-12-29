@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check current-airing Series Recording in the standalone iPhone Guide against stock Jellyfin."""
+"""Check current-airing Series Recording in the standalone Apple Guide against stock Jellyfin."""
 
 import argparse
 import json
@@ -22,6 +22,8 @@ ACTIVE = SERIES["ACTIVE"]
 DVR = ACTIVE["DVR"]
 TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
         "testStockJellyfinStandaloneGuideCreatesOnlyTheChosenCurrentSeriesRules")
+TV_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+           "testSiriRemoteStandaloneGuideCreatesOnlyTheChosenCurrentSeriesRules")
 CHOICES = {
     "createNew": ("fixture", "DVR Channel", "Telescope Workshop", True, True, True),
     "createAll": ("all", "Garden DVR Channel", "Garden Reports", False, False, False),
@@ -132,7 +134,8 @@ def verify(before, after, events, initial_tunes, final_tunes):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -152,13 +155,15 @@ def main():
                     if line.startswith("Opened tuner channel ")]
 
         initial_tunes = tuner_opens()
-        stock = dict(selected=dict(title=other["Name"], program=other["Id"]),
-                     sibling=dict(title=other["Name"], program=other["Id"]),
-                     other=dict(title=other["Name"], program=other["Id"]),
-                     single=dict(title=single["Name"], program=single["Id"]), rule=before["other"]["rule"]["Id"],
+        def airing_fixture(airing):
+            return dict(title=airing["Name"], episode=airing.get("EpisodeTitle"), program=airing["Id"],
+                        channelID=airing["ChannelId"])
+
+        stock = dict(selected=airing_fixture(other), sibling=airing_fixture(other), other=airing_fixture(other),
+                     single=airing_fixture(single), rule=before["other"]["rule"]["Id"],
                      createsSeries=True, createsCurrentSeries=True)
         for name, (airing, _) in current.items():
-            stock[name] = dict(title=airing["Name"], episode=airing.get("EpisodeTitle"), program=airing["Id"])
+            stock[name] = airing_fixture(airing)
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), SERIES["SeriesCreationRelay"]))
         relay.upstream = urlsplit(address)
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -183,12 +188,21 @@ def main():
             "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_STOCK": json.dumps(stock),
         })
+        scheme, tests = "MoonfinNative", (TEST,)
+        if args.platform == "tvos":
+            scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_TEST)
+            env.update({
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_GUIDE_SERIES_CANCEL_URL"],
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": user,
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
+            })
         try:
             status = subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                 "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                *("-only-testing:" + test for test in tests),
             ], env=env).returncode
         finally:
             after = snapshot(viewer, user, current, other, single)
@@ -201,7 +215,7 @@ def main():
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
             ]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
             verify(before, after, events, initial_tunes, final_tunes)
         return status
 

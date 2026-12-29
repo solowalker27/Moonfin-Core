@@ -1091,9 +1091,7 @@ struct LiveTVProgramView: View {
     #if os(iOS) || os(tvOS)
     private enum GuideSeriesTarget: Hashable {
         case future(ScheduledLiveTVRecording.Airing)
-        #if os(iOS)
         case current(LiveTVStandaloneGuideCurrentSeries)
-        #endif
     }
 
     private struct GuideSeriesCreation: Hashable {
@@ -1538,7 +1536,6 @@ struct LiveTVProgramView: View {
         guideSeriesChoice = nil
         if let scope = standaloneRecordingScope {
             let now = Date.now
-            #if os(iOS)
             if airing.isAiring(at: now) {
                 guard scope.authorized(),
                       let target = LiveTVStandaloneGuideCurrentSeries(program: airing, channelID: scope.channelID, at: now) else {
@@ -1546,9 +1543,7 @@ struct LiveTVProgramView: View {
                     return
                 }
                 guideSeriesChoice = .current(target)
-            }
-            #endif
-            if !airing.isAiring(at: now) {
+            } else {
                 guard scope.authorized(), let start = airing.start, start > now,
                       let target = LiveTVStandaloneGuideFutureRecording(program: airing, channelID: scope.channelID),
                       case .ordinary(let selected) = target else {
@@ -1588,10 +1583,8 @@ struct LiveTVProgramView: View {
             switch creation.target {
             case .future(let airing):
                 return current.isSeries == true && current.seriesTimerID == nil && airing.matches(current)
-            #if os(iOS)
             case .current(let target):
                 return LiveTVStandaloneGuideCurrentSeries(program: current, channelID: scope.channelID, at: .now) == target
-            #endif
             }
         }
 
@@ -1600,10 +1593,8 @@ struct LiveTVProgramView: View {
             switch creation.target {
             case .future(let airing):
                 fresh = try await client.createStandaloneFutureSeries(airing, episodes: creation.episodes, isCurrent: isCurrent)
-            #if os(iOS)
             case .current(let target):
                 fresh = try await client.createStandaloneCurrentSeries(target, episodes: creation.episodes, isCurrent: isCurrent)
-            #endif
             }
             try Task.checkCancellation()
             guard isCurrent() else { return }
