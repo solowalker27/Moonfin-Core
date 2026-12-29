@@ -12,7 +12,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin ordinary playlist and collection card actions | Audit the pinned card menus and exact stock viewer permissions | Verify an authorized missing everyday action with the same native Back. |
+| Jellyfin owned private playlist Rename | Audit exact ordinary-owner stock update and pinned Details action | Verify name only, preserved membership and native Back. |
 | Jellyfin iPhone SyncPlay everyday playback controls | Audit pinned group actions against existing stock reconnect and transport | Verify one confirmed missing user action with exact companion state. |
 | Jellyfin iPhone Secondary Subtitles and preferred language | Audit pinned defaults and reuse exact per-Episode restore | Verify authorized automatic selection, explicit Off and preserved active viewer preference. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
@@ -20,6 +20,8 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Edit Playlist Move Up and Move Down, `10f9d856b`. Four signed stock checks across Move and the directly affected Remove path verified exact ordered readback, stable Siri occurrence focus and nearest surviving Remove focus. Hidden, ambiguous and stale rows issued no move. An ordinary collection write was refused and remains in the admin milestone. Dedicated resources were retired.
 
 - Jellyfin iPhone and Apple TV completed DVR Episode Create and Add, `27512fd11`. Three signed stock checks verified one exact private creation containing only the authorized completed Episode, read-only Verify, peer refusal, and same recording Back. No playback or extra tuner opened. Dedicated resources were retired.
 
