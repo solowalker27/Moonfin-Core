@@ -784,16 +784,24 @@ struct LiveTVGuideFavoriteRow: View {
 
     @State private var coordinator = LiveTVChannelFavoriteCoordinator()
 
+    private var keepsButtonFocusableDuringWrite: Bool {
+        #if os(tvOS)
+        if case .standalone = source { return true }
+        #endif
+        return false
+    }
+
+    private var displayedFavorite: Bool? {
+        if case .confirmed(let current) = coordinator.favorite { return current }
+        // Keep the confirmed label and focus target until the requested change has a readback.
+        if keepsButtonFocusableDuringWrite, case .set? = coordinator.operation,
+           case .awaitingReadback(let requested) = coordinator.favorite { return !requested }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            switch coordinator.favorite {
-            case .unknown:
-                if coordinator.operation != nil {
-                    ProgressView("Loading Channel Favorite")
-                } else {
-                    refreshButton
-                }
-            case .confirmed(let isFavorite):
+            if let isFavorite = displayedFavorite {
                 Button(action: coordinator.select) {
                     if isFavorite {
                         Label("Unfavorite Channel", systemImage: "heart.fill")
@@ -801,11 +809,15 @@ struct LiveTVGuideFavoriteRow: View {
                         Label("Favorite Channel", systemImage: "heart")
                     }
                 }
-                .disabled(coordinator.operation != nil)
+                .disabled(coordinator.operation != nil && !keepsButtonFocusableDuringWrite)
                 .accessibilityIdentifier(source.identifierPrefix + "favoriteChannel")
                 .accessibilityValue(isFavorite ? "Favorite" : "Not a favorite")
-            case .awaitingReadback:
+            } else if case .awaitingReadback = coordinator.favorite {
                 Text("Favorite change pending").foregroundStyle(.secondary)
+                refreshButton
+            } else if coordinator.operation != nil {
+                ProgressView("Loading Channel Favorite")
+            } else {
                 refreshButton
             }
         }
@@ -867,6 +879,15 @@ struct LiveTVGuideView: View {
     @State private var standalonePlaybackEntryChannelID: String?
     @State private var standaloneReturnFocusChannelID: String?
     @State private var standaloneProgram: StandaloneProgramSelection?
+    @State private var pendingFavoriteRemoval: StandaloneFavoriteRemoval?
+    @State private var restoresFavoritesFilterOnReturn = false
+    @FocusState private var focusedGuideFilter: LiveTVGuideFilter?
+
+    private struct StandaloneFavoriteRemoval {
+        let channel: LiveTVItem
+        let accountID: String
+        let window: LiveTVGuideWindow
+    }
 
     private struct StandaloneProgramSelection {
         let channel: LiveTVItem
@@ -1075,6 +1096,7 @@ struct LiveTVGuideView: View {
                 #if os(tvOS)
                 .defaultFocus($recordingsFocused, prefersRecordingShortcutOnReturn, priority: .userInitiated)
                 .focusScope(recordingsShortcutFocus)
+                .onAppear(perform: restoreFavoritesFilterFocus)
                 #endif
             #endif
         }
@@ -1159,6 +1181,18 @@ struct LiveTVGuideView: View {
                 LiveTVSavedRecordingsView(client: client, play: playRecording, watchInPlayer: watchRecordingInPlayer)
             }
         }
+        .onChange(of: focusedTarget) { _, target in
+            if target != nil, restoresFavoritesFilterOnReturn, standaloneProgram == nil {
+                restoreFavoritesFilterFocus()
+            }
+        }
+        .onChange(of: window) { _, _ in
+            if pendingFavoriteRemoval != nil {
+                pendingFavoriteRemoval = nil
+                restoresFavoritesFilterOnReturn = false
+                loadedLineupRevision = nil
+            }
+        }
         .onChange(of: showsGuideRecordings) { wasOpen, isOpen in
             guard wasOpen, !isOpen else { return }
             Task { @MainActor in
@@ -1203,18 +1237,42 @@ struct LiveTVGuideView: View {
     #if os(tvOS)
     private func closeStandaloneProgram() {
         guard let selection = standaloneProgram else { return }
+        if let removal = pendingFavoriteRemoval, removal.channel.id == selection.channel.id,
+           removal.accountID == client.session.accountID, removal.window == window, selection.filter == .favorites {
+            restoresFavoritesFilterOnReturn = true
+        } else {
+            focusedTarget = nil
+        }
         standaloneProgram = nil
-        focusedTarget = nil
         Task { @MainActor in
             await Task.yield()
             guard standaloneProgram == nil, window == selection.window, filter == selection.filter,
-                  authorizesFilteredChannelWatch?() == true,
-                  let page = visiblePage, displayedChannels(in: page).contains(where: { $0.id == selection.channel.id }),
+                  authorizesFilteredChannelWatch?() == true else { return }
+            if restoresFavoritesFilterOnReturn {
+                restoreFavoritesFilterFocus()
+                return
+            }
+            guard let page = visiblePage, displayedChannels(in: page).contains(where: { $0.id == selection.channel.id }),
                   page.cells[selection.channel.id]?.contains(where: {
                       $0.start == selection.start && $0.program?.id == selection.program.id
                   }) == true else { return }
             focusedTarget = .cell(channelID: selection.channel.id, start: selection.start, programID: selection.program.id)
         }
+    }
+
+    private func restoreFavoritesFilterFocus() {
+        guard restoresFavoritesFilterOnReturn, standaloneProgram == nil, filter == .favorites,
+              currentChannelID == nil, authorizesFilteredChannelWatch?() == true,
+              focusedGuideFilter != .favorites else { return }
+        focusedGuideFilter = .favorites
+    }
+
+    private func finishFavoriteRemoval() {
+        guard let removal = pendingFavoriteRemoval else { return }
+        pendingFavoriteRemoval = nil
+        restoresFavoritesFilterOnReturn = false
+        guard removal.accountID == client.session.accountID, removal.window == window else { return }
+        applyConfirmedStandaloneFavorite(removal.channel)
     }
 
     private func restoreStandalonePlaybackFocus() {
@@ -1341,6 +1399,17 @@ struct LiveTVGuideView: View {
         }
     }
 
+    private struct GuideFocusObserver: ViewModifier {
+        let onFocus: () -> Void
+        @Environment(\.isFocused) private var isFocused
+
+        func body(content: Content) -> some View {
+            content.onChange(of: isFocused, initial: true) { _, focused in
+                if focused { onFocus() }
+            }
+        }
+    }
+
     private func tvFilterRail(authorized: @escaping () -> Bool) -> some View {
         let options = tvGuideFilterOptions
         let genres = options.filter { Self.tvGuideGenreOptions.contains($0) }
@@ -1348,6 +1417,7 @@ struct LiveTVGuideView: View {
             ForEach(options.filter { !Self.tvGuideGenreOptions.contains($0) }, id: \.self) { option in
                 Button {
                     guard authorized() else { return }
+                    finishFavoriteRemoval()
                     filter = option
                 } label: {
                     Label {
@@ -1355,10 +1425,16 @@ struct LiveTVGuideView: View {
                     } icon: {
                         Image(systemName: filter == option ? "checkmark.circle.fill" : "circle")
                     }
+                    .modifier(GuideFocusObserver {
+                        if option == .favorites, restoresFavoritesFilterOnReturn, standaloneProgram == nil {
+                            finishFavoriteRemoval()
+                        }
+                    })
                 }
                 .accessibilityLabel(Text(option.title))
                 .accessibilityAddTraits(filter == option ? .isSelected : [])
                 .accessibilityIdentifier("liveGuide.tvFilter." + option.rawValue)
+                .focused($focusedGuideFilter, equals: option)
             }
             if !genres.isEmpty {
                 tvGuideGenreMenu(genres, authorized: authorized)
@@ -1668,9 +1744,15 @@ struct LiveTVGuideView: View {
         if let scope = standaloneRecordingScope(for: channel.id) {
             Button {
                 guard scope.authorized(), standaloneProgram == nil else { return }
+                let removalMatchesChannel = pendingFavoriteRemoval?.channel.id == channel.id
+                finishFavoriteRemoval()
+                guard !removalMatchesChannel || filter != .favorites else { return }
                 standaloneProgram = .init(channel: channel, program: program, start: cell.start, window: window, filter: filter)
             } label: {
                 programCellTitle(program)
+                    .modifier(GuideFocusObserver {
+                        if pendingFavoriteRemoval?.channel.id == channel.id { restoreFavoritesFilterFocus() }
+                    })
             }
         } else {
             legacyProgramLink(program, channel: channel)
@@ -1714,6 +1796,17 @@ struct LiveTVGuideView: View {
               let index = guideChannels?.firstIndex(where: { $0.id == channel.id }),
               var page, page.window == window, page.identity.accountID == client.session.accountID,
               page.confirmFavorite(channel, lineupRevision: currentLineupRevision + 1) else { return }
+        #if os(tvOS)
+        if let selection = standaloneProgram, selection.channel.id == channel.id, selection.window == window,
+           selection.filter == .favorites, filter == .favorites {
+            if !channel.isFavorite {
+                // Keep the hidden entry row until the Guide has regained focus after Menu.
+                pendingFavoriteRemoval = .init(channel: channel, accountID: client.session.accountID, window: window)
+                return
+            }
+            if pendingFavoriteRemoval?.channel.id == channel.id { pendingFavoriteRemoval = nil }
+        }
+        #endif
         guideChannels?[index].userData = channel.userData
         standaloneFavoriteRevision += 1
         loadedLineupRevision = currentLineupRevision

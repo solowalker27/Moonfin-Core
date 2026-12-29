@@ -8263,6 +8263,195 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertEqual(closed.recordingWrites, 0)
     }
 
+    // test/viewmodels/live_tv_guide_view_model_test.dart applies a Favorite change to the selected channel.
+    func testSiriRemoteStockJellyfinStandaloneGuideFavoritesOnlyTheSelectedAiringChannel() async throws {
+        struct Fixture: Decodable {
+            let selected: String
+            let neighbor: String
+            let title: String
+            let channel: String
+            let viewer: String
+        }
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let method: String
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let viewer: String?
+                let favorite: Bool?
+            }
+
+            struct Window: Decodable, Equatable {
+                let start: String
+                let end: String
+            }
+
+            let reads: [Event]
+            let writes: [Event]
+            let guide: [Window]
+            let playback: [Event]
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let url = env["MOONFIN_GUIDE_STOCK_FAVORITE_URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = env["MOONFIN_GUIDE_STOCK_FAVORITE_KEY"], let raw = env["MOONFIN_GUIDE_STOCK_FAVORITE_AIRING"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Apple TV Guide Favorites fixture.")
+        }
+        let stock = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+        let channelPath = "/LiveTv/Channels/" + stock.selected
+        let favoritePath = "/UserFavoriteItems/" + stock.selected
+
+        func receipt(_ phase: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + phase))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        openStandaloneProgramGuide(in: app, with: remote)
+
+        let schedule = app.scrollViews["liveGuide.standalone.schedule"]
+        let guideBar = app.navigationBars["Program Guide"]
+        let selected = schedule.buttons["liveGuide.channel." + stock.selected].firstMatch
+        let neighbor = schedule.buttons["liveGuide.channel." + stock.neighbor].firstMatch
+        let card = schedule.buttons[stock.title + ", " + stock.channel].firstMatch
+        let detail = app.navigationBars[stock.title].firstMatch
+        let button = app.buttons["liveGuide.standalone.favoriteChannel"].firstMatch
+        let favoriteFilter = app.buttons["liveGuide.tvFilter.favorites"]
+        let allFilter = app.buttons["liveGuide.tvFilter.all"]
+        let watch = app.cells["Watch Live"].firstMatch
+
+        func expectFocus(_ element: XCUIElement) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.hasFocus(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription)
+        }
+
+        func actionRow(_ label: String) -> XCUIElement {
+            app.cells.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        }
+
+        func actionHasFocus(_ label: String) -> Bool {
+            hasFocus(button) || hasFocus(actionRow(label))
+        }
+
+        func focusAction(_ label: String) {
+            XCTAssertTrue(actionRow(label).waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<6 where !actionHasFocus(label) { remote.press(.down) }
+            for _ in 0..<6 where !actionHasFocus(label) { remote.press(.up) }
+            XCTAssertTrue(actionHasFocus(label), app.debugDescription)
+        }
+
+        func expectUpdatedAction(_ label: String) {
+            XCTAssertTrue(actionRow(label).waitForExistence(timeout: 8), app.debugDescription)
+            let predicate = NSPredicate { _, _ in actionHasFocus(label) }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: nil)],
+                                          timeout: 8), .completed, app.debugDescription)
+        }
+
+        func focusCard() {
+            XCTAssertTrue(selected.waitForExistence(timeout: 8), app.debugDescription)
+            focusGuideChannel(selected, in: app, with: remote)
+            for _ in 0..<7 where !hasFocus(card) { remote.press(.right) }
+            expectFocus(card)
+        }
+
+        func open(expect label: String) {
+            expectFocus(card)
+            remote.press(.select)
+            XCTAssertTrue(detail.waitForExistence(timeout: 8) && watch.exists, app.debugDescription)
+            XCTAssertTrue(actionRow(label).waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func back(to focused: XCUIElement) {
+            remote.press(.menu)
+            XCTAssertTrue(detail.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(guideBar.exists && schedule.exists, app.debugDescription)
+            expectFocus(focused)
+        }
+
+        func verifyMutation(_ state: Receipt, since before: Receipt, method: String, value: Bool) throws {
+            let writes = state.writes.dropFirst(before.writes.count)
+            XCTAssertEqual(writes.count, 1)
+            let write = try XCTUnwrap(writes.first)
+            XCTAssertEqual(write.method, method)
+            XCTAssertEqual(write.path, favoritePath)
+            XCTAssertTrue(write.authorized && (200..<300).contains(write.status))
+            let reads = state.reads.dropFirst(before.reads.count).filter {
+                $0.path == channelPath && $0.viewer == stock.viewer && $0.authorized && $0.status == 200
+            }
+            XCTAssertTrue(reads.contains { $0.favorite == !value })
+            XCTAssertEqual(reads.last?.favorite, value)
+            XCTAssertTrue(state.playback.isEmpty)
+        }
+
+        focusCard()
+        XCTAssertTrue(neighbor.exists, app.debugDescription)
+        let initial = try await receipt()
+        let window = try XCTUnwrap(initial.guide.first)
+        open(expect: "Favorite Channel")
+        back(to: card)
+        let dismissed = try await receipt()
+        XCTAssertTrue(dismissed.writes.isEmpty && dismissed.playback.isEmpty)
+
+        open(expect: "Favorite Channel")
+        focusAction("Favorite Channel")
+        _ = try await receipt("deny-channel", method: "POST")
+        remote.press(.select)
+        let refusal = app.alerts["Favorite Channel"]
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(refusal.buttons["OK"].firstMatch)
+        remote.press(.select)
+        XCTAssertTrue(refusal.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(actionRow("Favorite Channel").waitForExistence(timeout: 8), app.debugDescription)
+        let denied = try await receipt()
+        XCTAssertTrue(denied.writes.isEmpty && denied.playback.isEmpty)
+        XCTAssertTrue(denied.reads.dropFirst(dismissed.reads.count).contains {
+            $0.path == channelPath && $0.viewer == stock.viewer && $0.status == 403 && $0.authorized
+        })
+
+        _ = try await receipt("allow-channel", method: "POST")
+        focusAction("Favorite Channel")
+        remote.press(.select)
+        expectUpdatedAction("Unfavorite Channel")
+        let added = try await receipt()
+        try verifyMutation(added, since: denied, method: "POST", value: true)
+        back(to: card)
+        selectStandaloneGuideFavorites(from: selected, in: app, with: remote)
+        XCTAssertTrue(selected.exists && neighbor.exists, app.debugDescription)
+
+        focusCard()
+        open(expect: "Unfavorite Channel")
+        focusAction("Unfavorite Channel")
+        remote.press(.select)
+        expectUpdatedAction("Favorite Channel")
+        back(to: favoriteFilter)
+        XCTAssertTrue(favoriteFilter.isSelected && neighbor.exists && !selected.exists, app.debugDescription)
+        let removed = try await receipt()
+        try verifyMutation(removed, since: added, method: "DELETE", value: false)
+
+        remote.press(.left)
+        expectFocus(allFilter)
+        remote.press(.select)
+        XCTAssertTrue(allFilter.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        focusCard()
+        open(expect: "Favorite Channel")
+        back(to: card)
+
+        let final = try await receipt()
+        XCTAssertEqual(final.writes.count, 2)
+        XCTAssertTrue(final.playback.isEmpty)
+        XCTAssertTrue(final.guide.allSatisfy { $0 == window })
+    }
+
     func testSiriRemoteStandaloneFavoritesLoadsOnlyTheConfirmedOffPageChannel() async throws {
         let url = try seededGuideFixture()
         continueAfterFailure = false

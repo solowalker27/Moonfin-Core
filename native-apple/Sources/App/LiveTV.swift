@@ -1158,7 +1158,7 @@ struct LiveTVProgramView: View {
             if let guideWatch, program.channelID == guideWatch.channelID {
                 LiveTVGuideFavoriteRow(client: client, source: .player(guideWatch, onGuideFavoriteChanged))
             }
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if let scope = standaloneRecordingScope, scope.authorized(), program.channelID == scope.channelID {
                 LiveTVGuideFavoriteRow(client: client, source: .standalone(scope, onStandaloneGuideFavoriteChanged))
             }

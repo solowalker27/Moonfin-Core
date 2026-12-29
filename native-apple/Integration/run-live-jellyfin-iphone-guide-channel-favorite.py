@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify a Jellyfin channel Favorite from the native standalone iPhone Guide."""
+"""Verify a Jellyfin channel Favorite from the native standalone Apple Guide."""
 
 import argparse
 from contextlib import ExitStack
@@ -23,6 +23,8 @@ ACTIVE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-active-recor
 BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
         "testStockJellyfinStandaloneGuideFavoritesOnlyTheSelectedAiringChannel")
+TV_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
+           "testSiriRemoteStockJellyfinStandaloneGuideFavoritesOnlyTheSelectedAiringChannel")
 TARGET = "A Favorite Fixture Channel"
 NEIGHBOR = "B Favorite Neighbor Channel"
 TITLE = "Favorite Fixture Airing"
@@ -150,7 +152,8 @@ class FixtureRelay(BROWSE["LibraryRelay"]):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Dedicated iPhone simulator identifier.")
+    parser.add_argument("device", help="Dedicated simulator identifier.")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -188,12 +191,21 @@ def main():
             "TEST_RUNNER_MOONFIN_GUIDE_STOCK_FAVORITE_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_GUIDE_STOCK_FAVORITE_AIRING": json.dumps(target),
         })
+        scheme, tests = "MoonfinNative", (TEST,)
+        if args.platform == "tvos":
+            scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_TEST)
+            env.update({
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_URL": env["TEST_RUNNER_MOONFIN_GUIDE_STOCK_FAVORITE_URL"],
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_USER_ID": viewer_id,
+                "TEST_RUNNER_MOONFIN_ACTIVE_DVR_TOKEN": token,
+            })
         try:
             status = subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                 "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                *("-only-testing:" + test for test in tests),
             ], env=env).returncode
         finally:
             after = snapshot(viewer, viewer_id, peer, peer_id, target)
@@ -205,7 +217,7 @@ def main():
             result = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
             ]))
-            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (1, 0, 0)
+            assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(tests), 0, 0)
             assert after == before and not relay.receipt["playback"]
             assert [event["method"] for event in relay.receipt["writes"]] == ["POST", "DELETE"]
         return status
