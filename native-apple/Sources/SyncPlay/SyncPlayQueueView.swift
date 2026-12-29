@@ -28,6 +28,7 @@ struct SyncPlayQueueView: View {
                     get: { coordinator.ignoreWait },
                     set: { send(.ignoreWait($0)) }
                 ))
+                .disabled(coordinator.changingIgnoreWait)
                 .accessibilityIdentifier("syncPlay.queue.ignoreWait")
             }
             Section("Items") {

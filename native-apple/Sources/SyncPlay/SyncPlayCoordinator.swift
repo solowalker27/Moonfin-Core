@@ -18,6 +18,7 @@ final class SyncPlayCoordinator {
     private(set) var changingMembership = false
     private(set) var isReconnecting = false
     private(set) var ignoreWait = false
+    private(set) var changingIgnoreWait = false
     private(set) var queueTitles: [String: String] = [:]
     var error: String?
 
@@ -210,14 +211,38 @@ final class SyncPlayCoordinator {
     }
 
     func perform(_ request: SyncPlayRequest) async {
-        guard let groupID = group?.id, !isReconnecting, playbackDeparture == nil else { return }
+        guard group != nil, !isReconnecting, playbackDeparture == nil else { return }
         do {
-            _ = try await client.send(request)
-            if case .ignoreWait(let enabled) = request, group?.id == groupID { ignoreWait = enabled }
+            if case .ignoreWait(let enabled) = request {
+                try await setIgnoreWait(enabled)
+            } else {
+                _ = try await client.send(request)
+            }
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    func setIgnoreWait(_ enabled: Bool) async throws {
+        guard let groupID = group?.id, !isReconnecting, !changingMembership,
+              playbackDeparture == nil, !changingIgnoreWait, ignoreWait != enabled else {
+            throw CancellationError()
+        }
+        let attempt = membershipAttempt
+        changingIgnoreWait = true
+        defer { changingIgnoreWait = false }
+
+        var failure: (any Error)?
+        do {
+            _ = try await client.send(.ignoreWait(enabled))
+        } catch {
+            failure = error
+        }
+        guard group?.id == groupID, membershipAttempt == attempt, !isReconnecting,
+              !changingMembership, playbackDeparture == nil else { throw CancellationError() }
+        if let failure { throw failure }
+        ignoreWait = enabled
     }
 
     func finished(_ completed: SyncPlaySelection) async {

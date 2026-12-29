@@ -383,6 +383,206 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["SyncPlay"].waitForExistence(timeout: 8), app.debugDescription)
     }
 
+    // The pinned player switch retains the confirmed per-member preference across sheet reopen.
+    func testStockJellyfinConfirmsIgnoreWaitForOnlyTheCurrentSyncPlayMember() async throws {
+        struct Receipt: Decodable {
+            struct StockGroup: Decodable {
+                let id: String
+                let participants: [String]
+                let state: String
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "GroupId", participants = "Participants", state = "State"
+                }
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let occurrence: String?
+                let ignoreWait: Bool?
+            }
+
+            let id: String
+            let name: String
+            let item: String
+            let owner: String
+            let guest: String
+            let events: [Event]
+            let stock: StockGroup
+            let otherWrites: [String]
+
+            var changes: [Event] { events.filter { $0.path == "/SyncPlay/SetIgnoreWait" } }
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var progress: [Event] { events.filter { $0.path == "/Sessions/Playing/Progress" } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_SYNCPLAY_IGNORE_WAIT_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_SYNCPLAY_IGNORE_WAIT_PASSWORD"], let key = env["MOONFIN_SYNCPLAY_IGNORE_WAIT_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin Ignore Wait owner and JoinGroups viewer.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var current = try await state()
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                current = try await state()
+            }
+            XCTAssertTrue(predicate(current), description)
+            return current
+        }
+
+        let initial = try await state()
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], initial.guest),
+                              (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(text)
+        }
+        app.buttons["login.signIn"].tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let skipSave = app.buttons["Not Now"]
+        if skipSave.waitForExistence(timeout: 3) { skipSave.tap() }
+        let homeGroup = app.navigationBars["Home"].buttons["syncPlay.home"]
+        XCTAssertTrue(homeGroup.waitForExistence(timeout: 8), app.debugDescription)
+        let groups = app.navigationBars["SyncPlay"]
+        for _ in 0..<3 where !groups.exists {
+            let frame = homeGroup.frame
+            XCTAssertTrue(app.frame.contains(frame) && !frame.isEmpty, app.debugDescription)
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+            if groups.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(groups.exists, app.debugDescription)
+        let join = app.buttons["syncPlay.join." + initial.id]
+        XCTAssertTrue(join.waitForExistence(timeout: 8), app.debugDescription)
+        join.tap()
+        _ = try await observed("The separate stock owner and exact JoinGroups viewer belong to the same group.") {
+            $0.stock.id == initial.id && Set($0.stock.participants) == Set([initial.owner, initial.guest])
+        }
+        _ = try await state("start")
+
+        let group = app.buttons["syncPlay.player.group"]
+        let sheet = app.navigationBars["SyncPlay Group"]
+        let toggle = app.switches["syncPlay.player.ignoreWait"]
+        let error = app.staticTexts["syncPlay.player.ignoreWaitError"]
+        let position = app.sliders["syncPlay.transport.position"]
+        let done = sheet.buttons["Done"]
+        XCTAssertTrue(group.waitForExistence(timeout: 20), app.debugDescription)
+        let initialPlayback = try await observed("The authorized iPhone player is paused at eight seconds for the exact occurrence.") {
+            $0.starts.count == 1 && $0.progress.contains {
+                $0.authorized && $0.item == initial.item && $0.paused == true && $0.ticks == 80_000_000
+            } && $0.events.contains { $0.path == "/SyncPlay/Ready" && $0.authorized && $0.occurrence != nil }
+        }
+        let session = try XCTUnwrap(initialPlayback.starts.first?.session)
+        _ = try await state("prepare-paused")
+        let playing = try await observed("The stock owner paused the exact fixture before the guest changes its policy.") {
+            $0.stock.state == "Paused" && $0.progress.last?.authorized == true && $0.progress.last?.paused == true
+        }
+        let pausedTicks = try XCTUnwrap(playing.progress.last?.ticks)
+        XCTAssertLessThan(abs(pausedTicks - 80_000_000), 20_000_000)
+        let expectedUsers = Set([initial.owner, initial.guest])
+
+        func expectToggle(_ value: String) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                toggle.exists && toggle.isEnabled && toggle.value as? String == value
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 6), .completed, app.debugDescription)
+        }
+
+        func openGroup(confirmedValue: String) {
+            group.tap()
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Group, " + initial.name].exists, app.debugDescription)
+            expectToggle(confirmedValue)
+        }
+
+        func closeGroup() {
+            done.tap()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 8) && position.exists, app.debugDescription)
+        }
+
+        func expectSamePlayback(_ receipt: Receipt) {
+            XCTAssertEqual(receipt.stock.id, initial.id)
+            XCTAssertEqual(Set(receipt.stock.participants), expectedUsers)
+            XCTAssertEqual(receipt.stock.state, playing.stock.state)
+            XCTAssertTrue(receipt.otherWrites.isEmpty)
+            XCTAssertEqual(receipt.starts.count, 1)
+            XCTAssertFalse(receipt.progress.isEmpty)
+            let settledReports = receipt.progress.dropFirst(playing.progress.count - 1)
+            XCTAssertTrue(settledReports.allSatisfy {
+                $0.item == initial.item && $0.session == session && $0.paused == true
+                    && abs(($0.ticks ?? 0) - pausedTicks) < 2_500_000
+            })
+        }
+
+        func tapSwitchThumb() {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.89, dy: 0.5)).tap()
+        }
+
+        openGroup(confirmedValue: "0")
+        let baseline = try await state("hold-enable")
+        XCTAssertTrue(baseline.changes.isEmpty)
+        expectSamePlayback(baseline)
+
+        tapSwitchThumb()
+        let held = try await observed("Stock accepted one authenticated ON request before its acknowledgement reached the app.") {
+            $0.changes.contains { $0.authorized && $0.ignoreWait == true && $0.status == 204 }
+        }
+        XCTAssertEqual(held.changes.count, 1)
+        XCTAssertTrue(toggle.exists && !toggle.isEnabled && toggle.value as? String == "0", app.debugDescription)
+        tapSwitchThumb()
+        let afterDuplicateTap = try await state("release-enable")
+        XCTAssertEqual(afterDuplicateTap.changes.count, 1)
+        expectToggle("1")
+        closeGroup()
+        openGroup(confirmedValue: "1")
+        expectSamePlayback(try await state())
+
+        _ = try await state("deny-disable")
+        tapSwitchThumb()
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        expectToggle("1")
+        let refused = try await state()
+        XCTAssertEqual(refused.changes.map(\.status), [204, 403])
+        XCTAssertEqual(refused.changes.compactMap(\.ignoreWait), [true, false])
+        expectSamePlayback(refused)
+
+        _ = try await state("allow-disable")
+        tapSwitchThumb()
+        expectToggle("0")
+        XCTAssertFalse(error.exists, app.debugDescription)
+        closeGroup()
+        openGroup(confirmedValue: "0")
+        closeGroup()
+        let final = try await state("finish")
+        XCTAssertEqual(final.changes.map(\.status), [204, 403, 204])
+        XCTAssertEqual(final.changes.compactMap(\.ignoreWait), [true, false, false])
+        XCTAssertTrue(final.changes.allSatisfy(\.authorized))
+        expectSamePlayback(final)
+    }
+
     private func openVideo() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-resumePlayback", "NO", "-videoPlaybackTimeLayoutByProfile", "{}"]

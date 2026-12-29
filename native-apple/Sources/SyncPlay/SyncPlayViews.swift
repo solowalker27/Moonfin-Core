@@ -236,6 +236,7 @@ private struct SyncPlayPlayerGroupView: View {
     let playback: SyncPlayPlayback
     let player: NativePlayerSession
     @State private var leaveError: String?
+    @State private var ignoreWaitError: String?
 
     private var coordinator: SyncPlayCoordinator { playback.coordinator }
 
@@ -252,9 +253,15 @@ private struct SyncPlayPlayerGroupView: View {
                     Section {
                         Toggle("Don’t Wait for This Device", isOn: Binding(
                             get: { coordinator.ignoreWait },
-                            set: { value in Task { await coordinator.perform(.ignoreWait(value)) } }
+                            set: { value in Task { await updateIgnoreWait(value) } }
                         ))
+                        .disabled(coordinator.changingIgnoreWait)
                         .accessibilityIdentifier("syncPlay.player.ignoreWait")
+                        if let ignoreWaitError {
+                            Text(ignoreWaitError)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("syncPlay.player.ignoreWaitError")
+                        }
                     }
                     Section {
                         Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
@@ -281,6 +288,16 @@ private struct SyncPlayPlayerGroupView: View {
             if !coordinator.changingMembership { dismiss() }
         }
         #endif
+    }
+
+    private func updateIgnoreWait(_ enabled: Bool) async {
+        ignoreWaitError = nil
+        do {
+            try await coordinator.setIgnoreWait(enabled)
+        } catch is CancellationError {
+        } catch {
+            ignoreWaitError = error.localizedDescription
+        }
     }
 
     private func leave() async {
