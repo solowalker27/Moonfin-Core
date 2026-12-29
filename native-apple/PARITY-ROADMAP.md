@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin iPhone Libraries Settings collection default | Audit the pinned Settings entry and native per-library saved value | Verify a default-off profile setting and existing per-library choices with exact authorized paging. |
-| Jellyfin iPhone standalone Guide series rule cancellation and refresh | Audit the pinned direct action and existing native Series Settings path | Verify authorized exact series, confirmation, fresh Guide state and unaffected one-time timers. |
+| Jellyfin Apple TV standalone Guide series rule cancellation | Reuse signed exact iPhone rule ownership and the native Guide route | Verify confirmation, refusal, exact rule and airing readback, unaffected timers and the same Siri focus. |
 | Jellyfin iPhone Direct Play with explicit external SRT | Audit a same-source secure native caption startup | Verify the exact selected sidecar renders on a compatible original with Automatic audio and exact EDL, with safe fallback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone standalone Guide series rule cancellation, `fe5d69012`. Signed stock verified inert dismissal, a refused exact rule read without writes, one confirmed cancellation of the selected series rule, and refreshed two related airings. The unrelated series and independent one-time timer stayed scheduled and no playback started. Dedicated resources were retired.
 
 - Jellyfin Apple TV Direct Play with explicit Subtitles Off, `edbbe496e`. Four signed stock checks verified real forced caption suppression, unchanged Automatic audio, exact compatible original EDL at second 4 without HLS, and incompatible server Off after confirmed unused encoder release. The shared arm64 iOS app compiled. Dedicated resources were retired.
 
