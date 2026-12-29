@@ -1307,6 +1307,8 @@ Run `python3 native-apple/Integration/run-live-jellyfin-library-browse-search.py
 
 Use `--iphone-search-movie-context` with a fresh result and receipt for local Jellyfin Movie results in iPhone Search. The signed stock case opens and dismisses the native context menu without requesting Details or playback. Play starts the exact fresh Movie at zero. Resume starts the other Movie's authorized source at the signed-in viewer's eighteen-second bookmark. Each native Close stops its original session and returns to the same query and result. An ordinary tap still opens Details, and the fixture reads back the other viewer's unchanged bookmark. The focused scope test also covers Person, demo, another profile, restricted mode and other supported providers.
 
+Use `--tv-search-movie-context` for the Apple TV version. Hold Select on a focused local Jellyfin Movie. Menu dismisses the native action without requesting Details or playback. Play or Resume delivers the exact Movie and bookmark, including when a neighboring movie matches the same query. Menu closes the player and returns focus to the exact result in Movies. A short Select still opens Details. The fixture verifies a Person result does not offer the Movie action and reads back the other viewer's unchanged bookmark.
+
 The demo test `PlaybackInformationUITests/testLocalPlaybackShowsNativeStreamInformation` exercises the same touch path without a server. `PlaybackChromeUITests` covers ordinary idle hiding and paused controls.
 
 ## Native streaming quality

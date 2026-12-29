@@ -823,7 +823,7 @@ struct MoonfinLibraryShell: View {
                                   initialDetailStyle: preferredDetailStyle,
                                   detail: detail, remote: searchRemote, remoteEnabled: remoteControlActive,
                                   notifiedItem: notifiedItem(for: .search), canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
-                    SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
+                    makeSearchView(open: open)
                 }
                 .task { if selectedTab == .search { initialFederatedItem = nil } }
             }
@@ -835,15 +835,14 @@ struct MoonfinLibraryShell: View {
         #endif
     }
 
-    #if os(iOS)
     private func makeSearchView(open: @escaping (MediaItem) -> Void) -> SearchView {
         var search = SearchView(catalog: catalog, accounts: accounts, open: open, remoteInput: remoteSearchInput)
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            search.playMovieFromSearch = { intent in await playAuthorizedCatalogMovie(intent) }
-        }
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return search }
+        #endif
+        search.playMovieFromSearch = { intent in await playAuthorizedCatalogMovie(intent) }
         return search
     }
-    #endif
 
     private func canOpenNotificationLibraryItem(_ request: NotifiedLibraryItem) -> Bool {
         accounts.active == request.session && session == request.session

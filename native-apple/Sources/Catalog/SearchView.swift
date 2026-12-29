@@ -6,22 +6,24 @@ struct SearchView: View {
     let open: (MediaItem) -> Void
     var remoteInput: RemoteSearchInput? = nil
     var requestsFirstScope: SeerrAccountScope? = nil
-    @Environment(\.kidsModePolicy) private var kidsModePolicy
-    #if os(iOS)
     var playMovieFromSearch: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
+    @Environment(\.kidsModePolicy) private var kidsModePolicy
+    @AppStorage("resumePlayback") private var resumePlayback = true
+    @State private var moviePlaybackTask: Task<Void, Never>?
+    #if os(iOS)
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
-    @AppStorage("resumePlayback") private var resumePlayback = true
     @State private var voiceSearch = NativeVoiceSearch.make()
-    @State private var moviePlaybackTask: Task<Void, Never>?
     #endif
     #if os(tvOS)
     @Environment(\.catalogIsAtRoot) private var atCatalogRoot
     @Environment(\.quickLookRouter) private var quickLookRouter
+    @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @FocusState private var focusedResult: NativeSearchSections.Match.ID?
     @FocusState private var focusedCategory: ResultCategory?
     @Namespace private var jellyfinCategoryFocus
     @State private var jellyfinReturnFocus: JellyfinReturnFocus?
+    @State private var jellyfinPlaybackReturnFocus: JellyfinReturnFocus?
     @State private var typedSuggestions: (request: JellyfinSuggestionRequest, names: [String])?
     #endif
     @State private var query = ""
@@ -138,6 +140,7 @@ struct SearchView: View {
     private struct JellyfinReturnFocus {
         let result: NativeSearchSections.Match.ID
         let query: SearchQuery
+        let category: ResultCategory?
         let session: ServerSession
         let profileRevision: UUID
         var leftResults = false
@@ -149,6 +152,14 @@ struct SearchView: View {
         atCatalogRoot && activeJellyfinSession != nil && requestsFirstScope == nil
         #else
         false
+        #endif
+    }
+
+    private var movieContextIsAtSearchRoot: Bool {
+        #if os(tvOS)
+        atCatalogRoot && !tvPlaybackIsPresented
+        #else
+        true
         #endif
     }
 
@@ -307,6 +318,7 @@ struct SearchView: View {
             if requestsFirstScope == nil || previous.term != current.term { categorySelection = nil }
             #if os(tvOS)
             jellyfinReturnFocus = nil
+            jellyfinPlaybackReturnFocus = nil
             #endif
         }
         #if os(tvOS)
@@ -317,6 +329,15 @@ struct SearchView: View {
             guard !Task.isCancelled, jellyfinResultToRestore(in: selectedGroups) == returningResult else { return }
             focusedResult = returningResult
             jellyfinReturnFocus = nil
+        }
+        .task(id: tvPlaybackIsPresented) {
+            guard let focus = jellyfinPlaybackReturnFocus else { return }
+            focusedResult = nil
+            guard !tvPlaybackIsPresented else { return }
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            jellyfinPlaybackReturnFocus = nil
+            focusedResult = jellyfinResultToRestore(focus, in: selectedGroups)
         }
         #endif
         .task {
@@ -338,12 +359,10 @@ struct SearchView: View {
             #endif
             remember(term)
         }
-        #if os(iOS)
-        .onDisappear {
-            voiceSearch.cancel()
-            moviePlaybackTask?.cancel()
-        }
+        .onDisappear { moviePlaybackTask?.cancel() }
         .onChange(of: accounts.activeProfileRevision) { moviePlaybackTask?.cancel() }
+        #if os(iOS)
+        .onDisappear { voiceSearch.cancel() }
         .onChange(of: accounts.active) { _, _ in
             if voiceSearch.phase.isRunning { query = "" }
             voiceSearch.cancel()
@@ -530,13 +549,9 @@ struct SearchView: View {
 
     private func resultTile(_ match: NativeSearchSections.Match) -> some View {
         let foreignSession = match.session.flatMap { $0.accountID == accountID ? nil : $0 }
-        #if os(iOS)
-        let offersMovieContext = playMovieFromSearch != nil && match.offersMovieContextPlayback(
+        let offersMovieContext = playMovieFromSearch != nil && movieContextIsAtSearchRoot && match.offersMovieContextPlayback(
             active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy
         )
-        #else
-        let offersMovieContext = false
-        #endif
         return VStack(alignment: .leading, spacing: 4) {
             MediaTile(catalog: foreignSession.map(CatalogModel.init(session:)) ?? catalog, item: match.item,
                       boundsArtworkInteraction: offersMovieContext) { item in
@@ -548,7 +563,7 @@ struct SearchView: View {
                     if let session = match.session, session.kind == .jellyfin,
                        session == accounts.active, session == catalog.server?.session,
                        quickLookRouter?.style.opensQuickLook(for: item.type) != true {
-                        jellyfinReturnFocus = .init(result: match.id, query: searchQuery, session: session,
+                        jellyfinReturnFocus = .init(result: match.id, query: searchQuery, category: categorySelection, session: session,
                                                     profileRevision: accounts.activeProfileRevision)
                     }
                     #endif
@@ -559,12 +574,10 @@ struct SearchView: View {
             .focused($focusedResult, equals: match.id)
             #endif
             .accessibilityHint(match.session?.serverName ?? match.item.metadata)
-            #if os(iOS)
             .contentShape(offersMovieContext ? .interaction : [], Rectangle())
             .contextMenu {
                 if offersMovieContext { movieContextAction(for: match) }
             }
-            #endif
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
                     .font(.caption)
@@ -575,7 +588,6 @@ struct SearchView: View {
         }
     }
 
-    #if os(iOS)
     @ViewBuilder private func movieContextAction(for match: NativeSearchSections.Match) -> some View {
         if let playMovieFromSearch, let session = match.session {
             let movie = catalog.resolved(match.item)
@@ -587,21 +599,30 @@ struct SearchView: View {
             Button(title, systemImage: "play.fill") {
                 guard moviePlaybackTask == nil else { return }
                 let intent = NativeMediaBarActivation.Intent(item: movie, accountID: session.accountID, source: .libraryMovie) {
-                    accounts.activeProfileRevision == revision && !accounts.kidsMode.isEnabled
+                    movieContextIsAtSearchRoot && accounts.activeProfileRevision == revision && !accounts.kidsMode.isEnabled
                         && match.offersMovieContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
                         && searchQuery == request && loadedQuery == request && categorySelection == category
                         && responses[.titles]?.matches.contains(where: { $0.id == match.id }) == true
                 }
                 guard intent.eligible(policy: kidsModePolicy) else { return }
+                #if os(tvOS)
+                jellyfinPlaybackReturnFocus = .init(result: match.id, query: request, category: category,
+                                                     session: session, profileRevision: revision)
+                #endif
                 moviePlaybackTask = Task {
                     defer { moviePlaybackTask = nil }
-                    if await playMovieFromSearch(intent) { remember(request.term) }
+                    if await playMovieFromSearch(intent) {
+                        remember(request.term)
+                    } else {
+                        #if os(tvOS)
+                        jellyfinPlaybackReturnFocus = nil
+                        #endif
+                    }
                 }
             }
             .accessibilityIdentifier("catalog.search.movie.play.\(movie.id)")
         }
     }
-    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {
@@ -659,8 +680,13 @@ struct SearchView: View {
     }
 
     private func jellyfinResultToRestore(in groups: [NativeSearchSections.Group]) -> NativeSearchSections.Match.ID? {
-        guard let focus = jellyfinReturnFocus, focus.leftResults, atCatalogRoot,
-              focus.query == searchQuery, focus.session == accounts.active, focus.session == catalog.server?.session,
+        guard let focus = jellyfinReturnFocus, focus.leftResults else { return nil }
+        return jellyfinResultToRestore(focus, in: groups)
+    }
+
+    private func jellyfinResultToRestore(_ focus: JellyfinReturnFocus, in groups: [NativeSearchSections.Group]) -> NativeSearchSections.Match.ID? {
+        guard atCatalogRoot, focus.query == searchQuery, focus.category == categorySelection,
+              focus.session == accounts.active, focus.session == catalog.server?.session,
               focus.profileRevision == accounts.activeProfileRevision,
               groups.contains(where: { $0.matches.contains(where: { $0.id == focus.result }) }) else { return nil }
         return focus.result
