@@ -30,6 +30,8 @@ TV_LIBRARY_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                    "testStockJellyfinAppleTVLibraryHidesOnlyTheExactBookmarkedMovieFromHome")
 IPHONE_EPISODE_DETAILS_TEST = ("MoonfinNativeUITests/PlaybackInformationUITests/"
                                "testStockJellyfinIPhoneEpisodeDetailsHidesOnlyTheSelectedSeriesActivity")
+TV_EPISODE_DETAILS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                           "testStockJellyfinAppleTVEpisodeDetailsHidesOnlyTheFocusedSeriesActivity")
 
 
 def add_movies(stock, viewer, other, *, library=False):
@@ -129,13 +131,11 @@ def main():
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     routes = parser.add_mutually_exclusive_group()
     routes.add_argument("--library", action="store_true", help="Exercise exact Movie Library activity instead of Search.")
-    routes.add_argument("--episode-details", action="store_true", help="Exercise the iPhone Series and Season Episode menus.")
+    routes.add_argument("--episode-details", action="store_true", help="Exercise the Series and Season Episode menus.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
-    if args.episode_details and args.platform != "iphone":
-        parser.error("--episode-details requires iPhone.")
 
     def media(root):
         NEXT_UP["make_media"](root)
@@ -195,14 +195,23 @@ def main():
                     "TEST_RUNNER_MOONFIN_EPISODE_DETAILS_PEER_PASSWORD": peer_password,
                 })
             if args.platform == "tvos":
-                scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_LIBRARY_TEST if args.library else TV_TEST)
+                test = TV_EPISODE_DETAILS_TEST if args.episode_details else TV_LIBRARY_TEST if args.library else TV_TEST
+                scheme, tests = "MoonfinNativeTV", (TV_SEED, test)
+                seed = {**stock, "legacyHiddenSeries": None}
+                if args.episode_details:
+                    seed["detailStyle"] = "modern"
+                    episode = stock["items"]["sibling"]
+                    parent = stock["items"]["targetParent"]
+                    season = stock["items"]["targetSeason"]
+                    leaf = viewer.request(f"/Users/{stock['viewer']}/Items/{episode['id']}")
+                    assert leaf["SeriesId"] == parent["id"] and leaf["SeasonId"] == season["id"]
                 env.update({
                     "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_URL": env["TEST_RUNNER_MOONFIN_SEARCH_ACTIVITY_URL"],
                     "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_USERNAME": HIDE["VIEWER"],
                     "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_PASSWORD": password,
                     "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_OTHER_USERNAME": NEXT_UP["OTHER"],
                     "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_OTHER_PASSWORD": peer_password,
-                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_STOCK": json.dumps({**stock, "legacyHiddenSeries": None}),
+                    "TEST_RUNNER_MOONFIN_TV_NEXT_UP_HIDE_STOCK": json.dumps(seed),
                 })
             try:
                 status = subprocess.run([

@@ -1505,6 +1505,7 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
             let otherViewer: String
             let combined: Bool
             let legacyHiddenSeries: String?
+            let detailStyle: NativeDetailStyle?
         }
         func signIn(_ role: String) async throws -> ServerSession {
             let prefix = "MOONFIN_TV_NEXT_UP_HIDE_\(role)"
@@ -1532,6 +1533,11 @@ final class JellyfinTVHomeMediaBarFixtureTests: XCTestCase {
         }
         defaults.set(bar.data, forKey: NativeMediaBarPreferences.storageKey)
         defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        if let detailStyle = stock.detailStyle {
+            var preferences = NativeDetailStylePreferences(data: defaults.data(forKey: NativeDetailStylePreferences.storageKey) ?? Data())
+            preferences.set(detailStyle, for: active.accountID)
+            defaults.set(preferences.data, forKey: NativeDetailStylePreferences.storageKey)
+        }
         let legacy = stock.legacyHiddenSeries.map { [active.accountID: Set(["series:\($0)"])] } ?? [:]
         defaults.set(try JSONEncoder().encode(legacy), forKey: HomeVisibility.storageKey)
         let accounts = Accounts(demo: false, defaults: defaults)

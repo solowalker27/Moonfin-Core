@@ -1901,8 +1901,11 @@ struct MediaDetailView: View {
     }
 
     private var detailEpisodeActivityScope: DetailEpisodeActivityScope? {
+        #if os(iOS) || os(tvOS)
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone, !kidsModePolicy.enabled, accounts?.kidsMode.isEnabled != true,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard !kidsModePolicy.enabled, accounts?.kidsMode.isEnabled != true,
               current.id == item.id, current.type == item.type,
               let session = catalog.server?.session, session.kind == .jellyfin,
               let accounts, accounts.active == session else { return nil }
