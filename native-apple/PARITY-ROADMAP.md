@@ -13,13 +13,15 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Series Library Group By | Audit pinned Series eligibility and reuse the four Movie grouping modes | Verify authorized Series pages, exact remote focus after Details, isolated settings and Folder View. |
-| Jellyfin iPhone searching for series and episodes | Audit pinned contextual Play and Resume and the authorized native Search result types | Verify exact Series or Episode playback where the result supports it, preserve ordinary Details, and restore the query on Back. |
+| Jellyfin Apple TV Series and Episode Search Play and Resume | Audit Siri Remote Search, pinned TV-title actions, and the signed iPhone planner | Verify an exact first or Next Up Episode, standalone Episode bookmark and Back to the same query, category and result. |
 | Jellyfin iPhone manual Episode HLS audio and embedded PGS carry | Reuse the verified embedded PGS startup and authorized HLS audio identity | Verify both exact identities after accepted old Stop and encoder release, with independent ambiguity defaults. External SRT startup remains open. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin iPhone Series and Episode Search Play and Resume, `e951c7c97`. Signed stock verified the exact first or Next Up Episode at zero and 18 seconds and exact searched Episodes at zero and their own 23-second bookmark. Each Direct Play session stopped once. Ordinary Details, menu dismissal, Search return, and another viewer’s bookmarks stayed correct. Dedicated resources were retired.
 
 - Jellyfin iPhone Movie and Series Library Group By, `48b0ba897`. Signed stock verified genres, ratings, decade and studio in both library types, exact repeated-card Details and Back, two authorized pages, independent preferences, relaunch, viewer isolation and Folder View. Three focused hosted checks passed. The UI verified the selected title and reused authorized pages, with no playback requests or viewer writes. Dedicated resources were retired.
 
