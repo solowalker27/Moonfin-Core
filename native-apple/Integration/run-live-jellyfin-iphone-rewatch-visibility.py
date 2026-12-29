@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the ordinary stock Jellyfin iPhone Rewatch library-visibility scope."""
+"""Verify ordinary stock Jellyfin Rewatch library visibility."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -23,6 +23,7 @@ DVR = RECOMMENDATIONS["DVR"]
 SERIES = RECOMMENDATIONS["SERIES"]
 UNIT = "MoonfinNativeTests/RewatchShelfTests/testRewatchScopedHistoryUsesCompatibleParentsAndPreservesTheOrdinarySweep"
 UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneRewatchUsesVisibleMovieAndShowLibraries"
+TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVRewatchUsesVisibleMovieAndShowLibraries"
 CONFIG = "/Users/Configuration"
 LIBRARIES = (
     ("movie", "Harbor Films", "movies", "Harbor Matinee"),
@@ -189,14 +190,15 @@ def assert_receipt(receipt, stock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--ui-only", action="store_true")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
+    parser.add_argument("--ui-only", action="store_true", help="For iPhone, retry only the signed UI selector.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="stock-iphone-rewatch-visibility-") as temporary:
+    with TemporaryDirectory(prefix=f"stock-{args.platform}-rewatch-visibility-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -218,13 +220,23 @@ def main():
                 relay.receipt = dict(stock=stock, watched=[], series=[], details=[], playback=[], unexpectedWrites=[], settings=[])
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
-                environment = dict(os.environ, **{"TEST_RUNNER_MOONFIN_IPHONE_REWATCH_VISIBILITY_" + key: value
-                    for key, value in {"URL": f"http://127.0.0.1:{relay.server_port}", "KEY": relay.fixture_key,
+                relay_url = f"http://127.0.0.1:{relay.server_port}"
+                prefix = "TV" if args.platform == "tvos" else "IPHONE"
+                environment = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_{prefix}_REWATCH_VISIBILITY_" + key: value
+                    for key, value in {"URL": relay_url, "KEY": relay.fixture_key,
                                        "USER": username, "PASSWORD": password, "STOCK": json.dumps(stock)}.items()})
-                selectors = [UI] if args.ui_only else [UNIT, UI]
+                if args.platform == "tvos":
+                    scheme, selectors = "MoonfinNativeTV", [SERIES["TV_SEED"], TV_UI]
+                    environment.update({"TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": relay_url,
+                                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": username,
+                                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
+                                        "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
+                                        "TEST_RUNNER_MOONFIN_TV_REWATCH_VISIBILITY_ROW": "1"})
+                else:
+                    scheme, selectors = "MoonfinNative", [UI] if args.ui_only else [UNIT, UI]
                 try:
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3", "CODE_SIGN_IDENTITY=-",
                         "COMPILER_INDEX_STORE_ENABLE=NO", "-destination", "id=" + args.device, "-parallel-testing-enabled", "NO",
                         *("-only-testing:" + selector for selector in selectors), "-resultBundlePath", str(args.result_bundle.resolve()),

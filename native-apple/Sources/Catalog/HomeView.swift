@@ -24,6 +24,15 @@ struct HomeView: View {
         let honorsLibraryVisibility: Bool
     }
 
+    #if os(tvOS)
+    private struct RewatchDetailsReturn {
+        let load: RewatchLoad
+        let profileRevision: UUID
+        let itemID: String
+        var ready = false
+    }
+    #endif
+
     private struct CustomLoad: Equatable {
         let session: ServerSession?
         let rows: [HomeCustomRow]
@@ -327,9 +336,13 @@ struct HomeView: View {
     @State private var recommendationSnapshot: (load: RecommendationLoad, rows: [HomeRecommendationShelf])?
     @State private var recommendationReturn: RecommendationReturn?
     #if os(iOS) || os(tvOS)
-    @State private var recommendationHomePosition = ScrollPosition(idType: String.self)
+    @State private var shelfHomePosition = ScrollPosition(idType: String.self)
     #endif
     @State private var rewatchItems: [MediaItem] = []
+    #if os(tvOS)
+    @State private var rewatchLoadedFor: RewatchLoad?
+    @State private var rewatchDetailsReturn: RewatchDetailsReturn?
+    #endif
     @State private var customItems: [String: (owner: ServerSession, source: HomeCustomRow.Source, items: [MediaItem])] = [:]
     @State private var genreShelfPaging: [String: HomeGenreShelfPaging] = [:]
     @State private var genreShelfPageTasks: [String: Task<Void, Never>] = [:]
@@ -1159,7 +1172,7 @@ struct HomeView: View {
             recommendationReturn = nil
             return
         }
-        recommendationHomePosition.scrollTo(id: target.row, anchor: .center)
+        shelfHomePosition.scrollTo(id: target.row, anchor: .center)
         target.ready = true
         recommendationReturn = target
     }
@@ -1178,16 +1191,67 @@ struct HomeView: View {
 
     private var rewatchLoad: RewatchLoad {
         #if os(iOS)
-        let owner = catalog.server?.session
-        let honorsLibraryVisibility = UIDevice.current.userInterfaceIdiom == .phone &&
-            owner?.kind == .jellyfin && owner == accounts.active
+        let supportsLibraryVisibility = UIDevice.current.userInterfaceIdiom == .phone
+        #elseif os(tvOS)
+        let supportsLibraryVisibility = true
         #else
-        let honorsLibraryVisibility = false
+        let supportsLibraryVisibility = false
         #endif
+        let owner = catalog.server?.session
+        let honorsLibraryVisibility = supportsLibraryVisibility && owner?.kind == .jellyfin && owner == accounts.active
         return RewatchLoad(options: layout.rewatch(accountID: accountID), revision: catalog.homeRevision,
                            enabled: !kidsModePolicy.enabled && catalog.homeRevision > 0 &&
                                layout.isEnabled(row: HomeLayout.rewatch, accountID: accountID),
                            honorsLibraryVisibility: honorsLibraryVisibility)
+    }
+
+    #if os(tvOS)
+    private func openRewatchDetails(_ item: MediaItem) {
+        guard item.type == "Movie" || item.type == "Episode" else {
+            open(item)
+            return
+        }
+        let load = rewatchLoad
+        guard atCatalogRoot, load.enabled, load.honorsLibraryVisibility, rewatchLoadedFor == load,
+              rewatchItems.contains(where: { $0.id == item.id && $0.type == item.type && $0.seriesID == item.seriesID })
+        else { return }
+        rewatchDetailsReturn = .init(load: load, profileRevision: accounts.activeProfileRevision, itemID: item.id)
+        open(item)
+    }
+
+    private func currentRewatchDetailsReturn() -> RewatchDetailsReturn? {
+        guard let target = rewatchDetailsReturn, target.load == rewatchLoad, target.load == rewatchLoadedFor,
+              target.profileRevision == accounts.activeProfileRevision,
+              rewatchItems.contains(where: { $0.id == target.itemID }) else { return nil }
+        return target
+    }
+
+    private func restoreRewatchDetailsRow() {
+        guard var target = currentRewatchDetailsReturn() else {
+            rewatchDetailsReturn = nil
+            return
+        }
+        shelfHomePosition.scrollTo(id: HomeLayout.rewatch, anchor: .center)
+        target.ready = true
+        rewatchDetailsReturn = target
+    }
+
+    private var rewatchCardReturn: Binding<String?> {
+        Binding {
+            guard atCatalogRoot, let target = currentRewatchDetailsReturn(), target.ready else { return nil }
+            return target.itemID
+        } set: { value in
+            if value == nil { rewatchDetailsReturn = nil }
+        }
+    }
+    #endif
+
+    private var supportsShelfScrollReturn: Bool {
+        #if os(tvOS)
+        recommendationLoad.extendedViewerRevision != nil || rewatchDetailsReturn != nil
+        #else
+        recommendationLoad.extendedViewerRevision != nil
+        #endif
     }
 
     private var availableRows: [HomeLayoutEditor.Row] {
@@ -1587,12 +1651,11 @@ struct HomeView: View {
                     #if os(iOS)
                     .scrollTargetLayout()
                     #elseif os(tvOS)
-                    .scrollTargetLayout(isEnabled: recommendationLoad.extendedViewerRevision != nil)
+                    .scrollTargetLayout(isEnabled: supportsShelfScrollReturn)
                     #endif
                 }
                 #if os(iOS) || os(tvOS)
-                .scrollPosition(recommendationLoad.extendedViewerRevision != nil
-                                ? $recommendationHomePosition : .constant(ScrollPosition()))
+                .scrollPosition(supportsShelfScrollReturn ? $shelfHomePosition : .constant(ScrollPosition()))
                 #endif
                 #if os(iOS)
                 .refreshable { await refreshHome() }
@@ -1719,6 +1782,7 @@ struct HomeView: View {
                 if recommendationReturn != nil { restoreRecommendationRow() }
                 #endif
                 #if os(tvOS)
+                if rewatchDetailsReturn != nil { restoreRewatchDetailsRow() }
                 localHomeCardReturn?.ready = true
                 if let target = homeCardPlaybackReturn {
                     homeCardPlaybackReturn = nil
@@ -1796,11 +1860,23 @@ struct HomeView: View {
         .task(id: customLoad) { await loadCustomRows(customLoad) }
         .task(id: rewatchLoad) {
             let load = rewatchLoad
+            #if os(tvOS)
+            if !load.honorsLibraryVisibility || rewatchLoadedFor != load {
+                rewatchItems = []
+                rewatchDetailsReturn = nil
+            }
+            #else
             rewatchItems = []
+            #endif
             guard load.enabled, let server = catalog.server else { return }
             let items = await RewatchClient(server: server).items(load.options,
                                                                   honorsLibraryVisibility: load.honorsLibraryVisibility)
-            if !Task.isCancelled, load == rewatchLoad { rewatchItems = items }
+            guard !Task.isCancelled, load == rewatchLoad else { return }
+            rewatchItems = items
+            #if os(tvOS)
+            rewatchLoadedFor = load
+            if currentRewatchDetailsReturn() == nil { rewatchDetailsReturn = nil }
+            #endif
         }
         .task(id: recommendationLoad) {
             let load = recommendationLoad
@@ -2661,6 +2737,12 @@ struct HomeView: View {
     }
 
     private func localCatalogShelf(_ shelf: CatalogModel.Shelf, row: String) -> MediaShelf {
+        #if os(tvOS)
+        if row == HomeLayout.rewatch && rewatchLoad.honorsLibraryVisibility {
+            return MediaShelf(catalog: catalog, shelf: shelf, open: openRewatchDetails,
+                              rowStyle: rowStyle, imageType: rowImageType(row), scrollReturn: rewatchCardReturn)
+        }
+        #endif
         if row == HomeLayout.resumeAudio {
             return MediaShelf(
                 catalog: catalog, shelf: shelf, open: openListeningItem, hideFromContinueWatching: hide,

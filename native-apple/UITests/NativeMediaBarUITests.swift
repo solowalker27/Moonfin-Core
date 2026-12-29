@@ -1575,6 +1575,227 @@ final class NativeMediaBarUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinTVRewatchUsesVisibleMovieAndShowLibraries() async throws {
+        struct Stock: Decodable {
+            struct Title: Decodable {
+                let library: String
+                let item: String
+                let title: String
+                let firstEpisode: String?
+                let firstTitle: String?
+                let episodeIDs: [String]?
+            }
+
+            let movie: Title
+            let hiddenMovie: Title
+            let show: Title
+            let toggleShow: Title
+            let deniedMovie: Title
+            let deniedShow: Title
+            let deniedStatuses: [String: Int]
+            let hiddenStatus: Int
+        }
+        struct Receipt: Decodable {
+            struct History: Decodable, Hashable {
+                let parent: String?
+                let type: String
+                let authorized: Bool
+                let status: Int
+                let phase: Int
+            }
+
+            struct Read: Decodable {
+                let item: String
+                let authorized: Bool
+                let status: Int
+                let phase: Int
+            }
+
+            struct Settings: Decodable {
+                let sent: [String]
+                let hidden: [String]
+                let sameViewer: Bool
+                let otherFieldsPreserved: Bool
+                let status: Int
+            }
+
+            let watched: [History]
+            let series: [Read]
+            let details: [Read]
+            let settings: [Settings]
+            let playback: [String]
+            let unexpectedWrites: [String]
+        }
+
+        let prefix = "MOONFIN_TV_REWATCH_VISIBILITY_"
+        let env = ProcessInfo.processInfo.environment
+        guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run with the ordinary stock Apple TV Rewatch library visibility fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let first = try XCTUnwrap(stock.show.firstEpisode)
+        let restored = try XCTUnwrap(stock.toggleShow.firstEpisode)
+        let denied = try XCTUnwrap(stock.deniedShow.firstEpisode)
+        XCTAssertEqual(stock.hiddenStatus, 200)
+        XCTAssertEqual(stock.deniedStatuses.values.sorted(), [404, 404])
+
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let home = app.tabBars.buttons["Home"].firstMatch
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let tabSettings = app.tabBars.buttons["Settings"].firstMatch
+        let heading = app.staticTexts["catalog.shelf.heading.builtin:rewatch"].firstMatch
+        let navigation = app.tables.buttons["catalog.libraries.navigation-settings"].firstMatch
+        let picker = app.navigationBars["Library Navigation"].firstMatch
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) { return true }
+            let cell = app.cells.containing(item.elementType, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ item: XCUIElement) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(item) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 8), .completed, app.debugDescription)
+        }
+        func showTab(_ tab: XCUIElement, title: String, direction: XCUIRemote.Button) {
+            for _ in 0..<12 where ![home, libraries, tabSettings].contains(where: focused) { remote.press(.up) }
+            for _ in 0..<6 where !focused(tab) { remote.press(direction) }
+            expectFocus(tab)
+            let bar = app.navigationBars[title].firstMatch
+            if !bar.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func rail() -> XCUIElement? {
+            guard heading.exists else { return nil }
+            let bottom = heading.frame.maxY
+            return app.scrollViews.allElementsBoundByAccessibilityElement.first(where: {
+                $0.exists && $0.frame.minY >= bottom - 1 && $0.frame.minY < bottom + 65
+            })
+        }
+        func card(_ item: String, in rail: XCUIElement) -> XCUIElement {
+            rail.buttons["catalog.item." + item].firstMatch
+        }
+        func expectShelf(showsRestoredSeries: Bool) throws {
+            XCTAssertTrue(heading.waitForExistence(timeout: 12), app.debugDescription)
+            let visible = try XCTUnwrap(rail(), app.debugDescription)
+            XCTAssertTrue(card(stock.movie.item, in: visible).exists)
+            XCTAssertTrue(card(first, in: visible).exists)
+            if showsRestoredSeries {
+                XCTAssertTrue(card(restored, in: visible).waitForExistence(timeout: 8), app.debugDescription)
+            } else {
+                XCTAssertTrue(card(restored, in: visible).waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+            let later = (try XCTUnwrap(stock.show.episodeIDs)).filter { $0 != first }
+                + (try XCTUnwrap(stock.toggleShow.episodeIDs)).filter { $0 != restored }
+            for item in [stock.hiddenMovie.item, stock.deniedMovie.item, denied, stock.show.item, stock.toggleShow.item] + later {
+                XCTAssertFalse(card(item, in: visible).exists)
+            }
+        }
+        func expectPhase(_ phase: Int, showsRestoredSeries: Bool) async throws {
+            let result = try await receipt()
+            var expected: Set<Receipt.History> = [
+                .init(parent: stock.movie.library, type: "Movie", authorized: true, status: 200, phase: phase),
+                .init(parent: stock.show.library, type: "Episode", authorized: true, status: 200, phase: phase)
+            ]
+            if showsRestoredSeries {
+                expected.insert(.init(parent: stock.toggleShow.library, type: "Episode", authorized: true, status: 200, phase: phase))
+            }
+            XCTAssertEqual(Set(result.watched.filter { $0.phase == phase }), expected)
+            let series = Set(result.series.filter { $0.phase == phase && $0.authorized && $0.status == 200 }.map(\.item))
+            if showsRestoredSeries {
+                XCTAssertTrue(series.isSuperset(of: [stock.show.item, stock.toggleShow.item]))
+            } else {
+                XCTAssertEqual(series, [stock.show.item])
+            }
+        }
+        func openAndReturn(_ item: String, title: String) throws {
+            let visible = try XCTUnwrap(rail(), app.debugDescription)
+            let target = card(item, in: visible)
+            let choices = [stock.movie.item, first, restored].map { card($0, in: visible) }
+            for _ in 0..<5 where !choices.contains(where: focused) { remote.press(.down) }
+            for _ in 0..<4 where !focused(target) {
+                let current = try XCTUnwrap(choices.first(where: focused), app.debugDescription)
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            expectFocus(target)
+            remote.press(.select)
+            let details = app.navigationBars["Details"].firstMatch
+            XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+            let label = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", title
+            )).firstMatch
+            XCTAssertTrue(label.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(card(item, in: try XCTUnwrap(rail(), app.debugDescription)))
+        }
+        func changeShowInNavigation(to visible: Bool) async throws {
+            showTab(libraries, title: "Libraries", direction: .right)
+            XCTAssertTrue(navigation.waitForExistence(timeout: 10), app.debugDescription)
+            for _ in 0..<10 where !focused(navigation) {
+                remote.press(.down)
+                try await Task.sleep(for: .milliseconds(160))
+            }
+            expectFocus(navigation)
+            remote.press(.select)
+            XCTAssertTrue(picker.waitForExistence(timeout: 8), app.debugDescription)
+            let toggle = app.switches["library.navigation." + stock.toggleShow.library].firstMatch
+            let deniedToggle = app.switches["library.navigation." + stock.deniedShow.library].firstMatch
+            XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(deniedToggle.exists)
+            XCTAssertEqual(toggle.value as? String, visible ? "0" : "1")
+            for _ in 0..<8 where !focused(toggle) { remote.press(.down) }
+            expectFocus(toggle)
+            remote.press(.select)
+            let saved = XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@ AND enabled == YES", visible ? "1" : "0"), object: toggle
+            )
+            XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 12), .completed, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8), app.debugDescription)
+            let library = app.buttons["catalog.library." + stock.toggleShow.library].firstMatch
+            let changeApplied = visible ? library.waitForExistence(timeout: 8) : library.waitForNonExistence(timeout: 8)
+            XCTAssertTrue(changeApplied, app.debugDescription)
+            showTab(home, title: "Home", direction: .left)
+        }
+
+        try expectShelf(showsRestoredSeries: true)
+        try await expectPhase(0, showsRestoredSeries: true)
+        try await changeShowInNavigation(to: false)
+        try expectShelf(showsRestoredSeries: false)
+        try await expectPhase(1, showsRestoredSeries: false)
+        try await changeShowInNavigation(to: true)
+        try expectShelf(showsRestoredSeries: true)
+        try await expectPhase(2, showsRestoredSeries: true)
+        try openAndReturn(stock.movie.item, title: stock.movie.title)
+        try openAndReturn(restored, title: try XCTUnwrap(stock.toggleShow.firstTitle))
+
+        let result = try await receipt()
+        XCTAssertEqual(result.settings.count, 2)
+        XCTAssertTrue(result.settings.allSatisfy { $0.sameViewer && $0.otherFieldsPreserved && $0.status == 204 })
+        XCTAssertEqual(Set(result.settings[0].sent), Set([stock.hiddenMovie.library, stock.toggleShow.library]))
+        XCTAssertEqual(result.settings[0].sent, result.settings[0].hidden)
+        XCTAssertEqual(result.settings[1].sent, [stock.hiddenMovie.library])
+        XCTAssertEqual(result.settings[1].hidden, [stock.hiddenMovie.library])
+        XCTAssertTrue(result.details.contains { $0.item == stock.movie.item && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(result.details.contains { $0.item == restored && $0.authorized && $0.status == 200 })
+        XCTAssertTrue(result.playback.isEmpty && result.unexpectedWrites.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinEditHomeGroupsStartCollapsedAndPreserveEnabledOrder() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_TV_HIDDEN_PAGING_URL"].flatMap(URL.init(string:)),

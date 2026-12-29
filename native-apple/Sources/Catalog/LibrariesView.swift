@@ -33,6 +33,14 @@ struct LibrariesView: View {
         return MergedLoad(sources: sources, localOrder: sources.isEmpty ? [] : catalog.libraries.map(\.id))
     }
 
+    private var showsLibraryNavigationRow: Bool {
+        #if os(tvOS)
+        catalog.server?.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
     private var navigationSettingsClient: LibraryNavigationSettingsClient? {
         guard !kidsModePolicy.enabled, let server = catalog.server, accounts.active == server.session,
               LibraryNavigationSettingsClient.supports(server.session.kind) else { return nil }
@@ -108,6 +116,9 @@ struct LibrariesView: View {
                             }
                         }
                     }
+                    if showsLibraryNavigationRow, let navigationSettingsClient {
+                        Section { libraryNavigationLink(navigationSettingsClient) }
+                    }
                     Section("Browse") {
                         allGenresLink
                             .accessibilityIdentifier("catalog.genres.all")
@@ -176,15 +187,8 @@ struct LibrariesView: View {
         .task(id: calendarContext) { await loadCalendarAvailability(calendarContext) }
         .navigationTitle("Libraries")
         .toolbar {
-            if let navigationSettingsClient {
-                ToolbarItem {
-                    NavigationLink {
-                        navigationSettings(navigationSettingsClient)
-                    } label: {
-                        Label("Library Navigation", systemImage: "slider.horizontal.3")
-                    }
-                    .accessibilityIdentifier("catalog.libraries.navigation-settings")
-                }
+            if !showsLibraryNavigationRow, let navigationSettingsClient {
+                ToolbarItem { libraryNavigationLink(navigationSettingsClient) }
             }
             if mergeAllowed {
                 ToolbarItem {
@@ -267,6 +271,15 @@ struct LibrariesView: View {
         } label: {
             Label(kind.title, systemImage: kind.icon)
         }
+    }
+
+    private func libraryNavigationLink(_ client: LibraryNavigationSettingsClient) -> some View {
+        NavigationLink {
+            navigationSettings(client)
+        } label: {
+            Label("Library Navigation", systemImage: "slider.horizontal.3")
+        }
+        .accessibilityIdentifier("catalog.libraries.navigation-settings")
     }
 
     private func navigationSettings(_ client: LibraryNavigationSettingsClient) -> some View {

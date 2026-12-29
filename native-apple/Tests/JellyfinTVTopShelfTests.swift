@@ -2316,6 +2316,12 @@ final class JellyfinTVSearchFixtureTests: XCTestCase {
             }
             defaults.set(layout.data, forKey: HomeLayout.storageKey)
         }
+        if environment["MOONFIN_TV_REWATCH_VISIBILITY_ROW"] == "1" {
+            var layout = HomeLayout(data: defaults.data(forKey: HomeLayout.storageKey) ?? Data())
+            layout.move(row: HomeLayout.rewatch, aheadOf: HomeLayout.featured,
+                        defaults: [HomeLayout.featured, HomeLayout.rewatch, HomeLayout.latest], accountID: viewer.accountID)
+            defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        }
         if environment["MOONFIN_TV_EPISODE_DETAILS_STYLE"] == "modern" {
             var styles = NativeDetailStylePreferences(data: Data())
             styles.set(.modern, for: viewer.accountID)
