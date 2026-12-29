@@ -12,14 +12,18 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Home Since You Watched continuation | Reuse the authorized Movie snapshot and preserve native Siri focus | Verify exact card beyond 15 and same-card Home return. |
-| Jellyfin iPhone SyncPlay Repeat and Shuffle | Audit pinned live group mode changes and stock acknowledgements | Verify one deliberate change, confirmed state and preserved playback. |
+| Jellyfin iPhone personalized Home recommendations | Audit pinned recommendation seeds and existing native Movie rows | Verify one missing authorized viewer recommendation route and exact Back. |
+| Jellyfin Apple TV SyncPlay Repeat and Shuffle | Reuse verified authoritative mode state and native Siri focus | Verify accepted and refused mode choices on the same paused original. |
 | Jellyfin iPhone Quality switch with an active secondary cue | Audit pinned same-source quality handoff and original subtitle timing | Verify exact caption and playback after an accepted quality change. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV Since You Watched Movie continuation, `7bea7f05d`. Two signed stock checks verified real Siri focus beyond 15, exact selected Details, same-card Menu and adjacent directional input without repeating the recommendation reads. No playback or writes. Dedicated resources were retired.
+
+- Jellyfin iPhone SyncPlay Repeat and Shuffle, `83bd7686e`. Signed stock verified all three repeat modes, both shuffle values, authoritative updates after held responses, and refusal with unchanged state. The same current occurrence and paused clock stayed intact. Dedicated resources were retired.
 
 - Jellyfin Apple TV clean HLS Episode Audio switch with an active secondary cue, `fcca1a2a7`. Two signed stock checks verified audible English and Japanese, visible Spanish, independent Primary Off, retained playback after refused Stop, exact accepted handoff and first Siri Play/Pause after Back. Dedicated resources were retired.
 
