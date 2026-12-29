@@ -1112,16 +1112,16 @@ struct HomeView: View {
 
     private var recommendationLoad: RecommendationLoad {
         let options = recommendationOptions
-        let supportsExtendedMovies: Bool
+        let supportsExtendedRecommendations: Bool
         #if os(iOS)
-        supportsExtendedMovies = UIDevice.current.userInterfaceIdiom == .phone
+        supportsExtendedRecommendations = UIDevice.current.userInterfaceIdiom == .phone && options.scope != .both
         #elseif os(tvOS)
-        supportsExtendedMovies = federatedActivitySources.isEmpty
+        supportsExtendedRecommendations = federatedActivitySources.isEmpty && options.scope == .movies
         #else
-        supportsExtendedMovies = false
+        supportsExtendedRecommendations = false
         #endif
         let extendedViewerRevision: UUID?
-        if supportsExtendedMovies, options.scope == .movies,
+        if supportsExtendedRecommendations,
            let owner = catalog.server?.session, owner.kind == .jellyfin, !owner.token.isEmpty,
            accounts.active == owner, !kidsModePolicy.enabled {
             extendedViewerRevision = accounts.activeProfileRevision
@@ -1144,9 +1144,10 @@ struct HomeView: View {
     }
 
     private func openRecommendation(_ item: MediaItem, in row: String) {
-        guard atCatalogRoot, isExtendedRecommendationRow(row), item.type == "Movie",
-              visibleShelves[row]?.items.contains(where: { $0.id == item.id }) == true else { return }
-        recommendationReturn = .init(load: recommendationLoad, row: row, itemID: item.id)
+        let load = recommendationLoad
+        guard atCatalogRoot, isExtendedRecommendationRow(row), load.options.scope.itemTypes().contains(item.type),
+              visibleShelves[row]?.items.contains(where: { $0.id == item.id && $0.type == item.type }) == true else { return }
+        recommendationReturn = .init(load: load, row: row, itemID: item.id)
         open(item)
     }
 
@@ -1797,7 +1798,7 @@ struct HomeView: View {
             recommendationReturn = nil
             recommendationSnapshot = nil
             guard load.enabled, !load.options.rowIDs.isEmpty else { return }
-            let rows = await catalog.recommendationShelves(load.options, extendsMovieRail: load.extendedViewerRevision != nil)
+            let rows = await catalog.recommendationShelves(load.options, extendsRail: load.extendedViewerRevision != nil)
             if !Task.isCancelled, load == recommendationLoad { recommendationSnapshot = (load, rows) }
         }
     }
@@ -4164,6 +4165,9 @@ struct HomeLayoutEditor: View {
             Picker("Media", selection: recommendationBinding(\.scope)) {
                 ForEach(HomeRecommendationOptions.Scope.allCases) { Text($0.title).tag($0) }
             }
+            #if os(iOS)
+            .accessibilityIdentifier("home.recommendations.media")
+            #endif
             Picker("Based On", selection: recommendationBinding(\.seed)) {
                 ForEach(HomeRecommendationOptions.Seed.allCases) { Text($0.title).tag($0) }
             }

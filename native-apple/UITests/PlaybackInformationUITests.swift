@@ -93,17 +93,30 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneMovieRecommendationsContinuePastFifteen() async throws {
+        try await verifyStockJellyfinIPhoneRecommendationRail(series: false)
+    }
+
+    // The pinned TV Shows row derives its recommendation anchor from a recently watched Episode's parent Series.
+    @MainActor
+    func testStockJellyfinIPhoneSeriesRecommendationsUseTheWatchedEpisodesParent() async throws {
+        try await verifyStockJellyfinIPhoneRecommendationRail(series: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinIPhoneRecommendationRail(series: Bool) async throws {
         struct Stock: Decodable {
             struct Title: Decodable { let id: String; let title: String }
             let anchor: Title
             let tail: Title
             let watched: Title
             let hidden: Title
+            let seedEpisodes: [String]?
         }
         struct Receipt: Decodable {
             struct Recommendation: Decodable {
                 let kind: String
                 let types: String?
+                let anchor: String?
                 let authorized: Bool
                 let status: Int
             }
@@ -115,11 +128,11 @@ final class PlaybackInformationUITests: XCTestCase {
             let writes: [String]
         }
         let env = ProcessInfo.processInfo.environment
-        let prefix = "MOONFIN_IPHONE_MOVIE_RECOMMENDATIONS_"
+        let prefix = series ? "MOONFIN_IPHONE_SERIES_RECOMMENDATIONS_" : "MOONFIN_IPHONE_MOVIE_RECOMMENDATIONS_"
         guard let origin = env[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
               let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
               let user = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
-            throw XCTSkip("Run with the stock iPhone Jellyfin Movie recommendation fixture.")
+            throw XCTSkip("Run with the stock iPhone Jellyfin recommendation fixture.")
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
         func receipt() async throws -> Receipt {
@@ -147,6 +160,14 @@ final class PlaybackInformationUITests: XCTestCase {
         picker.tap()
         let one = app.buttons["1"].firstMatch
         if one.waitForExistence(timeout: 3) { one.tap() } else { app.staticTexts["1"].firstMatch.tap() }
+        if series {
+            let media = app.descendants(matching: .any)["home.recommendations.media"].firstMatch
+            for _ in 0..<3 where !media.isHittable { app.swipeUp() }
+            XCTAssertTrue(media.isHittable, app.debugDescription)
+            media.tap()
+            let shows = app.buttons["TV Shows"].firstMatch
+            if shows.waitForExistence(timeout: 3) { shows.tap() } else { app.staticTexts["TV Shows"].firstMatch.tap() }
+        }
         app.buttons["Done"].tap()
 
         let heading = app.staticTexts["catalog.shelf.heading.recommendations:1"].firstMatch
@@ -185,8 +206,17 @@ final class PlaybackInformationUITests: XCTestCase {
         let before = try await receipt()
         XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
         XCTAssertTrue(before.recommendations.allSatisfy { $0.authorized && $0.status == 200 })
-        XCTAssertTrue(before.playedSeeds.contains { $0.types == "Movie" && $0.authorized && $0.status == 200 })
-        XCTAssertFalse(visible(tail, in: viewport), "The low-ranked Movie should be beyond the initial viewport.")
+        let seedType = series ? "Episode" : "Movie"
+        XCTAssertTrue(before.playedSeeds.contains { $0.types == seedType && $0.authorized && $0.status == 200 })
+        if series {
+            let seeds = try XCTUnwrap(stock.seedEpisodes)
+            XCTAssertEqual(seeds.count, 2)
+            XCTAssertTrue(before.details.contains { $0.item == stock.anchor.id && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(before.recommendations.contains { $0.kind == "similar" && $0.anchor == stock.anchor.id })
+            XCTAssertTrue(before.recommendations.contains { $0.kind == "candidates" && $0.types == "Series" })
+            XCTAssertTrue(seeds.allSatisfy { !rail.buttons["catalog.item." + $0].exists })
+        }
+        XCTAssertFalse(visible(tail, in: viewport), "The low-ranked title should be beyond the initial viewport.")
 
         let originCoordinate = app.coordinate(withNormalizedOffset: .zero)
         let start = originCoordinate.withOffset(CGVector(dx: viewport.maxX - app.frame.minX - 25,
@@ -198,7 +228,7 @@ final class PlaybackInformationUITests: XCTestCase {
             start.press(forDuration: 0.06, thenDragTo: end)
         }
         XCTAssertTrue(visible(tail, in: viewport) && tail.isHittable,
-                      "A Movie ranked after the initial 15 stays reachable. " + app.debugDescription)
+                      "A title ranked after the initial 15 stays reachable. " + app.debugDescription)
         XCTAssertFalse(rail.buttons["catalog.item." + stock.watched.id].exists)
         XCTAssertFalse(rail.buttons["catalog.item." + stock.hidden.id].exists)
         let scrolled = try await receipt()

@@ -165,8 +165,9 @@ struct HomeRecommendationShelf: Sendable {
 struct HomeRecommendationClient: Sendable {
     let server: MediaServer
 
-    func rows(_ options: HomeRecommendationOptions, extendsMovieRail: Bool) async -> [HomeRecommendationShelf] {
-        let limit = extendsMovieRail ? 100 : HomeRecommendationScoring.previewLimit
+    func rows(_ options: HomeRecommendationOptions, extendsRail: Bool) async -> [HomeRecommendationShelf] {
+        let limit = extendsRail ? 100 : HomeRecommendationScoring.previewLimit
+        let requiresMatchingParentID = extendsRail && options.scope == .shows
         let rowIDs = options.rowIDs
         guard !rowIDs.isEmpty, let watched = try? await server.page(.recommendationSeeds(options)).items else { return [] }
         var anchors: [MediaItem] = []
@@ -176,7 +177,9 @@ struct HomeRecommendationClient: Sendable {
             let id = item.type == "Episode" ? item.seriesID : item.id
             guard let id, !id.isEmpty, seen.insert(id).inserted else { continue }
             if item.type == "Episode" {
-                if let series = try? await server.item(id), series.type == "Series" { anchors.append(series) }
+                guard let series = try? await server.item(id), series.type == "Series",
+                      !requiresMatchingParentID || series.id == id else { continue }
+                anchors.append(series)
             } else if options.scope.itemTypes().contains(item.type) {
                 anchors.append(item)
             }

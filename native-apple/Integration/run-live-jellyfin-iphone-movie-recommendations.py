@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify iPhone scrolling or Siri focus in the Jellyfin Movie recommendation rail."""
+"""Verify the authorized stock Jellyfin Home recommendation rail."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -21,6 +21,7 @@ SERIES = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-searc
 BROWSE = SERIES["BROWSE"]
 DVR = SERIES["DVR"]
 UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieRecommendationsContinuePastFifteen"
+SERIES_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSeriesRecommendationsUseTheWatchedEpisodesParent"
 ORDER = "MoonfinNativeTests/HomeRecommendationTests/testExpandedMovieShelfPreservesItsPreviewOrderForBothSources"
 TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
 ANCHOR = "Atlas"
@@ -32,7 +33,25 @@ LIBRARY = "Atlas Archive"
 RESTRICTED_LIBRARY = "Restricted Atlas Archive"
 
 
-def prepare(root, origin):
+def create_title(filename, template, series):
+    filename.mkdir(parents=True)
+    name = filename.name.removesuffix(" (2005)")
+    if series:
+        (filename / "tvshow.nfo").write_text(f"<tvshow><title>{name}</title><year>2005</year><genre>Drama</genre></tvshow>\n")
+        season = filename / "Season 01"
+        season.mkdir()
+        for number in range(1, 3 if name == ANCHOR else 2):
+            episode = season / f"{name} S01E{number:02d}"
+            os.link(template, episode.with_suffix(".mp4"))
+            episode.with_suffix(".nfo").write_text(
+                f"<episodedetails><title>{name} Chapter {number}</title><season>1</season><episode>{number}</episode></episodedetails>\n")
+    else:
+        asset = filename / filename.name
+        os.link(template, asset.with_suffix(".mp4"))
+        asset.with_suffix(".nfo").write_text(f"<movie><title>{name}</title><year>2005</year><genre>Drama</genre></movie>\n")
+
+
+def prepare(root, origin, series):
     administrator = DVR["Jellyfin"](origin)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     username = "atlas-viewer-" + secrets.token_hex(4)
@@ -40,29 +59,32 @@ def prepare(root, origin):
     template = BROWSE["create_template"](root)
     for location, library, titles in (("visible", LIBRARY, VISIBLE), ("restricted", RESTRICTED_LIBRARY, [HIDDEN])):
         for name in titles:
-            folder = root / "media" / location / (name + " (2005)")
-            folder.mkdir(parents=True)
-            asset = folder / folder.name
-            os.link(template, asset.with_suffix(".mp4"))
-            asset.with_suffix(".nfo").write_text(f"<movie><title>{name}</title><year>2005</year><genre>Drama</genre></movie>\n")
-        administrator.add_library(library, "movies", "/media/" + location)
+            create_title(root / "media" / location / (name + " (2005)"), template, series)
+        administrator.add_library(library, "tvshows" if series else "movies", "/media/" + location)
     administrator.request("/Library/Refresh", "POST")
     items = f"/Users/{viewer}/Items"
     views = f"/Users/{viewer}/Views"
-    params = dict(Recursive="true", IncludeItemTypes="Movie", Fields="Genres,UserData,ProductionYear")
+    content = "Series" if series else "Movie"
+    params = dict(Recursive="true", IncludeItemTypes=content, Fields="Genres,UserData,ProductionYear,SeriesId")
     for _ in range(65):
         indexed = {row["Name"]: row for row in owner.request(items + "?" + urlencode(params))["Items"]}
         libraries = {row["Name"]: row["Id"] for row in owner.request(views)["Items"]}
-        if set(indexed) == set(VISIBLE) | {HIDDEN} and {LIBRARY, RESTRICTED_LIBRARY} <= libraries.keys():
+        ready = set(indexed) == set(VISIBLE) | {HIDDEN} and {LIBRARY, RESTRICTED_LIBRARY} <= libraries.keys()
+        if ready and series:
+            episodes = owner.request(items + "?" + urlencode(params | dict(IncludeItemTypes="Episode")))["Items"]
+            ready = sum(item.get("SeriesId") == indexed[ANCHOR]["Id"] for item in episodes) == 2 and len(episodes) == len(indexed) + 1
+        if ready:
             break
         time.sleep(1)
     else:
-        raise RuntimeError("Stock Jellyfin did not index the exact Movie libraries and titles.")
+        raise RuntimeError(f"Stock Jellyfin did not index the exact {content} libraries and titles.")
     stock = {key: {"id": indexed[name]["Id"], "title": name} for key, name in (
         ("anchor", ANCHOR), ("tail", TAIL), ("watched", WATCHED), ("hidden", HIDDEN),
     )}
     for name in VISIBLE:
-        assert indexed[name]["Genres"] == ["Drama"] and indexed[name]["ProductionYear"] == 2005
+        assert indexed[name]["Genres"] == ["Drama"]
+        if not series:
+            assert indexed[name]["ProductionYear"] == 2005
     policy = administrator.request(f"/Users/{viewer}")["Policy"]
     policy.update(EnableAllFolders=False, EnabledFolders=[libraries[LIBRARY]])
     administrator.request(f"/Users/{viewer}/Policy", "POST", policy)
@@ -75,12 +97,25 @@ def prepare(root, origin):
         assert str(refusal).endswith(("returned HTTP 401", "returned HTTP 403", "returned HTTP 404"))
         stock["hiddenStatus"] = int(str(refusal).rsplit(" ", 1)[1])
     else:
-        raise RuntimeError("The ordinary fixture viewer can still read the restricted Movie.")
+        raise RuntimeError(f"The ordinary fixture viewer can still read the restricted {content}.")
     owner.request("/UserPlayedItems/" + stock["watched"]["id"], "POST")
-    time.sleep(1)
-    owner.request("/UserPlayedItems/" + stock["anchor"]["id"], "POST")
-    seeds = owner.request(items + "?" + urlencode(params | dict(Filters="IsPlayed", SortBy="DatePlayed", SortOrder="Descending")))
-    assert [row["Id"] for row in seeds["Items"]] == [stock["anchor"]["id"], stock["watched"]["id"]]
+    seeds_query = params | dict(Filters="IsPlayed", SortBy="DatePlayed", SortOrder="Descending")
+    if series:
+        latest = sorted((item for item in episodes if item["SeriesId"] == stock["anchor"]["id"]), key=lambda item: item["IndexNumber"])
+        for episode in latest:
+            time.sleep(1)
+            owner.request("/UserPlayedItems/" + episode["Id"], "POST")
+        seeds = owner.request(items + "?" + urlencode(seeds_query | dict(IncludeItemTypes="Episode")))["Items"]
+        stock["seedEpisodes"] = [item["Id"] for item in reversed(latest)]
+        assert [item["Id"] for item in seeds[:2]] == stock["seedEpisodes"]
+        assert all(item["SeriesId"] == stock["anchor"]["id"] for item in seeds[:2])
+        assert any(item["SeriesId"] == stock["watched"]["id"] for item in seeds[2:])
+    else:
+        time.sleep(1)
+        owner.request("/UserPlayedItems/" + stock["anchor"]["id"], "POST")
+        seeds = owner.request(items + "?" + urlencode(seeds_query))["Items"]
+        assert [row["Id"] for row in seeds] == [stock["anchor"]["id"], stock["watched"]["id"]]
+    stock["content"] = content
     stock["allowedLibrary"] = libraries[LIBRARY]
     stock["visibleIDs"] = sorted(row["Id"] for row in visible)
     return viewer, username, password, stock
@@ -113,7 +148,6 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
             return
         server = self.server
         items = f"/Users/{server.viewer_id}/Items"
-        anchor = server.stock["anchor"]["id"]
         entry = None
         if (path == items and query.get("sortby") == "DatePlayed" and query.get("filters") == "IsPlayed"
                 and query.get("limit") == "30"
@@ -122,8 +156,8 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
         elif (path == items and query.get("sortby") == "PremiereDate" and query.get("limit") == "100"
               and query.get("fields") == "Overview,Genres,Tags,People,Studios"):
             entry = ("recommendations", dict(kind="candidates", types=query.get("includeitemtypes")))
-        elif path == f"/Items/{anchor}/Similar" and query.get("limit") == "100":
-            entry = ("recommendations", dict(kind="similar", types=None))
+        elif query.get("limit") == "100" and (similar := re.fullmatch(r"/Items/([a-f0-9]{32})/Similar", path)):
+            entry = ("recommendations", dict(kind="similar", types=None, anchor=similar[1]))
         elif path.startswith(items + "/") and re.fullmatch(r"[a-f0-9]{32}", path.rsplit("/", 1)[-1]):
             entry = ("details", dict(item=path.rsplit("/", 1)[-1]))
         if entry is not None:
@@ -136,9 +170,13 @@ class RecommendationRelay(BROWSE["LibraryRelay"]):
 def assert_receipt(receipt, stock):
     assert receipt["playback"] == receipt["writes"] == []
     assert {item["kind"] for item in receipt["recommendations"]} == {"candidates", "similar"}
-    assert any(item["types"] == "Movie" for item in receipt["playedSeeds"])
+    content = stock["content"]
+    assert any(item["types"] == ("Episode" if content == "Series" else "Movie") for item in receipt["playedSeeds"])
     assert all(item["authorized"] and item["status"] == 200 for item in receipt["recommendations"] + receipt["playedSeeds"])
-    assert all(item["types"] == "Movie" for item in receipt["recommendations"] if item["kind"] != "similar")
+    assert all(item["types"] == content for item in receipt["recommendations"] if item["kind"] == "candidates")
+    assert all(item["anchor"] == stock["anchor"]["id"] for item in receipt["recommendations"] if item["kind"] == "similar")
+    if content == "Series":
+        assert any(row == {"item": stock["anchor"]["id"], "authorized": True, "status": 200} for row in receipt["details"])
     assert any(row == {"item": stock["tail"]["id"], "authorized": True, "status": 200} for row in receipt["details"])
     assert all(row["item"] in stock["visibleIDs"] and row["authorized"] for row in receipt["details"])
 
@@ -147,14 +185,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
+    parser.add_argument("--series", action="store_true", help="Run only the iPhone TV Shows recommendation case.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
+    if args.series and args.platform != "iphone":
+        parser.error("The Series fixture is currently for the iPhone selector.")
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix=f"stock-{args.platform}-movie-recommendations-") as temporary:
+    media = "series" if args.series else "movie"
+    with TemporaryDirectory(prefix=f"stock-{args.platform}-{media}-recommendations-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -167,7 +209,7 @@ def main():
         ], text=True).strip()
         try:
             origin = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            viewer, username, password, stock = prepare(root, origin)
+            viewer, username, password, stock = prepare(root, origin, args.series)
             print("Stock Jellyfin " + DVR["Jellyfin"](origin).request("/System/Info/Public")["Version"], flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), RecommendationRelay) as relay:
                 relay.upstream = urlsplit(origin)
@@ -178,7 +220,7 @@ def main():
                 thread.start()
                 relay_url = f"http://127.0.0.1:{relay.server_port}"
                 prefix = "TV" if args.platform == "tvos" else "IPHONE"
-                env = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_{prefix}_MOVIE_RECOMMENDATIONS_" + key: value
+                env = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_{prefix}_{media.upper()}_RECOMMENDATIONS_" + key: value
                            for key, value in {"URL": relay_url, "KEY": relay.fixture_key,
                                               "USER": username, "PASSWORD": password, "STOCK": json.dumps(stock)}.items()})
                 if args.platform == "tvos":
@@ -188,6 +230,8 @@ def main():
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
                                 "TEST_RUNNER_MOONFIN_TV_MOVIE_RECOMMENDATION_ROW": "1"})
+                elif args.series:
+                    scheme, tests = "MoonfinNative", (SERIES_UI,)
                 else:
                     scheme, tests = "MoonfinNative", (UI,) if args.ui_only else (ORDER, UI)
                 selectors = ["-only-testing:" + test for test in tests]
