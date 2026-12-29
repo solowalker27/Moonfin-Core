@@ -9021,6 +9021,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let offeredVideoCodec: String?
         let subtitleIndex: Int?
         let requestedSubtitleIndex: Int?
+        let editionSources: [String]?
         let requestedAudioIndex: Int?
         let allowsDirectPlay: Bool?
         let captionViewer: String?
@@ -10355,6 +10356,236 @@ final class PlaybackInformationUITests: XCTestCase {
             try await Task.sleep(for: .milliseconds(350))
         }
         XCTFail("The tagged \(title) artwork must occupy a readable 160×80 pixels in its own visible card.")
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVAlternateMovieAACDirectPlaysAndResetsForPrimary() async throws {
+        try await verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: false)
+    }
+
+    @MainActor
+    func testStockJellyfinAppleTVAlternateMovieAACRetiresIncompatibleProbe() async throws {
+        try await verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinAppleTVAlternateMovieAAC(incompatible: Bool) async throws {
+        struct Stock: Decodable {
+            struct Edition: Decodable {
+                let edition: String
+                let source: String
+                let audio: Int
+                let audioName: String
+                let startTicks: Int64
+            }
+            let root: String
+            let library: String
+            let editions: [Edition]
+        }
+        struct Receipt: Decodable { let events: [Event] }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"],
+              let data = env["MOONFIN_TV_ALTERNATE_AAC"]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the exact Apple TV stock Jellyfin alternate-edition fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: data)
+        continueAfterFailure = false
+        XCTAssertEqual(stock.editions.count, 3)
+        XCTAssertEqual(stock.editions[0].source, stock.root)
+        let selected = stock.editions[incompatible ? 2 : 1]
+        XCTAssertNotEqual(selected.source, stock.root)
+
+        func events() async throws -> [Event] {
+            var request = URLRequest(url: address.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data).events
+        }
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        func select(_ item: XCUIElement, moving moves: [XCUIRemote.Button]) {
+            selectCaptionPaneControl(item, in: app, remote: remote, moving: moves)
+        }
+        let home = element("Home")
+        let libraries = element("Libraries")
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        let library = element("catalog.library.\(stock.library)")
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        select(library, moving: [.down, .down, .right, .down, .right])
+        select(element("catalog.item.\(stock.root)"), moving: [.down, .right, .down, .down])
+
+        let version = app.buttons["detail.version"].firstMatch
+        let audio = app.buttons["detail.audio"].firstMatch
+        let captions = app.buttons["detail.subtitles"].firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        let close = app.playerCloseControl
+        let down = Array(repeating: XCUIRemote.Button.down, count: 8)
+        func chooseEdition(_ edition: String) {
+            select(version, moving: down)
+            let choice = app.buttons[edition].firstMatch
+            select(choice, moving: down)
+            XCTAssertTrue(choice.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(version.value as? String, edition)
+        }
+
+        func verifyNativeAudio(_ language: String) {
+            let controls = ["Playback Options", "Playback Timeline", "Playback Speed", "AVAudibleSettings",
+                            "AVLegibleSettings", "Playback Info", "Quality"].map { app.cells[$0].firstMatch }
+            let audible = app.cells["AVAudibleSettings"].firstMatch
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !controls.contains(where: { $0.exists && $0.hasFocus }) {
+                remote.press(direction)
+            }
+            XCTAssertTrue(audible.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !audible.hasFocus {
+                guard let current = controls.first(where: { $0.exists && $0.hasFocus }) else { break }
+                remote.press(current.frame.midX < audible.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(audible.hasFocus, app.debugDescription)
+            remote.press(.select)
+            let languages = app.cells.matching(identifier: "AVLanguagesMenu")
+            let rows = app.cells.matching(NSPredicate(format: "label CONTAINS[c] %@", language))
+            if !rows.firstMatch.waitForExistence(timeout: 2), languages.firstMatch.exists {
+                for _ in 0..<5 where !languages.allElementsBoundByIndex.contains(where: \.hasFocus) { remote.press(.down) }
+                XCTAssertTrue(languages.allElementsBoundByIndex.contains(where: \.hasFocus))
+                remote.press(.select)
+            }
+            XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(rows.allElementsBoundByIndex.contains { $0.isSelected || $0.label.hasPrefix("selected") },
+                          "The exact edition should use \(language) audio.")
+            let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            photo.name = "Exact Jellyfin edition in Direct Play with native \(language) audio"
+            photo.lifetime = .keepAlways
+            add(photo)
+            for _ in 0..<2 where rows.firstMatch.exists || languages.firstMatch.exists { remote.press(.menu) }
+            XCTAssertTrue(rows.firstMatch.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+        }
+
+        func playEdition(_ edition: Stock.Edition, chooseAudio: Bool, usesFallback: Bool) async throws {
+            let before = try await events().count
+            func reports() async throws -> [Event] { Array(try await events().dropFirst(before)) }
+            func wait(_ message: String, accepting predicate: ([Event]) -> Bool) async throws -> [Event] {
+                let deadline = ContinuousClock.now + .seconds(22)
+                var seen = try await reports()
+                while !predicate(seen), ContinuousClock.now < deadline {
+                    try await Task.sleep(for: .milliseconds(160))
+                    seen = try await reports()
+                }
+                XCTAssertTrue(predicate(seen), message)
+                return seen
+            }
+            XCTAssertEqual(audio.value as? String, "Automatic")
+            XCTAssertEqual(captions.value as? String, "Automatic")
+            if chooseAudio {
+                select(audio, moving: [.down, .down, .right, .right, .down, .right, .down])
+                let choice = app.buttons[edition.audioName].firstMatch
+                select(choice, moving: down)
+                XCTAssertTrue(choice.waitForNonExistence(timeout: 8))
+                XCTAssertEqual(audio.value as? String, edition.audioName)
+                XCTAssertEqual(captions.value as? String, "Automatic")
+            }
+            let pending = try await reports()
+            XCTAssertTrue(pending.isEmpty)
+            select(play, moving: [.up, .up, .up, .left, .left, .left, .up, .left])
+            XCTAssertTrue(close.waitForExistence(timeout: 16), app.debugDescription)
+
+            let opened = try await wait("The chosen root and edition must start on the original EDL clock.") {
+                $0.contains { $0.event == "start" && $0.item == stock.root && $0.source == edition.source }
+            }
+            let start = try XCTUnwrap(opened.first { $0.event == "start" })
+            let session = try XCTUnwrap(start.session)
+            XCTAssertTrue(start.authorized)
+            XCTAssertEqual(start.status, 204)
+            XCTAssertEqual(start.ticks, edition.startTicks)
+            XCTAssertEqual(start.method, usesFallback ? "Transcode" : "DirectPlay")
+            let approvals = opened.filter { $0.event == "editionApproval" }
+            XCTAssertEqual(approvals.count, chooseAudio ? 1 : 0)
+            if let approval = approvals.first {
+                XCTAssertEqual(approval.status, 200)
+                XCTAssertTrue(approval.authorized)
+                XCTAssertEqual(approval.item, stock.root)
+                XCTAssertEqual(Set(approval.editionSources ?? []), Set(stock.editions.map(\.source)))
+                XCTAssertEqual(opened.first?.event, "editionApproval")
+            }
+            let negotiations = opened.filter { $0.event == "negotiate" }
+            XCTAssertEqual(negotiations.map(\.allowsDirectPlay), usesFallback ? [true, false] : [true])
+            XCTAssertEqual(negotiations.map(\.requestedAudioIndex), usesFallback ? [nil, edition.audio] : [nil])
+            XCTAssertTrue(negotiations.allSatisfy {
+                $0.item == stock.root && $0.source == edition.source && $0.authorized && $0.requestedSubtitleIndex == nil
+            })
+
+            let anchor: Event
+            if usesFallback {
+                let unused = try XCTUnwrap(negotiations.first?.session)
+                let release = try XCTUnwrap(opened.firstIndex {
+                    $0.event == "encoderRelease" && $0.session == unused && $0.status == 204 && $0.authorized
+                })
+                let fallback = try XCTUnwrap(opened.firstIndex { $0.event == "negotiate" && $0.allowsDirectPlay == false })
+                XCTAssertLessThan(release, fallback)
+                let playing = try await wait("Exact incompatible HLS must advance on the selected original clock.") {
+                    $0.contains { $0.event == "progress" && $0.session == session && ($0.ticks ?? 0) > edition.startTicks }
+                }
+                anchor = try XCTUnwrap(playing.last { $0.event == "progress" && $0.session == session })
+            } else {
+                remote.press(.playPause)
+                let paused = try await wait("Native Pause must hold the exact authorized edition.") {
+                    $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true }
+                }
+                anchor = try XCTUnwrap(paused.last { $0.event == "progress" && $0.session == session && $0.paused == true })
+                verifyNativeAudio(chooseAudio ? "Japanese" : "English")
+            }
+
+            for _ in 0..<3 where close.exists {
+                remote.press(.menu)
+                if close.waitForNonExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8) && play.exists, app.debugDescription)
+            let ended = try await wait("Back must send one accepted Stop for the exact edition.") {
+                $0.contains { $0.event == "stop" && $0.session == session && $0.status == 204 }
+                    && (!usesFallback || $0.contains { $0.event == "encoderRelease" && $0.session == session && $0.status == 204 })
+            }
+            let stops = ended.filter { $0.event == "stop" }
+            XCTAssertEqual(stops.count, 1)
+            let stop = try XCTUnwrap(stops.first)
+            XCTAssertEqual(stop.item, stock.root)
+            XCTAssertEqual(stop.source, edition.source)
+            XCTAssertTrue(stop.authorized)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(stop.ticks), try XCTUnwrap(anchor.ticks))
+            if !usesFallback { XCTAssertEqual(stop.ticks, anchor.ticks) }
+            XCTAssertEqual(ended.filter { $0.event == "edl" }.map(\.source), [edition.source])
+            XCTAssertEqual(ended.filter { $0.event == "start" }.map(\.session), [session])
+            XCTAssertEqual(ended.filter { $0.event == "encoderRelease" }.count, usesFallback ? 2 : 0)
+            func normalized(_ id: String) -> String { id.replacingOccurrences(of: "-", with: "").lowercased() }
+            XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(stock.root)
+                && ($0.source == nil || $0.source == edition.source) })
+            XCTAssertFalse(ended.contains { $0.event == "subtitle" || (300..<400).contains($0.status) })
+            if usesFallback {
+                XCTAssertFalse(ended.contains { $0.event == "stream" })
+                XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200
+                    && $0.hlsAudioIndex == edition.audio })
+            } else {
+                XCTAssertFalse(ended.contains { $0.event == "hls" })
+                XCTAssertTrue(ended.contains { $0.event == "stream" && $0.session == session && $0.source == edition.source
+                    && [200, 206].contains($0.status) })
+            }
+        }
+
+        chooseEdition(selected.edition)
+        try await playEdition(selected, chooseAudio: true, usesFallback: incompatible)
+        if !incompatible {
+            chooseEdition(stock.editions[0].edition)
+            try await playEdition(stock.editions[0], chooseAudio: false, usesFallback: false)
+        }
     }
 
     @MainActor

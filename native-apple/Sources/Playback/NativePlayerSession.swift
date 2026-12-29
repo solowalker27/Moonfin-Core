@@ -2474,11 +2474,9 @@ final class NativePlayerSession {
     ) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
         let allowsAlternateAudio = selection.nativeAlternateJellyfinMovieAudio(parentID: request.itemID,
                                                                                 sourceID: request.mediaSourceID) != nil
-        #else
-        let allowsAlternateAudio = false
-        #endif
         guard request.serverKind == .jellyfin,
               request.isMovie, !request.isEpisode, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,

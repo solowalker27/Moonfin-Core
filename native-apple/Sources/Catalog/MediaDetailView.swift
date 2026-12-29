@@ -1386,9 +1386,9 @@ struct MediaDetailView: View {
                     }
                 }
                 #endif
-                #if os(iOS)
+                #if os(iOS) || os(tvOS)
                 if current.type == "Movie", choices.subtitles == .automatic, !choices.prefersNativeJellyfinExternalPGS,
-                   let scope = phonePreplayTrackScope, explicitMovieAudioScope == scope, let details = fetched,
+                   let scope = preplaySubtitleScope, explicitMovieAudioScope == scope, let details = fetched,
                    scope.itemID == details.id, scope.sourceID == mediaSourceID, scope.sourceID == choices.sourceID,
                    scope.sourceID.caseInsensitiveCompare(scope.itemID) != .orderedSame, let index = choices.audioIndex,
                    let sources = details.mediaSources, sources.count > 1,

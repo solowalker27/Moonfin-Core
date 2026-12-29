@@ -521,6 +521,20 @@ final class PlaybackInformationTests: XCTestCase {
     @MainActor
     func testStockJellyfinAlternateMovieAACUsesExactOriginalEdition() async throws {
         guard #available(iOS 27, *) else { throw XCTSkip("The live PCM meter requires iOS 27.") }
+        try await verifyStockJellyfinAlternateMovieAAC(platform: "IPHONE")
+    }
+    #elseif os(tvOS)
+    @MainActor
+    func testStockJellyfinAppleTVAlternateMovieAACUsesExactOriginalEdition() async throws {
+        guard #available(tvOS 27, *) else { throw XCTSkip("The live PCM meter requires tvOS 27.") }
+        try await verifyStockJellyfinAlternateMovieAAC(platform: "TV")
+    }
+    #endif
+
+    #if os(iOS) || os(tvOS)
+    @available(iOS 27, tvOS 27, *)
+    @MainActor
+    private func verifyStockJellyfinAlternateMovieAAC(platform: String) async throws {
         struct Stock: Decodable {
             struct Edition: Decodable {
                 let source: String
@@ -535,7 +549,7 @@ final class PlaybackInformationTests: XCTestCase {
         let env = ProcessInfo.processInfo.environment
         guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let user = env["MOONFIN_BROWSE_SEARCH_USER"], let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
-              let data = env["MOONFIN_IPHONE_ALTERNATE_AAC"]?.data(using: .utf8) else {
+              let data = env["MOONFIN_\(platform)_ALTERNATE_AAC"]?.data(using: .utf8) else {
             throw XCTSkip("Run with the exact stock Jellyfin alternate-edition AAC fixture.")
         }
         let stock = try JSONDecoder().decode(Stock.self, from: data)
@@ -587,14 +601,14 @@ final class PlaybackInformationTests: XCTestCase {
         let caption = try XCTUnwrap(item.currentMediaSelection.selectedMediaOption(in: captions))
         XCTAssertEqual(PlaybackEpisodeTrackIdentity(language: caption.extendedLanguageTag, title: nil)?.language, "en")
         XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: exact.group), exact.option)
-        let tone = try await stockMovieNativeAudioFrequency(session, item: item, language: "ja", platform: "IPHONE")
+        let tone = try await stockMovieNativeAudioFrequency(session, item: item, language: "ja", platform: platform)
         let requestedTone = try XCTUnwrap(alternate.tones.last)
         let siblingTone = try XCTUnwrap(primary.tones.last)
         XCTAssertEqual(tone, requestedTone, accuracy: 65)
         XCTAssertGreaterThan(abs(tone - siblingTone), 150)
         XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: exact.group), exact.option)
         XCTAssertEqual(item.currentMediaSelection.selectedMediaOption(in: captions), caption)
-        print("Stock iPhone alternate original EDL \(alternate.startTicks), actual AAC \(tone) Hz, Automatic English caption.")
+        print("Stock \(platform) alternate original EDL \(alternate.startTicks), actual AAC \(tone) Hz, Automatic English caption.")
         await session.stopAndWaitForReporting()
     }
     #endif

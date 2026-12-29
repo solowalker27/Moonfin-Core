@@ -27,6 +27,13 @@ TESTS = (
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinAlternateMovieAACDirectPlaysAndResetsForPrimary",
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinAlternateMovieAACRetiresIncompatibleProbe",
 )
+TV_TESTS = (
+    "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinLibraryCardPlaybackViewer",
+    "MoonfinNativeTVTests/PlaybackInformationTests/testStockJellyfinAppleTVAlternateMovieAACUsesExactOriginalEdition",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateMovieAACDirectPlaysAndResetsForPrimary",
+    "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVAlternateMovieAACRetiresIncompatibleProbe",
+)
+LIBRARY = "Exact AAC Editions"
 TITLE = "Moonfin Alternate AAC Versions"
 STEM = f"{TITLE} (2025)"
 EDITIONS = (
@@ -92,7 +99,7 @@ def ordinary(address):
     admin.request("/Startup/Complete", "POST")
     session = admin.request("/Users/AuthenticateByName", "POST", {"Username": "local-owner", "Pw": password})
     admin.authorization += f', Token="{session["AccessToken"]}"'
-    admin.add_library("Exact AAC Editions", "movies", "/media/movies")
+    admin.add_library(LIBRARY, "movies", "/media/movies")
     viewer, user_id, viewer_password = FIXTURE["ordinary_downloader"](admin, "edition-viewer")
     admin.request("/Library/Refresh", "POST")
     query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
@@ -155,7 +162,9 @@ def verify_stock_sources(viewer, user, item, paths):
     assert sources[EDITIONS[0][0]]["Id"] == item["Id"]
     ids = {edition: source["Id"] for edition, source in sources.items()}
     assert len(set(ids.values())) == 3
-    data = {"title": item["Name"], "root": item["Id"], "editions": []}
+    library, = [entry["Id"] for entry in viewer.request(f"/Users/{user}/Views")["Items"]
+                if entry["Name"] == LIBRARY]
+    data = {"title": item["Name"], "root": item["Id"], "library": library, "editions": []}
     for edition, _, _, tones, opening in EDITIONS:
         source = sources[edition]
         offered, session = negotiate(viewer, user, item["Id"], source["Id"])
@@ -199,7 +208,7 @@ def verify_stock_sources(viewer, user, item, paths):
 
 
 
-def run_tests(address, user_id, password, stock, device, derived_data, results, selected):
+def run_tests(address, user_id, password, stock, device, derived_data, results, selected, apple_tv):
     with ThreadingHTTPServer(("127.0.0.1", 0), EditionRelay) as relay:
         relay.upstream = urlsplit(address)
         relay.viewer_id = user_id
@@ -212,17 +221,19 @@ def run_tests(address, user_id, password, stock, device, derived_data, results, 
         relay.records_subtitle_route = relay.embedded_audio = True
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
+        platform = "TV" if apple_tv else "IPHONE"
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": "edition-viewer",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD": password,
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
-            "TEST_RUNNER_MOONFIN_IPHONE_ALTERNATE_AAC": json.dumps(stock),
+            f"TEST_RUNNER_MOONFIN_{platform}_ALTERNATE_AAC": json.dumps(stock),
+            "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED": stock["library"],
         })
         try:
             subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", f"id={device}",
+                "-scheme", "MoonfinNativeTV" if apple_tv else "MoonfinNative", "-destination", f"id={device}",
                 "-derivedDataPath", str(derived_data), "-resultBundlePath", str(results),
                 "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-",
                 "COMPILER_INDEX_STORE_ENABLE=NO", *(f"-only-testing:{test}" for test in selected),
@@ -243,8 +254,12 @@ def main():
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
-    parser.add_argument("--only-testing", choices=TESTS, action="append")
+    parser.add_argument("--apple-tv", action="store_true", help="Use the signed Siri Remote and tvOS selectors.")
+    parser.add_argument("--only-testing", choices=(*TESTS, *TV_TESTS), action="append")
     args = parser.parse_args()
+    expected = TV_TESTS if args.apple_tv else TESTS
+    if args.only_testing and not all(test in expected for test in args.only_testing):
+        parser.error("--only-testing must name a selector in the selected platform batch")
     if args.device and (args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
         parser.error("The simulator run requires a derived-data path and fresh result bundle")
     with tempfile.TemporaryDirectory(prefix="moonfin-stock-alternate-aac-") as path:
@@ -266,7 +281,7 @@ def main():
             print(json.dumps({"stockEditionProof": stock}, sort_keys=True), flush=True)
             if args.device:
                 run_tests(address, user, password, stock, args.device, args.derived_data, args.result_bundle,
-                          args.only_testing or TESTS)
+                          args.only_testing or expected, args.apple_tv)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 

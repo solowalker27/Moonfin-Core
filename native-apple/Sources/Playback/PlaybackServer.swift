@@ -189,7 +189,6 @@ struct PlaybackServer {
         let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
         let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
         let movieAudio: JellyfinMovieNativeAudio?
-        #if os(iOS)
         if eligibleJellyfinMovie, let source = requestedSource, !source.isEmpty,
            let alternateAudio = selectedTracks?.nativeAlternateJellyfinMovieAudio(parentID: request.itemID, sourceID: source) {
             if preferringNativeJellyfinSubtitle, !forceTranscoding {
@@ -199,9 +198,6 @@ struct PlaybackServer {
         } else {
             movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
         }
-        #else
-        movieAudio = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
-        #endif
         let nativeMovieCaptionIndex = movieSubRip?.id ?? movieEmbedded?.index
         let selectsNativeMovieTracks = nativeMovieCaptionIndex != nil || movieAudio != nil
         if selectsNativeMovieTracks, preferringNativeJellyfinSubtitle, !forceTranscoding {
@@ -874,7 +870,7 @@ struct PlaybackServer {
         return released
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private func approveAlternateMovieAudio(_ audio: JellyfinMovieNativeAudio, sourceID: String) async throws {
         let path = baseURL.appending(component: "Users").appending(component: request.userID)
             .appending(component: "Items").appending(component: request.itemID)

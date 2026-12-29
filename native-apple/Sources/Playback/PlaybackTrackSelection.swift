@@ -87,7 +87,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
     var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
     var jellyfinMovieNativeAudio: JellyfinMovieNativeAudio?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     var jellyfinAlternateMovieAudioParentID: String?
     #endif
 
@@ -109,7 +109,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         return exactJellyfinMovieAudio
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     func nativeAlternateJellyfinMovieAudio(parentID: String, sourceID: String?) -> JellyfinMovieNativeAudio? {
         guard let sourceID, sourceID == self.sourceID, sourceID.caseInsensitiveCompare(parentID) != .orderedSame,
               jellyfinAlternateMovieAudioParentID == parentID, subtitles == .automatic else { return nil }
@@ -140,7 +140,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         jellyfinExternalSubRip = nil
         jellyfinMovieEmbeddedText = nil
         jellyfinMovieNativeAudio = nil
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         jellyfinAlternateMovieAudioParentID = nil
         #endif
     }
@@ -169,7 +169,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.audioIndex = nil
             selection.plexAudioChoice = nil
             selection.jellyfinMovieNativeAudio = nil
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             selection.jellyfinAlternateMovieAudioParentID = nil
             #endif
         }
