@@ -7723,11 +7723,13 @@ final class PlaybackInformationUITests: XCTestCase {
         continueAfterFailure = false
         let usesEpisode = mode.hasPrefix("hls-audio-episode-")
         let activeSRT = mode.hasPrefix("hls-audio-srt-") || mode.hasPrefix("hls-audio-episode-srt-")
-        let activePGS = mode.hasPrefix("hls-audio-pgs-") || mode.hasPrefix("hls-audio-episode-pgs-")
+        let activePGS = ["hls-audio-pgs-", "hls-audio-episode-pgs-", "hls-audio-episode-next-pgs-",
+                         "hls-audio-episode-picker-pgs-"].contains { mode.hasPrefix($0) }
+        let creditsAutoplay = environment["MOONFIN_TV_HLS_CREDITS_AUTOPLAY"] == "1"
         let usesNextEpisode = mode.hasPrefix("hls-audio-episode-next-")
         let usesEpisodePicker = mode.hasPrefix("hls-audio-episode-picker-")
         let usesSuccessor = usesNextEpisode || usesEpisodePicker
-        let closesHeldPick = mode == "hls-audio-episode-picker-close-held"
+        let closesHeldPick = usesEpisodePicker && mode.hasSuffix("-close-held")
         let refusesSuccessorRelease = usesSuccessor && mode.hasSuffix("-release-refused")
         let refusesSuccessorStop = usesSuccessor && mode.hasSuffix("-refused") && !refusesSuccessorRelease
         let hasAmbiguousNextAudio = usesSuccessor && mode.hasSuffix("-ambiguous")
@@ -7762,6 +7764,7 @@ final class PlaybackInformationUITests: XCTestCase {
                     let title: String
                     let source: String
                     let audioIndex: Int?
+                    let bitmapIndex: Int?
                     let startTicks: Int64
                     let originalEnd: Int64
                 }
@@ -7772,6 +7775,8 @@ final class PlaybackInformationUITests: XCTestCase {
                 let sibling: String
                 let decoy: String
                 let startTicks: Int64
+                let creditsStart: Int64?
+                let creditsEnd: Int64?
             }
             let caption: Caption?
             let bitmap: Bitmap?
@@ -7816,11 +7821,17 @@ final class PlaybackInformationUITests: XCTestCase {
             episode = nil
         }
         let opening = episode?.startTicks ?? 40_000_000
+        let earlyCredits = episode?.creditsStart != nil
+        let creditsTimeout = 15
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         app.launchArguments = ["-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000",
-                               "-autoplayNextEpisode", "NO", "-playback.nextUpDisplay", "extended",
-                               "-playback.nextUpTimeout", "0"]
+                               "-autoplayNextEpisode", creditsAutoplay ? "YES" : "NO", "-playback.nextUpDisplay", "extended",
+                               "-playback.nextUpTimeout", creditsAutoplay ? String(creditsTimeout * 1_000) : "0"]
+        if usesSuccessor { app.launchArguments += ["-replace_skip_outro_with_next_up", earlyCredits ? "YES" : "NO"] }
+        if earlyCredits {
+            app.launchArguments += ["-playback.mediaSegmentCountdown", "both", "-siloMediaSegmentActions", "intro:askToSkip,outro:askToSkip"]
+        }
         app.launch()
         defer { app.terminate() }
         func element(_ identifier: String) -> XCUIElement {
@@ -8084,7 +8095,7 @@ final class PlaybackInformationUITests: XCTestCase {
                                  try XCTUnwrap(moving.ticks))
             if captionIndex != nil {
                 try await checkActiveCaption(stage: "new rendition after Play/Pause")
-                if activePGS {
+                if activePGS && !usesSuccessor {
                     try await Task.sleep(for: .milliseconds(650))
                     remote.press(.playPause)
                     _ = try await wait("The adopted rendition must cross the later EDL cut on its original source clock.",
@@ -8104,6 +8115,11 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         if usesSuccessor {
             let next = try XCTUnwrap(episode?.next)
+            let nextBitmap = activePGS ? try XCTUnwrap(next.bitmapIndex) : nil
+            if let nextBitmap { XCTAssertNotEqual(nextBitmap, bitmap?.index) }
+            func successorTraffic(_ event: Event) -> Bool {
+                event.item == next.item || event.source == next.source
+            }
             let beforeActivation = try await receipt()
             let pausedOriginal = beforeActivation.events.last { progress($0, in: surviving) && $0.paused == true }
             if usesEpisodePicker {
@@ -8121,6 +8137,7 @@ final class PlaybackInformationUITests: XCTestCase {
                     $0.event == "stop" || $0.event == "stopPending" || $0.event == "encoderRelease" || $0.item == next.item
                 }, "Back from Episodes keeps the same paused original session and performs no successor read.")
                 XCTAssertEqual(cancelled.events.last { progress($0, in: surviving) }?.ticks, pausedOriginal?.ticks)
+                try await checkActiveCaption(stage: "after dismissing Episodes")
                 focusTransport(episodes)
                 remote.press(.select)
                 XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
@@ -8130,21 +8147,47 @@ final class PlaybackInformationUITests: XCTestCase {
                 _ = try await wait("Native Play must continue the selected Japanese rendition to its natural end.") {
                     $0.events.dropFirst(beforeActivation.events.count).contains { progress($0, in: surviving) && $0.paused == false }
                 }
-                _ = try await wait("The replacement really ends and sends its exact source-clock Stop.", timeout: .seconds(40)) {
-                    $0.events.contains { $0.event == "stopPending" && $0.session == surviving }
-                }
                 let playNext = app.buttons["playback.next-up.play"].firstMatch
-                XCTAssertTrue(playNext.waitForExistence(timeout: 10), app.debugDescription)
+                if let creditsStart = episode?.creditsStart, let creditsEnd = episode?.creditsEnd {
+                    _ = try await wait("The viewer must read the exact original stock Outro.") {
+                        $0.events.contains { $0.event == "segments" && $0.item == item && $0.authorized && $0.status == 200 }
+                    }
+                    XCTAssertTrue(playNext.waitForExistence(timeout: 24), app.debugDescription)
+                    XCTAssertFalse(app.buttons["Skip Credits"].firstMatch.exists)
+                    let beforePause = try await receipt()
+                    remote.press(.playPause)
+                    _ = try await wait("Native Pause holds the same Japanese source in its playable Credits.") {
+                        $0.events.dropFirst(beforePause.events.count).contains {
+                            progress($0, in: surviving) && $0.paused == true && (creditsStart..<creditsEnd).contains($0.ticks ?? -1)
+                        }
+                    }
+                    XCTAssertFalse(beforePause.events.contains { $0.event == "stopPending" && $0.session == surviving })
+                    XCTAssertFalse(beforePause.events.contains(where: successorTraffic))
+                    try await assertSubtitleBitmap(.green, in: app, stage: "original Japanese episode paused during Credits")
+                } else {
+                    _ = try await wait("The replacement really ends and sends its exact source-clock Stop.", timeout: .seconds(40)) {
+                        $0.events.contains { $0.event == "stopPending" && $0.session == surviving }
+                    }
+                    XCTAssertTrue(playNext.waitForExistence(timeout: 10), app.debugDescription)
+                }
                 XCTAssertTrue(playNext.label.contains(next.title), playNext.label)
-                XCTAssertTrue(playNext.hasFocus, app.debugDescription)
-                remote.press(.select)
+                if creditsAutoplay {
+                    let timer = app.staticTexts["playback.next-up.countdown"].firstMatch
+                    XCTAssertTrue(timer.waitForExistence(timeout: 3), app.debugDescription)
+                    let remaining = try XCTUnwrap(timer.label.split(separator: ":").last.flatMap { Int($0) })
+                    XCTAssertTrue((1...creditsTimeout).contains(remaining), timer.label)
+                    try await Task.sleep(for: .seconds(remaining) + .milliseconds(700))
+                } else {
+                    XCTAssertTrue(playNext.hasFocus, app.debugDescription)
+                    remote.press(.select)
+                }
             }
             let held = try await wait("The exact Japanese session must send Stop before the Episode can open.") {
                 $0.events.contains { $0.event == "stopPending" && $0.session == surviving }
             }
             XCTAssertEqual(held.events.last { $0.event == "stopPending" }?.ticks,
                            usesEpisodePicker ? pausedOriginal?.ticks : next.originalEnd)
-            let confirmingReads = held.events.filter { $0.item == next.item }
+            let confirmingReads = held.events.filter(successorTraffic)
             XCTAssertEqual(confirmingReads.count, usesEpisodePicker ? 1 : 0)
             XCTAssertTrue(confirmingReads.allSatisfy { $0.event == "metadata" && $0.authorized && $0.status == 200 })
             XCTAssertFalse(held.events.contains { $0.event == "encoderRelease" && $0.session == surviving })
@@ -8168,6 +8211,16 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertEqual(closed.events.filter { $0.event == "encoderRelease" }.compactMap(\.session), [original, surviving])
                 XCTAssertEqual(closed.viewerConfigurationWrites, 0)
                 return
+            }
+            if activePGS && !refusesSuccessorStop && !refusesSuccessorRelease {
+                let pending = try await wait("Hold the exact old encoder after accepting its Stop.") {
+                    $0.events.contains { $0.event == "encoderPending" && $0.item == item && $0.source == source
+                        && $0.session == surviving && $0.authorized }
+                }
+                XCTAssertTrue(pending.events.contains { $0.event == "stop" && $0.session == surviving && $0.status == 204 })
+                XCTAssertFalse(pending.events.contains { $0.event == "encoderRelease" && $0.session == surviving })
+                XCTAssertEqual(pending.events.filter(successorTraffic).map(\.event), usesEpisodePicker ? ["metadata"] : [])
+                _ = try await receipt("release-next-encoder")
             }
             if refusesSuccessorStop || refusesSuccessorRelease {
                 let refusedEvent = refusesSuccessorStop ? "stop" : "encoderRelease"
@@ -8201,6 +8254,9 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertEqual(refused.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event),
                                usesEpisodePicker ? ["metadata"] : [])
                 XCTAssertEqual(refused.events.filter { $0.event == "start" }.count, 2)
+                if let bitmap {
+                    XCTAssertEqual(refused.events.filter { $0.event == "subtitle" }.compactMap(\.subtitleIndex), [bitmap.index])
+                }
                 XCTAssertEqual(refused.events.filter { $0.event == "stop" && $0.session == surviving }.map(\.status),
                                retainOriginal ? [409, 204] : [refusesSuccessorStop ? 409 : 204])
                 XCTAssertEqual(refused.events.filter { $0.event == "encoderRelease" && $0.session == surviving }.map(\.status),
@@ -8239,7 +8295,14 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(sampled.events.contains { $0.event == "negotiate" && $0.item == next.item && $0.source == next.source
                 && $0.requestedAudioIndex == next.audioIndex && $0.authorized && $0.status == 200 })
             XCTAssertTrue(sampled.playlists.contains { $0.session == nextSession && $0.subtitleIndex == "-1" })
-            XCTAssertFalse(sampled.events.contains { $0.event == "subtitle" || $0.source == episode?.decoy })
+            if let nextBitmap {
+                XCTAssertTrue(sampled.events.contains { $0.event == "subtitle" && $0.subtitleIndex == nextBitmap
+                    && $0.item == next.item && $0.source == next.source && $0.status == 200 && $0.authorized })
+                try await assertSubtitleBitmap(.green, in: app, stage: "exact successor original EDL start")
+            } else {
+                XCTAssertFalse(sampled.events.contains { $0.event == "subtitle" })
+            }
+            XCTAssertFalse(sampled.events.contains { $0.source == episode?.decoy })
 
             let movingNext = try await wait("The successor must play past its original EDL start before testing native controls.") {
                 $0.events.contains { $0.event == "progress" && $0.session == nextSession && $0.paused == false
@@ -8269,6 +8332,13 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(finished.events.filter { $0.event == "start" }.compactMap(\.session), [original, surviving, nextSession])
             XCTAssertEqual(finished.events.filter { $0.event == "stop" }.compactMap(\.session), [original, surviving, nextSession])
             XCTAssertEqual(finished.events.filter { $0.event == "encoderRelease" }.compactMap(\.session), [original, surviving, nextSession])
+            if let bitmap, let nextBitmap {
+                let reads = finished.events.filter { $0.event == "subtitle" }
+                XCTAssertEqual(reads.compactMap(\.subtitleIndex), [bitmap.index, nextBitmap])
+                XCTAssertEqual(reads.map(\.item), [item, next.item])
+                XCTAssertEqual(reads.compactMap(\.source), [source, next.source])
+                XCTAssertTrue(reads.allSatisfy { $0.status == 200 && $0.authorized })
+            }
             let pausedTicks = try XCTUnwrap(pausedNext.events.last { $0.event == "progress" && $0.session == nextSession }?.ticks)
             let closedTicks = try XCTUnwrap(finished.events.last { $0.event == "stop" && $0.session == nextSession }?.ticks)
             XCTAssertGreaterThan(closedTicks, pausedTicks, "The successor picture and original media clock advance after native Play.")

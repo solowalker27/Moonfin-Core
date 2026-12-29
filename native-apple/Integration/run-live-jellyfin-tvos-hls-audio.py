@@ -604,8 +604,9 @@ def main():
     parser.add_argument("--iphone-terminal-autoplay", action="store_true",
                         help="Use the native terminal countdown for iPhone HLS audio and embedded PGS.")
     parser.add_argument("--chapter-segments", type=Path,
-                        help="Use the pinned Chapter Segments archive to exercise the early iPhone Credits offer.")
+                        help="Use the pinned Chapter Segments archive to exercise the early Credits offer.")
     parser.add_argument("--iphone-credits-autoplay", action="store_true", help="Use the native iPhone Credits countdown.")
+    parser.add_argument("--tv-credits-autoplay", action="store_true", help="Use the native Apple TV Credits countdown.")
     parser.add_argument("--tv-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the Apple TV Episodes picker.")
     parser.add_argument("--iphone-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the iPhone Episodes picker.")
     parser.add_argument("--plugin-build", type=Path, required=True)
@@ -617,19 +618,22 @@ def main():
     parser.add_argument("--tv-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on Apple TV.")
     parser.add_argument("--iphone-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on iPhone.")
     args = parser.parse_args()
-    if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt
-                                or args.tv_next_episode or args.tv_episodes_picker):
-        parser.error("--tv-caption-pgs requires the Apple TV Movie or same-Episode fixture")
+    if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt):
+        parser.error("--tv-caption-pgs requires the Apple TV HLS fixture")
     if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt):
         parser.error("--iphone-caption-pgs requires the iPhone HLS fixture")
     iphone_next_caption = args.iphone_next_episode and (args.iphone_caption_pgs or args.caption_srt)
     if args.iphone_terminal_autoplay and not iphone_next_caption:
         parser.error("--iphone-terminal-autoplay requires --iphone-next-episode with embedded PGS or external SRT")
+    tv_next_pgs = args.platform == "tvos" and args.tv_next_episode and args.tv_caption_pgs
+    iphone_credits_caption = args.platform == "iphone" and iphone_next_caption and not args.iphone_terminal_autoplay
     early_credits = args.chapter_segments is not None
-    if early_credits and not (args.platform == "iphone" and iphone_next_caption and not args.iphone_terminal_autoplay):
-        parser.error("--chapter-segments requires the iPhone early Next Up fixture with embedded PGS or external SRT")
-    if args.iphone_credits_autoplay and not early_credits:
-        parser.error("--iphone-credits-autoplay requires --chapter-segments")
+    if early_credits and not (iphone_credits_caption or tv_next_pgs):
+        parser.error("--chapter-segments requires an eligible iPhone or Apple TV early Next Up fixture")
+    if args.iphone_credits_autoplay and not (early_credits and iphone_credits_caption):
+        parser.error("--iphone-credits-autoplay requires the iPhone early Next Up fixture and --chapter-segments")
+    if args.tv_credits_autoplay and not (early_credits and tv_next_pgs):
+        parser.error("--tv-credits-autoplay requires the Apple TV embedded PGS early Next Up fixture and --chapter-segments")
     if early_credits and sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA256:
         parser.error("Use the official ABI 12 Chapter Segments Provider 5.0.0.0 archive.")
     with_pgs = args.tv_caption_pgs or args.iphone_caption_pgs
@@ -640,11 +644,11 @@ def main():
     if args.tv_episode and args.platform != "tvos":
         parser.error("--tv-episode requires --platform tvos")
     if args.tv_next_episode and (args.platform != "tvos" or args.caption_srt or args.tv_episode):
-        parser.error("--tv-next-episode requires tvos and subtitles Off in place of --tv-episode")
+        parser.error("--tv-next-episode requires tvos in place of --tv-episode and supports Off or embedded PGS")
     if args.iphone_next_episode and (args.platform != "iphone" or args.iphone_episode):
         parser.error("--iphone-next-episode requires iphone in place of --iphone-episode")
     if args.tv_episodes_picker and (args.platform != "tvos" or args.caption_srt or args.tv_episode or args.tv_next_episode):
-        parser.error("--tv-episodes-picker requires tvos and subtitles Off in place of other Episode modes")
+        parser.error("--tv-episodes-picker requires tvos in place of other Episode modes and supports Off or embedded PGS")
     if args.iphone_episodes_picker and (args.platform != "iphone" or args.iphone_episode or args.iphone_next_episode):
         parser.error("--iphone-episodes-picker requires iphone in place of other Episode modes")
     successor_srt = (args.iphone_episodes_picker or args.iphone_next_episode) and args.caption_srt
@@ -705,7 +709,8 @@ def main():
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
                 relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
                 relay.lock, relay.released, relay.released_next = Lock(), Event(), Event()
-                relay.released_next_encoder = Event() if early_credits or successor_srt else None
+                hold_tv_pgs_encoder = args.tv_caption_pgs and successor and args.mode != "close-held"
+                relay.released_next_encoder = Event() if early_credits or successor_srt or hold_tv_pgs_encoder else None
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None
@@ -750,6 +755,8 @@ def main():
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_TERMINAL_AUTOPLAY"] = "1"
                 if args.iphone_credits_autoplay:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_CREDITS_AUTOPLAY"] = "1"
+                if args.tv_credits_autoplay:
+                    env["TEST_RUNNER_MOONFIN_TV_HLS_CREDITS_AUTOPLAY"] = "1"
                 if args.iphone_episode or args.iphone_next_episode or args.iphone_episodes_picker:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
