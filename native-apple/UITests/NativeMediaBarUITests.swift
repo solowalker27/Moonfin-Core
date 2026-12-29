@@ -1361,6 +1361,17 @@ final class NativeMediaBarUITests: XCTestCase {
     // The pinned Home rail loads the rest of the Since You Watched row near Siri focus's edge.
     @MainActor
     func testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack() async throws {
+        try await verifyStockJellyfinTVRecommendationRail(series: false)
+    }
+
+    // Recently watched Episodes seed the pinned TV Shows row through their exact Series parent.
+    @MainActor
+    func testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack() async throws {
+        try await verifyStockJellyfinTVRecommendationRail(series: true)
+    }
+
+    @MainActor
+    private func verifyStockJellyfinTVRecommendationRail(series: Bool) async throws {
         struct Stock: Decodable {
             struct Title: Decodable { let id: String; let title: String }
             let anchor: Title
@@ -1369,11 +1380,13 @@ final class NativeMediaBarUITests: XCTestCase {
             let hidden: Title
             let hiddenStatus: Int
             let visibleIDs: [String]
+            let seedEpisodes: [String]?
         }
         struct Receipt: Decodable {
             struct Read: Decodable {
                 let kind: String
                 let types: String?
+                let anchor: String?
                 let authorized: Bool
                 let status: Int
             }
@@ -1385,10 +1398,10 @@ final class NativeMediaBarUITests: XCTestCase {
             let writes: [String]
         }
         let env = ProcessInfo.processInfo.environment
-        let prefix = "MOONFIN_TV_MOVIE_RECOMMENDATIONS_"
+        let prefix = series ? "MOONFIN_TV_SERIES_RECOMMENDATIONS_" : "MOONFIN_TV_MOVIE_RECOMMENDATIONS_"
         guard let address = env[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"] else {
-            throw XCTSkip("Run with the stock Apple TV Jellyfin Movie recommendation fixture.")
+            throw XCTSkip("Run with the stock Apple TV Jellyfin recommendation fixture.")
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
         func receipt() async throws -> Receipt {
@@ -1412,6 +1425,13 @@ final class NativeMediaBarUITests: XCTestCase {
         func cards() -> [XCUIElement] {
             guard heading.exists else { return [] }
             let top = heading.frame.maxY
+            if series {
+                guard let rail = app.scrollViews.allElementsBoundByAccessibilityElement.first(where: {
+                    $0.exists && $0.frame.minY >= top - 1 && $0.frame.minY < top + 65
+                }) else { return [] }
+                let ids = stock.visibleIDs + [stock.hidden.id] + (stock.seedEpisodes ?? [])
+                return ids.map { rail.buttons[cardPrefix + $0].firstMatch }.filter(\.exists)
+            }
             return app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", cardPrefix))
                 .allElementsBoundByAccessibilityElement.filter { $0.exists && $0.frame.midY > top && $0.frame.midY < top + 425 }
         }
@@ -1443,7 +1463,16 @@ final class NativeMediaBarUITests: XCTestCase {
         let before = try await receipt()
         XCTAssertEqual(Set(before.recommendations.map(\.kind)), ["similar", "candidates"])
         XCTAssertTrue(before.recommendations.allSatisfy { $0.authorized && $0.status == 200 })
-        XCTAssertTrue(before.playedSeeds.contains { $0.types == "Movie" && $0.authorized && $0.status == 200 })
+        let seedType = series ? "Episode" : "Movie"
+        XCTAssertTrue(before.playedSeeds.contains { $0.types == seedType && $0.authorized && $0.status == 200 })
+        if series {
+            let seeds = try XCTUnwrap(stock.seedEpisodes)
+            XCTAssertEqual(seeds.count, 2)
+            XCTAssertTrue(before.details.contains { $0.item == stock.anchor.id && $0.authorized && $0.status == 200 })
+            XCTAssertTrue(before.recommendations.contains { $0.kind == "similar" && $0.anchor == stock.anchor.id })
+            XCTAssertTrue(before.recommendations.contains { $0.kind == "candidates" && $0.types == "Series" })
+            XCTAssertFalse(cards().contains { seeds.contains(String($0.identifier.dropFirst(cardPrefix.count))) })
+        }
 
         var visited = Set<String>()
         var previous: String?

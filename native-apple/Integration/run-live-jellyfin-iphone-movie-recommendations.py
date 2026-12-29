@@ -24,6 +24,7 @@ UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMov
 SERIES_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSeriesRecommendationsUseTheWatchedEpisodesParent"
 ORDER = "MoonfinNativeTests/HomeRecommendationTests/testExpandedMovieShelfPreservesItsPreviewOrderForBothSources"
 TV_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVMovieRecommendationsKeepTheExactLateCardOnBack"
+TV_SERIES_UI = "MoonfinNativeTVUITests/NativeMediaBarUITests/testStockJellyfinTVSeriesRecommendationsKeepTheExactLateCardOnBack"
 ANCHOR = "Atlas"
 TAIL = "Orchard Signal"
 WATCHED = "Atlas Previously Watched"
@@ -70,6 +71,8 @@ def prepare(root, origin, series):
         indexed = {row["Name"]: row for row in owner.request(items + "?" + urlencode(params))["Items"]}
         libraries = {row["Name"]: row["Id"] for row in owner.request(views)["Items"]}
         ready = set(indexed) == set(VISIBLE) | {HIDDEN} and {LIBRARY, RESTRICTED_LIBRARY} <= libraries.keys()
+        if ready and series:
+            ready = all(indexed[name].get("Genres") == ["Drama"] for name in VISIBLE)
         if ready and series:
             episodes = owner.request(items + "?" + urlencode(params | dict(IncludeItemTypes="Episode")))["Items"]
             ready = sum(item.get("SeriesId") == indexed[ANCHOR]["Id"] for item in episodes) == 2 and len(episodes) == len(indexed) + 1
@@ -185,14 +188,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
-    parser.add_argument("--series", action="store_true", help="Run only the iPhone TV Shows recommendation case.")
+    parser.add_argument("--series", action="store_true", help="Run only the TV Shows recommendation case for the selected platform.")
     parser.add_argument("--ui-only", action="store_true", help="Retry the signed UI selector without repeating the ranking test.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
-    if args.series and args.platform != "iphone":
-        parser.error("The Series fixture is currently for the iPhone selector.")
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
     media = "series" if args.series else "movie"
@@ -224,12 +225,12 @@ def main():
                            for key, value in {"URL": relay_url, "KEY": relay.fixture_key,
                                               "USER": username, "PASSWORD": password, "STOCK": json.dumps(stock)}.items()})
                 if args.platform == "tvos":
-                    scheme, tests = "MoonfinNativeTV", (SERIES["TV_SEED"], TV_UI)
+                    scheme, tests = "MoonfinNativeTV", (SERIES["TV_SEED"], TV_SERIES_UI if args.series else TV_UI)
                     env.update({"TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": relay_url,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": username,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
                                 "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": viewer,
-                                "TEST_RUNNER_MOONFIN_TV_MOVIE_RECOMMENDATION_ROW": "1"})
+                                f"TEST_RUNNER_MOONFIN_TV_{media.upper()}_RECOMMENDATION_ROW": "1"})
                 elif args.series:
                     scheme, tests = "MoonfinNative", (SERIES_UI,)
                 else:
