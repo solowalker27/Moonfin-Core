@@ -7,7 +7,7 @@ final class PlaybackInformationTests: XCTestCase {
         let data = Data("""
         {
           "Id": "main",
-          "Chapters": [{"Name": "First edition", "StartPositionTicks": 0}],
+          "Chapters": [{"Name": "First edition", "StartPositionTicks": 0, "ImageTag": "canonical-tag"}],
           "MediaSources": [
             {"Id": "main"},
             {"Id": "withChapters", "Chapters": [{"Name": "Its own chapter", "StartPositionTicks": 50000000}]},
@@ -16,17 +16,20 @@ final class PlaybackInformationTests: XCTestCase {
         }
         """.utf8)
 
-        let canonical = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "main", runtime: 120)
+        let canonical = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "main", runtime: 120, jellyfinArtworkItemID: "main")
         XCTAssertEqual(canonical.verifiedChapterSourceID, "main")
         XCTAssertEqual(canonical.chapters.map(\.title), ["First edition"])
+        XCTAssertEqual(canonical.chapterArtwork, [.init(index: 0, start: 0, tag: "canonical-tag")])
 
-        let explicit = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "WITHCHAPTERS", runtime: 120)
+        let explicit = try PlaybackNavigationMetadata.decodeItem(data, sourceID: "WITHCHAPTERS", runtime: 120, jellyfinArtworkItemID: "main")
         XCTAssertEqual(explicit.verifiedChapterSourceID, "withChapters")
         XCTAssertEqual(explicit.chapters.map(\.title), ["Its own chapter"])
+        XCTAssertTrue(explicit.chapterArtwork.isEmpty)
 
         for uncertainSource in ["withoutChapters", "a missing source", nil] {
-            let navigation = try PlaybackNavigationMetadata.decodeItem(data, sourceID: uncertainSource, runtime: 120)
+            let navigation = try PlaybackNavigationMetadata.decodeItem(data, sourceID: uncertainSource, runtime: 120, jellyfinArtworkItemID: "main")
             XCTAssertNil(navigation.verifiedChapterSourceID)
+            XCTAssertTrue(navigation.chapterArtwork.isEmpty)
             XCTAssertEqual(navigation.chapters.map(\.title), ["First edition"])
         }
     }

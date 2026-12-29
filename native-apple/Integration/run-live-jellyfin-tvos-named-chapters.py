@@ -30,7 +30,7 @@ TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVNamedC
 EDITION_TEST = "MoonfinNativeTVTests/PlaybackInformationTests/testNamedChaptersRequireVerifiedEditionWithoutChangingNavigationFallback"
 
 
-def create_media(root, neutral, artwork=False):
+def create_media(root, neutral, artwork=False, direct_play=False):
     folder = root / "media" / f"{TITLE} (2025)"
     (folder / "edl").mkdir(parents=True)
     original = root / "synthetic.mkv"
@@ -56,7 +56,8 @@ def create_media(root, neutral, artwork=False):
         f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={start * 1000}\nEND={end * 1000}\ntitle={name}\n"
         for (start, name), end in zip(CHAPTERS, ends)
     ))
-    rendition = folder / (folder.name + ".mkv")
+    extension = "mp4" if direct_play else "mkv"
+    rendition = folder / f"{folder.name}.{extension}"
     subprocess.run([
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(original), "-i", str(metadata),
         "-map", "0:v:0", "-map", "0:a", "-map_chapters", "1", "-c", "copy", str(rendition),
@@ -72,7 +73,7 @@ def create_media(root, neutral, artwork=False):
     (folder / "edl" / (folder.name + ".edl")).write_text(EDL)
 
 
-def prepare(address, artwork):
+def prepare(address, artwork, direct_play=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -111,8 +112,11 @@ def prepare(address, artwork):
                     break
         sleep(1)
     else:
-        raise RuntimeError(f"Authorized stock item did not index the exact named MKV chapters: {names!r}.")
-    assert source["Container"] == "mkv"
+        raise RuntimeError(f"Authorized stock item did not index the exact named chapters: {names!r}.")
+    if direct_play:
+        assert source["Container"] in {"mp4", "mov"}
+    else:
+        assert source["Container"] == "mkv"
     assert any(track["Type"] == "Video" and track["Codec"] == "h264" for track in source["MediaStreams"])
     assert client.request(f"/Plugins/Edl/ByItem/{item['Id']}?mediaSourceId={source['Id']}").decode().splitlines() == EDL.splitlines()
     library, = [row["Id"] for row in client.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
@@ -122,6 +126,7 @@ def prepare(address, artwork):
         for ordinal, tag in enumerate(tags):
             query = urlencode({"tag": tag, "maxWidth": 440})
             image = client.request(f"/Items/{item['Id']}/Images/Chapter/{ordinal}?{query}")
+            assert image.startswith(b"\xff\xd8")
             rgb = subprocess.check_output([
                 "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:",
                 "-vf", "scale=1:1", "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:",
@@ -174,16 +179,21 @@ def main():
     parser.add_argument("--chapter-previews", action="store_true", help="Verify readable stock chapter artwork in the native content tab.")
     parser.add_argument("--playback-info-tab", choices=("shown", "hidden"),
                         help="Verify the optional native diagnostics tab beside the existing content tabs.")
+    parser.add_argument("--direct-play", action="store_true", help="Verify canonical Direct Play chapter artwork without HLS.")
     parser.add_argument("--paused-only", action="store_true", help="Use the native paused-only clickpad policy.")
     parser.add_argument("--scrub-after-chapter", action="store_true", help="Select a different native seek after the chapter.")
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
+    if args.direct_play and not args.chapter_previews:
+        parser.error("--direct-play requires --chapter-previews")
+    if args.direct_play and args.playback_info_tab == "hidden":
+        parser.error("--direct-play exercises the visible Playback Info tab")
     if args.playback_info_tab and not args.chapter_previews:
         parser.error("--playback-info-tab requires --chapter-previews")
     with TemporaryDirectory(prefix="moonfin-stock-named-chapters-") as temp:
         root = Path(temp)
-        create_media(root, args.neutral or args.chapter_previews, artwork=args.chapter_previews)
+        create_media(root, args.neutral or args.chapter_previews, artwork=args.chapter_previews, direct_play=args.direct_play)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -195,11 +205,12 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address, args.chapter_previews)
-            stock.update(neutral=args.neutral, pausedOnly=args.paused_only, scrubAfterChapter=args.scrub_after_chapter)
+            stock, password = prepare(address, args.chapter_previews, direct_play=args.direct_play)
+            stock.update(neutral=args.neutral, pausedOnly=args.paused_only, scrubAfterChapter=args.scrub_after_chapter,
+                         directPlay=args.direct_play)
             if args.playback_info_tab:
                 stock["playbackInfoTab"] = args.playback_info_tab
-            print("Stock authorized MKV and exact named Chapters verified with real EDL.", flush=True)
+            print("Stock authorized source and exact named Chapters verified with real EDL.", flush=True)
             with ThreadingHTTPServer(("127.0.0.1", 0), NamedChaptersRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.viewer_id = stock["owner"]

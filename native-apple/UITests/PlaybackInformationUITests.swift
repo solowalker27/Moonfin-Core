@@ -9169,6 +9169,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let pausedOnly: Bool
             let scrubAfterChapter: Bool
             let chapterPreviews: Bool
+            let directPlay: Bool?
             let playbackInfoTab: String?
         }
         struct Receipt: Decodable {
@@ -9208,6 +9209,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
         continueAfterFailure = false
         let stock = try JSONDecoder().decode(Stock.self, from: data)
+        let directPlay = stock.directPlay == true
         XCTAssertEqual(stock.chapters.map(\.name), ["Opening Signal", "The Relay Room", "Last Beacon"])
         XCTAssertEqual(stock.chapters.map(\.startTicks), [0, 240_000_000, 580_000_000])
         let app = XCUIApplication()
@@ -9235,7 +9237,7 @@ final class PlaybackInformationUITests: XCTestCase {
         if !library.waitForExistence(timeout: 2) { remote.press(.select) }
         select(library, [.down, .down, .right, .down, .right])
         select(element("catalog.item.\(stock.item)"), [.down, .right, .down, .down])
-        if stock.chapterPreviews {
+        if stock.chapterPreviews, !directPlay {
             let subtitles = app.buttons["detail.subtitles"].firstMatch
             select(subtitles, [.down, .down, .down, .right, .down, .right])
             let off = app.buttons["Off"].firstMatch
@@ -9248,15 +9250,19 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let close = app.playerCloseControl
         XCTAssertTrue(close.waitForExistence(timeout: 12), app.debugDescription)
-        let started = try await wait("The original authorized source must open on real HLS.") {
-            $0.events.contains { $0.event == "start" && $0.item == stock.item && $0.source == stock.source }
-                && $0.manifests.contains(where: \.media)
+        let started = try await wait("The original authorized source must open on the chosen stock delivery method.") {
+            let hasSource = $0.events.contains { $0.event == "start" && $0.item == stock.item && $0.source == stock.source }
+            let hasStream = $0.events.contains {
+                $0.event == "stream" && $0.item == stock.item && $0.source == stock.source && $0.authorized
+                    && [200, 206].contains($0.status)
+            }
+            return hasSource && (directPlay ? hasStream : $0.manifests.contains(where: \.media))
         }
         let start = try XCTUnwrap(started.events.first { $0.event == "start" })
         let session = try XCTUnwrap(start.session)
         XCTAssertEqual(start.status, 204)
         XCTAssertTrue(start.authorized)
-        XCTAssertEqual(start.method, "Transcode")
+        XCTAssertEqual(start.method, directPlay ? "DirectPlay" : "Transcode")
         XCTAssertEqual(start.ticks, 40_000_000)
         XCTAssertTrue(started.manifests.allSatisfy { !$0.hasOriginalChapterNames && !$0.containsDateRanges })
         func original(_ event: Event) -> Bool {
@@ -9312,23 +9318,78 @@ final class PlaybackInformationUITests: XCTestCase {
             add(attachment)
             _ = try await receipt()
         }
-        openChapters()
-        try await captureNeutralChapterMenu(named: "Native title-only Chapters before Back")
-        remote.press(.menu)
-        XCTAssertTrue(close.exists && !chapterAction(farTitle).exists, app.debugDescription)
-        let canceled = try await receipt()
-        XCTAssertEqual(canceled.events.last(where: progress)?.ticks, anchor)
-        XCTAssertFalse(canceled.events.contains { $0.event == "stop" })
-        remote.press(.playPause)
-        let resumed = try await wait("The first native Play/Pause after Chapters Back resumes the same item.") {
-            $0.events.dropFirst(canceled.events.count).contains { progress($0) && $0.paused == false }
-        }
-        remote.press(.playPause)
-        var held = try await wait("The repeated native Play/Pause pauses the original item.") {
-            $0.events.dropFirst(resumed.events.count).contains { progress($0) && $0.paused == true }
+        var held: Receipt
+        if directPlay {
+            let options = app.cells["Playback Options"].firstMatch
+            let nativeControls = [options, speed, app.cells["AVLegibleSettings"].firstMatch, app.cells["AVAudibleSettings"].firstMatch]
+            if !speed.exists { remote.press(.up) }
+            XCTAssertTrue(options.waitForExistence(timeout: 8), app.debugDescription)
+            for direction in [XCUIRemote.Button.up, .up, .down, .up] where !nativeControls.contains(where: focused) {
+                remote.press(direction)
+            }
+            for _ in 0..<7 where !focused(options) {
+                guard let active = nativeControls.first(where: focused) else { break }
+                remote.press(active.frame.midX < options.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(options), app.debugDescription)
+            remote.press(.select)
+            let next = app.cells.containing(.staticText, identifier: "Next").firstMatch
+            select(next, [.up, .down, .down, .down, .down, .down])
+            held = try await wait("The existing Direct Play chapter step must seek to the next original source chapter.") {
+                $0.events.dropFirst(paused.events.count).contains {
+                    progress($0) && $0.paused == true && $0.ticks == stock.chapters[1].startTicks
+                }
+            }
+        } else {
+            openChapters()
+            try await captureNeutralChapterMenu(named: "Native title-only Chapters before Back")
+            remote.press(.menu)
+            XCTAssertTrue(close.exists && !chapterAction(farTitle).exists, app.debugDescription)
+            let canceled = try await receipt()
+            XCTAssertEqual(canceled.events.last(where: progress)?.ticks, anchor)
+            XCTAssertFalse(canceled.events.contains { $0.event == "stop" })
+            remote.press(.playPause)
+            let resumed = try await wait("The first native Play/Pause after Chapters Back resumes the same item.") {
+                $0.events.dropFirst(canceled.events.count).contains { progress($0) && $0.paused == false }
+            }
+            remote.press(.playPause)
+            held = try await wait("The repeated native Play/Pause pauses the original item.") {
+                $0.events.dropFirst(resumed.events.count).contains { progress($0) && $0.paused == true }
+            }
         }
 
-        if let setting = stock.playbackInfoTab {
+        let finalPreview = app.buttons["playback.chapterPreviews.2"].firstMatch
+        if directPlay {
+            let tabs = app.collectionViews["AVInfoMenuCollection"].cells
+            let nativeChapters = tabs.matching(identifier: "Chapters")
+            XCTAssertEqual(nativeChapters.count, 1, "Direct Play must retain its one built-in AVKit Chapters tab.")
+            // After the existing Next action, Down moves from the transport to the scrubber and then to the native rail.
+            remote.press(.down)
+            remote.press(.down)
+            let activeChapterTab = nativeChapters.firstMatch
+            let deadline = ContinuousClock.now + .seconds(6)
+            while activeChapterTab.frame.midY > app.frame.maxY * 0.8, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(140))
+            }
+            XCTAssertLessThan(activeChapterTab.frame.midY, app.frame.maxY * 0.8, app.debugDescription)
+            for chapter in stock.chapters {
+                let matches = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", chapter.name))
+                XCTAssertTrue(matches.allElementsBoundByIndex.contains {
+                    $0.frame.height > 0 && $0.frame.midY > 0 && $0.frame.midY < app.frame.maxY - 60
+                }, "The built-in Chapters tab must display \(chapter.name).")
+            }
+            remote.press(.right)
+            let captions = element("playback.captions.primary")
+            XCTAssertTrue(captions.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.right)
+            let method = element("playback.information.method")
+            XCTAssertTrue(method.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(method.value as? String, "Direct Play")
+            let container = try XCTUnwrap(element("playback.information.container").value as? String)
+            XCTAssertTrue(["MP4", "MOV"].contains(container))
+            remote.press(.right)
+            XCTAssertTrue(finalPreview.waitForExistence(timeout: 8), app.debugDescription)
+        } else if let setting = stock.playbackInfoTab {
             let tabs = app.collectionViews["AVInfoMenuCollection"].cells
             let method = element("playback.information.method")
             let info = tabs.containing(.staticText, identifier: "Playback Info").firstMatch
@@ -9393,13 +9454,12 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
 
-        let finalPreview = app.buttons["playback.chapterPreviews.2"].firstMatch
         if stock.chapterPreviews {
-            if stock.playbackInfoTab == "shown" {
+            if !directPlay, stock.playbackInfoTab == "shown" {
                 openNativeTVContentTab("External Subtitles", showing: element("playback.captions.primary"),
                                        in: app, remote: remote)
                 openNativeTVContentTab("Chapter Previews", showing: finalPreview, in: app, remote: remote)
-            } else {
+            } else if !directPlay {
                 app.openTVExternalSubtitles(with: remote)
             }
             let tabs = app.collectionViews["AVInfoMenuCollection"].firstMatch
@@ -9431,7 +9491,7 @@ final class PlaybackInformationUITests: XCTestCase {
             try await captureNeutralChapterMenu(named: "Native title-only Chapters before Select")
             select(chapterAction(farTitle), [.down, .down, .down, .down])
         }
-        let jumped = try await wait("One chapter Select seeks to original source second 58 on the existing HLS session.") {
+        let jumped = try await wait("One chapter Select seeks to original source second 58 on the existing session.") {
             $0.events.dropFirst(held.events.count).contains {
                 progress($0) && $0.paused == true && (chapterStart...chapterStart + 1_000_000).contains($0.ticks ?? 0)
             }
@@ -9466,7 +9526,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         } else {
             remote.press(.playPause)
-            movingAfterJump = try await wait("The first bare Play/Pause after Chapter Select resumes the same HLS source.") {
+            movingAfterJump = try await wait("The first bare Play/Pause after Chapter Select resumes the same source.") {
                 $0.events.dropFirst(jumped.events.count).contains { progress($0) && $0.paused == false }
             }
         }
@@ -9482,7 +9542,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         try await Task.sleep(for: .milliseconds(650))
         remote.press(.playPause)
-        let pausedAfterJump = try await wait("The next bare Play/Pause pauses that original HLS source.") {
+        let pausedAfterJump = try await wait("The next bare Play/Pause pauses that original source.") {
             $0.events.dropFirst(movingAfterJump.events.count).contains { progress($0) && $0.paused == true }
         }
         let lastPaused = try XCTUnwrap(pausedAfterJump.events.last { progress($0) && $0.paused == true })
@@ -9491,7 +9551,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
         for _ in 0..<3 where close.exists { remote.press(.menu) }
         XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
-        let finished = try await wait("Close accepts exactly one Stop on the original authorized HLS source.") {
+        let finished = try await wait("Close accepts exactly one Stop on the original authorized source.") {
             $0.events.contains { original($0) && $0.event == "stop" && $0.status == 204 }
         }
         let stops = finished.events.filter { $0.event == "stop" }
@@ -9499,6 +9559,15 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(stops.first).ticks, lastPaused.ticks)
         XCTAssertEqual(finished.events.filter { $0.event == "start" }.count, 1)
         XCTAssertEqual(finished.events.filter { $0.event == "negotiate" }.count, 1)
+        if directPlay {
+            XCTAssertTrue(finished.manifests.isEmpty)
+            XCTAssertFalse(finished.events.contains {
+                $0.event == "hls" || $0.event == "encoderRelease" || $0.method == "Transcode"
+            })
+            XCTAssertTrue(finished.events.contains {
+                $0.event == "edl" && $0.authorized && $0.item == stock.item && $0.source == stock.source && $0.status == 200
+            })
+        }
         let artwork = finished.artworkRequests.sorted { $0.index < $1.index }
         if stock.chapterPreviews {
             XCTAssertEqual(artwork.map(\.index), Array(stock.chapters.indices))

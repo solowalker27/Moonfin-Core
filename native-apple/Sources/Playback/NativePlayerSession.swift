@@ -1130,8 +1130,12 @@ final class NativePlayerSession {
     var canStepVideo: Bool { offersVideoSteps && !seeking }
 
     var tvPlaybackChapters: [TVPlaybackChapter] {
-        guard offersVideoSteps, let stream, stream.url.pathExtension.lowercased() == "m3u8",
-              let sourceID = stream.sourceID,
+        guard stream?.url.pathExtension.lowercased() == "m3u8" else { return [] }
+        return verifiedTVPlaybackChapters
+    }
+
+    private var verifiedTVPlaybackChapters: [TVPlaybackChapter] {
+        guard offersVideoSteps, let sourceID = stream?.sourceID,
               navigation.verifiedChapterSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame else { return [] }
         let chapters = navigation.chapters
         return chapters.enumerated().compactMap { index, chapter in
@@ -1143,9 +1147,9 @@ final class NativePlayerSession {
     }
 
     var tvChapterPreviews: [TVPlaybackChapterPreview] {
-        guard !navigation.chapterArtwork.isEmpty else { return [] }
+        guard let stream, supportsTVChapterArtwork(for: stream), !navigation.chapterArtwork.isEmpty else { return [] }
         let artwork = Dictionary(uniqueKeysWithValues: navigation.chapterArtwork.map { ($0.start, $0) })
-        return tvPlaybackChapters.compactMap { chapter in
+        return verifiedTVPlaybackChapters.compactMap { chapter in
             artwork[chapter.sourceTime].map { TVPlaybackChapterPreview(chapter: chapter, artwork: $0) }
         }
     }
@@ -1159,8 +1163,16 @@ final class NativePlayerSession {
     }
 
     func selectTVChapter(_ chapter: TVPlaybackChapter, on item: AVPlayerItem) async {
-        guard player.currentItem === item, tvPlaybackChapters.contains(chapter) else { return }
+        guard player.currentItem === item,
+              tvPlaybackChapters.contains(chapter) || tvChapterPreviews.contains(where: { $0.chapter == chapter }) else { return }
         await seekFromNavigation(to: chapter.sourceTime)
+    }
+
+    private func supportsTVChapterArtwork(for stream: PlaybackServer.Stream) -> Bool {
+        guard request.serverKind == .jellyfin, !request.isAudio, request.cinemaPreroll == nil else { return false }
+        return stream.url.pathExtension.lowercased() == "m3u8"
+            || (stream.method == "DirectPlay" && !stream.usesServerEncoder
+                && stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame)
     }
     #endif
 
@@ -4173,8 +4185,7 @@ final class NativePlayerSession {
         navigationTask?.cancel()
         let includeMarkers = allowsMarkers && request.serverKind == .emby
         #if os(tvOS)
-        let includeChapterArtwork = request.serverKind == .jellyfin && !request.isAudio && request.cinemaPreroll == nil
-            && stream.url.pathExtension.lowercased() == "m3u8"
+        let includeChapterArtwork = supportsTVChapterArtwork(for: stream)
         #else
         let includeChapterArtwork = false
         #endif

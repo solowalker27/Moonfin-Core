@@ -151,7 +151,7 @@ struct TVVideoPlaybackSurface: UIViewControllerRepresentable {
         coordinator.onSelectLiveChannel = onSelectLiveChannel
         coordinator.onSelectSpeed = onSelectSpeed
         coordinator.onSelectMediaOption = onSelectMediaOption
-        let chapterItem = chapters.isEmpty ? nil : player.currentItem
+        let chapterItem = chapters.isEmpty && chapterPreviews.isEmpty ? nil : player.currentItem
         coordinator.chapterItem = chapterItem
         coordinator.onSelectChapter = onSelectChapter
         coordinator.onSelectJellyfinHLSAudio = onSelectJellyfinHLSAudio
