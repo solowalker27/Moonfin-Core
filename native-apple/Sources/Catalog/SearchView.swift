@@ -732,7 +732,8 @@ struct SearchView: View {
             searchPlaylist = selection
         }
         .accessibilityIdentifier("catalog.search.\(match.item.type.lowercased()).playlist.\(match.item.id)")
-        .disabled(titleActionTask != nil || searchPlaylist != nil)
+        .disabled(titleActionTask != nil || searchPlaylist != nil
+                  || match.item.type == "Series" && contextPlaybackTask != nil)
     }
 
     private struct SearchPlaylistSelection: Identifiable {
@@ -752,9 +753,11 @@ struct SearchView: View {
             #else
             let allowsCreation = false
             #endif
+            let isSeries = selection.match.item.type == "Series"
             AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.match.item,
                                  privatePlaylistIsCurrent: { authorizesSearchPlaylist(selection) },
-                                 verifiesPrivatePlaylistMembership: true, allowsPrivatePlaylistCreation: allowsCreation)
+                                 verifiesPrivatePlaylistMembership: !isSeries, allowsPrivatePlaylistCreation: allowsCreation,
+                                 addsSeriesToPrivatePlaylist: isSeries)
         }
     }
 
@@ -763,6 +766,10 @@ struct SearchView: View {
     }
 
     private func isCurrentPlaylistResult(_ selection: SearchPlaylistSelection) -> Bool {
+        if selection.match.item.type == "Series" {
+            return isCurrentSeriesResult(selection.match, request: selection.query,
+                                         category: selection.category, revision: selection.revision)
+        }
         if let seriesID = selection.match.item.seriesID, selection.match.item.type == "Episode" {
             return isCurrentEpisodeResult(selection.match, seriesID: seriesID, request: selection.query,
                                           category: selection.category, revision: selection.revision)
@@ -973,6 +980,13 @@ struct SearchView: View {
             && match.offersTVTitleContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
     }
 
+    private func isCurrentSeriesResult(_ match: NativeSearchSections.Match, request: SearchQuery,
+                                       category: ResultCategory?, revision: UUID) -> Bool {
+        contextPlaybackTask == nil && accounts.activeProfileRevision == revision && offersSeriesActions(for: match)
+            && searchQuery == request && loadedQuery == request && categorySelection == category
+            && responses[.titles]?.matches.contains(where: { $0.id == match.id && $0.item.type == "Series" }) == true
+    }
+
     @ViewBuilder private func seriesActions(for match: NativeSearchSections.Match) -> some View {
         let item = catalog.resolved(match.item)
         let favorite = item.userData?.isFavorite == true
@@ -980,9 +994,7 @@ struct SearchView: View {
         let category = categorySelection
         let revision = accounts.activeProfileRevision
         let isCurrent: @MainActor () -> Bool = {
-            contextPlaybackTask == nil && accounts.activeProfileRevision == revision && offersSeriesActions(for: match)
-                && searchQuery == request && loadedQuery == request && categorySelection == category
-                && responses[.titles]?.matches.contains(where: { $0.id == match.id && $0.item.type == "Series" }) == true
+            isCurrentSeriesResult(match, request: request, category: category, revision: revision)
         }
 
         if kidsModePolicy.allows(.markWatched), let watched = item.userData?.played,
@@ -1003,6 +1015,9 @@ struct SearchView: View {
         }
         .accessibilityIdentifier("catalog.search.series.favorite.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
+        if kidsModePolicy.allows(.editLibrary) {
+            playlistAction(for: match, request: request, category: category, revision: revision)
+        }
     }
 
     #if os(tvOS)

@@ -26,7 +26,12 @@ CREATE_TESTS = {
     "iphone": ("MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneLibrarySeriesCreatesExactPrivatePlaylist",),
     "tvos": (SERIES["TV_SEED"], "MoonfinNativeTVUITests/MoonfinUITests/testStockJellyfinAppleTVLibrarySeriesCreatesExactPrivatePlaylist"),
 }
+SEARCH_TESTS = {
+    "iphone": ("MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSearchSeriesUsesOnlyOwnedPrivatePlaylists",),
+    "tvos": (SERIES["TV_SEED"], "MoonfinNativeTVUITests/MoonfinUITests/testStockJellyfinAppleTVSearchSeriesUsesOnlyOwnedPrivatePlaylists"),
+}
 CREATED_NAME = "Exact Series Queue"
+SEARCH_CREATED_NAME = "Search Series Queue"
 LIBRARY_NAME = "Series Playlist Archive"
 TARGET_NAME = "Quill Expansion"
 PEER_NAME = "Quill Neighbor"
@@ -320,6 +325,69 @@ class SeriesCreateRelay(Relay):
                         viewerMatches=query.get("userid") == server.viewer_id, status=status))
 
 
+class SeriesSearchPlaylistRelay(Relay):
+    def request_rejection(self, path, query, body):
+        server = self.server
+        if self.command == "POST" and path == "/Playlists":
+            payload = json.loads(body)
+            authorized = self.authorized() and not query and payload == dict(
+                UserId=server.viewer_id, Name=SEARCH_CREATED_NAME, Ids=[server.target], IsPublic=False)
+            with server.lock:
+                if not authorized or server.receipt["creates"] or len(server.receipt["writes"]) != 1:
+                    server.receipt["unexpectedWrites"].append(path)
+                    return 403
+            return None
+        if self.command == "POST" and path == f"/Playlists/{server.playlist}/Items":
+            with server.lock:
+                if server.receipt["writes"]:
+                    server.receipt["unexpectedWrites"].append(path)
+                    return 403
+        if self.command == "GET" and query.get("userid") == server.viewer_id and self.authorized():
+            with server.lock:
+                creates = server.receipt["creates"]
+                if creates and path == f"/Playlists/{creates[0]['created']['id']}/Items" and not server.receipt["rejectedCreateReadback"]:
+                    server.receipt["rejectedCreateReadback"] = True
+                    return 503
+        return super().request_rejection(path, query, body)
+
+    def observe_response(self, path, query, body, status):
+        server = self.server
+        if self.command == "POST" and path == "/Playlists":
+            payload = json.loads(body)
+            result = server.created_playlist(payload["Name"]) if 200 <= status < 300 else None
+            authorized = self.authorized()
+            with server.lock:
+                server.receipt["creates"].append(dict(items=payload["Ids"], name=payload["Name"],
+                                                      status=status, authorized=authorized, created=result))
+            return
+        super().observe_response(path, query, body, status)
+        if self.command != "GET":
+            return
+        authorized = self.authorized()
+        with server.lock:
+            if path == f"/Users/{server.viewer_id}/Items" and "searchterm" in query and "parentid" not in query:
+                server.receipt["searchReads"].append(dict(term=query["searchterm"].casefold(), status=status, authorized=authorized))
+            creates = server.receipt["creates"]
+            if creates and path == f"/Playlists/{creates[0]['created']['id']}/Items":
+                server.receipt["createdReads"].append(dict(offset=int(query["startindex"]), status=status,
+                    authorized=authorized and query.get("userid") == server.viewer_id and query.get("limit") == "60"))
+
+
+def assert_search_receipt(receipt, stock):
+    assert_receipt(receipt, stock, search=True)
+    queries = [row["term"] for row in receipt["searchReads"] if row["authorized"] and row["status"] == 200]
+    assert queries.index(PEER_NAME.casefold()) < queries.index(TARGET_NAME.casefold())
+    assert receipt["rejectedCreateReadback"]
+    write, = receipt["creates"]
+    assert write["items"] == [stock["target"]] and write["name"] == SEARCH_CREATED_NAME
+    assert write["authorized"] and 200 <= write["status"] < 300
+    created = write["created"]
+    assert created["isPrivate"] and created["owned"] and created["peerDenied"]
+    assert [row[0] for row in created["rows"]] == stock["expectedEpisodes"]
+    assert all(row[1:3] == ["Episode", stock["target"]] for row in created["rows"])
+    assert receipt["createdReads"] == [dict(offset=offset, status=200, authorized=True) for offset in (0, 60)]
+
+
 def assert_create_receipt(receipt, stock):
     assert receipt["stalePages"] == receipt["withheldVerification"] == 1
     assert not receipt["unexpectedWrites"] and not receipt["transport"] and not receipt["wrongViewer"]
@@ -361,9 +429,10 @@ def assert_iphone_actions(receipt, stock):
     assert all(child[1:] == [False, 0] for child in writes[-1]["snapshot"]["neighbor"]["children"])
 
 
-def assert_receipt(receipt, stock, *, iphone=False):
+def assert_receipt(receipt, stock, *, iphone=False, search=False):
     expected = stock["expectedEpisodes"]
-    assert receipt["wrongViewer"] == receipt["outsidePages"] == receipt["serverSearches"] == 0
+    assert receipt["wrongViewer"] == receipt["outsidePages"] == 0
+    assert (receipt["serverSearches"] > 0) == search
     assert receipt["madeStalePublic"] and receipt["rejectedReadback"]
     assert not receipt["unexpectedWrites"]
     if iphone:
@@ -381,7 +450,7 @@ def assert_receipt(receipt, stock, *, iphone=False):
     assert all(row[0] != stock["blocked"] for row in final["selected"])
     assert all(initial[key] == final[key] for key in ("stale", "public", "peer"))
     assert all(read["status"] == 200 and read["authorized"] and read["limit"] == 60 for read in receipt["reads"])
-    assert [read["offset"] for read in receipt["reads"] if read["kind"] == "series"] == [0, 60]
+    assert [read["offset"] for read in receipt["reads"] if read["kind"] == "series"] == ([0, 60, 0, 60] if search else [0, 60])
     assert [read["offset"] for read in receipt["reads"] if read["kind"] == "playlist" and not read["afterWrite"]] == [0, 60]
     assert [read["offset"] for read in receipt["reads"] if read["kind"] == "playlist" and read["afterWrite"]] == [0, 60, 120]
 
@@ -390,7 +459,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="tvos")
-    parser.add_argument("--create", action="store_true", help="Verify an exact one-request private Series playlist creation.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--create", action="store_true", help="Verify an exact one-request private Series playlist creation.")
+    mode.add_argument("--search", action="store_true", help="Verify exact add and create for a local Jellyfin Series result.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -398,7 +469,9 @@ def main():
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
     iphone = args.platform == "iphone"
-    tests = CREATE_TESTS[args.platform] if args.create else (IPHONE_TEST,) if iphone else TESTS
+    tests = (SEARCH_TESTS[args.platform] if args.search else CREATE_TESTS[args.platform] if args.create
+             else (IPHONE_TEST,) if iphone else TESTS)
+    iphone_library_actions = iphone and not args.create and not args.search
     scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
     with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-series-library-playlist-") as temporary:
         root = Path(temporary)
@@ -413,10 +486,11 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             (admin, (viewer, username, password), stock, initial, status_snapshot,
-             make_stale_public, mutation_snapshot, created_playlist) = prepare(root, address, iphone=iphone and not args.create)
+             make_stale_public, mutation_snapshot, created_playlist) = prepare(root, address, iphone=iphone_library_actions)
             print("Stock Jellyfin " + admin.request("/System/Info/Public")["Version"], flush=True)
             print("Verified 62 existing entries including duplicates and 67 authorized cross-season Series Episodes.", flush=True)
-            handler = SeriesCreateRelay if args.create else IPhoneActionsRelay if iphone else Relay
+            handler = (SeriesSearchPlaylistRelay if args.search else SeriesCreateRelay if args.create
+                       else IPhoneActionsRelay if iphone else Relay)
             with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
                 relay.upstream = urlsplit(address)
                 relay.fixture_key = secrets.token_urlsafe(24)
@@ -430,11 +504,14 @@ def main():
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0,
                                      details=[], transport=[], initial=initial, reads=[], writes=[], unexpectedWrites=[],
                                      madeStalePublic=False, rejectedReadback=False)
-                if args.create:
+                if args.search:
+                    relay.created_playlist = created_playlist
+                    relay.receipt.update(creates=[], rejectedCreateReadback=False, createdReads=[], searchReads=[])
+                elif args.create:
                     relay.deny_series_page = relay.pause_create_verification = False
                     relay.created_playlist = created_playlist
                     relay.receipt.update(stalePages=0, withheldVerification=0, createdReads=[])
-                elif iphone:
+                elif iphone_library_actions:
                     relay.neighbor = stock["neighbor"]
                     relay.movie_ids.update([stock["neighbor"], stock["resume"]["item"], stock["fresh"]["item"]])
                     relay.receipt.update(initialActions=mutation_snapshot(), mutations=[], seriesReads=[])
@@ -451,12 +528,17 @@ def main():
                     "TEST_RUNNER_MOONFIN_TV_LIBRARY_SERIES_PLAYLIST_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_TV_LIBRARY_SERIES_PLAYLIST_STOCK": json.dumps(stock),
                 })
-                if args.create:
+                if args.search:
+                    env.update({"TEST_RUNNER_MOONFIN_SERIES_SEARCH_PLAYLIST_" + key: value for key, value in {
+                        "URL": relay_url, "KEY": relay.fixture_key, "USER": username, "PASSWORD": password,
+                        "STOCK": json.dumps(stock),
+                    }.items()})
+                elif args.create:
                     env.update({"TEST_RUNNER_MOONFIN_SERIES_LIBRARY_CREATE_" + key: value for key, value in {
                         "URL": relay_url, "KEY": relay.fixture_key, "USER": username, "PASSWORD": password,
                         "STOCK": json.dumps(stock),
                     }.items()})
-                elif iphone:
+                elif iphone_library_actions:
                     env.update({
                         "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_SERIES_ACTIONS_URL": relay_url,
                         "TEST_RUNNER_MOONFIN_IPHONE_LIBRARY_SERIES_ACTIONS_USER": username,
@@ -478,10 +560,12 @@ def main():
                     relay.shutdown()
                     thread.join()
                     relay.receipt["final"] = status_snapshot()
-                    if iphone and not args.create:
+                    if iphone_library_actions:
                         relay.receipt["finalActions"] = mutation_snapshot()
                     args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
-                if args.create:
+                if args.search:
+                    assert_search_receipt(relay.receipt, stock)
+                elif args.create:
                     assert_create_receipt(relay.receipt, stock)
                 else:
                     assert_receipt(relay.receipt, stock, iphone=iphone)

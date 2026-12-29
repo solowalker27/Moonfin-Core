@@ -1533,6 +1533,137 @@ final class PlaybackInformationUITests: XCTestCase {
 
     // The pinned Add to Playlist action sends only the Movie from the selected Search result.
     @MainActor
+    func testStockJellyfinIPhoneSearchSeriesUsesOnlyOwnedPrivatePlaylists() async throws {
+        struct Stock: Decodable {
+            let target: String
+            let neighbor: String
+            let playlist: String
+            let stale: String
+            let `public`: String
+            let peer: String
+        }
+        struct Receipt: Decodable {
+            struct Add: Decodable { let item: String; let authorized: Bool }
+            struct Create: Decodable { let items: [String]; let authorized: Bool }
+            let writes: [Add]
+            let creates: [Create]
+            let madeStalePublic: Bool
+            let rejectedReadback: Bool
+            let rejectedCreateReadback: Bool
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_SERIES_SEARCH_PLAYLIST_"
+        guard let address = env[prefix + "URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env[prefix + "KEY"], let raw = env[prefix + "STOCK"],
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run the disposable stock iPhone Search Series private playlist fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            if action != "state" { return try await control() }
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        openStockTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 8), app.debugDescription)
+        let previous = "Quill Neighbor"
+        let query = "Quill Expansion"
+        search.tap()
+        search.typeText(previous)
+        let target = app.buttons["catalog.item." + stock.target].firstMatch
+        let neighbor = app.buttons["catalog.item." + stock.neighbor].firstMatch
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 10) && !target.exists, app.debugDescription)
+        search.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: previous.count) + query)
+        let keyboardSearch = app.keyboards.buttons["Search"].firstMatch
+        if keyboardSearch.isHittable { keyboardSearch.tap() }
+        XCTAssertTrue(target.waitForExistence(timeout: 10) && !neighbor.exists, app.debugDescription)
+        let replaced = try await control()
+        XCTAssertTrue(replaced.writes.isEmpty && replaced.creates.isEmpty)
+
+        let menu = app.buttons["catalog.search.series.playlist." + stock.target].firstMatch
+        let picker = app.navigationBars["Add to Playlist"]
+        let name = app.textFields["library-list.name"].firstMatch
+        let create = app.buttons["library-list.create"].firstMatch
+        func playlist(_ id: String) -> XCUIElement { app.buttons["library-list.item." + id].firstMatch }
+        let selected = playlist(stock.playlist)
+        let stale = playlist(stock.stale)
+        func openPicker(staleVisible: Bool) {
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.press(forDuration: 0.9)
+            XCTAssertTrue(menu.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.buttons["catalog.search.series.playlist." + stock.neighbor].exists)
+            menu.tap()
+            XCTAssertTrue(picker.waitForExistence(timeout: 8) && selected.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(app.staticTexts["library-list.seed-title"].firstMatch.label, query)
+            XCTAssertEqual(stale.exists, staleVisible)
+            XCTAssertFalse(playlist(stock.public).exists || playlist(stock.peer).exists)
+            XCTAssertTrue(create.exists && !create.isEnabled)
+        }
+        func enterName(_ text: String) {
+            name.tap()
+            name.typeText(text)
+            XCTAssertTrue(create.isEnabled, app.debugDescription)
+        }
+        func expectSearch() {
+            XCTAssertTrue(picker.waitForNonExistence(timeout: 8) && target.isHittable, app.debugDescription)
+            XCTAssertEqual(search.value as? String, query)
+            XCTAssertFalse(neighbor.exists)
+        }
+
+        openPicker(staleVisible: true)
+        enterName("Discard Series Queue")
+        picker.buttons["Cancel"].tap()
+        expectSearch()
+        let cancelled = try await control()
+        XCTAssertTrue(cancelled.writes.isEmpty && cancelled.creates.isEmpty)
+
+        openPicker(staleVisible: true)
+        let changed = try await control("unprivate")
+        XCTAssertTrue(changed.madeStalePublic)
+        stale.tap()
+        XCTAssertTrue(app.staticTexts["This account doesn’t have permission for that action."].firstMatch
+            .waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await control()
+        XCTAssertTrue(refused.writes.isEmpty && refused.creates.isEmpty && picker.exists)
+        selected.tap()
+        let verifyAdd = app.buttons["library-list.verify-series"].firstMatch
+        XCTAssertTrue(verifyAdd.waitForExistence(timeout: 10), app.debugDescription)
+        let acceptedAdd = try await control()
+        XCTAssertTrue(acceptedAdd.rejectedReadback && acceptedAdd.creates.isEmpty)
+        XCTAssertEqual(acceptedAdd.writes.map(\.item), [stock.target])
+        XCTAssertTrue(acceptedAdd.writes.allSatisfy(\.authorized) && !create.isEnabled)
+        verifyAdd.tap()
+        expectSearch()
+
+        openPicker(staleVisible: false)
+        enterName(" Search Series Queue ")
+        create.tap()
+        XCTAssertTrue(app.buttons["Verify Playlist"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        let acceptedCreate = try await control()
+        XCTAssertTrue(acceptedCreate.rejectedCreateReadback && !selected.isEnabled && !name.isEnabled)
+        XCTAssertEqual(acceptedCreate.creates.map(\.items), [[stock.target]])
+        XCTAssertTrue(acceptedCreate.creates.allSatisfy(\.authorized))
+        create.tap()
+        expectSearch()
+        let verified = try await control()
+        XCTAssertEqual(verified.writes.count, 1)
+        XCTAssertEqual(verified.creates.count, 1)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneSearchMovieAddsOnlyToTheConfirmedPrivatePlaylist() async throws {
         struct Receipt: Decodable {
             struct Read: Decodable {
