@@ -801,7 +801,6 @@ final class CatalogModel {
         playback[itemID] = ProgressOverride(positionTicks: state.positionTicks ?? 0, played: enabled)
     }
 
-    #if os(iOS)
     func updateJellyfinSeriesWatched(itemID: String, enabled: Bool, isCurrent: () -> Bool) async throws {
         guard let server, server.session.kind == .jellyfin else { throw MediaServerError.invalidURL }
 
@@ -850,7 +849,6 @@ final class CatalogModel {
         playback[itemID] = state.container
         for (episodeID, progress) in state.episodes { playback[episodeID] = progress }
     }
-    #endif
 
     #if os(tvOS)
     func markJellyfinEpisodeWatched(itemID: String, seriesID: String, isCurrent: () -> Bool) async throws {

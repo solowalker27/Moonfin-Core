@@ -614,11 +614,9 @@ struct SearchView: View {
                 if playbackSource == .searchTVTitle, let seriesID = localEpisodeSeriesID(for: match) {
                     episodeActions(for: match, seriesID: seriesID)
                 }
-                #if os(iOS)
                 if playbackSource == .searchTVTitle, offersSeriesActions(for: match) {
                     seriesActions(for: match)
                 }
-                #endif
             }
             if !searchQuery.sources.isEmpty, let session = match.session {
                 Text(session.serverName)
@@ -870,7 +868,6 @@ struct SearchView: View {
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
     }
 
-    #if os(iOS)
     private func offersSeriesActions(for match: NativeSearchSections.Match) -> Bool {
         allowsLocalSearchActions && match.item.type == "Series"
             && match.offersTVTitleContextPlayback(active: accounts.active, catalog: catalog.server?.session, policy: kidsModePolicy)
@@ -907,7 +904,6 @@ struct SearchView: View {
         .accessibilityIdentifier("catalog.search.series.favorite.\(item.id)")
         .disabled(titleActionTask != nil || contextPlaybackTask != nil)
     }
-    #endif
 
     #if os(tvOS)
     private func jellyfinCategoryRow(_ categories: [ResultCategory], selection: Binding<ResultCategory>) -> some View {

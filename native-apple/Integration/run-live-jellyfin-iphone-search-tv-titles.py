@@ -30,6 +30,8 @@ TV_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
          "testStockJellyfinAppleTVSearchSeriesAndEpisodeContextPlaysTheFocusedTitle")
 TV_ACTIONS_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
                  "testStockJellyfinAppleTVSearchEpisodeActionsUseOnlyTheFocusedEpisodeAndParent")
+TV_SERIES_ACTIONS_UI = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                        "testStockJellyfinAppleTVSearchSeriesActionsKeepFocusAndUseExactContainerReadback")
 TV_SEED = ("MoonfinNativeTVTests/JellyfinTVSearchFixtureTests/"
            "testSeedStockJellyfinSearchCategoriesViewer")
 TERM = "Cobalt"
@@ -266,15 +268,13 @@ def main():
     parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--episode-actions", action="store_true", help="Only verify Episode quick actions.")
-    modes.add_argument("--series-actions", action="store_true", help="Only verify iPhone Series quick actions.")
+    modes.add_argument("--series-actions", action="store_true", help="Only verify Series quick actions.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    if args.series_actions and args.platform != "iphone":
-        parser.error("The Series actions scenario currently uses iPhone.")
     uses_action_fixture = args.episode_actions or args.series_actions
     with TemporaryDirectory(prefix=f"moonfin-live-{args.platform}-search-tv-titles-",
                             dir=args.receipt.resolve().parent if uses_action_fixture else None) as temporary:
@@ -339,7 +339,8 @@ def main():
                         "TEST_RUNNER_MOONFIN_SEARCH_SERIES_ADJACENT": stock["freshSeries"],
                     })
                 if args.platform == "tvos":
-                    scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_ACTIONS_UI if args.episode_actions else TV_UI)
+                    tv_selector = TV_SERIES_ACTIONS_UI if args.series_actions else (TV_ACTIONS_UI if args.episode_actions else TV_UI)
+                    scheme, tests = "MoonfinNativeTV", (TV_SEED, tv_selector)
                     env.update({
                         "TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_PLATFORM": "tvos",
                         "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": env["TEST_RUNNER_MOONFIN_SEARCH_TV_TITLE_URL"],

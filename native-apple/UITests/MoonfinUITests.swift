@@ -1658,6 +1658,216 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(final.wrongViewer, 0)
     }
 
+    // Translates the pinned watched and favorite actions for the exact Series focused by the Siri Remote.
+    @MainActor
+    func testStockJellyfinAppleTVSearchSeriesActionsKeepFocusAndUseExactContainerReadback() async throws {
+        struct Receipt: Decodable {
+            struct Detail: Decodable, Equatable {
+                let item: String
+                let authorized: Bool
+                let status: Int
+            }
+
+            struct Write: Decodable {
+                let item: String
+                let endpoint: String
+                let method: String
+                let authorized: Bool
+                let status: Int
+            }
+
+            struct SeriesRead: Decodable {
+                let event: String
+                let series: String
+                let authorized: Bool
+                let status: Int
+            }
+
+            struct Playback: Decodable { let event: String }
+
+            let details: [Detail]
+            let seriesReads: [SeriesRead]
+            let transport: [Playback]
+            let writes: [Write]
+            let heldSeriesDetails: Int
+            let wrongViewer: Int
+        }
+
+        let fixture = ProcessInfo.processInfo.environment
+        guard fixture["MOONFIN_SEARCH_TV_TITLE_MODE"] == "series-actions",
+              let address = fixture["MOONFIN_SEARCH_TV_TITLE_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = fixture["MOONFIN_SEARCH_TV_TITLE_KEY"],
+              let target = fixture["MOONFIN_SEARCH_SERIES_TARGET"], let adjacent = fixture["MOONFIN_SEARCH_SERIES_ADJACENT"] else {
+            throw XCTSkip("Run the stock Jellyfin Apple TV Search Series actions fixture.")
+        }
+
+        func control(_ path: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForReceipt(_ matches: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(12)
+            repeat {
+                let receipt = try await control("state")
+                if matches(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(100))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, "Expected the exact Series and child readback from stock Jellyfin.")
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-resumePlayback", "YES"]
+        let remote = XCUIRemote.shared
+        let query = "Cobalt"
+        let field = searchAppleTVCatalog(query, in: app, remote: remote)
+        defer { app.terminate() }
+
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func category(_ name: String) -> XCUIElement { app.buttons["catalog.search.category." + name].firstMatch }
+        func action(_ name: String, at id: String) -> XCUIElement {
+            element("catalog.search.series." + name + "." + id, in: app)
+        }
+        func playback(at id: String) -> XCUIElement {
+            element("catalog.search.tv-title.play." + id, in: app)
+        }
+
+        func focusNeighbor(_ id: String, from neighbor: String) {
+            if card(neighbor).hasFocus {
+                remote.press(card(id).frame.midX < card(neighbor).frame.midX ? .left : .right)
+            }
+            XCTAssertTrue(card(id).wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        }
+
+        func openMenu(_ id: String, play: String, favorite: String, watched: String) -> XCUIElement {
+            XCTAssertTrue(card(id).exists, app.debugDescription)
+            remote.press(.select, forDuration: 1)
+            let playAction = playback(at: id)
+            XCTAssertTrue(playAction.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(playAction.label, play)
+            XCTAssertEqual(action("favorite", at: id).label, favorite)
+            XCTAssertEqual(action("watched", at: id).label, watched)
+            return playAction
+        }
+
+        func choose(_ name: String, label: String, id: String) {
+            let candidate = action(name, at: id)
+            let row = app.cells.containing(.other, identifier: label).firstMatch
+            func hasActionFocus() -> Bool { candidate.hasFocus || (row.exists && row.hasFocus) }
+            for _ in 0..<4 where !hasActionFocus() { remote.press(.down) }
+            for _ in 0..<4 where !hasActionFocus() { remote.press(.up) }
+            XCTAssertTrue(hasActionFocus(), app.debugDescription)
+            remote.press(.select)
+        }
+
+        func cancelMenu(_ menu: XCUIElement) {
+            remote.press(.menu)
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+
+        let all = category("All Results")
+        let shows = category("TV Shows")
+        let episodes = category("Episodes")
+        let addFavorite = "Add to Favorites"
+        let removeFavorite = "Remove from Favorites"
+        let watch = "Mark Watched"
+        let unwatch = "Mark Unwatched"
+        func expectSeriesSearch() {
+            XCTAssertTrue(shows.isSelected, app.debugDescription)
+            XCTAssertEqual(field.value as? String, query)
+        }
+
+        XCTAssertTrue(episodes.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<8 where !all.hasFocus && !shows.hasFocus { remote.press(.down) }
+        if all.hasFocus { remote.press(.right) }
+        XCTAssertTrue(shows.hasFocus, app.debugDescription)
+        if !shows.isSelected { remote.press(.select) }
+        remote.press(.down)
+        focusNeighbor(adjacent, from: target)
+
+        let initial = try await control("state")
+        let cancelled = openMenu(adjacent, play: "Play", favorite: removeFavorite, watched: watch)
+        XCTAssertFalse(action("favorite", at: target).exists)
+        cancelMenu(cancelled)
+        expectSeriesSearch()
+        let reopened = openMenu(adjacent, play: "Play", favorite: removeFavorite, watched: watch)
+        cancelMenu(reopened)
+        let afterCancel = try await control("state")
+        XCTAssertEqual(afterCancel.details, initial.details)
+        XCTAssertTrue(afterCancel.writes.isEmpty && afterCancel.transport.isEmpty)
+
+        focusNeighbor(target, from: adjacent)
+        func change(_ name: String, label: String, play: String, favorite: String, watched: String,
+                    writes: Int, watchedChanges: Int) async throws -> Receipt {
+            let menu = openMenu(target, play: play, favorite: favorite, watched: watched)
+            choose(name, label: label, id: target)
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 6), app.debugDescription)
+            expectSeriesSearch()
+            return try await waitForReceipt {
+                $0.writes.count == writes && $0.details.count >= initial.details.count + writes * 2
+                    && $0.seriesReads.count >= initial.seriesReads.count + watchedChanges * 2
+            }
+        }
+
+        // The next long press checks the exact same card without moving the remote after each repaint.
+        _ = try await change("favorite", label: addFavorite, play: "Resume", favorite: addFavorite, watched: watch,
+                             writes: 1, watchedChanges: 0)
+        _ = try await change("watched", label: watch, play: "Resume", favorite: removeFavorite, watched: watch,
+                             writes: 2, watchedChanges: 1)
+        _ = try await change("favorite", label: removeFavorite, play: "Play", favorite: removeFavorite, watched: unwatch,
+                             writes: 3, watchedChanges: 1)
+        let changed = try await change("watched", label: unwatch, play: "Play", favorite: addFavorite, watched: unwatch,
+                                       writes: 4, watchedChanges: 2)
+        XCTAssertEqual(changed.writes.map(\.method), ["POST", "POST", "DELETE", "DELETE"])
+        XCTAssertEqual(changed.writes.map(\.endpoint), [
+            "/UserFavoriteItems", "/UserPlayedItems", "/UserFavoriteItems", "/UserPlayedItems",
+        ])
+        XCTAssertTrue(changed.writes.allSatisfy { $0.item == target && $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(changed.details.dropFirst(initial.details.count).allSatisfy {
+            $0.item == target && $0.authorized && $0.status == 200
+        })
+        let childReads = changed.seriesReads.dropFirst(initial.seriesReads.count)
+        XCTAssertEqual(childReads.count, 4)
+        XCTAssertTrue(childReads.allSatisfy { $0.event == "episodes" && $0.series == target && $0.authorized && $0.status == 200 })
+
+        let restored = openMenu(target, play: "Play", favorite: addFavorite, watched: watch)
+        cancelMenu(restored)
+        expectSeriesSearch()
+        let details = app.navigationBars["Details"]
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(element("detail.play-container", in: app).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Cobalt Relay"].exists)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card(target).wait(for: \.hasFocus, toEqual: true, timeout: 8), app.debugDescription)
+        expectSeriesSearch()
+
+        focusNeighbor(adjacent, from: target)
+        let pending = openMenu(adjacent, play: "Play", favorite: removeFavorite, watched: watch)
+        _ = try await control("hold-series-detail", method: "POST")
+        choose("watched", label: watch, id: adjacent)
+        XCTAssertTrue(pending.waitForNonExistence(timeout: 6), app.debugDescription)
+        _ = try await waitForReceipt { $0.heldSeriesDetails == 1 }
+        for _ in 0..<5 where !all.hasFocus && !shows.hasFocus && !episodes.hasFocus { remote.press(.up) }
+        if all.hasFocus { remote.press(.right) }
+        if shows.hasFocus { remote.press(.right) }
+        if episodes.hasFocus && !episodes.isSelected { remote.press(.select) }
+        XCTAssertTrue(episodes.hasFocus && episodes.isSelected, app.debugDescription)
+        XCTAssertFalse(card(adjacent).exists || card(target).exists)
+        _ = try await control("release", method: "POST")
+        let final = try await waitForReceipt { $0.details.last?.item == adjacent }
+        XCTAssertEqual(field.value as? String, query)
+        XCTAssertEqual(final.writes.count, 4)
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.transport.isEmpty)
+    }
+
     // Translates the pinned Episode watched, favorite, and Go to Series actions for the Siri Remote.
     @MainActor
     func testStockJellyfinAppleTVSearchEpisodeActionsUseOnlyTheFocusedEpisodeAndParent() async throws {
