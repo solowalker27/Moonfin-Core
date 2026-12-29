@@ -53,6 +53,7 @@ final class SyncPlayCoordinator {
     @ObservationIgnored private weak var activePlayer: NativePlayerSession?
     @ObservationIgnored private var membershipAttempt = 0
     @ObservationIgnored private var membershipReceipt = 0
+    @ObservationIgnored private var albumCreationID: UUID?
     @ObservationIgnored private var clockJitter: TimeInterval = 0
     @ObservationIgnored private var syncPoint: SyncPlayCommand?
     @ObservationIgnored private var drift = SyncPlayDriftCorrection()
@@ -217,8 +218,115 @@ final class SyncPlayCoordinator {
         await perform(.setQueue(items, index: 0, position: position))
     }
 
+    #if os(iOS)
+    struct AlbumQueue: Equatable {
+        let itemIDs: [String]
+        let index: Int
+
+        func matches(_ queue: SyncPlayQueue, at ticks: Int64) -> Bool {
+            queue.reason == .newPlaylist && queue.index == index && queue.items.map(\.itemID) == itemIDs
+                && Set(queue.items.map(\.id)).count == itemIDs.count
+                && abs(SyncPlayTime.ticks(queue.startPosition) - ticks) <= 1
+        }
+    }
+
+    func createFromLocalAlbum(name: String, album: AlbumQueue,
+                              isCurrent: () -> Bool, position: () -> Int64?,
+                              retireLocalPlayback: () async -> Bool) async throws {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, album.itemIDs.indices.contains(album.index), group == nil,
+              !changingMembership, !isReconnecting, albumCreationID == nil, isCurrent() else {
+            throw CancellationError()
+        }
+
+        let operation = UUID()
+        albumCreationID = operation
+        detachedPlaybackID = nil
+        changingMembership = true
+        membershipAttempt += 1
+        let attempt = membershipAttempt
+        func ownsMembershipAttempt() -> Bool {
+            albumCreationID == operation && membershipAttempt == attempt
+        }
+        func requireCurrentAlbum() throws {
+            try Task.checkCancellation()
+            guard ownsMembershipAttempt(), isCurrent() else { throw CancellationError() }
+        }
+        defer {
+            if albumCreationID == operation { albumCreationID = nil }
+            if membershipAttempt == attempt { changingMembership = false }
+        }
+
+        func waitForConfirmation<Value>(_ confirmed: () -> Value?) async throws -> Value? {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(8)
+            repeat {
+                try requireCurrentAlbum()
+                if let value = confirmed() { return value }
+                try await clock.sleep(for: .milliseconds(100))
+            } while clock.now < deadline
+            return nil
+        }
+
+        var createdID: String?
+        do {
+            try await connect()
+            clockSample = try? await client.timeSample()
+            try requireCurrentAlbum()
+            guard group == nil else { throw CancellationError() }
+
+            let response = try await client.send(.create(name))
+            let created = try JSONDecoder().decode(SyncPlayGroup.self, from: response)
+            guard created.name == name, !created.id.isEmpty,
+                  created.participants == [client.server.session.userName] else {
+                throw PlaybackFailure("Jellyfin didn’t confirm the group membership.")
+            }
+            createdID = created.id
+            guard try await waitForConfirmation({ group?.id == created.id ? group : nil }) != nil else {
+                throw PlaybackFailure("Jellyfin didn’t confirm the group membership.")
+            }
+            guard queue?.items.isEmpty != false, let ticks = position() else { throw CancellationError() }
+
+            _ = try await client.send(.setQueue(album.itemIDs, index: album.index, position: SyncPlayTime.seconds(ticks)))
+            guard let confirmed = try await waitForConfirmation({ () -> SyncPlayQueue? in
+                guard group?.id == created.id, let queue, album.matches(queue, at: ticks) else { return nil }
+                return queue
+            }), let current = confirmed.currentItem else {
+                throw PlaybackFailure("Jellyfin didn’t confirm the queue edit.")
+            }
+            guard await retireLocalPlayback() else {
+                throw PlaybackFailure("Jellyfin couldn’t confirm that the current title stopped.")
+            }
+            try requireCurrentAlbum()
+            guard group?.id == created.id, queue?.currentItem == current,
+                  queue.map({ album.matches($0, at: ticks) }) == true else { throw CancellationError() }
+
+            publishSelection(from: confirmed, groupID: created.id)
+        } catch {
+            if ownsMembershipAttempt(), let createdID, group?.id == createdID {
+                do {
+                    _ = try await client.send(.leave)
+                } catch {
+                    if ownsMembershipAttempt(), group?.id == createdID {
+                        resetGroup()
+                        disconnectSocket()
+                        throw PlaybackFailure("Jellyfin couldn’t confirm that the new SyncPlay group was left.")
+                    }
+                }
+                if ownsMembershipAttempt(), group?.id == createdID || group == nil {
+                    resetGroup()
+                    disconnectSocket()
+                }
+            } else if ownsMembershipAttempt(), group == nil {
+                disconnectSocket()
+            }
+            throw error
+        }
+    }
+    #endif
+
     func perform(_ request: SyncPlayRequest) async {
-        guard group != nil, !isReconnecting, playbackDeparture == nil else { return }
+        guard group != nil, !isReconnecting, playbackDeparture == nil, albumCreationID == nil else { return }
         do {
             if case .ignoreWait(let enabled) = request {
                 try await setIgnoreWait(enabled)
@@ -402,7 +510,7 @@ final class SyncPlayCoordinator {
     }
 
     private func changeMembership(_ action: SyncPlayRequest) async {
-        guard group == nil, !changingMembership else { return }
+        guard group == nil, !changingMembership, albumCreationID == nil else { return }
         detachedPlaybackID = nil
         changingMembership = true
         membershipAttempt += 1
@@ -557,12 +665,8 @@ final class SyncPlayCoordinator {
             state.receive(event)
             let currentIDs = Set(queue.items.map(\.itemID))
             queueTitles = queueTitles.filter { currentIDs.contains($0.key) }
-            guard queue.replaces(previousQueue) else { return }
-            clearCommand()
-            selection = queue.currentItem.map { SyncPlaySelection(item: $0, position: queue.startPosition) }
-            // Selecting a new entry can take the server into Waiting without a StateUpdate.
-            readyPending = selection != nil
-            if readyPending { state.receive(.state(groupID: groupID, .waiting)) }
+            guard albumCreationID == nil, queue.replaces(previousQueue) else { return }
+            publishSelection(from: queue, groupID: groupID)
         case .state(let groupID, let status) where groupID == group?.id:
             state.receive(event)
             if status == .waiting && previousGroup?.state != .waiting {
@@ -575,6 +679,14 @@ final class SyncPlayCoordinator {
         default:
             state.receive(event)
         }
+    }
+
+    private func publishSelection(from queue: SyncPlayQueue, groupID: String) {
+        clearCommand()
+        selection = queue.currentItem.map { SyncPlaySelection(item: $0, position: queue.startPosition) }
+        // Selecting a new entry can take the server into Waiting without a StateUpdate.
+        readyPending = selection != nil
+        if readyPending { state.receive(.state(groupID: groupID, .waiting)) }
     }
 
     private func receive(_ command: SyncPlayCommand) {

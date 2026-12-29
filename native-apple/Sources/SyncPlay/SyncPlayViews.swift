@@ -1,5 +1,85 @@
 import SwiftUI
 
+struct SyncPlayAlbumContext {
+    let coordinator: SyncPlayCoordinator
+    let server: ServerSession
+    let isCurrent: @MainActor () -> Bool
+}
+
+typealias SyncPlayAlbumCreation = @MainActor (String, NativePlayerSession) async throws -> Void
+
+#if os(iOS)
+struct SyncPlayAlbumCreationView: View {
+    let create: @MainActor (String) async throws -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var creating = false
+    @State private var error: String?
+    @FocusState private var editsName: Bool
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Group Name", text: $name)
+                        .focused($editsName)
+                        .disabled(creating)
+                        .accessibilityIdentifier("syncPlay.album.name")
+                } footer: {
+                    Text("Share this album queue and your current playback position.")
+                }
+                if let error {
+                    Text(error)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("syncPlay.album.error")
+                }
+                Section {
+                    if creating {
+                        ProgressView("Creating Group")
+                            .accessibilityIdentifier("syncPlay.album.pending")
+                    } else {
+                        Button("Create and Start Together", action: submit)
+                            .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .accessibilityIdentifier("syncPlay.album.create")
+                    }
+                }
+            }
+            .navigationTitle("Watch Together")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .disabled(creating)
+                        .accessibilityIdentifier("syncPlay.album.cancel")
+                }
+            }
+        }
+        .interactiveDismissDisabled(creating)
+    }
+
+    private func submit() {
+        guard !creating else { return }
+        let groupName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !groupName.isEmpty else { return }
+        editsName = false
+        creating = true
+        error = nil
+        Task {
+            defer { creating = false }
+            do {
+                try await create(groupName)
+                dismiss()
+            } catch is CancellationError {
+                error = String(localized: "The current playback changed.")
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+#endif
+
 struct SyncPlayGroupsView: View {
     @Bindable var coordinator: SyncPlayCoordinator
     @State private var groupName = ""

@@ -616,9 +616,25 @@ struct MoonfinLibraryShell: View {
             makeRecordingPlayback: { item, resumeTicks in
                 makeRequest(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
                             runtimeTicks: item.runtimeTicks, activeRecording: item.activeRecording)
-            }
+            },
+            syncPlayAlbum: syncPlayAlbumContext(for: playback)
         )
         .environment(remoteVolume)
+    }
+
+    private func syncPlayAlbumContext(for presented: PresentedPlayback) -> SyncPlayAlbumContext? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, presented.containerKind == .album,
+              let session, session.kind == .jellyfin, let syncPlay, syncPlay.group == nil,
+              presented.request.matchesServerSession(session) else { return nil }
+        let revision = accounts.activeProfileRevision
+        return SyncPlayAlbumContext(coordinator: syncPlay, server: session, isCurrent: {
+            accounts.active == session && accounts.activeProfileRevision == revision && !kidsModePolicy.enabled
+                && playback?.phonePresentationID == presented.phonePresentationID
+        })
+        #else
+        return nil
+        #endif
     }
 
     private func cinemaPrerollLoader(for playback: PresentedPlayback) -> (@MainActor () async -> [PlaybackRequest])? {

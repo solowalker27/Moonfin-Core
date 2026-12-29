@@ -112,6 +112,7 @@ struct QueuePlayerView: View {
     let onOpenGuideRecordings: (() -> Void)?
     let onOpenCastPerson: ((MediaItem.Person) -> Bool)?
     let makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)?
+    let syncPlayAlbum: SyncPlayAlbumContext?
 
     init(
         request: PlaybackRequest,
@@ -135,7 +136,8 @@ struct QueuePlayerView: View {
         makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil,
         onOpenGuideRecordings: (() -> Void)? = nil,
         onOpenCastPerson: ((MediaItem.Person) -> Bool)? = nil,
-        makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil
+        makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil,
+        syncPlayAlbum: SyncPlayAlbumContext? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request, preceding: preceding))
         _preparingCinema = State(initialValue: loadCinemaPrerolls != nil)
@@ -159,6 +161,7 @@ struct QueuePlayerView: View {
         self.onOpenGuideRecordings = onOpenGuideRecordings
         self.onOpenCastPerson = onOpenCastPerson
         self.makeRecordingPlayback = makeRecordingPlayback
+        self.syncPlayAlbum = syncPlayAlbum
     }
 
     var body: some View {
@@ -337,6 +340,37 @@ struct QueuePlayerView: View {
         #endif
     }
 
+    private func albumGroupCreation(for playbackID: UUID) -> SyncPlayAlbumCreation? {
+        #if os(iOS)
+        guard let syncPlayAlbum, finishedLoadingQueue, syncPlayAlbum.isCurrent(),
+              syncPlayAlbum.coordinator.group == nil, !queue.didFinishCurrent else { return nil }
+        return { name, player in
+            let requests = queue.preceding + [queue.current] + queue.upcoming
+            let album = SyncPlayCoordinator.AlbumQueue(itemIDs: requests.map(\.itemID), index: queue.preceding.count)
+            guard requests.allSatisfy({
+                !$0.itemID.isEmpty && $0.isAudio && !$0.isAudiobook && !$0.isLive && $0.localURL == nil
+                    && $0.matchesServerSession(syncPlayAlbum.server)
+            }), player.request.itemID == queue.current.itemID, player.request.matchesServerSession(syncPlayAlbum.server)
+            else { throw CancellationError() }
+
+            try await syncPlayAlbum.coordinator.createFromLocalAlbum(name: name, album: album, isCurrent: {
+                guard queue.playbackID == playbackID, !isClosing, !queue.didFinishCurrent,
+                      authorizesAutomation(), syncPlayAlbum.isCurrent()
+                else { return false }
+                return queue.preceding.count == album.index
+                    && (queue.preceding + [queue.current] + queue.upcoming).map(\.itemID) == album.itemIDs
+            }, position: {
+                guard player.isReadyForSyncPlay, player.prompt == nil, !player.isFinished else { return nil }
+                return SyncPlayTime.ticks(player.navigationPosition)
+            }, retireLocalPlayback: {
+                await player.confirmJellyfinStopForQueueSelection()
+            })
+        }
+        #else
+        nil
+        #endif
+    }
+
     @ViewBuilder private var playerSurface: some View {
         let request = currentPlaybackRequest
         let playbackID = queue.playbackID
@@ -453,7 +487,7 @@ struct QueuePlayerView: View {
             guard CinemaSkipWindow.canSkip(after: lastCinemaSkip, now: now) else { return false }
             lastCinemaSkip = now
             return true
-        })
+        }, createSyncPlayAlbum: albumGroupCreation(for: playbackID))
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {

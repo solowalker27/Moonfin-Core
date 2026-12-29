@@ -125,6 +125,7 @@ def queue_event(payload):
     if envelope.get("MessageType") == "SyncPlayGroupUpdate" and update.get("Type") == "PlayQueue":
         snapshot = update["Data"]
         return dict(group=update["GroupId"], ids=[item["PlaylistItemId"] for item in snapshot["Playlist"]],
+                    items=[item["ItemId"] for item in snapshot["Playlist"]], position=snapshot.get("StartPositionTicks"),
                     index=snapshot["PlayingItemIndex"], repeat=snapshot.get("RepeatMode"),
                     shuffle=snapshot.get("ShuffleMode"), reason=snapshot.get("Reason"))
     return None

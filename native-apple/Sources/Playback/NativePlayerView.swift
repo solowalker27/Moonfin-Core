@@ -85,6 +85,14 @@ struct NativePlayerView: View {
     @State private var subtitleDownload: RemoteSubtitleDownloadTarget?
     @State private var activeSubtitleDelayTrack: SubtitleDelayPanel.Track?
     @State private var showsAudiobookControls = false
+    #if os(iOS)
+    private struct AlbumGroupPresentation: Identifiable {
+        let id = UUID()
+        let create: SyncPlayAlbumCreation
+    }
+
+    @State private var albumGroupPresentation: AlbumGroupPresentation?
+    #endif
     @State private var showsLiveChannels = false
     @State private var showsLiveGuide = false
     @State private var pendingLiveChannel: LiveTVItem?
@@ -331,6 +339,7 @@ struct NativePlayerView: View {
     let onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)?
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
     let reserveCinemaSkip: (() -> Bool)?
+    let createSyncPlayAlbum: SyncPlayAlbumCreation?
 
     init(
         request: PlaybackRequest,
@@ -372,7 +381,8 @@ struct NativePlayerView: View {
         onAdvanceAudiobookFile: ((@escaping QueueSelectionStop) -> Void)? = nil,
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
-        reserveCinemaSkip: (() -> Bool)? = nil
+        reserveCinemaSkip: (() -> Bool)? = nil,
+        createSyncPlayAlbum: SyncPlayAlbumCreation? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -425,6 +435,7 @@ struct NativePlayerView: View {
         self.onAdvanceAudiobookFile = onAdvanceAudiobookFile
         self.onQueueStep = onQueueStep
         self.reserveCinemaSkip = reserveCinemaSkip
+        self.createSyncPlayAlbum = createSyncPlayAlbum
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -1056,6 +1067,16 @@ struct NativePlayerView: View {
                     landscapeLockButton
                 }
                 phoneTitleFavoriteButton
+                if let createSyncPlayAlbum, !synchronized, session.isReadyForSyncPlay, !session.isFinished,
+                   session.prompt == nil, castReceiver == nil, !session.player.isExternalPlaybackActive {
+                    Button("Watch Together", systemImage: "person.2.wave.2") {
+                        revealPlayerActions()
+                        albumGroupPresentation = AlbumGroupPresentation(create: createSyncPlayAlbum)
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.glass)
+                    .accessibilityIdentifier("playback.syncPlay.album")
+                }
                 #endif
                 #if os(iOS)
                 if offersControlsLock {
@@ -1433,6 +1454,13 @@ struct NativePlayerView: View {
         .sheet(isPresented: $showsAudiobookControls) {
             AudiobookTransportView(session: session, changeSpeed: changeAudiobookSpeed) { showsAudiobookControls = false }
         }
+        #if os(iOS)
+        .sheet(item: $albumGroupPresentation) { presentation in
+            SyncPlayAlbumCreationView { name in
+                try await presentation.create(name, session)
+            }
+        }
+        #endif
         #if os(tvOS)
         .sheet(isPresented: Binding(get: { showsAudiobookSleepReplacement }, set: { shown in
             if !shown { cancelTVAudiobookSleepReplacement() }
