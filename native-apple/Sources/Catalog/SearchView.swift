@@ -741,9 +741,14 @@ struct SearchView: View {
 
     @ViewBuilder private func searchPlaylistPicker(_ selection: SearchPlaylistSelection) -> some View {
         if let server = catalog.server, authorizesSearchPlaylist(selection) {
+            #if os(iOS)
+            let allowsCreation = UIDevice.current.userInterfaceIdiom == .phone
+            #else
+            let allowsCreation = false
+            #endif
             AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.match.item,
                                  privatePlaylistIsCurrent: { authorizesSearchPlaylist(selection) },
-                                 verifiesPrivatePlaylistMembership: true)
+                                 verifiesPrivatePlaylistMembership: true, allowsPrivatePlaylistCreation: allowsCreation)
         }
     }
 

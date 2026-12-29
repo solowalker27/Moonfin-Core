@@ -48,28 +48,22 @@ struct AddToLibraryListView: View {
     let item: MediaItem
     var privatePlaylistIsCurrent: (@MainActor () -> Bool)? = nil
     var verifiesPrivatePlaylistMembership = false
+    var allowsPrivatePlaylistCreation = false
 
     private var selectsPrivatePlaylist: Bool { privatePlaylistIsCurrent != nil }
     private var isCurrent: Bool { privatePlaylistIsCurrent?() ?? true }
 
     @State private var lists: [MediaItem]?
     @State private var newName = ""
+    @State private var privateCreateAccepted = false
+    @State private var pendingPrivateCreation: LibraryListsClient.PrivatePlaylistCreation?
     @State private var saving = false
     @State private var error: String?
 
     var body: some View {
         NavigationStack {
             Form {
-                if !selectsPrivatePlaylist {
-                    Section("New \(kind.singular)") {
-                        TextField("\(kind.singular) Name", text: $newName)
-                            .accessibilityIdentifier("library-list.name")
-                        Button("Create and Add", systemImage: "plus") {
-                            save { try await client.create(kind, name: newName, item: item) }
-                        }
-                        .disabled(newName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || saving)
-                    }
-                }
+                if !selectsPrivatePlaylist || allowsPrivatePlaylistCreation { createSection }
                 Section {
                     if let lists {
                         if lists.isEmpty {
@@ -90,7 +84,7 @@ struct AddToLibraryListView: View {
                                     }
                                 }
                             }
-                            .disabled(saving)
+                            .disabled(saving || privateCreateAccepted)
                             .accessibilityIdentifier("library-list.item.\(list.id)")
                         }
                     } else if error == nil {
@@ -116,6 +110,46 @@ struct AddToLibraryListView: View {
                     Button("Cancel", role: .cancel) { dismiss() }
                         .disabled(saving)
                 }
+            }
+        }
+    }
+
+    private var createSection: some View {
+        Section("New \(kind.singular)") {
+            if selectsPrivatePlaylist {
+                Text(item.name)
+                    .accessibilityIdentifier("library-list.seed-title")
+            }
+            TextField("\(kind.singular) Name", text: $newName)
+                .disabled(selectsPrivatePlaylist && (saving || privateCreateAccepted))
+                .accessibilityIdentifier("library-list.name")
+            Button(privateCreateAccepted ? "Verify Playlist" : "Create and Add",
+                   systemImage: privateCreateAccepted ? "arrow.clockwise" : "plus", action: createPlaylist)
+                .disabled(saving || (privateCreateAccepted ? pendingPrivateCreation == nil : trimmedName.isEmpty))
+                .accessibilityIdentifier("library-list.create")
+        }
+    }
+
+    private var trimmedName: String { newName.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func createPlaylist() {
+        let name = trimmedName
+        save {
+            if let privatePlaylistIsCurrent {
+                let creation: LibraryListsClient.PrivatePlaylistCreation
+                if let pendingPrivateCreation {
+                    creation = pendingPrivateCreation
+                } else {
+                    guard !privateCreateAccepted else { throw MediaServerError.invalidResponse }
+                    creation = try await client.createOwnedPrivatePlaylist(name: name, item: item,
+                                                                           whileCurrent: privatePlaylistIsCurrent) {
+                        privateCreateAccepted = true
+                    }
+                    pendingPrivateCreation = creation
+                }
+                try await client.verifyOwnedPrivatePlaylistCreation(creation, whileCurrent: privatePlaylistIsCurrent)
+            } else {
+                try await client.create(kind, name: name, item: item)
             }
         }
     }
