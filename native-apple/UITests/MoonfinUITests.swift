@@ -10075,6 +10075,14 @@ final class MoonfinUITests: XCTestCase {
     }
 
     @MainActor
+    func testAppleTVJellyfinGroupedFavoriteRemovalMovesFocusWhenARailDisappears() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_TV_LIBRARY_GROUPED_FAVORITE_RAIL_REMOVAL"] == "1" else {
+            throw XCTSkip("Run the stock Apple TV grouped Favorite rail removal fixture.")
+        }
+        try await verifyAppleTVJellyfinGroupedLibrary(.favoriteRailRemoval)
+    }
+
+    @MainActor
     func testAppleTVJellyfinGroupsMoviesAndSeriesInsideTheirLibraryGenres() async throws {
         try await verifyAppleTVJellyfinGroupedLibrary(.typedGenre)
     }
@@ -10125,7 +10133,7 @@ final class MoonfinUITests: XCTestCase {
     }
 
     private enum StockLibraryGrouping {
-        case decade, rating, metadata, series, favoriteFocus, typedGenre, genreLibraryFilter, homeGenreLibraryFilter
+        case decade, rating, metadata, series, favoriteFocus, favoriteRailRemoval, typedGenre, genreLibraryFilter, homeGenreLibraryFilter
         case flatCollections, collectionDefault, genreCollections, genreMovieQueue
     }
 
@@ -10254,6 +10262,7 @@ final class MoonfinUITests: XCTestCase {
             let writes: [String]
             let serverSearches: Int
             let heldFavorite: HeldFavorite?
+            let favoriteDeletes: [HeldFavorite]?
         }
         func receipt(_ route: String = "state") async throws -> Receipt {
             var request = URLRequest(url: url.appending(path: "fixture/" + route))
@@ -11130,13 +11139,88 @@ final class MoonfinUITests: XCTestCase {
         let libraryName = switch grouping {
         case .decade: "Decade Archive"
         case .rating: "Rating Archive"
-        case .metadata, .favoriteFocus, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter, .flatCollections, .collectionDefault, .genreCollections, .genreMovieQueue:
+        case .metadata, .favoriteFocus, .favoriteRailRemoval, .typedGenre, .genreLibraryFilter, .homeGenreLibraryFilter,
+             .flatCollections, .collectionDefault, .genreCollections, .genreMovieQueue:
             "Metadata Archive"
         case .series: "Series Archive"
         }
         let independentName = series ? "Metadata Archive" : "Other " + libraryName
         let parent = series ? "series" : "owned"
         openLibrary(libraryName, id: libraryID)
+        if grouping == .favoriteRailRemoval {
+            let firstID = try id("NEWEST")
+            let middleID = try id("MIDDLE")
+            let lastID = try id("OLDER")
+            func rail(_ genre: String) -> XCUIElement { app.staticTexts["catalog.library.genre.\(genre)"].firstMatch }
+            func occurrence(_ genre: String, _ item: String) -> XCUIElement {
+                element("catalog.library.genre.\(genre).item.\(item)", in: app)
+            }
+            let first = occurrence("Action", firstID)
+            let middle = occurrence("Biography", middleID)
+            let last = occurrence("Comedy", lastID)
+
+            func holdRemoval(_ item: String, card: XCUIElement) async throws {
+                try await waitForFocus(card)
+                remote.press(.select, forDuration: 1)
+                let action = "Remove from Favorites"
+                XCTAssertTrue(element(action, in: app).waitForExistence(timeout: timeout), app.debugDescription)
+                menuReach(action, moves: 8)
+                remote.press(.select)
+                _ = try await received("The exact selected Movie DELETE must be held.") {
+                    $0.heldFavorite?.item == item && $0.heldFavorite?.role == "owner" && $0.heldFavorite?.status == nil
+                }
+                try await waitForFocus(card)
+            }
+
+            func releaseRemoval(_ item: String, completed: [String]) async throws {
+                let pending = try await receipt()
+                XCTAssertEqual(pending.heldFavorite?.item, item)
+                XCTAssertNil(pending.heldFavorite?.status)
+                XCTAssertEqual(pending.writes, Array(repeating: "DELETE", count: completed.count - 1))
+                _ = try await receipt("release")
+                let result = try await received("Stock Jellyfin must accept the selected owner Favorite removal.") {
+                    $0.heldFavorite?.item == item && $0.heldFavorite?.status == 200
+                }
+                XCTAssertEqual(result.favoriteDeletes?.map(\.item), completed)
+                XCTAssertTrue(result.favoriteDeletes?.allSatisfy { $0.role == "owner" && $0.status == 200 } == true)
+                XCTAssertTrue(result.details.contains { $0.item == item && $0.role == "owner" &&
+                    $0.authorized && $0.status == 200 })
+                XCTAssertTrue(result.transport.isEmpty)
+            }
+
+            XCTAssertTrue(first.waitForExistence(timeout: timeout), app.debugDescription)
+            for _ in 0..<6 where !focused(first) { remote.press(.down) }
+            try await holdRemoval(firstID, card: first)
+            remote.press(.down)
+            try await waitForFocus(middle)
+            try await releaseRemoval(firstID, completed: [firstID])
+            XCTAssertTrue(first.waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(rail("Action").exists)
+            XCTAssertTrue(focused(middle), "Removing another rail cannot move the viewer's current focus.")
+
+            try await holdRemoval(middleID, card: middle)
+            try await releaseRemoval(middleID, completed: [firstID, middleID])
+            XCTAssertTrue(middle.waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(rail("Biography").exists)
+            try await waitForFocus(last)
+            XCTAssertTrue(last.frame.intersects(app.frame), "Focus must be on a rendered title in the adjacent rail.")
+            remote.press(.select)
+            XCTAssertTrue(details.waitForExistence(timeout: timeout), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Y Decade Evening"].exists, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(details.waitForNonExistence(timeout: timeout), app.debugDescription)
+            try await waitForFocus(last)
+
+            try await holdRemoval(lastID, card: last)
+            try await releaseRemoval(lastID, completed: [firstID, middleID, lastID])
+            XCTAssertTrue(last.waitForNonExistence(timeout: timeout), app.debugDescription)
+            XCTAssertFalse(rail("Comedy").exists)
+            XCTAssertTrue(app.staticTexts["No Titles"].exists, app.debugDescription)
+            try await waitForFocus(options)
+            returnToLibraries(libraryName)
+            XCTAssertTrue(app.cells[libraryName].firstMatch.exists, app.debugDescription)
+            return
+        }
         if grouping == .favoriteFocus {
             let targetID = try id("NEWEST")
             let companionID = try id("OLDER")

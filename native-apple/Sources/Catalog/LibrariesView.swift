@@ -1430,11 +1430,6 @@ struct LibraryItemsView: View {
             visibleItems.contains { $0.id == selection.itemID && $0.type == "Movie" }
     }
 
-    private func movieCards(in groupID: String?) -> [MediaItem] {
-        guard let groupID else { return visibleItems }
-        return LibraryTitleGroup.sections(for: visibleItems, grouping: activeGrouping).first { $0.id == groupID }?.items ?? []
-    }
-
     private func startMoviePlayback(_ item: MediaItem, scope: LibraryBrowseTextQuery.Scope, groupID: String?) {
         guard let catalogPlayLibraryMovie, let session = scope.query.session,
               !tvPlaybackIsPresented, moviePlaybackTask == nil else { return }
@@ -1498,16 +1493,43 @@ struct LibraryItemsView: View {
     private func removeMovieFromFilteredResults(_ selection: MovieCardSelection,
                                                 groupingAtSelection: LibraryBrowsingPreferences.Grouping) {
         guard visibleItems.contains(where: { $0.id == selection.itemID }) else { return }
-        let returnsFocus = browseFocus == nil || browseFocus == selection.focus
-        let index = returnsFocus && groupingAtSelection == activeGrouping
-            ? movieCards(in: selection.groupID).firstIndex(where: { $0.id == selection.itemID }) : nil
+        let returnsFocus = browseFocus == selection.focus || (!showsGroupedResults && browseFocus == nil)
+        let replacement = returnsFocus && groupingAtSelection == activeGrouping ? movieFocusAfterRemoval(selection) : nil
         cancelBrowseWork()
         items.removeAll { $0.id == selection.itemID }
         // Every following server result shifts one position when the movie leaves this filter.
         nextOffset = max(0, nextOffset - 1)
-        guard let index else { return }
-        let remaining = movieCards(in: selection.groupID)
-        browseFocus = remaining.isEmpty ? .options : .title(remaining[min(index, remaining.count - 1)].id, groupID: selection.groupID)
+        if let replacement { browseFocus = replacement }
+    }
+
+    private func movieFocusAfterRemoval(_ selection: MovieCardSelection) -> BrowseFocus? {
+        func nextCard(in cards: [MediaItem]) -> MediaItem? {
+            guard let index = cards.firstIndex(where: { $0.id == selection.itemID }) else { return nil }
+            let remaining = cards.filter { $0.id != selection.itemID }
+            return remaining.indices.contains(index) ? remaining[index] : remaining.last
+        }
+
+        let visible = visibleItems
+        guard showsGroupedResults else {
+            if let next = nextCard(in: visible) { return .title(next.id) }
+            return .options
+        }
+        let rails = LibraryTitleGroup.sections(for: visible, grouping: activeGrouping)
+        guard let index = rails.firstIndex(where: { rail in
+            (selection.groupID == nil || selection.groupID == rail.id) &&
+                rail.items.contains { $0.id == selection.itemID }
+        }) else { return nil }
+        if let next = nextCard(in: rails[index].items) {
+            return .title(next.id, groupID: selection.groupID)
+        }
+
+        // A Movie may leave several rails. Skip empty ones and keep the current grouping order.
+        func hasSurvivor(_ rail: LibraryTitleGroup<MediaItem>) -> Bool {
+            rail.items.contains { $0.id != selection.itemID }
+        }
+        let adjacent = rails.dropFirst(index + 1).first(where: hasSurvivor) ?? rails.prefix(index).last(where: hasSurvivor)
+        guard let adjacent, let next = adjacent.items.first(where: { $0.id != selection.itemID }) else { return .options }
+        return .title(next.id, groupID: selection.groupID == nil ? nil : adjacent.id)
     }
     #endif
 
