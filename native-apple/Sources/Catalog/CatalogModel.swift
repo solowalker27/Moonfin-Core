@@ -246,14 +246,16 @@ final class CatalogModel {
 
     func browse(parent: MediaItem?, offset: Int, sort: LibrarySort, filter: LibraryFilter,
                 genre: GenreCategory? = nil, genreScope: GenreScope? = nil,
-                browseFilters: LibraryBrowseFilters? = nil, studioName: String? = nil) async throws -> MediaPage {
+                browseFilters: LibraryBrowseFilters? = nil, studioName: String? = nil,
+                includesGenreGroupingMetadata: Bool = false) async throws -> MediaPage {
         if let server, let studioName {
             return try await StudioBrowser(server: server).items(studio: studioName, offset: offset, sort: sort,
                                                                  filters: browseFilters ?? .init(legacy: filter))
         }
         if let server, let genre, let genreScope {
             return try await GenreBrowser(server: server).items(parentID: parent?.id, genre: genre, scope: genreScope,
-                                                               offset: offset, sort: sort, filter: filter, browseFilters: browseFilters)
+                                                               offset: offset, sort: sort, filter: filter, browseFilters: browseFilters,
+                                                               includesGroupingMetadata: includesGenreGroupingMetadata)
         }
         if let server {
             return try await server.page(.items(parentID: parent?.id, startIndex: offset, sort: sort, filter: filter,

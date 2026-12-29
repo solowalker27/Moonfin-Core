@@ -551,6 +551,11 @@ struct JellyfinFolderView: View {
     }
 }
 
+private enum TypedLibraryGenreRoute: Hashable {
+    case genres
+    case titles(GenreCategory)
+}
+
 struct LibraryItemsView: View {
     let catalog: CatalogModel
     let library: MediaItem?
@@ -559,6 +564,7 @@ struct LibraryItemsView: View {
     var genre: GenreCategory? = nil
     var studio: MediaItem? = nil
     var genreScope: GenreScope? = nil
+    var usesTypedGenreGrouping = false
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @Environment(Accounts.self) private var accounts: Accounts?
     #if os(iOS)
@@ -656,6 +662,7 @@ struct LibraryItemsView: View {
         var restricted = false
         var folderMode: JellyfinFolderBrowse.LibraryMode?
         var folderProfileRevision: UUID?
+        var genreGroupingProfileRevision: UUID?
     }
 
     private struct ScrollTarget: Equatable {
@@ -747,7 +754,8 @@ struct LibraryItemsView: View {
             .restrictingMyRating(to: myRatingOptions)
         return Query(sort: effectiveSort, filters: filters, session: catalog.server?.session, libraryID: library?.id,
                      genre: genre, genreScope: genreScope, studioName: studio?.name, restricted: kidsModePolicy.enabled,
-                     folderMode: folderMode, folderProfileRevision: folderProfileRevision)
+                     folderMode: folderMode, folderProfileRevision: folderProfileRevision,
+                     genreGroupingProfileRevision: genreGroupingProfileRevision)
     }
     private var alphabetApplies: Bool {
         folderMode?.directoriesFirst != true && LibraryAlphabet.applies(sort: effectiveSort, genreScope: genreScope)
@@ -757,8 +765,27 @@ struct LibraryItemsView: View {
         return alphabetApplies && options.showsAlphabet && activeSearch == nil
     }
 
+    private var typedLibraryGenreScope: GenreScope? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, !kidsModePolicy.enabled,
+              let session = catalog.server?.session, session.kind == .jellyfin, accounts?.active == session,
+              let library, library.type == "CollectionFolder", !library.id.isEmpty, studio == nil,
+              let scope = GenreScope.library(library.collectionType), scope == .movies || scope == .shows else { return nil }
+        return scope
+        #else
+        return nil
+        #endif
+    }
+
+    private var genreGroupingProfileRevision: UUID? {
+        guard usesTypedGenreGrouping, let genre, !genre.id.isEmpty,
+              let scope = typedLibraryGenreScope, genreScope == scope else { return nil }
+        return accounts?.activeProfileRevision
+    }
+
     private var canGroupLibrary: Bool {
-        folderProfileRevision != nil && folderMode?.kind.titleItemType != nil && folderMode?.folderView == false
+        genreGroupingProfileRevision != nil ||
+            (folderProfileRevision != nil && folderMode?.kind.titleItemType != nil && folderMode?.folderView == false)
     }
 
     private var activeGrouping: LibraryBrowsingPreferences.Grouping { canGroupLibrary ? options.grouping : .none }
@@ -767,6 +794,13 @@ struct LibraryItemsView: View {
     private var groupedFillScope: LibraryBrowseTextQuery.Scope? {
         guard showsGroupedResults, activeSearch == nil, loadedQuery == query, canLoadMore,
               !refreshingFirstPage, jumpRequestID == nil, error == nil else { return nil }
+        return groupedBrowsingScope
+    }
+
+    private var groupedBrowsingScope: LibraryBrowseTextQuery.Scope? {
+        if let revision = genreGroupingProfileRevision {
+            return .init(query: query, profileRevision: revision)
+        }
         return searchScope
     }
 
@@ -818,6 +852,7 @@ struct LibraryItemsView: View {
         if searchScope != nil {
             browseContent
                 .searchable(text: $searchText, placement: .navigationBarDrawer(displayMode: .always))
+                .navigationDestination(for: TypedLibraryGenreRoute.self, destination: typedGenreDestination)
         } else {
             browseContent
         }
@@ -938,15 +973,11 @@ struct LibraryItemsView: View {
             PhotoGalleryButton(catalog: catalog, album: library)
         }
         if genre == nil, let library, let scope = GenreScope.library(library.collectionType) {
-            NavigationLink {
-                LibraryGenresView(catalog: catalog, library: library, initialScope: scope, open: open)
-            } label: {
-                Label("Genres", systemImage: "square.grid.2x2")
-            }
-            .accessibilityIdentifier("catalog.genres")
-            #if os(tvOS)
-            .focused($browseFocus, equals: .genres)
-            #endif
+            genreBrowseLink(library: library, scope: scope)
+                .accessibilityIdentifier("catalog.genres")
+                #if os(tvOS)
+                .focused($browseFocus, equals: .genres)
+                #endif
         }
         Menu {
             #if os(tvOS)
@@ -1006,6 +1037,34 @@ struct LibraryItemsView: View {
                     alphabetPicker.presentationDetents([.medium])
                 }
                 #endif
+        }
+    }
+
+    @ViewBuilder
+    private func genreBrowseLink(library: MediaItem, scope: GenreScope) -> some View {
+        let label = Label("Genres", systemImage: "square.grid.2x2")
+        if typedLibraryGenreScope == scope {
+            NavigationLink(value: TypedLibraryGenreRoute.genres) { label }
+        } else {
+            NavigationLink {
+                LibraryGenresView(catalog: catalog, library: library, initialScope: scope, open: open)
+            } label: {
+                label
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func typedGenreDestination(_ route: TypedLibraryGenreRoute) -> some View {
+        if let library, let scope = typedLibraryGenreScope {
+            switch route {
+            case .genres:
+                LibraryGenresView(catalog: catalog, library: library, initialScope: scope, open: open,
+                                  usesTypedRoutes: true)
+            case .titles(let genre):
+                LibraryItemsView(catalog: catalog, library: library, open: open, genre: genre, genreScope: scope,
+                                 usesTypedGenreGrouping: true)
+            }
         }
     }
 
@@ -1161,7 +1220,7 @@ struct LibraryItemsView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
                 ForEach(items) { item in
                     browseTile(item, groupID: groupID) { _ in
-                        MediaTile(catalog: catalog, item: item,
+                        MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: usesTypedGenreGrouping,
                                   accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" }, open: open)
                     }
                 }
@@ -1176,6 +1235,7 @@ struct LibraryItemsView: View {
                         } label: {
                             HStack(spacing: 12) {
                                 MediaArtwork(catalog: catalog, item: current, wide: false)
+                                    .allowsHitTesting(!usesTypedGenreGrouping)
                                     .frame(width: rowArtworkWidth, height: rowArtworkWidth * 1.35)
                                     .clipShape(.rect(cornerRadius: 7))
                                 VStack(alignment: .leading, spacing: 4) {
@@ -1448,7 +1508,7 @@ struct LibraryItemsView: View {
         }
         func isCurrent() -> Bool {
             !Task.isCancelled && groupedPageRequest == request && showsGroupedResults
-                && searchScope == scope && activeSearch == nil
+                && groupedBrowsingScope == scope && activeSearch == nil
         }
         while isCurrent(), canLoadMore {
             let offset = nextOffset
@@ -1498,7 +1558,8 @@ struct LibraryItemsView: View {
                 directories = []
                 result = try await catalog.browse(parent: library, offset: offset, sort: query.sort,
                                                   filter: .all, genre: query.genre, genreScope: query.genreScope,
-                                                  browseFilters: query.filters, studioName: query.studioName)
+                                                  browseFilters: query.filters, studioName: query.studioName,
+                                                  includesGenreGroupingMetadata: query.genreGroupingProfileRevision != nil)
             }
             try Task.checkCancellation()
             guard query == self.query, search?.canApplyPage(to: activeSearch) ?? true, whileCurrent() else { return false }
@@ -1612,6 +1673,7 @@ private struct LibraryGenresView: View {
     let library: MediaItem?
     let initialScope: GenreScope
     let open: (MediaItem) -> Void
+    var usesTypedRoutes = false
 
     @State private var selection: GenreScope?
     @State private var genres: [GenreCategory]?
@@ -1623,6 +1685,20 @@ private struct LibraryGenresView: View {
     private struct Query: Equatable {
         let scope: GenreScope
         let retry: Int
+    }
+
+    @ViewBuilder
+    private func genreLink(_ genre: GenreCategory) -> some View {
+        let label = LabeledContent(genre.name, value: genre.count.map { $0.formatted() } ?? "")
+        if usesTypedRoutes {
+            NavigationLink(value: TypedLibraryGenreRoute.titles(genre)) { label }
+        } else {
+            NavigationLink {
+                LibraryItemsView(catalog: catalog, library: library, open: open, genre: genre, genreScope: scope)
+            } label: {
+                label
+            }
+        }
     }
 
     var body: some View {
@@ -1640,12 +1716,8 @@ private struct LibraryGenresView: View {
                     ContentUnavailableView("No Genres", systemImage: "square.grid.2x2")
                 } else {
                     List(genres) { genre in
-                        NavigationLink {
-                            LibraryItemsView(catalog: catalog, library: library, open: open, genre: genre, genreScope: scope)
-                        } label: {
-                            LabeledContent(genre.name, value: genre.count.map { $0.formatted() } ?? "")
-                        }
-                        .accessibilityIdentifier("genre.\(genre.id)")
+                        genreLink(genre)
+                            .accessibilityIdentifier("genre.\(genre.id)")
                     }
                 }
             } else {

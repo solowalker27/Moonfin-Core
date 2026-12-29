@@ -65,9 +65,11 @@ struct GenreBrowser: Sendable {
     }
 
     func items(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
-               sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil) async throws -> MediaPage {
+               sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil,
+               includesGroupingMetadata: Bool = false) async throws -> MediaPage {
         let data = try await server.send(itemRequest(parentID: parentID, genre: genre, scope: scope,
-                                                     offset: offset, sort: sort, filter: filter, browseFilters: browseFilters))
+                                                     offset: offset, sort: sort, filter: filter, browseFilters: browseFilters,
+                                                     includesGroupingMetadata: includesGroupingMetadata))
         if server.session.kind == .plex {
             return try PlexCatalog.decodePage(data, endpoint: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter))
         }
@@ -191,7 +193,8 @@ struct GenreBrowser: Sendable {
 
     func itemRequest(parentID: String?, genre: GenreCategory, scope: GenreScope, offset: Int,
                      sort: LibrarySort, filter: LibraryFilter, browseFilters: LibraryBrowseFilters? = nil,
-                     limit: Int = MediaServer.pageSize, excludesEpisodes: Bool = false) throws -> URLRequest {
+                     limit: Int = MediaServer.pageSize, excludesEpisodes: Bool = false,
+                     includesGroupingMetadata: Bool = false) throws -> URLRequest {
         if server.session.kind == .plex {
             let browsing = try PlexCatalog.route(for: .items(parentID: parentID, startIndex: offset, sort: sort, filter: filter,
                                                               browseFilters: browseFilters))
@@ -199,8 +202,11 @@ struct GenreBrowser: Sendable {
             let genreValue = parentID == nil ? genre.name : genre.id
             return try plexRequest(browsing.path, query: filters + query([("type", scope.plexTypes), ("genre", genreValue)]))
         }
+        let includesStudios = includesGroupingMetadata && server.session.kind == .jellyfin
+            && parentID?.isEmpty == false && (scope == .movies || scope == .shows)
+        let fields = includesStudios ? sort.browseCardFields + ",Studios" : sort.browseCardFields
         return try catalogItemsRequest(parentID: parentID, genre: genre, scope: scope, offset: offset,
-                                       sortBy: sort.mediaSortKey, sortOrder: sort.mediaSortOrder, fields: sort.browseCardFields,
+                                       sortBy: sort.mediaSortKey, sortOrder: sort.mediaSortOrder, fields: fields,
                                        filters: filter.queryItems(for: server.session.kind, browseFilters: browseFilters),
                                        limit: limit, excludesEpisodes: excludesEpisodes)
     }

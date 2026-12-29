@@ -170,6 +170,42 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
         XCTAssertFalse(try query(.mixed, folders: false, group: .media(offset: 0))["Fields"]?.contains("Studios") ?? true)
     }
 
+    func testGenreGroupingAddsStudiosOnlyToExactTypedJellyfinLibraryRequests() throws {
+        func query(_ kind: ServerKind, parent: String?, scope: GenreScope, grouping: Bool) throws -> [String: String] {
+            let session = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://media.example")), serverName: "Fixture",
+                                        kind: kind, userID: "current", userName: "Viewer", token: "fixture", deviceID: "genres")
+            let genre = GenreCategory(id: "chosen-genre", name: "Comédie", count: nil)
+            let request = try GenreBrowser(server: .init(session: session)).itemRequest(
+                parentID: parent, genre: genre, scope: scope, offset: 60, sort: .title, filter: .all,
+                browseFilters: .init(years: [2018]), includesGroupingMetadata: grouping)
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/Users/current/Items")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("fixture") == true)
+            let items = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+        }
+
+        for (scope, type) in [(GenreScope.movies, "Movie"), (.shows, "Series")] {
+            let filtered = try query(.jellyfin, parent: "controlled", scope: scope, grouping: true)
+            XCTAssertEqual(filtered["ParentId"], "controlled")
+            XCTAssertEqual(filtered["GenreIds"], "chosen-genre")
+            XCTAssertEqual(filtered["IncludeItemTypes"], type)
+            XCTAssertEqual(filtered["Recursive"], "true")
+            XCTAssertEqual(filtered["Years"], "2018")
+            XCTAssertEqual(filtered["StartIndex"], "60")
+            XCTAssertEqual(filtered["Limit"], "60")
+            XCTAssertTrue(Set(filtered["Fields"]?.split(separator: ",") ?? []).isSuperset(of: ["Genres", "Studios"]))
+        }
+        for fields in [
+            try query(.jellyfin, parent: "controlled", scope: .movies, grouping: false)["Fields"],
+            try query(.jellyfin, parent: nil, scope: .movies, grouping: true)["Fields"],
+            try query(.jellyfin, parent: "controlled", scope: .moviesAndShows, grouping: true)["Fields"],
+            try query(.emby, parent: "controlled", scope: .movies, grouping: true)["Fields"],
+        ] {
+            XCTAssertFalse(fields?.split(separator: ",").contains("Studios") ?? true)
+        }
+    }
+
     func testSeriesGroupingReusesStableIDsAndTrimsRatings() {
         let series = [
             MediaItem(id: "series", name: "Series", type: "Series", productionYear: 2017, officialRating: "  TV-G \n",

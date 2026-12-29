@@ -2,6 +2,170 @@ import XCTest
 
 #if os(iOS)
 final class FederatedSearchUITests: XCTestCase {
+
+    @MainActor
+    func testStockIPhoneJellyfinGroupsMoviesAndSeriesInsideTheirLibraryGenres() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard let url = environment[prefix + "URL"].flatMap(URL.init(string:)), url.host() == "127.0.0.1",
+              let key = environment[prefix + "KEY"], environment[prefix + "MOVIE_GENRE"] != nil,
+              environment[prefix + "SERIES_GENRE"] != nil else {
+            throw XCTSkip("Run the disposable stock iPhone Jellyfin library genre grouping fixture and hosted seed.")
+        }
+        continueAfterFailure = false
+        func id(_ key: String) throws -> String { try XCTUnwrap(environment[prefix + key]) }
+
+        struct Receipt: Decodable {
+            struct Page: Decodable, Equatable {
+                let parent: String?
+                let genre: String
+                let types: String?
+                let recursive: String?
+                let authorized: Bool
+                let offset: Int
+                let fields: String
+            }
+            struct Detail: Decodable {
+                let item: String
+                let role: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Transport: Decodable {}
+            let genrePages: [Page]
+            let details: [Detail]
+            let transport: [Transport]
+            let writes: [String]
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func pages(in parent: String, genre: String, type: String, count: Int) async throws -> [Receipt.Page] {
+            let deadline = ContinuousClock.now + .seconds(12)
+            var scoped = try await receipt().genrePages.filter { $0.parent == parent }
+            while scoped.count < count, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                scoped = try await receipt().genrePages.filter { $0.parent == parent }
+            }
+            XCTAssertEqual(scoped.map(\.offset), Array(repeating: [0, 60], count: count / 2).flatMap { $0 })
+            XCTAssertTrue(scoped.allSatisfy { $0.authorized && $0.genre == genre && $0.recursive == "true" && $0.types == type
+                && Set($0.fields.split(separator: ",")).isSuperset(of: ["Genres", "Studios"]) })
+            return scoped
+        }
+
+        let app = XCUIApplication()
+        app.launch()
+        defer { app.terminate() }
+        let options = app.buttons["catalog.view-options"].firstMatch
+        let group = app.buttons["catalog.library.group"].firstMatch
+        let category = app.buttons["catalog.library.category"].firstMatch
+        let genres = app.buttons["catalog.genres"].firstMatch
+        let details = app.navigationBars["Details"]
+        let listing = app.navigationBars["Showcase"]
+        let genreIndex = app.navigationBars["Genres"]
+        func plainCard(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func groupedCard(_ category: String, _ id: String) -> XCUIElement {
+            app.buttons["catalog.library.\(category).item.\(id)"].firstMatch
+        }
+        func openGenre(_ id: String) {
+            tap(genres)
+            XCTAssertTrue(genreIndex.waitForExistence(timeout: 10), app.debugDescription)
+            tap(app.buttons["genre." + id].firstMatch)
+            XCTAssertTrue(listing.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        func groupBy(_ choice: String) {
+            tap(options)
+            XCTAssertTrue(group.waitForExistence(timeout: 6), "A typed Jellyfin library Genre needs Group By.")
+            tap(group)
+            tap(app.buttons[choice].firstMatch)
+        }
+        func showCategory(_ title: String) {
+            if category.label == title { return }
+            tap(category)
+            tap(app.buttons[title].firstMatch)
+            XCTAssertEqual(category.label, title)
+        }
+        func verifyLibrary(_ parent: String, genre: String, type: String, library: String,
+                           item: String, title: String, excluded: String, tail: String, rating: String) async throws {
+            let parentBar = app.navigationBars[library]
+            tap(app.buttons["catalog.library." + parent].firstMatch)
+            XCTAssertTrue(parentBar.waitForExistence(timeout: 10), app.debugDescription)
+            openGenre(genre)
+            XCTAssertTrue(plainCard(item).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(plainCard(excluded).exists)
+            XCTAssertFalse(category.exists)
+            groupBy("Genres")
+            let initial = try await pages(in: parent, genre: genre, type: type, count: 2)
+            XCTAssertTrue(groupedCard("genre.Action", item).waitForExistence(timeout: 8), app.debugDescription)
+            showCategory("Comedy")
+            let exact = groupedCard("genre.Comedy", item)
+            XCTAssertTrue(exact.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(groupedCard("genre.Action", item).exists)
+            XCTAssertTrue(groupedCard("genre.Comedy", tail).exists, app.debugDescription)
+            tap(exact)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts[title].exists)
+            let deadline = ContinuousClock.now + .seconds(8)
+            func openedExactTitle() async throws -> Bool {
+                try await receipt().details.contains { $0.item == item && $0.role == "owner" &&
+                    $0.authorized && $0.status == 200 }
+            }
+            var opened = try await openedExactTitle()
+            while !opened, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                opened = try await openedExactTitle()
+            }
+            XCTAssertTrue(opened, "The exact selected genre card must load its authorized Details.")
+            tap(details.buttons["BackButton"])
+            XCTAssertTrue(listing.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(category.label, "Comedy")
+            XCTAssertTrue(exact.isHittable)
+            let returned = try await pages(in: parent, genre: genre, type: type, count: 2)
+            XCTAssertEqual(returned, initial, "Back should reuse the exact genre page and occurrence.")
+
+            groupBy("Parental Rating")
+            XCTAssertTrue(groupedCard("rating." + rating, item).waitForExistence(timeout: 8), app.debugDescription)
+            groupBy("Decade (Year)")
+            XCTAssertTrue(groupedCard("decade.2010", item).waitForExistence(timeout: 8), app.debugDescription)
+            showCategory("1990s")
+            XCTAssertTrue(groupedCard("decade.1990", tail).exists)
+            groupBy("Studio")
+            XCTAssertTrue(groupedCard("studio.A24", item).waitForExistence(timeout: 8), app.debugDescription)
+            showCategory("Warner Bros.")
+            XCTAssertTrue(groupedCard("studio.Warner Bros.", item).exists)
+
+            tap(listing.buttons["BackButton"])
+            XCTAssertTrue(genreIndex.waitForExistence(timeout: 8), app.debugDescription)
+            tap(genreIndex.buttons["BackButton"])
+            XCTAssertTrue(parentBar.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(plainCard(item).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(category.exists, "The parent library has its own saved grouping.")
+            openGenre(genre)
+            XCTAssertTrue(groupedCard("studio.A24", item).waitForExistence(timeout: 8), app.debugDescription)
+            _ = try await pages(in: parent, genre: genre, type: type, count: 4)
+            tap(listing.buttons["BackButton"])
+            tap(genreIndex.buttons["BackButton"])
+            tap(parentBar.buttons["BackButton"])
+        }
+
+        tap(app.tabBars.buttons["Libraries"].firstMatch)
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8))
+        let movie = try id("NEWEST")
+        let series = try id("SERIES_NEWEST")
+        try await verifyLibrary(id("OWNED"), genre: id("MOVIE_GENRE"), type: "Movie", library: "Metadata Archive",
+                                item: movie, title: "AA New Tide", excluded: id("UNKNOWN"), tail: id("RESUME"), rating: "G")
+        try await verifyLibrary(id("SERIES"), genre: id("SERIES_GENRE"), type: "Series", library: "Series Archive",
+                                item: series, title: "AA Group Series", excluded: id("SERIES_UNKNOWN"), tail: id("SERIES_LATE"), rating: "TV-G")
+        let report = try await receipt()
+        XCTAssertTrue(report.genrePages.allSatisfy(\.authorized))
+        XCTAssertTrue(report.transport.isEmpty && report.writes.isEmpty)
+        XCTAssertEqual(Set(report.details.filter { $0.role == "owner" && $0.authorized && $0.status == 200 }.map(\.item)),
+                       [movie, series])
+    }
     // library_browse_group_by_test.dart covers scoped preferences, duplicate memberships, and all Movie/Series categories.
     @MainActor
     func testStockIPhoneJellyfinGroupsMoviesAndSeriesAndReturnsToTheExactCategory() async throws {

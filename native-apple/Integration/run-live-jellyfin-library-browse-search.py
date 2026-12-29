@@ -48,6 +48,9 @@ TV_LIBRARY_GROUPED_FAVORITE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTes
                                     "testSeedAppleTVJellyfinGroupedFavoritesViewer")
 IPHONE_LIBRARY_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                               "testStockIPhoneJellyfinGroupsMoviesAndSeriesAndReturnsToTheExactCategory")
+IPHONE_LIBRARY_GENRE_GROUPS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                                    "testStockIPhoneJellyfinGroupsMoviesAndSeriesInsideTheirLibraryGenres")
+GROUPING_GENRE = "Showcase"
 TV_LIBRARY_SERIES_GROUPS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                                  "testAppleTVJellyfinSeriesLibraryGroupsAndPreservesTheExactOccurrence")
 TV_LIBRARY_DECADE_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
@@ -499,7 +502,7 @@ def arrange_library_card_play(root, administrator, viewer, viewer_id, chapter_ti
 
 
 def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *,
-                           parental_ratings, metadata_groups, stable_favorite_focus=False):
+                           parental_ratings, metadata_groups, stable_favorite_focus=False, filter_genre=False):
     template = create_playback_template(root)
     grouping_name = "Metadata" if metadata_groups else "Rating" if parental_ratings else "Decade"
     library_name = f"{grouping_name} Archive"
@@ -518,6 +521,10 @@ def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *,
                    unknown: (), decoy: ("Western",)})
     if stable_favorite_focus:
         genres[fillers[0][0]] = ("Biography",)
+    if filter_genre:
+        for name in genres:
+            if name != unknown:
+                genres[name] += (GROUPING_GENRE,)
     studios = dict.fromkeys(years, ("A24",))
     studios.update({newest: ("A24", "Warner Bros."), older: ("Warner Bros.",), resume: ("Warner Bros.",),
                     unknown: (), decoy: ("Outside Studio",)})
@@ -612,7 +619,7 @@ def arrange_grouped_movies(root, address, administrator, viewer, viewer_id, *,
     raise RuntimeError(f"Stock Jellyfin did not index the expected Movie grouping metadata and folder: {observed}")
 
 
-def arrange_grouped_series(root, administrator, viewer, viewer_id):
+def arrange_grouped_series(root, administrator, viewer, viewer_id, *, filter_genre=False):
     newest, unknown = "AA Group Series", "B Uncatalogued Series"
     fillers = [f"C Group Series {index:02d}" for index in range(58)]
     older, late = "Y Archive Series", "Z Final Series"
@@ -625,6 +632,11 @@ def arrange_grouped_series(root, administrator, viewer, viewer_id):
         older: (1999, "TV-MA", ("Comedy",), ("Warner Bros.",)),
         late: (1994, "TV-MA", ("Comedy",), ("Warner Bros.",)),
     })
+    if filter_genre:
+        for name in names:
+            if name != unknown:
+                year, rating, genres, studios = metadata[name]
+                metadata[name] = (year, rating, (*genres, GROUPING_GENRE), studios)
     for name in names:
         year, rating, genres, studios = metadata[name]
         show = media_root / (f"{name} ({year})" if year else name)
@@ -648,15 +660,29 @@ def arrange_grouped_series(root, administrator, viewer, viewer_id):
                      for offset in (0, 60)]
             first, second = (page["Items"] for page in pages)
             if [item["Name"] for item in first + second] == names:
-                for item in first + second:
-                    year, rating, genres, studios = metadata[item["Name"]]
-                    assert item.get("ProductionYear") == year and item.get("OfficialRating") == rating, item["Name"]
-                    assert set(item.get("Genres") or []) == set(genres), item["Name"]
-                    assert {studio["Name"] for studio in item.get("Studios") or []} == set(studios), item["Name"]
-                return dict(SERIES=library["Id"], SERIES_NEWEST=first[0]["Id"], SERIES_UNKNOWN=first[1]["Id"],
-                            SERIES_LATE=second[-1]["Id"])
+                indexed = {item["Name"]: (item.get("ProductionYear"), item.get("OfficialRating"),
+                           set(item.get("Genres") or []), {studio["Name"] for studio in item.get("Studios") or []})
+                           for item in first + second}
+                expected = {name: (year, rating, set(genres), set(studios))
+                            for name, (year, rating, genres, studios) in metadata.items()}
+                if indexed == expected:
+                    return dict(SERIES=library["Id"], SERIES_NEWEST=first[0]["Id"], SERIES_UNKNOWN=first[1]["Id"],
+                                SERIES_LATE=second[-1]["Id"])
         time.sleep(1)
     raise RuntimeError("Stock Jellyfin did not index the two exact authorized Series grouping pages.")
+
+
+def exact_grouping_genre(viewer, viewer_id, library_id, item_type, target, excluded, tail):
+    scope = {"ParentId": library_id, "Recursive": "true", "IncludeItemTypes": item_type}
+    response = viewer.request("/Genres?" + urlencode(scope | {"UserId": viewer_id}))
+    genre = next(item["Id"] for item in response["Items"] if item["Name"] == GROUPING_GENRE)
+    params = scope | {"GenreIds": genre, "SortBy": "SortName", "SortOrder": "Ascending", "Limit": 60}
+    pages = [viewer.request(f"/Users/{viewer_id}/Items?" + urlencode(params | {"StartIndex": offset}))
+             for offset in (0, 60)]
+    first, last = (page["Items"] for page in pages)
+    assert len(first) == 60 and len(last) == 1 and first[0]["Id"] == target and last[0]["Id"] == tail
+    assert all(item["Type"] == item_type and item["Id"] != excluded for item in first + last)
+    return genre
 
 
 def ordinary_peer(address, administrator, viewer_id):
@@ -960,6 +986,25 @@ class TVLibraryDecadeRelay(TVLibraryCardPlaybackRelay):
                 self.server.receipt["writes"].append(self.command)
 
 
+class IPhoneLibraryGenreGroupingRelay(TVLibraryDecadeRelay):
+    def catalog_rejection(self, path, query):
+        genre = query.get("genreids")
+        if path.endswith("/Items") and genre:
+            server = self.server
+            parent = query.get("parentid")
+            viewer = self.request_viewer()
+            expected = server.grouping_genres.get(parent)
+            authorized = (viewer == server.viewer_id and path == f"/Users/{viewer}/Items"
+                          and expected == (genre, query.get("includeitemtypes")) and query.get("recursive") == "true")
+            with server.lock:
+                server.receipt["genrePages"].append(dict(parent=parent, genre=genre,
+                    authorized=authorized, types=query.get("includeitemtypes"), recursive=query.get("recursive"),
+                    offset=int(query.get("startindex", "0")), fields=query.get("fields", "")))
+            if not authorized:
+                return 403
+        return super().catalog_rejection(path, query)
+
+
 class TVGroupedFavoriteRelay(TVLibraryDecadeRelay):
     do_DELETE = LibraryRelay.exchange
 
@@ -1141,6 +1186,8 @@ def main():
     mode.add_argument("--tv-library-grouped-favorite-focus", action="store_true",
                       help="Hold a grouped Movie Favorite removal while changing Apple TV focus and grouping.")
     mode.add_argument("--tv-library-metadata-groups", action="store_true", help="Exercise Apple TV Movie grouping by stock genres and studios.")
+    mode.add_argument("--iphone-library-genre-groups", action="store_true",
+                      help="Exercise all grouping modes inside a typed iPhone Jellyfin library genre.")
     mode.add_argument("--iphone-library-groups", action="store_true", help="Exercise iPhone Movie and Series grouping by all stock metadata.")
     mode.add_argument("--tv-library-series-groups", action="store_true", help="Exercise Apple TV Series grouping by all stock metadata.")
     mode.add_argument("--iphone-info-touch", choices=("moving", "paused"),
@@ -1157,7 +1204,9 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
-    series_groups = options.iphone_library_groups or options.tv_library_series_groups
+    genre_groups = options.iphone_library_genre_groups
+    iphone_groups = options.iphone_library_groups or genre_groups
+    series_groups = iphone_groups or options.tv_library_series_groups
     grouped_favorite = options.tv_library_grouped_favorite_focus
     grouped_movies = (options.tv_library_decade or options.tv_library_ratings or options.tv_library_metadata_groups
                       or grouped_favorite or series_groups)
@@ -1183,6 +1232,8 @@ def main():
         fixture, test, handler = "library-clear-filters", CLEAR_FILTERS_TEST, FilterRelay
     elif options.tv_library_card_play:
         fixture, test, handler = "tv-library-card-play", TV_LIBRARY_CARD_PLAY_TEST, TVLibraryCardPlaybackRelay
+    elif genre_groups:
+        fixture, test, handler = "iphone-library-genre-groups", IPHONE_LIBRARY_GENRE_GROUPS_TEST, IPhoneLibraryGenreGroupingRelay
     elif options.iphone_library_groups:
         fixture, test, handler = "iphone-library-groups", IPHONE_LIBRARY_GROUPS_TEST, TVLibraryDecadeRelay
     elif options.tv_library_series_groups:
@@ -1266,9 +1317,16 @@ def main():
                 fixture_values, decade_initial, decade_snapshot = arrange_grouped_movies(
                     root, address, administrator, viewer, viewer_id,
                     parental_ratings=options.tv_library_ratings or metadata_groups, metadata_groups=metadata_groups,
-                    stable_favorite_focus=grouped_favorite)
+                    stable_favorite_focus=grouped_favorite, filter_genre=genre_groups)
                 if series_groups:
-                    fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id))
+                    fixture_values.update(arrange_grouped_series(root, administrator, viewer, viewer_id, filter_genre=genre_groups))
+                if genre_groups:
+                    for key, parent, kind, first, excluded, tail in (
+                        ("MOVIE_GENRE", "OWNED", "Movie", "NEWEST", "UNKNOWN", "RESUME"),
+                        ("SERIES_GENRE", "SERIES", "Series", "SERIES_NEWEST", "SERIES_UNKNOWN", "SERIES_LATE"),
+                    ):
+                        fixture_values[key] = exact_grouping_genre(viewer, viewer_id, fixture_values[parent], kind,
+                            fixture_values[first], fixture_values[excluded], fixture_values[tail])
                 if grouped_favorite:
                     for name in ("NEWEST", "OLDER", "RESUME", "MIDDLE"):
                         viewer.request(f"/UserFavoriteItems/{fixture_values[name]}", "POST")
@@ -1399,6 +1457,10 @@ def main():
                     if series_groups:
                         relay.parents[fixture_values["SERIES"]] = "series"
                     relay.receipt.update(transport=[], details=[], writes=[], facets=[], initial=decade_initial)
+                    if genre_groups:
+                        relay.grouping_genres = {fixture_values["OWNED"]: (fixture_values["MOVIE_GENRE"], "Movie"),
+                                                fixture_values["SERIES"]: (fixture_values["SERIES_GENRE"], "Series")}
+                        relay.receipt["genrePages"] = []
                     if grouped_favorite:
                         relay.favorite_item = fixture_values["NEWEST"]
                         relay.receipt.update(heldFavorite=None, unexpectedFavoriteDeletes=[], favoriteInitial=favorite_initial)
@@ -1455,6 +1517,8 @@ def main():
                     print(f"Stock Jellyfin verified both ordinary viewers and their exact {state_field} states.", flush=True)
                 elif options.tv_library_card_play:
                     print("Stock ordinary viewer verified the two exact playable Movies and the persisted 18-second bookmark.", flush=True)
+                elif genre_groups:
+                    print("Stock Jellyfin verified exact viewer, parent, genre and typed offsets 0/60 for Movies and Series.", flush=True)
                 elif series_groups:
                     print("Stock Jellyfin verified exact Movie and Series ratings, years, genres and studios on both authorized pages.", flush=True)
                 elif options.tv_library_metadata_groups:
@@ -1491,7 +1555,7 @@ def main():
                 })
                 tv = any((options.tv_letter_index, options.tv_clear_filters, options.tv_library_search,
                           options.tv_folders, options.tv_folder_view, options.tv_typed_folder_defaults,
-                          grouped_movies and not options.iphone_library_groups, uses_playlist_movies,
+                          grouped_movies and not iphone_groups, uses_playlist_movies,
                           options.tv_search_movie_context))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
@@ -1509,9 +1573,15 @@ def main():
                     tests.append(TV_TYPED_FOLDER_DEFAULTS_SEED)
                 if uses_playlist_movies or options.tv_search_movie_context:
                     tests.append(TV_LIBRARY_CARD_PLAY_SEED)
-                if grouped_movies and not options.iphone_library_groups:
+                if grouped_movies and not iphone_groups:
                     tests.append(TV_LIBRARY_GROUPED_FAVORITE_SEED if grouped_favorite else TV_LIBRARY_DECADE_SEED)
-                if series_groups:
+                if genre_groups:
+                    preferences = "MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                    tests.extend(preferences + case for case in (
+                        "testSeedStockIPhoneLibraryGroupingViewers",
+                        "testGenreGroupingAddsStudiosOnlyToExactTypedJellyfinLibraryRequests",
+                    ))
+                elif series_groups:
                     preferences = ("MoonfinNativeTVTests/" if tv else "MoonfinNativeTests/") + "LibraryBrowsingPreferencesTests/"
                     tests.extend(preferences + case for case in (
                         "testTitleGroupingRequestsOnlyScopedFlatMovieAndSeriesMetadata",
@@ -1559,6 +1629,12 @@ def main():
                             assert {key: value for key, value in final.items() if key != "ownerBookmark"} == {
                                 key: value for key, value in decade_initial.items() if key != "ownerBookmark"
                             }
+                    if genre_groups:
+                        for parent in relay.grouping_genres:
+                            pages = [page for page in relay.receipt["genrePages"] if page["parent"] == parent]
+                            assert [page["offset"] for page in pages] == [0, 60, 0, 60]
+                            assert all(page["authorized"] and {"Genres", "Studios"}.issubset(page["fields"].split(","))
+                                       for page in pages)
                     if grouped_favorite:
                         assert grouped_favorites() == dict(ownerTarget=False, ownerCompanion=True, ownerRetained=True, peerTarget=True)
                         assert relay.receipt["writes"] == ["DELETE"] and not relay.receipt["transport"]
