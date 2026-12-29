@@ -37,6 +37,10 @@ struct MediaDetailView: View {
     @State private var choosingDownloadQuality = false
     @State private var addingToList: LibraryListKind?
     @State private var editingList = false
+    #if os(iOS) || os(tvOS)
+    @State private var renamingPlaylist: PlaylistRenameSelection?
+    @State private var approvedPlaylistRename: PlaylistEntryRemoval.Scope?
+    #endif
     @State private var pendingPlaylistRemoval: PlaylistEntryRemoval?
     @State private var editingMetadata = false
     @State private var editingArtwork: ArtworkSelection?
@@ -170,6 +174,47 @@ struct MediaDetailView: View {
               let accounts, accounts.active == session else { return nil }
         return .init(session: session, profileRevision: accounts.activeProfileRevision, playlistID: current.id)
     }
+
+    #if os(iOS) || os(tvOS)
+    private struct PlaylistRenameSelection: Identifiable {
+        let id = UUID()
+        let playlist: MediaItem
+        let scope: PlaylistEntryRemoval.Scope
+    }
+
+    private var playlistRenameScope: PlaylistEntryRemoval.Scope? {
+        guard current.id == item.id, kidsModePolicy.allows(.editLibrary) else { return nil }
+        return editPlaylistRemovalScope
+    }
+
+    private func refreshPlaylistRenameAvailability() async {
+        approvedPlaylistRename = nil
+        guard let scope = playlistRenameScope, let server = catalog.server else { return }
+        let client = LibraryListsClient(server: server)
+        let allowed = await client.canRenameOwnedPrivatePlaylist(current) { playlistRenameScope == scope }
+        guard !Task.isCancelled, playlistRenameScope == scope, allowed else { return }
+        approvedPlaylistRename = scope
+    }
+
+    @ViewBuilder
+    private func playlistRenameSheet(_ selection: PlaylistRenameSelection) -> some View {
+        if let server = catalog.server, playlistRenameScope == selection.scope {
+            RenamePrivatePlaylistView(client: LibraryListsClient(server: server), playlist: selection.playlist,
+                                      isCurrent: {
+                renamingPlaylist?.id == selection.id && playlistRenameScope == selection.scope
+            }) { updated in
+                fetched = updated
+            }
+        }
+    }
+
+    private func playlistRenameDismissed() {
+        #if os(tvOS)
+        if playlistRenameScope != nil { tvPlaybackActionFocus = .moreActions }
+        #endif
+        Task { await refreshPlaylistRenameAvailability() }
+    }
+    #endif
 
     private var studioItems: [MediaItem] {
         guard catalog.server != nil, !kidsModePolicy.enabled else { return [] }
@@ -423,6 +468,13 @@ struct MediaDetailView: View {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: kind, item: current)
             }
         }
+        #if os(iOS) || os(tvOS)
+        .task(id: playlistRenameScope) { await refreshPlaylistRenameAvailability() }
+        .onChange(of: playlistRenameScope) {
+            if renamingPlaylist?.scope != playlistRenameScope { renamingPlaylist = nil }
+        }
+        .sheet(item: $renamingPlaylist, onDismiss: playlistRenameDismissed, content: playlistRenameSheet)
+        #endif
         .sheet(isPresented: $editingList, onDismiss: {
             Task {
                 await load()
@@ -1751,6 +1803,15 @@ struct MediaDetailView: View {
                 if catalog.server != nil {
                     if let kind = LibraryListKind(item: current) {
                         Button("Edit \(kind.singular)", systemImage: "square.and.pencil") { editingList = true }
+                        #if os(iOS) || os(tvOS)
+                        if let scope = playlistRenameScope, approvedPlaylistRename == scope {
+                            Button("Rename Playlist", systemImage: "pencil") {
+                                guard playlistRenameScope == scope, approvedPlaylistRename == scope else { return }
+                                renamingPlaylist = PlaylistRenameSelection(playlist: current, scope: scope)
+                            }
+                            .accessibilityIdentifier("detail.playlist.rename")
+                        }
+                        #endif
                     } else if CatalogListActions.canManage(current) {
                         Button("Add to Playlist", systemImage: "music.note.list") { addingToList = .playlist }
                         Button("Add to Collection", systemImage: "rectangle.stack") { addingToList = .collection }

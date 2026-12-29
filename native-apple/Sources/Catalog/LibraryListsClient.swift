@@ -686,7 +686,7 @@ struct LibraryListsClient {
         try await ownedPrivatePlaylistDetails(list) != nil
     }
 
-    private func ownedPrivatePlaylistDetails(_ list: MediaItem) async throws -> Data? {
+    private func ownedPrivatePlaylistDetails(_ list: MediaItem) async throws -> (metadata: Data, users: Data)? {
         guard server.session.kind == .jellyfin, list.type == "Playlist", !list.id.isEmpty else { return nil }
         struct Visibility: Decodable {
             let openAccess: Bool?
@@ -705,12 +705,85 @@ struct LibraryListsClient {
             guard (visibility.openAccess ?? visibility.isPublic) == false else { return nil }
             try Task.checkCancellation()
             // Jellyfin reserves the playlist users collection for the owner.
-            _ = try await server.send(server.request(path: path + ["Users"]))
-            return data
+            let users = try await server.send(server.request(path: path + ["Users"]))
+            return (data, users)
         } catch MediaServerError.http(403), MediaServerError.http(404) {
             return nil
         }
     }
+
+    #if os(iOS) || os(tvOS)
+    fileprivate struct PrivatePlaylistRenameState: Equatable {
+        let metadata: Data
+        let users: Data
+    }
+
+    struct PrivatePlaylistRename {
+        fileprivate let playlist: MediaItem
+        fileprivate let session: ServerSession
+        fileprivate let name: String
+        fileprivate let before: PrivatePlaylistRenameState
+    }
+
+    @MainActor
+    func canRenameOwnedPrivatePlaylist(_ playlist: MediaItem, whileCurrent: @MainActor () -> Bool) async -> Bool {
+        (try? await privatePlaylistRenameState(playlist, whileCurrent: whileCurrent)) != nil
+    }
+
+    @MainActor
+    func prepareOwnedPrivatePlaylistRename(_ playlist: MediaItem, name: String,
+                                           whileCurrent: @MainActor () -> Bool) async throws -> PrivatePlaylistRename {
+        let name = try validatedName(name)
+        guard name != playlist.name else { throw MediaServerError.invalidResponse }
+        try checkPlaylistScope(whileCurrent)
+        let current = try await server.item(playlist.id)
+        try checkPlaylistScope(whileCurrent)
+        guard current.type == "Playlist", current.id.caseInsensitiveCompare(playlist.id) == .orderedSame,
+              current.name == playlist.name else { throw MediaServerError.invalidResponse }
+        let before = try await privatePlaylistRenameState(playlist, whileCurrent: whileCurrent)
+        return PrivatePlaylistRename(playlist: playlist, session: server.session, name: name, before: before)
+    }
+
+    @MainActor
+    func submitOwnedPrivatePlaylistRename(_ rename: PrivatePlaylistRename, whileCurrent: @MainActor () -> Bool) async throws {
+        guard server.session == rename.session else { throw CancellationError() }
+        let body = try JSONSerialization.data(withJSONObject: ["Name": rename.name])
+        let mutation = try server.request(path: ["Playlists", rename.playlist.id], method: "POST", body: body)
+        let (bytes, _) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
+        bytes.task.cancel()
+    }
+
+    @MainActor
+    func verifyOwnedPrivatePlaylistRename(_ rename: PrivatePlaylistRename,
+                                          whileCurrent: @MainActor () -> Bool) async throws -> MediaItem {
+        try checkPlaylistScope(whileCurrent)
+        guard server.session == rename.session else { throw CancellationError() }
+        let updated = try await server.item(rename.playlist.id)
+        try checkPlaylistScope(whileCurrent)
+        guard updated.type == "Playlist", updated.id.caseInsensitiveCompare(rename.playlist.id) == .orderedSame,
+              updated.name == rename.name,
+              try await privatePlaylistRenameState(rename.playlist, whileCurrent: whileCurrent) == rename.before else {
+            throw MediaServerError.invalidResponse
+        }
+        return updated
+    }
+
+    @MainActor
+    private func privatePlaylistRenameState(_ playlist: MediaItem,
+                                            whileCurrent: @MainActor () -> Bool) async throws -> PrivatePlaylistRenameState {
+        try checkPlaylistScope(whileCurrent)
+        guard let details = try await ownedPrivatePlaylistDetails(playlist) else { throw MediaServerError.http(403) }
+        try checkPlaylistScope(whileCurrent)
+        guard var metadata = try JSONSerialization.jsonObject(with: details.metadata) as? [String: Any],
+              metadata["ItemIds"] is [String],
+              let users = try JSONSerialization.jsonObject(with: details.users) as? [[String: Any]] else {
+            throw MediaServerError.invalidResponse
+        }
+        metadata.removeValue(forKey: "Name")
+        return PrivatePlaylistRenameState(metadata: try JSONSerialization.data(withJSONObject: metadata, options: .sortedKeys),
+                                          users: try JSONSerialization.data(withJSONObject: users, options: .sortedKeys))
+    }
+    #endif
 
     #if os(tvOS)
     @MainActor
@@ -722,9 +795,9 @@ struct LibraryListsClient {
         }
 
         try checkPlaylistScope(whileCurrent)
-        guard let metadata = try await ownedPrivatePlaylistDetails(list) else { return false }
+        guard let details = try await ownedPrivatePlaylistDetails(list) else { return false }
         try checkPlaylistScope(whileCurrent)
-        let stored = try JSONDecoder().decode(StoredOrder.self, from: metadata)
+        let stored = try JSONDecoder().decode(StoredOrder.self, from: details.metadata)
         // Jellyfin's numeric move index uses the stored order even when the viewer cannot see an entry.
         return stored.itemIDs?.map { $0.lowercased() } == visible.map { $0.id.lowercased() }
     }

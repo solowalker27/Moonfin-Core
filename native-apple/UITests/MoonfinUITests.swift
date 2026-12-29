@@ -9176,6 +9176,147 @@ final class MoonfinUITests: XCTestCase {
 
     // The pinned playlist removal confirms a selected playlist entry before sending its occurrence key.
     @MainActor
+    func testStockJellyfinAppleTVRenamesOnlyTheOwnedPrivatePlaylist() async throws {
+        struct Receipt: Decodable {
+            struct Write: Decodable { let name: String; let status: Int; let authorized: Bool }
+            let writes: [Write]
+            let rejectedReadback: Bool
+            let stalePublic: Bool
+            let unexpectedWrites: [String]
+            let playbackRequests: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_PLAYLIST_RENAME_"
+        guard let url = environment[prefix + "URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run the disposable stock Apple TV private playlist rename fixture.")
+        }
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let stale = "A Changed Rename Queue"
+        let previous = "B Rename Queue"
+        let newName = "B Verified Queue"
+        func detailTitle(_ name: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", name)).firstMatch
+        }
+        let directory = detailTitle("Playlists")
+        let more = element("detail.moreActions", in: app)
+        let rename = element("detail.playlist.rename", in: app)
+        let sheet = app.navigationBars["Rename Playlist"]
+        let field = app.textFields["playlist-rename.name"].firstMatch
+        let save = element("playlist-rename.save", in: app)
+        func focused(_ item: XCUIElement) -> Bool { hasTVPlaylistFocus(item) }
+        func expectFocus(_ item: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(item), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(150)) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func focusRow(_ item: XCUIElement, row: XCUIElement) {
+            func onRow() -> Bool { focused(item) || focused(row) }
+            for _ in 0..<7 where !onRow() { remote.press(.down) }
+            for _ in 0..<7 where !onRow() { remote.press(.up) }
+            XCTAssertTrue(onRow(), app.debugDescription)
+        }
+        func openRename(_ existing: String) async throws {
+            XCTAssertTrue(detailTitle(existing).waitForExistence(timeout: 8), app.debugDescription)
+            let play = element("detail.play-container", in: app)
+            let shuffle = element("detail.shuffle-container", in: app)
+            for _ in 0..<5 where ![play, shuffle, more].contains(where: focused) { remote.press(.down) }
+            for _ in 0..<5 where !focused(more) { remote.press(.right) }
+            try await expectFocus(more)
+            remote.press(.select)
+            XCTAssertTrue(rename.waitForExistence(timeout: 8), app.debugDescription)
+            let menuRow = app.cells.containing(.other, identifier: "Rename Playlist").firstMatch
+            func onRename() -> Bool { focused(rename) || focused(menuRow) }
+            for _ in 0..<8 where !onRename() { remote.press(.down) }
+            XCTAssertTrue(onRename(), app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8) && field.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(field.value as? String, existing)
+            XCTAssertFalse(save.isEnabled)
+        }
+        func enterName(_ name: String) {
+            focusRow(field, row: app.cells.containing(.textField, identifier: "playlist-rename.name").firstMatch)
+            remote.press(.select)
+            let keyboard = app.keyboards.firstMatch
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 8), app.debugDescription)
+            let text = field.value as? String ?? ""
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count) + name)
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8) && sheet.exists, app.debugDescription)
+        }
+        func submit() {
+            focusRow(save, row: app.cells.containing(.button, identifier: "playlist-rename.save").firstMatch)
+            remote.press(.select)
+        }
+        func expectDetails(_ name: String) async throws {
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(detailTitle(name).waitForExistence(timeout: 8), app.debugDescription)
+            try await expectFocus(more)
+        }
+        openTVSavedTitleList("Playlists", named: stale, in: app, remote: remote, horizontalSelection: true)
+        defer { app.terminate() }
+
+        try await openRename(stale)
+        enterName("Unauthorised Rename")
+        let changed = try await control("make-stale-public")
+        XCTAssertTrue(changed.stalePublic && save.isEnabled)
+        submit()
+        XCTAssertTrue(element("This account doesn’t have permission for that action.", in: app)
+            .waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await control()
+        XCTAssertTrue(refused.writes.isEmpty && refused.unexpectedWrites.isEmpty)
+        remote.press(.menu)
+        try await expectDetails(stale)
+        remote.press(.menu)
+        XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+        let target = element(previous, in: app)
+        for _ in 0..<6 where !focused(target) { remote.press(.left) }
+        try await expectFocus(target)
+        remote.press(.select)
+
+        try await openRename(previous)
+        enterName(" ")
+        XCTAssertFalse(save.isEnabled)
+        enterName("Discard This Rename")
+        XCTAssertTrue(save.isEnabled)
+        remote.press(.menu)
+        try await expectDetails(previous)
+        let cancelled = try await control()
+        XCTAssertTrue(cancelled.writes.isEmpty)
+
+        try await openRename(previous)
+        enterName(" \(newName) ")
+        submit()
+        XCTAssertTrue(element("Verify Rename", in: app).waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+        let interrupted = try await control()
+        XCTAssertTrue(interrupted.rejectedReadback)
+        XCTAssertEqual(interrupted.writes.map(\.name), [newName])
+        XCTAssertFalse(field.isEnabled)
+        submit()
+        try await expectDetails(newName)
+        remote.press(.menu)
+        XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+        try await expectFocus(element(newName, in: app))
+        XCTAssertFalse(target.exists)
+        let verified = try await control()
+        XCTAssertEqual(verified.writes.map(\.name), [newName])
+        XCTAssertTrue(verified.writes.allSatisfy { $0.authorized && $0.status == 204 })
+        XCTAssertTrue(verified.unexpectedWrites.isEmpty && verified.playbackRequests == 0)
+    }
+
+    @MainActor
     func testStockJellyfinAppleTVMovesOnlyTheExactOwnedPlaylistOccurrence() async throws {
         struct Stock: Decodable {
             let target: [String]

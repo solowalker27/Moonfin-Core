@@ -1551,6 +1551,124 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneRenamesOnlyTheOwnedPrivatePlaylist() async throws {
+        struct Receipt: Decodable {
+            struct Write: Decodable { let name: String; let status: Int; let authorized: Bool }
+            let writes: [Write]
+            let rejectedReadback: Bool
+            let stalePublic: Bool
+            let unexpectedWrites: [String]
+            let playbackRequests: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_PLAYLIST_RENAME_"
+        guard let origin = environment[prefix + "URL"], let url = URL(string: origin), url.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let username = environment[prefix + "USER"],
+              let password = environment[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run the disposable stock iPhone private playlist rename fixture.")
+        }
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        defer { app.terminate() }
+        let playlists = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)",
+                                                          "Playlists", "catalog.library.")).firstMatch
+        scrollTo(playlists, in: app)
+        tap(playlists)
+        let directory = app.navigationBars["Playlists"]
+        let details = app.navigationBars["Details"]
+        let more = app.buttons["detail.moreActions"].firstMatch
+        let rename = app.buttons["detail.playlist.rename"].firstMatch
+        let sheet = app.navigationBars["Rename Playlist"]
+        let field = app.textFields["playlist-rename.name"].firstMatch
+        let save = app.buttons["playlist-rename.save"].firstMatch
+        let previous = "B Rename Queue"
+        let newName = "B Verified Queue"
+        func title(_ name: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", name)).firstMatch
+        }
+        func openDetails(_ name: String) {
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+            let entry = app.buttons[name].firstMatch
+            scrollTo(entry, in: app)
+            tap(entry)
+            XCTAssertTrue(title(name).waitForExistence(timeout: 8) && details.exists, app.debugDescription)
+        }
+        func openRename(_ existing: String) {
+            scrollTo(more, in: app)
+            tap(more)
+            XCTAssertTrue(rename.waitForExistence(timeout: 8), app.debugDescription)
+            tap(rename)
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8) && field.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(field.value as? String, existing)
+            XCTAssertFalse(save.isEnabled)
+        }
+        func enterName(_ name: String) {
+            tap(field)
+            let text = field.value as? String ?? ""
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: text.count) + name)
+        }
+        func dismissRename() {
+            tap(sheet.buttons["Cancel"])
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 8) && details.exists, app.debugDescription)
+        }
+
+        openDetails("A Changed Rename Queue")
+        openRename("A Changed Rename Queue")
+        enterName("Unauthorised Rename")
+        let changed = try await control("make-stale-public")
+        XCTAssertTrue(changed.stalePublic)
+        tap(save)
+        XCTAssertTrue(app.staticTexts["This account doesn’t have permission for that action."].firstMatch
+            .waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await control()
+        XCTAssertTrue(refused.writes.isEmpty && refused.unexpectedWrites.isEmpty)
+        dismissRename()
+        XCTAssertTrue(title("A Changed Rename Queue").exists)
+        tap(details.buttons["BackButton"])
+
+        openDetails(previous)
+        openRename(previous)
+        enterName(" ")
+        XCTAssertFalse(save.isEnabled)
+        enterName("Discard This Rename")
+        XCTAssertTrue(save.isEnabled)
+        dismissRename()
+        XCTAssertTrue(title(previous).exists)
+        let cancelled = try await control()
+        XCTAssertTrue(cancelled.writes.isEmpty)
+
+        openRename(previous)
+        enterName(" \(newName) ")
+        tap(save)
+        XCTAssertTrue(app.buttons["Verify Rename"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+        let interrupted = try await control()
+        XCTAssertTrue(interrupted.rejectedReadback)
+        XCTAssertEqual(interrupted.writes.map(\.name), [newName])
+        XCTAssertFalse(field.isEnabled)
+        tap(save)
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(title(newName).waitForExistence(timeout: 8) && details.exists, app.debugDescription)
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons[newName].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons[previous].exists)
+        let verified = try await control()
+        XCTAssertEqual(verified.writes.map(\.name), [newName])
+        XCTAssertTrue(verified.writes.allSatisfy { $0.authorized && $0.status == 204 })
+        XCTAssertTrue(verified.unexpectedWrites.isEmpty && verified.playbackRequests == 0)
+    }
+
+    @MainActor
     func testStockJellyfinPersonalPlaylistsOpenDetailsAndReturnToTheDirectory() async throws {
         try await verifyStockPlaylistRemoval(fromPersonalDirectory: true)
     }

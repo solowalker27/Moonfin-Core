@@ -40,6 +40,88 @@ struct LibraryListsView: View {
     }
 }
 
+#if os(iOS) || os(tvOS)
+struct RenamePrivatePlaylistView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    let client: LibraryListsClient
+    let playlist: MediaItem
+    let isCurrent: @MainActor () -> Bool
+    let onVerified: (MediaItem) -> Void
+
+    @State private var name: String
+    @State private var pending: LibraryListsClient.PrivatePlaylistRename?
+    @State private var saving = false
+    @State private var error: String?
+
+    init(client: LibraryListsClient, playlist: MediaItem, isCurrent: @escaping @MainActor () -> Bool,
+         onVerified: @escaping (MediaItem) -> Void) {
+        self.client = client
+        self.playlist = playlist
+        self.isCurrent = isCurrent
+        self.onVerified = onVerified
+        _name = State(initialValue: playlist.name)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Playlist Name", text: $name)
+                    .disabled(saving || pending != nil)
+                    .accessibilityIdentifier("playlist-rename.name")
+                    .onSubmit(submit)
+                Button(pending == nil ? "Save" : "Verify Rename", action: submit)
+                    .disabled(saving || !canSubmit)
+                    .accessibilityIdentifier("playlist-rename.save")
+                if let error {
+                    Text(error).foregroundStyle(.secondary)
+                }
+            }
+            .navigationTitle("Rename Playlist")
+            .interactiveDismissDisabled(saving)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .disabled(saving)
+                }
+            }
+        }
+    }
+
+    private var trimmedName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSubmit: Bool { pending != nil || (!trimmedName.isEmpty && trimmedName != playlist.name) }
+
+    private func submit() {
+        guard !saving, canSubmit, isCurrent() else { return }
+        let requestedName = trimmedName
+        saving = true
+        error = nil
+        Task {
+            defer { saving = false }
+            do {
+                let rename: LibraryListsClient.PrivatePlaylistRename
+                if let pending {
+                    rename = pending
+                } else {
+                    rename = try await client.prepareOwnedPrivatePlaylistRename(playlist, name: requestedName,
+                                                                              whileCurrent: isCurrent)
+                    // Keep a read-only receipt once submission begins, even if the response is interrupted.
+                    pending = rename
+                    try await client.submitOwnedPrivatePlaylistRename(rename, whileCurrent: isCurrent)
+                }
+                let playlist = try await client.verifyOwnedPrivatePlaylistRename(rename, whileCurrent: isCurrent)
+                guard isCurrent() else { return }
+                onVerified(playlist)
+                dismiss()
+            } catch is CancellationError {
+            } catch where isCurrent() {
+                self.error = error.localizedDescription
+            } catch {}
+        }
+    }
+}
+#endif
+
 struct AddToLibraryListView: View {
     @Environment(\.dismiss) private var dismiss
 
