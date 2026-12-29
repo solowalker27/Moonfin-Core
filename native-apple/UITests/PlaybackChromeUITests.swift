@@ -479,6 +479,231 @@ extension XCUIApplication {
 #elseif os(tvOS)
 import XCTest
 
+@MainActor
+final class TVSyncPlayPlaybackUITests: XCTestCase {
+    // The pinned Siri Remote sheet can leave SyncPlay and keep playing the same local item.
+    func testAppleTVLeavesSyncPlayAndKeepsTheExactLocalPlayer() async throws {
+        struct Receipt: Decodable {
+            struct StockGroup: Decodable {
+                let id: String
+                let participants: [String]
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "GroupId", participants = "Participants"
+                }
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let occurrence: String?
+            }
+
+            let id: String
+            let name: String
+            let item: String
+            let owner: String
+            let guest: String
+            let events: [Event]
+            let ownerSeeks: [Int64]
+            let stock: StockGroup
+
+            var leaves: [Event] { events.filter { $0.path == "/SyncPlay/Leave" } }
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var groupTransport: [Event] {
+                events.filter { ["/SyncPlay/Stop", "/SyncPlay/Pause", "/SyncPlay/Unpause", "/SyncPlay/Seek",
+                                 "/SyncPlay/SetNewQueue"].contains($0.path) }
+            }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_SYNCPLAY_LEAVE_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let userID = env["MOONFIN_SYNCPLAY_LEAVE_USER"], let key = env["MOONFIN_SYNCPLAY_LEAVE_KEY"] else {
+            throw XCTSkip("Run with the signed stock Jellyfin Apple TV SyncPlay guest seed and separate owner.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(14)
+            var current = try await state()
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                current = try await state()
+            }
+            XCTAssertTrue(predicate(current), description)
+            return current
+        }
+
+        let initial = try await state()
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(userID)",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func expectFocus(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let expectation = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 8), .completed, app.debugDescription,
+                           file: file, line: line)
+        }
+
+        func select(_ control: XCUIElement, moving directions: [XCUIRemote.Button],
+                    file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 12), app.debugDescription, file: file, line: line)
+            for direction in directions where !focused(control) { remote.press(direction) }
+            expectFocus(control, file: file, line: line)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let homeGroup = app.navigationBars["Home"].buttons["Watch Together"].firstMatch
+        select(homeGroup, moving: [.down, .up, .right, .right, .down, .up, .right, .right])
+        let settings = app.navigationBars["SyncPlay"]
+        let join = app.buttons["syncPlay.join." + initial.id]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        select(join, moving: [.down, .down, .down, .up])
+        _ = try await observed("Stock group has the exact Apple TV guest and separate owner.") {
+            $0.stock.id == initial.id && Set($0.stock.participants) == Set([initial.owner, initial.guest])
+        }
+        _ = try await state("start")
+
+        let group = app.buttons["syncPlay.player.group"]
+        let queue = app.buttons["syncPlay.transport.queue"]
+        let groupToggle = app.buttons["syncPlay.transport.toggle"]
+        let sheet = app.navigationBars["SyncPlay Group"]
+        let leave = app.buttons["syncPlay.player.leave"]
+        let transportDirections: [XCUIRemote.Button] = [.down, .down, .right, .right, .right, .right, .down, .right]
+        XCTAssertTrue(group.waitForExistence(timeout: 20) && queue.exists && groupToggle.exists, app.debugDescription)
+        _ = try await observed("The guest started the stock item and reported Ready for its exact group occurrence.") {
+            $0.starts.contains { $0.authorized && $0.item == initial.item && $0.session != nil }
+                && $0.events.contains { $0.path == "/SyncPlay/Ready" && $0.authorized && $0.occurrence != nil && (200..<300).contains($0.status) }
+        }
+        _ = try await state("pause")
+
+        func progress(_ event: Receipt.Event, paused: Bool, session: String? = nil) -> Bool {
+            event.path == "/Sessions/Playing/Progress" && event.authorized && event.item == initial.item
+                && event.paused == paused && (session == nil || event.session == session)
+        }
+
+        let ready = try await observed("The exact Apple TV guest player is paused at eight seconds.") {
+            $0.stock.id == initial.id && Set($0.stock.participants) == Set([initial.owner, initial.guest])
+                && $0.events.contains { progress($0, paused: true) && abs(($0.ticks ?? 0) - 80_000_000) < 10_000_000 }
+        }
+        XCTAssertEqual(ready.starts.count, 1)
+        let session = try XCTUnwrap(ready.starts.first?.session)
+
+        func openGroup() {
+            select(group, moving: transportDirections)
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8) && leave.exists, app.debugDescription)
+            let title = app.staticTexts.matching(NSPredicate(format: "label IN %@", [initial.name, "Group, " + initial.name]))
+            XCTAssertTrue(title.firstMatch.exists, app.debugDescription)
+            for viewer in [initial.owner, initial.guest] {
+                XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", viewer)).firstMatch.exists,
+                              app.debugDescription)
+            }
+            XCTAssertTrue(app.switches["syncPlay.player.ignoreWait"].exists, app.debugDescription)
+        }
+
+        openGroup()
+        remote.press(.menu)
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8) && groupToggle.exists, app.debugDescription)
+        expectFocus(group)
+
+        select(queue, moving: [.left])
+        let queueSheet = app.navigationBars["Group Queue"]
+        XCTAssertTrue(queueSheet.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(queueSheet.waitForNonExistence(timeout: 8) && groupToggle.exists, app.debugDescription)
+        let passive = try await state()
+        XCTAssertTrue(passive.leaves.isEmpty && passive.stops.isEmpty && passive.groupTransport.isEmpty)
+        XCTAssertEqual(Set(passive.stock.participants), Set([initial.owner, initial.guest]))
+
+        openGroup()
+        _ = try await state("deny")
+        select(leave, moving: [.down, .down, .down, .up, .down])
+        XCTAssertTrue(app.staticTexts["syncPlay.player.leaveError"].waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await state()
+        XCTAssertTrue(sheet.exists && leave.isEnabled, app.debugDescription)
+        XCTAssertEqual(refused.leaves.map(\.status), [403])
+        XCTAssertEqual(Set(refused.stock.participants), Set([initial.owner, initial.guest]))
+        XCTAssertTrue(refused.stops.isEmpty && refused.groupTransport.isEmpty)
+        _ = try await state("allow")
+
+        select(leave, moving: [.down, .down, .up, .down])
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(group.waitForNonExistence(timeout: 8) && !queue.exists && !groupToggle.exists, app.debugDescription)
+        let detached = try await observed("Stock acknowledges one guest Leave and preserves the exact owner/group.") {
+            $0.stock.id == initial.id && $0.stock.participants == [initial.owner]
+                && $0.leaves.contains { $0.authorized && (200..<300).contains($0.status) }
+        }
+        XCTAssertEqual(detached.leaves.count, 2)
+        XCTAssertTrue(detached.leaves.allSatisfy(\.authorized) && detached.groupTransport.isEmpty && detached.stops.isEmpty)
+        XCTAssertEqual(detached.starts.count, 1)
+        let peerSeek = try await state("owner-seek")
+
+        remote.press(.playPause)
+        let resumed = try await observed("The first bare Play/Pause resumes local playback at the same eight-second source.") {
+            $0.events.dropFirst(peerSeek.events.count).contains {
+                progress($0, paused: false, session: session) && abs(($0.ticks ?? 0) - 80_000_000) < 15_000_000
+            }
+        }
+        remote.press(.playPause)
+        let paused = try await observed("A second bare Play/Pause pauses only that local playback session.") {
+            $0.events.dropFirst(resumed.events.count).contains { progress($0, paused: true, session: session) }
+        }
+        let localPause = try XCTUnwrap(paused.events.dropFirst(resumed.events.count).first {
+            progress($0, paused: true, session: session)
+        })
+        let localTicks = try XCTUnwrap(localPause.ticks)
+        XCTAssertLessThan(abs(localTicks - 80_000_000), 30_000_000)
+
+        remote.press(.menu)
+        let stopped = try await observed("One bare Menu stops only the original local session and returns to the group list.") {
+            $0.stops.count == 1 && $0.stops[0].session == session && $0.stops[0].item == initial.item
+        }
+        XCTAssertEqual(stopped.starts.count, 1)
+        XCTAssertEqual(stopped.leaves.count, 2)
+        XCTAssertEqual(stopped.ownerSeeks, [80_000_000, 160_000_000])
+        XCTAssertEqual(stopped.stock.participants, [initial.owner])
+        let final = try XCTUnwrap(stopped.stops.first)
+        XCTAssertTrue(final.authorized && (200..<300).contains(final.status))
+        XCTAssertEqual(Double(try XCTUnwrap(final.ticks)) / 10_000_000, Double(localTicks) / 10_000_000, accuracy: 0.75)
+        let reports = stopped.events.dropFirst(peerSeek.events.count)
+            .filter { $0.path == "/Sessions/Playing/Progress" && $0.authorized && $0.session == session }
+            .compactMap(\.paused)
+        let firstResume = try XCTUnwrap(reports.firstIndex(of: false))
+        var localStates: [Bool] = []
+        for paused in reports[firstResume...] where localStates.last != paused { localStates.append(paused) }
+        XCTAssertEqual(localStates, [false, true], "The two bare remote presses must not dispatch twice.")
+        XCTAssertTrue(stopped.groupTransport.isEmpty)
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+    }
+}
+
 extension XCUIApplication {
     var playerCloseControl: XCUIElement { buttons["playback-close"] }
 

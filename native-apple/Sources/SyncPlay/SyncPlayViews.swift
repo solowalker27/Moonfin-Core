@@ -124,8 +124,11 @@ struct SyncPlayControls: View {
     let player: NativePlayerSession
     @State private var scrubPosition: Double?
     @State private var showsQueue = false
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var showsGroup = false
+    #endif
+    #if os(tvOS)
+    @FocusState private var groupButtonFocused: Bool
     #endif
 
     private var coordinator: SyncPlayCoordinator { playback.coordinator }
@@ -153,11 +156,10 @@ struct SyncPlayControls: View {
                     .disabled(coordinator.queue.map { $0.index + 1 >= $0.items.count && $0.repeatMode == .none } ?? true)
                 Button("Group Queue", systemImage: "list.bullet") { showsQueue = true }
                     .accessibilityIdentifier("syncPlay.transport.queue")
-                #if os(iOS)
-                if UIDevice.current.userInterfaceIdiom == .phone {
-                    Button("SyncPlay Group", systemImage: "person.2.wave.2") { showsGroup = true }
-                        .accessibilityIdentifier("syncPlay.player.group")
-                }
+                #if os(tvOS)
+                groupButton.focused($groupButtonFocused)
+                #elseif os(iOS)
+                if UIDevice.current.userInterfaceIdiom == .phone { groupButton }
                 #endif
             }
             .labelStyle(.iconOnly)
@@ -174,12 +176,31 @@ struct SyncPlayControls: View {
                 SyncPlayQueueView(coordinator: coordinator, close: { showsQueue = false })
             }
         }
-        #if os(iOS)
-        .sheet(isPresented: $showsGroup) {
+        #if os(iOS) || os(tvOS)
+        .sheet(isPresented: $showsGroup, onDismiss: restoreGroupButtonFocus) {
             SyncPlayPlayerGroupView(playback: playback, player: player)
         }
         #endif
     }
+
+    #if os(iOS) || os(tvOS)
+    private var groupButton: some View {
+        Button("SyncPlay Group", systemImage: "person.2.wave.2") { showsGroup = true }
+            .accessibilityIdentifier("syncPlay.player.group")
+    }
+
+    private func restoreGroupButtonFocus() {
+        #if os(tvOS)
+        guard !playback.isDetached, coordinator.selection?.id == playback.selection.id else { return }
+        groupButtonFocused = false
+        Task { @MainActor in
+            await Task.yield()
+            guard !showsGroup, !playback.isDetached, coordinator.selection?.id == playback.selection.id else { return }
+            groupButtonFocused = true
+        }
+        #endif
+    }
+    #endif
 
     @ViewBuilder
     private func progress(duration: TimeInterval) -> some View {
@@ -209,7 +230,7 @@ struct SyncPlayControls: View {
     private func send(_ action: SyncPlayRequest) { Task { await coordinator.perform(action) } }
 }
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 private struct SyncPlayPlayerGroupView: View {
     @Environment(\.dismiss) private var dismiss
     let playback: SyncPlayPlayback
@@ -255,6 +276,11 @@ private struct SyncPlayPlayerGroupView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
             }
         }
+        #if os(tvOS)
+        .onExitCommand {
+            if !coordinator.changingMembership { dismiss() }
+        }
+        #endif
     }
 
     private func leave() async {

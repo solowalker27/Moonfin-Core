@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Prove iPhone in-player Leave Group against stock Jellyfin and a distinct owner."""
+"""Prove in-player Leave Group against stock Jellyfin and a distinct owner."""
 
 import argparse
 from contextlib import ExitStack
@@ -192,13 +192,14 @@ class SyncPlayRelay(DVR_RELAY):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--platform", choices=("iphone", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
-        admin, address, owner, _, guest_id, password, group_id, item = stock(cleanup)
+        admin, address, owner, guest, guest_id, password, group_id, item = stock(cleanup)
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), SyncPlayRelay))
         relay.upstream = urlsplit(address)
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -245,12 +246,25 @@ def main():
         environment = dict(os.environ, TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_URL=url,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_PASSWORD=password,
                            TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_KEY=relay.fixture_key)
+        if args.platform == "tvos":
+            scheme = "MoonfinNativeTV"
+            guest_token = re.search(r'\bToken="([^"]+)"', guest.authorization)[1]
+            relay.tokens.add(guest_token)
+            environment.update(TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_USER=guest_id,
+                               TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_TOKEN=guest_token)
+            selectors = (
+                "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest",
+                "MoonfinNativeTVUITests/TVSyncPlayPlaybackUITests/testAppleTVLeavesSyncPlayAndKeepsTheExactLocalPlayer",
+            )
+        else:
+            scheme = "MoonfinNative"
+            selectors = ("MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinLeavesSyncPlayInTheSameLocalPlayer",)
         try:
             status = subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
-                "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
+                "-scheme", scheme, "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinLeavesSyncPlayInTheSameLocalPlayer",
+                *("-only-testing:" + selector for selector in selectors),
             ], env=environment).returncode
         finally:
             current = group(owner, group_id)
@@ -258,7 +272,7 @@ def main():
         if status == 0:
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(selectors), 0, 0)
         return status
 
 

@@ -1381,6 +1381,20 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinSyncPlayGuest() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SYNCPLAY_LEAVE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil,
+              let userID = environment["MOONFIN_SYNCPLAY_LEAVE_USER"],
+              let token = environment["MOONFIN_SYNCPLAY_LEAVE_TOKEN"] else {
+            throw XCTSkip("Seed only the disposable Apple TV stock SyncPlay guest.")
+        }
+        try seedAccount(ServerSession(baseURL: address, serverName: "Jellyfin SyncPlay Fixture", kind: .jellyfin,
+                                      userID: userID, userName: "sync-guest", token: token,
+                                      deviceID: "moonfin-syncplay-sync-guest"))
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinActiveRecordingAccount() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_ACTIVE_DVR_URL"].flatMap(URL.init(string:)),

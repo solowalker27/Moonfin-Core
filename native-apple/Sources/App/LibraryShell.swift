@@ -548,7 +548,7 @@ struct MoonfinLibraryShell: View {
                 }
             }, onPosition: { ticks in
                 playbackPositionChanged(playback.request, ticks)
-            }, syncPlay: syncPlay)
+            }, onClose: onClose, syncPlay: syncPlay)
         } else if let watchParty = playback.watchParty {
             NativePlayerView(request: playback.request, onFinish: { _ in
                 playbackFinished(playback.request)

@@ -710,7 +710,7 @@ struct NativePlayerView: View {
         playerBody
             #if os(tvOS)
             .modifier(TVPlaybackIdleHandling(player: session.player))
-            .onPlayPauseCommand(perform: tvMarkerTransportCommand)
+            .onPlayPauseCommand(perform: tvPlaybackTransportCommand)
             #endif
             .task(id: subtitleSource) {
                 guard let target = subtitleSource, let approval = await approveSubtitleSearch(for: target),
@@ -3011,9 +3011,10 @@ struct NativePlayerView: View {
             && !showsTVStreamingQuality && !showsSubtitleAdjustmentPanel
     }
 
-    private var tvMarkerTransportCommand: (() -> Void)? {
-        // Keep the play/pause command available after the focused skip button leaves the view.
-        guard handledTVMarkerRemote, ordinaryTVMarkerTransportAvailable, visibleTVMarker == nil else { return nil }
+    private var tvPlaybackTransportCommand: (() -> Void)? {
+        // The remote command still needs a responder after the group controls or skip button lose focus.
+        guard handledTVMarkerRemote || syncPlay?.isDetached == true,
+              ordinaryTVMarkerTransportAvailable, visibleTVMarker == nil else { return nil }
         return session.togglePlayback
     }
 
