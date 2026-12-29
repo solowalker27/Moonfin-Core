@@ -401,13 +401,16 @@ struct TVExternalSubtitleControls: View {
                     }
                     .accessibilityIdentifier("playback.captions.primary")
                 }
-                if let track = primaryTextTrackForDelay {
+                if let trackID = primaryTimingTrackID {
                     NavigationLink {
-                        TVPrimarySubtitleTiming(session: session, trackID: track.id)
+                        TVPrimarySubtitleTiming(session: session, trackID: trackID,
+                                                requiresBitmap: session.hasTVPrimaryBitmapTiming)
                     } label: {
                         Label("Subtitle Delay", systemImage: "timer")
                     }
                     .accessibilityIdentifier("playback.primarySubtitleDelay.open")
+                }
+                if let track = primaryTextTrack {
                     if let primarySize {
                         NavigationLink {
                             TVPrimarySubtitleSize(session: session, trackID: track.id, size: primarySize)
@@ -482,7 +485,12 @@ struct TVExternalSubtitleControls: View {
         PrimarySubtitlePicker(title: "Primary Subtitle", session: session, onPrimarySeriesChoice: onPrimarySeriesChoice)
     }
 
-    private var primaryTextTrackForDelay: PlaybackSubtitleTrack? {
+    private var primaryTimingTrackID: Int? {
+        guard session.offersPrimarySubtitleDelay else { return nil }
+        return session.hasTVPrimaryBitmapTiming ? session.selectedExternalSubtitle : primaryTextTrack?.id
+    }
+
+    private var primaryTextTrack: PlaybackSubtitleTrack? {
         guard session.offersPrimarySubtitleDelay, let selected = session.selectedExternalSubtitle else { return nil }
         return session.externalPrimarySubtitleTracks.first { $0.id == selected && $0.savedFormat == .text }
     }
@@ -557,9 +565,13 @@ private struct TVPrimarySubtitleSize: View {
 private struct TVPrimarySubtitleTiming: View {
     let session: NativePlayerSession
     let trackID: Int
+    let requiresBitmap: Bool
     @Environment(\.dismiss) private var dismiss
 
-    private var canAdjust: Bool { session.offersPrimarySubtitleDelay && session.selectedExternalSubtitle == trackID }
+    private var canAdjust: Bool {
+        session.offersPrimarySubtitleDelay && session.selectedExternalSubtitle == trackID
+            && (!requiresBitmap || session.hasTVPrimaryBitmapTiming)
+    }
 
     var body: some View {
         SubtitleDelayPanel(milliseconds: Binding(
@@ -659,8 +671,13 @@ struct NativeSubtitleOverlay: View {
                 let appearance = SecondarySubtitleAppearance(data: stored)
                 GeometryReader { geometry in
                     let scale = textSizeScale(forHeight: geometry.size.height)
-                    if let secondary = session.secondarySubtitleText,
-                       session.selectedExternalSubtitle == nil || session.subtitleBitmap != nil {
+                    #if os(tvOS)
+                    let usesIndependentPosition = session.selectedExternalSubtitle == nil
+                        || session.subtitleBitmap != nil || session.hasTVPrimaryBitmapTiming
+                    #else
+                    let usesIndependentPosition = session.selectedExternalSubtitle == nil || session.subtitleBitmap != nil
+                    #endif
+                    if let secondary = session.secondarySubtitleText, usesIndependentPosition {
                         // Native and image captions have their own positioning.
                         secondaryText(secondary, appearance: appearance, scale: scale)
                             .padding(.top, 68 + geometry.size.height * JellyfinSecondaryCaptionSpacing.rendered(

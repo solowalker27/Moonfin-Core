@@ -14446,6 +14446,7 @@ final class PlaybackInformationUITests: XCTestCase {
         if let exactBitmapIndex, let exactSecondaryIndex {
             XCTAssertTrue((155_000_000..<235_000_000).contains(originalTicks),
                           "Pause where only the original EDL clock, after the eight-second cut, can show the yellow cue.")
+            XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
             selectExternalPGS(in: app, remote: remote, bitmap: exactBitmapIndex, secondary: exactSecondaryIndex)
             _ = try await waitForEvent(message: "Read the exact authorized selected bitmap sidecar once.") {
                 $0.event == "subtitle" && $0.subtitleIndex == exactBitmapIndex && $0.authorized && $0.status == 200
@@ -14453,9 +14454,9 @@ final class PlaybackInformationUITests: XCTestCase {
             _ = try await waitForEvent(message: "Read the independent selected text subtitle.") {
                 $0.event == "subtitle" && $0.subtitleIndex == exactSecondaryIndex && $0.authorized && $0.status == 200
             }
-            XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
-            XCTAssertFalse(element("playback.primarySubtitleSize.open").exists)
-            XCTAssertFalse(element("playback.primarySubtitleOffset.open").exists)
+            try await verifyTVPrimaryBitmapSubtitleDelay(in: app, remote: remote, sourceTicks: originalTicks,
+                                                         authoredCueStart: 15.5,
+                                                         secondary: app.staticTexts["playback.secondarySubtitleText"])
         }
         let inSheet = try await events()
         XCTAssertEqual(inSheet.last(where: { $0.event == "progress" })?.paused, beginsPaused)
@@ -14464,7 +14465,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertEqual(inSheet.filter { $0.event == "start" }.count, 1)
         XCTAssertFalse(inSheet.contains { $0.event == "stop" })
-        if !testsFraming {
+        if !testsFraming && !testsExternalPGS {
             remote.press(.menu)
             XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 6), "One Back should dismiss only \(sheetTitle).")
         }
@@ -14535,6 +14536,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let off = element("playback.captions.primary.off")
             selectCaptionPaneControl(off, in: app, remote: remote, moving: [.down, .down, .down, .up, .up])
             XCTAssertEqual(sheetContent.value as? String, "Off")
+            XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
             remote.press(.menu)
             XCTAssertTrue(sheetContent.waitForNonExistence(timeout: 8))
             try await assertSubtitleBitmap(nil, in: app)
@@ -15031,24 +15033,26 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue((80_000_000..<180_000_000).contains(try XCTUnwrap(paused.ticks)))
         try await assertSubtitleBitmap(nil, in: app)
 
-        let primary = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
-                                                       "playback.captions.primary", "Primary Subtitle")).firstMatch
+        let primary = element("playback.captions.primary")
         app.openTVExternalSubtitles(with: remote)
-        select(primary, [.up, .up, .down, .up])
+        XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
+        select(primary, down)
+        let primaryPickerPage = app.navigationBars["Primary Subtitle"].firstMatch
+        XCTAssertTrue(primaryPickerPage.waitForExistence(timeout: 8), app.debugDescription)
         let selection = app.cells.matching(NSPredicate(format: "label == %@", stock.bitmapName)).firstMatch
         let competitor = app.cells.matching(NSPredicate(format: "label == %@", stock.decoyName)).firstMatch
         XCTAssertTrue(competitor.waitForExistence(timeout: 8), "The picker must distinguish the independently indexed embedded bitmap tracks.\n" + app.debugDescription)
         select(selection, down)
-        if !primary.waitForExistence(timeout: 2) { remote.press(.menu) }
+        if primaryPickerPage.exists { remote.press(.menu) }
+        XCTAssertTrue(primaryPickerPage.waitForNonExistence(timeout: 8),
+                      "Back must leave the embedded picker before starting primary timing.")
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
         _ = try await wait("The active viewer may load only the chosen embedded bitmap on the exact current edition.") {
             $0.event == "subtitle" && $0.item == stock.item && $0.source == stock.source
                 && $0.authorized && $0.status == 200 && $0.subtitleIndex == stock.bitmap
         }
-        XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
-        remote.press(.menu)
-        XCTAssertTrue(primary.waitForNonExistence(timeout: 8))
-        try await assertSubtitleBitmap(.yellow, in: app)
+        try await verifyTVPrimaryBitmapSubtitleDelay(in: app, remote: remote, sourceTicks: try XCTUnwrap(paused.ticks),
+                                                     authoredCueStart: 7.8)
         let selected = try await events()
         XCTAssertEqual(selected.last { $0.event == "progress" && $0.session == session }?.ticks, paused.ticks)
         XCTAssertFalse(selected.contains { $0.event == "stop" })
@@ -15064,8 +15068,9 @@ final class PlaybackInformationUITests: XCTestCase {
         try await assertSubtitleBitmap(.green, in: app)
 
         app.openTVExternalSubtitles(with: remote)
-        select(element("playback.captions.primary.off"), [.down, .down, .up])
+        select(element("playback.captions.primary.off"), down)
         XCTAssertTrue(primary.label.hasSuffix("Off"), app.debugDescription)
+        XCTAssertFalse(element("playback.primarySubtitleDelay.open").exists)
         remote.press(.menu)
         XCTAssertTrue(primary.waitForNonExistence(timeout: 8))
         try await assertSubtitleBitmap(nil, in: app)
@@ -15083,9 +15088,15 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertEqual(stopped.source, stock.source)
         XCTAssertEqual(stopped.ticks, secondPause.ticks)
+        let released = try await wait("Closing must release the same selected HLS encoder.") {
+            $0.event == "encoderRelease" && $0.session == session && $0.status == 204
+        }
+        XCTAssertTrue(released.authorized)
         let final = try await events()
-        XCTAssertEqual(final.filter { $0.event == "start" }.count, 1)
-        XCTAssertEqual(final.filter { $0.event == "stop" }.count, 1)
+        XCTAssertEqual(final.filter { $0.event == "start" || $0.event == "stop" }.map(\.session), [session, session])
+        XCTAssertEqual(final.filter { $0.event == "negotiate" }.map(\.requestedAudioIndex), [stock.audio])
+        XCTAssertEqual(final.filter { $0.event == "edl" }.count, 1)
+        XCTAssertEqual(final.filter { $0.event == "encoderRelease" }.map(\.session), [session])
         XCTAssertTrue(final.allSatisfy(\.authorized))
     }
 
@@ -15777,6 +15788,106 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(primary.waitForExistence(timeout: 8))
     }
 
+    @MainActor
+    private func verifyTVPrimaryBitmapSubtitleDelay(in app: XCUIApplication, remote: XCUIRemote,
+                                                    sourceTicks: Int64, authoredCueStart: Double,
+                                                    secondary: XCUIElement? = nil) async throws {
+        func element(_ identifier: String) -> XCUIElement {
+            app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+        }
+        let prefix = "playback.primarySubtitleDelay"
+        let delay = element("\(prefix).open")
+        let value = element("\(prefix).value")
+        let ruler = element("\(prefix).timeline")
+        let primary = element("playback.captions.primary")
+        let off = element("playback.captions.primary.off")
+        let earlier = element("\(prefix).earlier")
+        let later = element("\(prefix).later")
+        let laterLarge = element("\(prefix).laterLarge")
+        let reset = element("\(prefix).reset")
+        let bitmap = app.images["playback.subtitleBitmap"].firstMatch
+
+        func closeCaptions() {
+            remote.press(.menu)
+            XCTAssertTrue(primary.waitForNonExistence(timeout: 8), "One Back returns from External Subtitles to video.")
+            XCTAssertTrue(app.playerCloseControl.exists)
+        }
+        func openTiming() {
+            app.openTVExternalSubtitles(with: remote)
+            let vertical = Array(repeating: XCUIRemote.Button.down, count: 5) + Array(repeating: .up, count: 5)
+            selectCaptionPaneControl(delay, in: app, remote: remote, moving: vertical)
+            XCTAssertTrue(ruler.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func closeTiming() {
+            remote.press(.menu)
+            XCTAssertTrue(delay.waitForExistence(timeout: 8), "One Back returns from Timing to the External Subtitles tab.")
+            XCTAssertFalse(value.exists)
+            XCTAssertTrue(off.exists, app.debugDescription)
+            closeCaptions()
+        }
+        func adjust(_ target: XCUIElement) {
+            let controls = ["earlier", "later", "reset", "earlierLarge", "laterLarge", "done"].map { element("\(prefix).\($0)") }
+            XCTAssertTrue(target.exists, app.debugDescription)
+            for _ in 0..<8 {
+                if target.hasFocus { break }
+                guard let current = controls.first(where: \.hasFocus) else { remote.press(.down); continue }
+                if abs(target.frame.midY - current.frame.midY) > 28 {
+                    remote.press(target.frame.midY > current.frame.midY ? .down : .up)
+                } else {
+                    remote.press(target.frame.midX > current.frame.midX ? .right : .left)
+                }
+            }
+            XCTAssertTrue(target.hasFocus, app.debugDescription)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(delay.waitForExistence(timeout: 8), "Loaded online PGS exposes its primary timing controls.")
+        XCTAssertFalse(element("playback.primarySubtitleSize.open").exists)
+        XCTAssertFalse(element("playback.primarySubtitleOffset.open").exists)
+        closeCaptions()
+        try await assertSubtitleBitmap(.yellow, in: app, stage: "Original paused bitmap")
+        let bitmapFrame = bitmap.frame
+        let secondaryFrame = secondary?.frame
+        func verifySecondary() {
+            if let secondary, let secondaryFrame {
+                XCTAssertEqual(secondary.label, "Independent secondary cue")
+                XCTAssertEqual(secondary.frame, secondaryFrame, "The independent cue keeps its position across a primary bitmap gap.")
+            }
+        }
+        verifySecondary()
+
+        openTiming()
+        XCTAssertEqual(value.label, "0 ms")
+        XCTAssertEqual(ruler.value as? String, "Bitmap Subtitle")
+        adjust(earlier)
+        XCTAssertEqual(value.label, "-100 ms")
+        XCTAssertEqual(ruler.value as? String, "Bitmap Subtitle")
+        adjust(reset)
+        XCTAssertEqual(value.label, "0 ms")
+
+        let margin = Double(sourceTicks) / 10_000_000 - authoredCueStart
+        XCTAssertGreaterThanOrEqual(margin, 0)
+        let steps = Int(ceil(margin * 2)) + 1
+        XCTAssertLessThan(steps, 22)
+        for _ in 0..<steps { adjust(laterLarge) }
+        adjust(later)
+        XCTAssertEqual(value.label, "+\(steps * 500 + 100) ms")
+        XCTAssertTrue((ruler.value as? String ?? "").isEmpty)
+        closeTiming()
+        try await assertSubtitleBitmap(nil, in: app, stage: "Delayed past the paused source clock")
+        verifySecondary()
+
+        openTiming()
+        XCTAssertEqual(value.label, "+\(steps * 500 + 100) ms")
+        adjust(reset)
+        XCTAssertEqual(value.label, "0 ms")
+        XCTAssertEqual(ruler.value as? String, "Bitmap Subtitle")
+        closeTiming()
+        try await assertSubtitleBitmap(.yellow, in: app, stage: "Reset at the same paused source clock")
+        XCTAssertEqual(bitmap.frame, bitmapFrame)
+        verifySecondary()
+    }
+
     private enum BitmapCueColor { case yellow, green }
 
     @MainActor
@@ -15812,16 +15923,23 @@ final class PlaybackInformationUITests: XCTestCase {
                 }
             }
             let matchesRenderingPath = renderedInVideo ? !bitmap.exists : bitmap.exists
+            let matches: Bool
             switch expected {
-            case .yellow where matchesRenderingPath && yellow > 25 && green < 8 && magenta < 8:
-                if let stage { print("Exact stock embedded PGS at \(stage) showed \(yellow) yellow pixels.") }
-                return
-            case .green where matchesRenderingPath && green > 25 && yellow < 8 && magenta < 8:
-                if let stage { print("Exact stock embedded PGS at \(stage) showed \(green) green pixels.") }
-                return
-            case nil where !bitmap.exists && yellow < 8 && green < 8 && magenta < 8: return
-            default: try await Task.sleep(for: .milliseconds(300))
+            case .yellow: matches = matchesRenderingPath && yellow > 25 && green < 8 && magenta < 8
+            case .green: matches = matchesRenderingPath && green > 25 && yellow < 8 && magenta < 8
+            case nil: matches = !bitmap.exists && yellow < 8 && green < 8 && magenta < 8
             }
+            if matches {
+                if let stage {
+                    print("Exact stock Apple TV PGS at \(stage) showed \(yellow) yellow and \(green) green pixels.")
+                    let receipt = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                    receipt.name = stage
+                    receipt.lifetime = .keepAlways
+                    add(receipt)
+                }
+                return
+            }
+            try await Task.sleep(for: .milliseconds(300))
         }
         let receipt = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         receipt.name = "Stock Apple TV PGS color mismatch"

@@ -1546,10 +1546,24 @@ final class NativePlayerSession {
         // Online bitmap timelines are installed only after an authenticated Jellyfin PGS read.
         UIDevice.current.userInterfaceIdiom == .phone && request.serverKind == .jellyfin
             && request.localURL == nil && selectedExternalSubtitle != nil && bitmapSubtitleCues != nil
+        #elseif os(tvOS)
+        hasTVPrimaryBitmapTiming
         #else
         false
         #endif
     }
+
+    #if os(tvOS)
+    var hasTVPrimaryBitmapTiming: Bool {
+        guard request.serverKind == .jellyfin, request.localURL == nil, bitmapSubtitleCues != nil,
+              let trackID = selectedExternalSubtitle, let stream else { return false }
+        if stream.method == "DirectPlay" {
+            return stream.externalSubtitles.contains { $0.id == trackID && $0.isExternalPGSSidecar }
+        }
+        return stream.url.pathExtension.lowercased() == "m3u8" && !stream.hasEncodedJellyfinSubtitle
+            && stream.jellyfinBitmapTracks.contains { $0.id == trackID }
+    }
+    #endif
 
     var secondarySubtitleDelayMilliseconds: Int { Int((secondarySubtitleDelay * 1_000).rounded()) }
 
