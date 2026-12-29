@@ -2435,11 +2435,7 @@ final class NativePlayerSession {
         #if os(iOS) || os(tvOS)
         if let selection = request.trackSelection {
             let subRip = selection.nativeJellyfinMovieSubRip
-            #if os(iOS)
             let embedded = selection.nativeJellyfinMovieEmbeddedText
-            #else
-            let embedded: JellyfinMovieEmbeddedText? = nil
-            #endif
             if selection.prefersNativeJellyfinMovieSubtitleOff || subRip != nil || embedded != nil {
                 return try await prepareJellyfinNativeMovieSubtitle(selection, subRip: subRip, embedded: embedded,
                                                                     using: server, attempt: attempt)

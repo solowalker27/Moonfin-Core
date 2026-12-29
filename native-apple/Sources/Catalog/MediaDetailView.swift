@@ -1359,9 +1359,7 @@ struct MediaDetailView: View {
                             choices.jellyfinExternalSubRip = sources.first?.subtitleStreams?.tracks.first {
                                 $0.id == index && $0.isJellyfinExternalSubRip
                             }
-                            #if os(iOS)
                             choices.jellyfinMovieEmbeddedText = selectedTracks.first.flatMap(JellyfinMovieEmbeddedText.init)
-                            #endif
                         }
                     case .automatic:
                         break

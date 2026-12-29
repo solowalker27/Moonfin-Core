@@ -186,11 +186,7 @@ struct PlaybackServer {
             && jellyfinBitmapSelection == nil && requestedSource == request.mediaSourceID
             && requestedSource?.caseInsensitiveCompare(request.itemID) == .orderedSame
         let movieSubRip = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
-        #if os(iOS)
         let movieEmbedded = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
-        #else
-        let movieEmbedded: JellyfinMovieEmbeddedText? = nil
-        #endif
         let nativeMovieSubtitleIndex = movieSubRip?.id ?? movieEmbedded?.index
         if nativeMovieSubtitleIndex != nil, preferringNativeJellyfinSubtitle, !forceTranscoding {
             selectedTracks = nil

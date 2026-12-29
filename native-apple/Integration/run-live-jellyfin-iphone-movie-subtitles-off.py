@@ -44,6 +44,9 @@ EMBEDDED_FORCED = "English forced decoy"
 EMBEDDED_HOST = ("MoonfinNativeTests/PlaybackInformationTests/"
                  "testStockJellyfinIPhoneMovieEmbeddedTextKeepsExactNativeAudioAndOption")
 EMBEDDED_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieEmbeddedText"
+TV_EMBEDDED_HOST = ("MoonfinNativeTVTests/PlaybackInformationTests/"
+                    "testStockJellyfinAppleTVMovieEmbeddedTextKeepsExactNativeAudioAndOption")
+TV_EMBEDDED_UI = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfinAppleTVMovieEmbeddedText"
 
 
 class NativeMovieRelay(DIAGNOSTICS["DiagnosticRelay"]):
@@ -236,12 +239,12 @@ def main():
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--apple-tv", action="store_true", help="Use the signed Apple TV selectors and an embedded forced cue.")
     parser.add_argument("--external-subrip", action="store_true", help="Verify exact external SubRip startup and redirect refusal.")
-    parser.add_argument("--embedded-text", action="store_true", help="Verify iPhone embedded MOV_TEXT startup and exact fallbacks.")
+    parser.add_argument("--embedded-text", action="store_true", help="Verify embedded MOV_TEXT startup and exact fallbacks.")
     parser.add_argument("--fallback-only", action="store_true",
                         help="Check only the incompatible Movie’s exact server fallback.")
     args = parser.parse_args()
-    if args.embedded_text and (args.apple_tv or args.external_subrip):
-        parser.error("--embedded-text runs the iPhone MOV_TEXT batch")
+    if args.embedded_text and args.external_subrip:
+        parser.error("Choose one subtitle fixture per run")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
@@ -291,11 +294,17 @@ def main():
                 if args.apple_tv:
                     env["TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED"] = library
                 if args.embedded_text:
-                    env["TEST_RUNNER_MOONFIN_IPHONE_MOVIE_EMBEDDED_TEXT"] = json.dumps(candidates)
-                    tests = (f"{EMBEDDED_UI}UsesExactIncompatibleFallback",) if args.fallback_only else (
-                        EMBEDDED_HOST, *(f"{EMBEDDED_UI}{case}" for case in
-                                         ("KeepsExactDirectPlay", "UsesExactIncompatibleFallback", "UsesExactAmbiguousFallback"))
+                    platform = "TV" if args.apple_tv else "IPHONE"
+                    env[f"TEST_RUNNER_MOONFIN_{platform}_MOVIE_EMBEDDED_TEXT"] = json.dumps(candidates)
+                    ui = TV_EMBEDDED_UI if args.apple_tv else EMBEDDED_UI
+                    host = TV_EMBEDDED_HOST if args.apple_tv else EMBEDDED_HOST
+                    cases = ("UsesExactIncompatibleFallback",) if args.fallback_only else (
+                        "KeepsExactDirectPlay", "UsesExactIncompatibleFallback", "UsesExactAmbiguousFallback",
                     )
+                    tests = (host,) if not args.fallback_only else ()
+                    if args.apple_tv:
+                        tests = (TV_SEED, *tests)
+                    tests += tuple(f"{ui}{case}" for case in cases)
                 elif args.external_subrip:
                     platform = "TV" if args.apple_tv else "IPHONE"
                     env[f"TEST_RUNNER_MOONFIN_{platform}_MOVIE_EXTERNAL_SUBRIP"] = json.dumps(candidates)
