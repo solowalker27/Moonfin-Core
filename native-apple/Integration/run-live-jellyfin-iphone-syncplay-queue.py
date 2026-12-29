@@ -23,6 +23,7 @@ SyncPlayRelay = LEAVE["SyncPlayRelay"]
 GROUP, OWNER, GUEST, TITLE = (LEAVE[key] for key in ("GROUP", "OWNER", "GUEST", "TITLE"))
 TEST = "MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinEditsOnlyTheExactUpcomingSyncPlayDuplicate"
 MODE_TEST = "MoonfinNativeUITests/PlaybackChromeUITests/testStockJellyfinConfirmsGroupQueueModesWithoutChangingPlayback"
+TV_MODE_TEST = "MoonfinNativeTVUITests/TVSyncPlayPlaybackUITests/testAppleTVConfirmsGroupQueueModesWithoutChangingPlayback"
 TV_TEST = "MoonfinNativeTVUITests/TVSyncPlayPlaybackUITests/testAppleTVEditsOnlyTheExactUpcomingSyncPlayDuplicate"
 TV_SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 MOVE, REMOVE = "/SyncPlay/MovePlaylistItem", "/SyncPlay/RemoveFromPlaylist"
@@ -318,10 +319,8 @@ def main():
     args = parser.parse_args()
     apple_tv = args.platform == "tvos"
     mode_test = args.feature == "modes"
-    if apple_tv and mode_test:
-        parser.error("The signed mode controls are currently scoped to iPhone.")
     scheme = "MoonfinNativeTV" if apple_tv else "MoonfinNative"
-    tests = [TV_SEED, TV_TEST] if apple_tv else [MODE_TEST if mode_test else TEST]
+    tests = [TV_SEED, TV_MODE_TEST if mode_test else TV_TEST] if apple_tv else [MODE_TEST if mode_test else TEST]
 
     with ExitStack() as cleanup:
         admin, address, owner, guest, guest_id, password, group_id, item = LEAVE["stock"](cleanup)
