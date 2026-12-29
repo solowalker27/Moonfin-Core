@@ -1,5 +1,11 @@
 import SwiftUI
 
+struct AlbumBrowsingPlaybackActions {
+    let isMinimized: Bool
+    let attach: (NativePlayerSession) -> Void
+    let minimize: (NativePlayerSession) -> Void
+}
+
 struct QueuePlayerView: View {
     private struct NextUpCompletion {
         enum Action {
@@ -116,6 +122,7 @@ struct QueuePlayerView: View {
     let onOpenCastPerson: ((MediaItem.Person) -> Bool)?
     let makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)?
     let syncPlayAlbum: SyncPlayAlbumContext?
+    let albumBrowsing: AlbumBrowsingPlaybackActions?
 
     init(
         request: PlaybackRequest,
@@ -140,7 +147,8 @@ struct QueuePlayerView: View {
         onOpenGuideRecordings: (() -> Void)? = nil,
         onOpenCastPerson: ((MediaItem.Person) -> Bool)? = nil,
         makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil,
-        syncPlayAlbum: SyncPlayAlbumContext? = nil
+        syncPlayAlbum: SyncPlayAlbumContext? = nil,
+        albumBrowsing: AlbumBrowsingPlaybackActions? = nil
     ) {
         _queue = State(initialValue: PlaybackQueue(request: request, preceding: preceding))
         _preparingCinema = State(initialValue: loadCinemaPrerolls != nil)
@@ -165,6 +173,7 @@ struct QueuePlayerView: View {
         self.onOpenCastPerson = onOpenCastPerson
         self.makeRecordingPlayback = makeRecordingPlayback
         self.syncPlayAlbum = syncPlayAlbum
+        self.albumBrowsing = albumBrowsing
     }
 
     var body: some View {
@@ -466,7 +475,8 @@ struct QueuePlayerView: View {
                    open()
                }
            }, prepareGuideRecording: prepareGuideRecording,
-           allowsKeyboardInput: !showsQueue && !showsEpisodes && episodeTransition == nil && stillWatching.pending == nil,
+           allowsKeyboardInput: albumBrowsing?.isMinimized != true && !showsQueue && !showsEpisodes
+               && episodeTransition == nil && stillWatching.pending == nil,
            hasNextAudioItem: requiresAudiobookStop ? nextAudiobookFile != nil : !queue.upcoming.isEmpty,
            canAdvanceAudiobookFile: audiobookListingIsComplete && nextAudiobookFile != nil
                && !isClosing && authorizesAutomation(),
@@ -510,7 +520,7 @@ struct QueuePlayerView: View {
             guard CinemaSkipWindow.canSkip(after: lastCinemaSkip, now: now) else { return false }
             lastCinemaSkip = now
             return true
-        }, syncPlayAlbumActions: albumGroupActions(for: playbackID))
+        }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing)
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {
@@ -586,7 +596,7 @@ struct QueuePlayerView: View {
             if !dismissPlaybackPrompt() { close() }
         }
         #endif
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(albumBrowsing == nil ? .dark : nil)
         .task {
             guard !hasReplacedEpisodeQueue, authorizesAutomation() else { return }
             let loaded = await loadUpcoming()

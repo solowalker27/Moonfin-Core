@@ -38,6 +38,30 @@ struct MoonfinLibraryShell: View {
         let revision: UUID
         var ready = false
     }
+
+    @MainActor @Observable
+    fileprivate final class AlbumBrowsing {
+        private struct PlayerReference {
+            weak var value: NativePlayerSession?
+        }
+
+        let presentationID: UUID
+        let owner: ServerSession
+        let revision: UUID
+        private var playerReference = PlayerReference()
+        var isMinimized = false
+
+        var player: NativePlayerSession? {
+            get { playerReference.value }
+            set { playerReference = PlayerReference(value: newValue) }
+        }
+
+        init(presentationID: UUID, owner: ServerSession, revision: UUID) {
+            self.presentationID = presentationID
+            self.owner = owner
+            self.revision = revision
+        }
+    }
     #endif
 
     let accounts: Accounts
@@ -64,6 +88,7 @@ struct MoonfinLibraryShell: View {
     @Environment(DownloadLibrary.self) private var downloads
     @State private var plexDownloadsAllowed = false
     @State private var guideRecordingsHandoff: GuideRecordingsHandoff?
+    @State private var albumBrowsing: AlbumBrowsing?
     @State private var followedEvents = AutoDownloadEventDebouncer()
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followsNewEpisodes = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
@@ -226,6 +251,17 @@ struct MoonfinLibraryShell: View {
                 followedEvents.readyChanged(for: session)
             }
             .onDisappear { followedEvents.stop() }
+            .onChange(of: accounts.activeProfileRevision) {
+                if let albumBrowsing, !authorizesAlbumBrowsing(albumBrowsing) {
+                    closeAlbumBrowsing(albumBrowsing)
+                }
+            }
+            .onChange(of: playback?.phonePresentationID) {
+                if let albumBrowsing, albumBrowsing.presentationID != playback?.phonePresentationID {
+                    closeAlbumBrowsing(albumBrowsing)
+                    if playback == nil { playbackDismissed() }
+                }
+            }
             .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
                 await refreshDownloadsOnConnection()
             }
@@ -257,7 +293,7 @@ struct MoonfinLibraryShell: View {
         }
             .modifier(ServerMessagesHost(
                 session: session, companion: moonbaseEndpoint,
-                allowed: !kidsModePolicy.enabled, playerPresented: playback != nil,
+                allowed: !kidsModePolicy.enabled, playerPresented: playbackObscuresBrowsing,
                 embyRemoteControl: session?.kind == .emby && remoteControlActive,
                 onRemoteControl: handleRemoteControl,
                 onOpenLibraryItem: openNotificationLibraryItem, embyFollowEvents: embyFollowEvents
@@ -447,12 +483,38 @@ struct MoonfinLibraryShell: View {
             if previous != nil && current == nil { playbackDismissed() }
         }
         #else
-        browsingSurface
-            .fullScreenCover(item: browsingPlayback, onDismiss: playbackDismissed) { playback in
-                player(for: playback)
-                    .id(playback.id)
+        let album = albumBrowsing.flatMap { authorizesAlbumBrowsing($0) ? $0 : nil }
+        let showingAlbum = album?.isMinimized == false
+        ZStack {
+            browsingSurface
+                .disabled(showingAlbum)
+                .opacity(showingAlbum ? 0 : 1)
+                .accessibilityHidden(showingAlbum)
+            if let album, let playback {
+                queuePlayer(for: playback, onClose: { closeAlbumBrowsing(album) }, albumBrowsing: .init(
+                    isMinimized: album.isMinimized,
+                    attach: { player in
+                        guard authorizesAlbumBrowsing(album), player.request.matchesServerSession(album.owner) else { return }
+                        album.player = player
+                    },
+                    minimize: { player in
+                        guard authorizesAlbumBrowsing(album), album.player === player else { return }
+                        album.isMinimized = true
+                    }
+                ))
+                .id(album.presentationID)
+                .environment(\.colorScheme, .dark)
+                .frame(width: album.isMinimized ? 0 : nil, height: album.isMinimized ? 0 : nil)
+                .opacity(album.isMinimized ? 0 : 1)
+                .allowsHitTesting(!album.isMinimized)
+                .accessibilityHidden(album.isMinimized)
             }
-            .fullScreenCover(item: presentedGuideRecordings, content: guideRecordingsScreen)
+        }
+        .preferredColorScheme(showingAlbum ? .dark : nil)
+        .fullScreenCover(item: browsingPlayback, onDismiss: playbackDismissed) { playback in
+            player(for: playback).id(playback.id)
+        }
+        .fullScreenCover(item: presentedGuideRecordings, content: guideRecordingsScreen)
         #endif
     }
 
@@ -466,8 +528,8 @@ struct MoonfinLibraryShell: View {
             .overlay {
                 if let preview = quickLook, preview.placement == .drawer {
                     NativeQuickLookDrawer(close: { closeQuickLook() }, content: quickLookDetail(preview))
-                        .allowsHitTesting(playback == nil)
-                        .accessibilityHidden(playback != nil)
+                        .allowsHitTesting(!playbackObscuresBrowsing)
+                        .accessibilityHidden(playbackObscuresBrowsing)
                         .transition(.move(edge: .trailing))
                 }
             }
@@ -483,11 +545,11 @@ struct MoonfinLibraryShell: View {
             quickLookDetail(preview)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("detail.quickLook.sheet")
-                .allowsHitTesting(playback == nil)
-                .accessibilityHidden(playback != nil)
+                .allowsHitTesting(!playbackObscuresBrowsing)
+                .accessibilityHidden(playbackObscuresBrowsing)
                 .presentationDetents([.fraction(0.88), .large])
                 .presentationDragIndicator(.visible)
-                .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
+                .fullScreenCover(item: coverPlayback, onDismiss: playbackDismissed) { playback in
                     player(for: playback).id(playback.id)
                 }
         }
@@ -496,11 +558,43 @@ struct MoonfinLibraryShell: View {
         #endif
     }
 
+    private var playbackObscuresBrowsing: Bool {
+        #if os(iOS)
+        if let albumBrowsing, albumBrowsing.isMinimized, authorizesAlbumBrowsing(albumBrowsing) { return false }
+        #endif
+        return playback != nil
+    }
+
     #if os(iOS)
+    private func authorizesAlbumBrowsing(_ album: AlbumBrowsing) -> Bool {
+        albumBrowsing === album && playback?.phonePresentationID == album.presentationID
+            && session == album.owner && accounts.active == album.owner && accounts.activeProfileRevision == album.revision
+            && !kidsModePolicy.enabled
+    }
+
+    private func closeAlbumBrowsing(_ album: AlbumBrowsing) {
+        guard albumBrowsing === album else { return }
+        albumBrowsing = nil
+        if playback?.phonePresentationID == album.presentationID {
+            playback = nil
+            playbackDismissed()
+        }
+    }
+
+    private var coverPlayback: Binding<PresentedPlayback?> {
+        Binding {
+            guard let playback, albumBrowsing?.presentationID != playback.phonePresentationID else { return nil }
+            return playback
+        } set: { updated in
+            if let albumBrowsing, playback?.phonePresentationID == albumBrowsing.presentationID { return }
+            playback = updated
+        }
+    }
+
     private var browsingPlayback: Binding<PresentedPlayback?> {
         Binding {
-            quickLook?.placement == .sheet || guideRecordingsHandoff?.ready == true ? nil : playback
-        } set: { playback = $0 }
+            quickLook?.placement == .sheet || guideRecordingsHandoff?.ready == true ? nil : coverPlayback.wrappedValue
+        } set: { coverPlayback.wrappedValue = $0 }
     }
 
     private var quickLookSheet: Binding<PresentedQuickLook?> {
@@ -567,7 +661,8 @@ struct MoonfinLibraryShell: View {
         }
     }
 
-    private func queuePlayer(for playback: PresentedPlayback, onClose: (() -> Void)?) -> some View {
+    private func queuePlayer(for playback: PresentedPlayback, onClose: (() -> Void)?,
+                             albumBrowsing: AlbumBrowsingPlaybackActions? = nil) -> some View {
         let selection = playback.automationSelection
         let automation = accounts.playbackAutomation(for: selection.scope)
         return QueuePlayerView(
@@ -617,7 +712,8 @@ struct MoonfinLibraryShell: View {
                 makeRequest(itemID: item.id, title: item.name, resumeTicks: resumeTicks,
                             runtimeTicks: item.runtimeTicks, activeRecording: item.activeRecording)
             },
-            syncPlayAlbum: syncPlayAlbumContext(for: playback)
+            syncPlayAlbum: syncPlayAlbumContext(for: playback),
+            albumBrowsing: albumBrowsing
         )
         .environment(remoteVolume)
     }
@@ -728,13 +824,75 @@ struct MoonfinLibraryShell: View {
                 }
             }
         }
-        .fullScreenCover(item: $playback, onDismiss: playbackDismissed) { playback in
+        .fullScreenCover(item: coverPlayback, onDismiss: playbackDismissed) { playback in
             player(for: playback).id(playback.id)
         }
     }
     #endif
 
-    private var tabs: some View {
+    @ViewBuilder private var tabs: some View {
+        #if os(iOS)
+        let album = albumBrowsing.flatMap { $0.isMinimized && authorizesAlbumBrowsing($0) ? $0 : nil }
+        if #available(iOS 26.1, *) {
+            catalogTabs.tabViewBottomAccessory(isEnabled: album?.player != nil) {
+                if let album, let player = album.player { albumAccessory(album, player: player) }
+            }
+        } else {
+            catalogTabs.safeAreaInset(edge: .bottom, spacing: 0) {
+                if let album, let player = album.player {
+                    albumAccessory(album, player: player).background(.bar)
+                }
+            }
+        }
+        #else
+        catalogTabs
+        #endif
+    }
+
+    #if os(iOS)
+    private func albumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) -> some View {
+        let isPlaying = player.audiobookPlaybackState.isPlaying
+        return HStack(spacing: 8) {
+            Button {
+                guard authorizesAlbumBrowsing(album), album.isMinimized else { return }
+                album.isMinimized = false
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "music.note")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(width: 32, height: 32)
+                        .background(.quaternary, in: .rect(cornerRadius: 7))
+                        .accessibilityHidden(true)
+                    Text(player.request.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .accessibilityHint(Text("Open player"))
+            .accessibilityIdentifier("playback.album.accessory.open")
+            Button {
+                guard authorizesAlbumBrowsing(album), album.isMinimized, album.player === player,
+                      canControlAlbumAccessory(player) else { return }
+                player.togglePlayback()
+            } label: {
+                Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(!canControlAlbumAccessory(player))
+            .accessibilityIdentifier("playback.album.accessory.toggle")
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 12)
+    }
+
+    private func canControlAlbumAccessory(_ player: NativePlayerSession) -> Bool {
+        !player.isLoading && !player.isFinished && player.prompt == nil && !player.player.isExternalPlaybackActive
+    }
+    #endif
+
+    private var catalogTabs: some View {
         TabView(selection: $selectedTab) {
             Tab("Home", systemImage: "house", value: DestinationTab.home) {
                 CatalogNavigation(initialItem: initialRestoredJellyfinTitle ?? (selectedTab == .home ? initialFederatedItem : nil),
@@ -1239,12 +1397,24 @@ struct MoonfinLibraryShell: View {
         #elseif os(tvOS)
         tvGuidePlaybackReturn = nil
         #endif
-        playback = PresentedPlayback(
+        let presented = PresentedPlayback(
             request: request, episode: episode, jellyfinAudiobookLeaf: jellyfinAudiobookLeaf,
             plannedUpcoming: plannedUpcoming, plannedPreceding: plannedPreceding, containerKind: containerKind,
             cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty, automationSelection: automationSelection,
             savedSeason: savedSeason
         )
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
+           accounts.active == session, request.matchesServerSession(session), request.serverURL != nil, request.localURL == nil,
+           containerKind == .album, request.isAudio, !request.isAudiobook, !request.isLive, !kidsModePolicy.enabled,
+           syncPlay == nil, watchParty == nil, self.syncPlay?.group == nil, quickLook == nil, guideRecordingsHandoff == nil {
+            albumBrowsing = AlbumBrowsing(presentationID: presented.phonePresentationID, owner: session,
+                                          revision: accounts.activeProfileRevision)
+        } else {
+            albumBrowsing = nil
+        }
+        #endif
+        playback = presented
     }
 
     private var watchPartyPresentation: String? {

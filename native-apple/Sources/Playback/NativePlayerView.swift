@@ -365,6 +365,7 @@ struct NativePlayerView: View {
     let onQueueStep: ((PlaybackKeyboardAction) -> Bool)?
     let reserveCinemaSkip: (() -> Bool)?
     let syncPlayAlbumActions: SyncPlayAlbumActions?
+    let albumBrowsing: AlbumBrowsingPlaybackActions?
 
     init(
         request: PlaybackRequest,
@@ -408,7 +409,8 @@ struct NativePlayerView: View {
         onQueueStep: ((PlaybackKeyboardAction) -> Bool)? = nil,
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         reserveCinemaSkip: (() -> Bool)? = nil,
-        syncPlayAlbumActions: SyncPlayAlbumActions? = nil
+        syncPlayAlbumActions: SyncPlayAlbumActions? = nil,
+        albumBrowsing: AlbumBrowsingPlaybackActions? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -463,6 +465,7 @@ struct NativePlayerView: View {
         self.onQueueStep = onQueueStep
         self.reserveCinemaSkip = reserveCinemaSkip
         self.syncPlayAlbumActions = syncPlayAlbumActions
+        self.albumBrowsing = albumBrowsing
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -1016,6 +1019,13 @@ struct NativePlayerView: View {
                         .accessibilityIdentifier("playback.information.open")
                 }
                 #if os(iOS)
+                if let albumBrowsing, showsAudioNowPlaying, !session.isLoading, !session.isFinished,
+                   session.prompt == nil, castReceiver == nil, !session.player.isExternalPlaybackActive {
+                    Button("Minimize player", systemImage: "chevron.down") { albumBrowsing.minimize(session) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .accessibilityIdentifier("playback.album.minimize")
+                }
                 phoneCastButton
                 if !usesLiveActionLayout { airPlayAction }
                 if offersGoogleCast {
@@ -1282,7 +1292,7 @@ struct NativePlayerView: View {
             }
             #endif
         }
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(albumBrowsing == nil ? .dark : nil)
         #if os(iOS)
         let skipAutoHideOffer = currentIPhoneAutoHideOffer
         let localPlayerPresentation = content
@@ -1429,10 +1439,24 @@ struct NativePlayerView: View {
                 })
             }
         }
+        let visiblePresentation = Group {
+            if let albumBrowsing {
+                // The session tasks below belong to this stable container, even when its controls are absent.
+                ZStack {
+                    if albumBrowsing.isMinimized {
+                        Color.clear.allowsHitTesting(false).accessibilityHidden(true)
+                    } else {
+                        castPresentation
+                    }
+                }
+            } else {
+                castPresentation
+            }
+        }
         #else
-        let castPresentation = liveTVPresentation(playerPresentation)
+        let visiblePresentation = liveTVPresentation(playerPresentation)
         #endif
-        return castPresentation.sheet(isPresented: $showsNavigation, onDismiss: finishPlaybackNavigation) {
+        return visiblePresentation.sheet(isPresented: $showsNavigation, onDismiss: finishPlaybackNavigation) {
             #if os(tvOS)
             PlaybackNavigationView(session: session, seeksBackwardOnSelect: canSeekBackwardFromTVTimeline) { preview in
                 if showsNavigation { fullTVTimelinePreview = preview }
@@ -1536,7 +1560,10 @@ struct NativePlayerView: View {
             Button("Done", role: .cancel) { session.resolveExpiredAudiobookSleep(resume: false, restart: false) }
         }
         .interactiveDismissDisabled(synchronized)
-        .onAppear { if !synchronized { remoteVolume?.attach(session) } }
+        .onAppear {
+            if !synchronized { remoteVolume?.attach(session) }
+            albumBrowsing?.attach(session)
+        }
         .onDisappear { remoteVolume?.detach(session) }
         .task {
             if let syncPlay {
