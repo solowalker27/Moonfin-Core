@@ -711,7 +711,7 @@ struct QueuePlayerView: View {
             switch result {
             case .ordinary(var tracks), .jellyfinHLSAudio(_, var tracks):
                 var restoresSeriesTracks = confirmsJellyfinStop
-                #if os(tvOS)
+                #if os(iOS) || os(tvOS)
                 if confirmsJellyfinStop, picked.trackSelection?.isExplicit != true,
                    case .jellyfinHLSAudio(let audio, _) = result,
                    let selection = JellyfinSeriesAudioChoices.hlsEpisodeSelection(

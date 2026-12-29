@@ -421,6 +421,7 @@ def main():
     parser.add_argument("--tv-next-episode", action="store_true", help="Verify Episode HLS audio carries through Apple TV Next Up.")
     parser.add_argument("--iphone-next-episode", action="store_true", help="Verify Episode HLS audio carries through iPhone Next Up.")
     parser.add_argument("--tv-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the Apple TV Episodes picker.")
+    parser.add_argument("--iphone-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the iPhone Episodes picker.")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
@@ -441,11 +442,14 @@ def main():
         parser.error("--iphone-next-episode requires iphone and subtitles Off in place of --iphone-episode")
     if args.tv_episodes_picker and (args.platform != "tvos" or args.caption_srt or args.tv_episode or args.tv_next_episode):
         parser.error("--tv-episodes-picker requires tvos and subtitles Off in place of other Episode modes")
-    successor = args.tv_next_episode or args.iphone_next_episode or args.tv_episodes_picker
+    if args.iphone_episodes_picker and (args.platform != "iphone" or args.caption_srt or args.iphone_episode or args.iphone_next_episode):
+        parser.error("--iphone-episodes-picker requires iphone and subtitles Off in place of other Episode modes")
+    episode_picker = args.tv_episodes_picker or args.iphone_episodes_picker
+    successor = args.tv_next_episode or args.iphone_next_episode or episode_picker
     if args.mode in {"release-refused", "ambiguous"} and not successor:
         parser.error(f"{args.mode} requires a successor Episode fixture")
-    if args.mode == "close-held" and not args.tv_episodes_picker:
-        parser.error("close-held requires --tv-episodes-picker")
+    if args.mode == "close-held" and not episode_picker:
+        parser.error("close-held requires an Episodes picker fixture")
     ambiguous = args.mode == "ambiguous"
     episode = args.iphone_episode or args.tv_episode or successor
     if args.result_bundle.exists():
@@ -508,7 +512,9 @@ def main():
                     env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_AUDIO"] = args.mode
                     if args.caption_srt:
                         env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] = "1"
-                if args.iphone_episode or args.iphone_next_episode:
+                if args.iphone_episodes_picker:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] = "1"
+                if args.iphone_episode or args.iphone_next_episode or args.iphone_episodes_picker:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
                 tests = (IPHONE_TEST,) if iphone else (SEED, TEST)

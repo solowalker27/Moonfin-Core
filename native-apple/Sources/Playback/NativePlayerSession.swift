@@ -2228,17 +2228,19 @@ final class NativePlayerSession {
                 subtitle: finishedReport?.jellyfinPrimarySubtitle
                     ?? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: true)
             )
-            #if os(tvOS)
+            #if os(iOS) || os(tvOS)
             let hlsAudio = activeJellyfinHLSAudioForHandoff()
+            #endif
+            #if os(iOS)
+            let requiresEncoderRelease = embedded != nil || hlsAudio != nil
+            #elseif os(tvOS)
             let requiresEncoderRelease = hlsAudio != nil
-            #elseif os(iOS)
-            let requiresEncoderRelease = embedded != nil
             #else
             let requiresEncoderRelease = false
             #endif
             switch await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: requiresEncoderRelease) {
             case .stopped:
-                #if os(tvOS)
+                #if os(iOS) || os(tvOS)
                 if let hlsAudio { return .jellyfinHLSAudio(hlsAudio, fallback: tracks) }
                 #endif
                 return .ordinary(tracks)

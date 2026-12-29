@@ -1939,6 +1939,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         continueAfterFailure = false
         let activeSRT = environment["MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] == "1"
+        let manualPick = environment["MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] == "1"
         struct Episode: Decodable {
             struct Successor: Decodable {
                 let item: String
@@ -2235,37 +2236,129 @@ final class PlaybackInformationUITests: XCTestCase {
                     && (canonicalID(event.item) == canonicalID(next.item) || event.source.map(canonicalID) == canonicalID(next.source))
             }
             XCTAssertEqual(next.item, episode.sibling)
-            PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
-            let terminal = try await wait("The Japanese original Episode must naturally finish at its exact source end.",
-                                          timeout: .seconds(42)) {
+            let originalClock: Int64
+            if manualPick {
+                let beforeBrowsing = try await receipt()
+                originalClock = try XCTUnwrap(beforeBrowsing.events.last {
+                    exact($0, in: active) && ($0.event == "progress" || $0.event == "start") && $0.paused == true
+                }?.ticks)
+                XCTAssertLessThan(originalClock, next.originalEnd)
+                let picker = app.buttons["playback.episodes.open"].firstMatch
+                let currentRow = app.buttons["playback.episodes.item." + item].firstMatch
+                let successorRow = app.buttons["playback.episodes.item." + next.item].firstMatch
+                func openEpisodes() {
+                    reveal(picker, message: "Native Episodes must remain reachable on the paused Japanese rendition.")
+                    tap(picker.frame, in: app)
+                    XCTAssertTrue(currentRow.waitForExistence(timeout: 10), app.debugDescription)
+                    XCTAssertTrue(successorRow.waitForExistence(timeout: 8) && successorRow.isHittable, app.debugDescription)
+                }
+                openEpisodes()
+                let done = app.navigationBars["Episodes"].buttons["Done"].firstMatch
+                XCTAssertTrue(done.waitForExistence(timeout: 6) && done.isHittable)
+                done.tap()
+                XCTAssertTrue(currentRow.waitForNonExistence(timeout: 8))
+                let cancelled = try await receipt()
+                XCTAssertFalse(cancelled.events.dropFirst(beforeBrowsing.events.count).contains {
+                    $0.event == "stop" || $0.event == "stopPending" || $0.event == "encoderRelease" || $0.item == next.item
+                })
+                XCTAssertEqual(cancelled.events.last {
+                    exact($0, in: active) && ($0.event == "progress" || $0.event == "start")
+                }?.ticks, originalClock)
+                reveal(audio, message: "Cancel must return to the original Japanese audio control.")
+                XCTAssertTrue((audio.value as? String)?.contains("Japanese") == true)
+                XCTAssertTrue(resume.exists)
+                openEpisodes()
+                attach(app.screenshot(), named: "Exact iPhone HLS manual Episodes picker")
+                successorRow.tap()
+            } else {
+                originalClock = next.originalEnd
+                PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+                _ = try await wait("The Japanese original Episode must naturally finish at its exact source end.",
+                                   timeout: .seconds(42)) {
+                    $0.events.contains { $0.event == "stopPending" && exact($0, in: active) }
+                }
+                let playNext = app.buttons["playback.next-up.play"].firstMatch
+                XCTAssertTrue(playNext.waitForExistence(timeout: 10) && playNext.isHittable, app.debugDescription)
+                XCTAssertTrue(playNext.label.contains(next.title) || app.staticTexts[next.title].firstMatch.exists)
+                XCTAssertFalse(app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch.exists)
+                playNext.tap()
+            }
+            let held = try await wait("The exact selected Japanese session must send Stop before the successor can open.") {
                 $0.events.contains { $0.event == "stopPending" && exact($0, in: active) }
             }
-            XCTAssertEqual(terminal.events.last { $0.event == "stopPending" && exact($0, in: active) }?.ticks, next.originalEnd)
-            let playNext = app.buttons["playback.next-up.play"].firstMatch
-            XCTAssertTrue(playNext.waitForExistence(timeout: 10) && playNext.isHittable, app.debugDescription)
-            XCTAssertTrue(playNext.label.contains(next.title) || app.staticTexts[next.title].firstMatch.exists)
-            XCTAssertFalse(app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch.exists)
-            playNext.tap()
-            let held = try await receipt()
+            XCTAssertEqual(held.events.last { $0.event == "stopPending" && exact($0, in: active) }?.ticks, originalClock)
+            let confirmations = held.events.filter { $0.item == next.item || $0.source == next.source }
+            XCTAssertEqual(confirmations.count, manualPick ? 1 : 0)
+            XCTAssertTrue(confirmations.allSatisfy { $0.event == "metadata" && $0.authorized && $0.status == 200 })
             XCTAssertFalse(held.events.contains(where: nextPlaybackEvent), "The successor must remain idle while the exact old Stop is held.")
             XCTAssertFalse(held.events.contains { $0.event == "encoderRelease" && $0.session == active })
+            if mode == "close-held" {
+                await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+                let beforeRelease = try await receipt()
+                XCTAssertFalse(beforeRelease.events.contains { $0.event == "stop" && exact($0, in: active) })
+                _ = try await receipt("release-next", method: "POST")
+                let closed = try await wait("The retired player must still release its exact accepted Stop and encoder once.") {
+                    $0.events.contains { $0.event == "stop" && $0.status == 204 && exact($0, in: active) }
+                        && $0.events.contains { $0.event == "encoderRelease" && $0.session == active && $0.status == 204 && $0.authorized }
+                }
+                XCTAssertEqual(closed.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event), ["metadata"])
+                for event in ["start", "stop", "encoderRelease"] {
+                    XCTAssertEqual(closed.events.filter { $0.event == event }.compactMap(\.session), [original, active])
+                }
+                XCTAssertEqual(closed.viewerConfigurationWrites, 0)
+                return
+            }
             _ = try await receipt("release-next", method: "POST")
 
             if mode == "refused" || mode == "release-refused" {
                 let deniedEvent = mode == "refused" ? "stop" : "encoderRelease"
-                let denial = try await wait("The exact terminal session cleanup must be refused by the controlled fixture.") {
+                let denial = try await wait("The exact transitioning session cleanup must be refused by the controlled fixture.") {
                     $0.events.contains { $0.event == deniedEvent && $0.session == active && $0.status == 409 && $0.authorized }
                 }
                 XCTAssertFalse(denial.events.contains(where: nextPlaybackEvent))
                 let alert = app.alerts["Playback Unavailable"].firstMatch
                 XCTAssertTrue(alert.waitForExistence(timeout: 10), app.debugDescription)
-                alert.buttons["Close Player"].tap()
-                XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
-                let closed = try await receipt()
+                let retainsOriginal = manualPick && mode == "refused"
+                alert.buttons[retainsOriginal ? "OK" : "Close Player"].tap()
+                let closed: Receipt
+                if retainsOriginal {
+                    XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
+                    let retained = try await receipt()
+                    XCTAssertTrue(signal(880, in: retained, session: active))
+                    XCTAssertFalse(retained.events.contains { $0.event == "encoderRelease" && $0.session == active })
+                    XCTAssertEqual(retained.events.last {
+                        exact($0, in: active) && ($0.event == "progress" || $0.event == "start")
+                    }?.ticks, originalClock)
+                    PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
+                    let moving = try await wait("Native Play must retain the exact original source after refusal.") {
+                        $0.events.dropFirst(retained.events.count).contains {
+                            $0.event == "progress" && exact($0, in: active) && $0.paused == false && ($0.ticks ?? 0) > originalClock
+                        }
+                    }
+                    PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+                    _ = try await wait("The retained source must pause after advancing and before native Close.") {
+                        $0.events.dropFirst(moving.events.count).contains {
+                            $0.event == "progress" && exact($0, in: active) && $0.paused == true && ($0.ticks ?? 0) > originalClock
+                        }
+                    }
+                    await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
+                    closed = try await wait("Close accepts one final Stop and releases the retained original encoder.") {
+                        $0.events.contains { $0.event == "stop" && $0.status == 204 && exact($0, in: active) }
+                            && $0.events.contains { $0.event == "encoderRelease" && $0.session == active && $0.status == 204 && $0.authorized }
+                    }
+                } else {
+                    XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+                    closed = try await receipt()
+                }
                 XCTAssertEqual(closed.events.filter { $0.event == "start" }.compactMap(\.session), [original, active])
                 XCTAssertFalse(closed.events.contains(where: nextPlaybackEvent))
                 XCTAssertEqual(closed.events.filter { $0.event == "stop" && $0.session == active }.map(\.status),
-                               [mode == "refused" ? 409 : 204])
+                               retainsOriginal ? [409, 204] : [mode == "refused" ? 409 : 204])
+                if manualPick {
+                    XCTAssertEqual(closed.events.filter { $0.item == next.item || $0.source == next.source }.map(\.event), ["metadata"])
+                    XCTAssertEqual(closed.events.filter { $0.event == "encoderRelease" && $0.session == active }.map(\.status),
+                                   [mode == "release-refused" ? 409 : 204])
+                }
                 XCTAssertEqual(closed.viewerConfigurationWrites, 0)
                 return
             }
@@ -2284,7 +2377,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let frequency = try XCTUnwrap(delivered.signals.first { $0.session == nextSession && $0.source == next.source }?.frequency)
             let ambiguous = mode == "ambiguous"
             XCTAssertEqual(Double(frequency), ambiguous ? 520 : 960, accuracy: 35,
-                           "The iPhone terminal Next Up must carry the exact mapped HLS audio, or retain default English for ambiguous metadata.")
+                           "The exact iPhone Episode transition must carry the mapped HLS audio, or retain default English for ambiguous metadata.")
             let stopped = try XCTUnwrap(delivered.events.firstIndex {
                 $0.event == "stop" && $0.status == 204 && exact($0, in: active)
             })
@@ -2300,7 +2393,8 @@ final class PlaybackInformationUITests: XCTestCase {
             let verifiedMetadata = try XCTUnwrap(delivered.events.firstIndex {
                 $0.event == "metadata" && $0.item == next.item && $0.authorized && $0.status == 200
             })
-            XCTAssertLessThan(released, verifiedMetadata)
+            if manualPick { XCTAssertLessThan(verifiedMetadata, stopped) }
+            else { XCTAssertLessThan(released, verifiedMetadata) }
             XCTAssertTrue(delivered.events.contains {
                 $0.event == "negotiate" && $0.item == next.item && $0.source == next.source && $0.authorized
                     && $0.requestedAudioIndex == next.audioIndex && $0.requestedSubtitleIndex == -1 && $0.status == 200
@@ -2320,10 +2414,16 @@ final class PlaybackInformationUITests: XCTestCase {
             reveal(audio, message: "The successor must offer the native exact-source audio action.")
             XCTAssertTrue((audio.value as? String)?.contains(ambiguous ? "English" : "Japanese") == true)
             XCTAssertFalse(app.staticTexts["playback.subtitleText"].exists)
-            attach(app.screenshot(), named: "Exact iPhone Next Up HLS successor")
+            attach(app.screenshot(), named: manualPick ? "Exact iPhone manual HLS successor" : "Exact iPhone Next Up HLS successor")
             PlaybackChromeUITests.tapNativeTransport(resume, until: pause, in: app)
-            _ = try await wait("Native Play resumes the same successor and its exact source clock.") {
+            let resumed = try await wait("Native Play resumes the same successor and its exact source clock.") {
                 $0.events.dropFirst(pausedNext.events.count).contains { nextProgress($0) && $0.paused == false && ($0.ticks ?? 0) > pausedAt }
+            }
+            if manualPick {
+                PlaybackChromeUITests.tapNativeTransport(pause, until: resume, in: app)
+                _ = try await wait("The moving successor must pause on the same advanced source before native Close.") {
+                    $0.events.dropFirst(resumed.events.count).contains { nextProgress($0) && $0.paused == true && ($0.ticks ?? 0) > pausedAt }
+                }
             }
             await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
             let final = try await wait("Close must retire the exact successor and only its own encoder.") {
