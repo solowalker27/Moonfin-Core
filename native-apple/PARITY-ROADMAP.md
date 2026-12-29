@@ -12,14 +12,16 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
-| Jellyfin Apple TV Series Library card actions | Audit pinned Series actions and reuse verified native next-episode and mutation routes | Verify exact episode, Series writes, Siri return and authorized playlist behavior. |
-| Jellyfin Apple TV standalone Guide Record Series | Reuse the verified three iPhone episode choices and Siri focus | Verify one exact rule per choice, fresh Guide status, and one Menu back to the same airing. |
+| Jellyfin Apple TV Series Library card actions | Reuse verified native next-episode, Favorite and watched routes | Verify exact episode, Series writes and Siri return. Track playlist expansion separately. |
+| Jellyfin iPhone standalone Guide Record the current airing | Audit Record Now and the existing Complete Showing choices | Verify the exact active recording and fresh Guide status after one accepted request. |
 | Jellyfin Movie Direct Play with explicit AAC and text captions | Audit exact embedded MOV_TEXT and authorized external SRT selection on iPhone and Apple TV | Verify selected audio and text cue at original EDL, with safe exact fallback. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
 At the start of each slice, add its scope, owner and acceptance checks to the active table. At handoff, record the pushed commit, verification and disposal of owned test resources in the inventory and move the active row to its successor. Leave unverified items open. Write feature tests first, finish the scoped feature set, then run one focused batch covering affected behavior. Reuse signed results for equivalent, unchanged code paths. Include playback regressions when a change can affect playback. Compile each affected Apple platform when a shared change calls platform-specific APIs. Reserve full suites for broad changes or platform checkpoints. Use an exact branch snapshot for test runs and verify the checked-in [simslim profile](Integration/README.md#simulator-background-services) for each dedicated test simulator before testing and before retirement. Keep signed receipts and patches needed to reproduce the result.
 
 ## Completed slices
+
+- Jellyfin Apple TV standalone Guide Record Series, `9cdc0d0a3`. Two signed stock checks verified all three episode choices, one exact rule per choice, fresh selected airing and Guide status, and one Siri Remote Menu press back to the same airing. Refused access and dismissal made no writes. The existing one-time timer and unrelated schedules stayed intact. Dedicated resources were retired.
 
 - Jellyfin iPhone Movie Library context actions, `b4f67590d`. Signed stock verified grid Resume at 18 seconds, filtered list Play from zero, two accepted Stops, four exact Favorite and watched writes, and one confirmed private playlist addition. Dismissal made no write, and playback and Details returned to the same library and search. Only the affected selector was repeated after fixture setup and Close assertions were corrected. Dedicated resources were retired.
 
@@ -872,6 +874,8 @@ Exit when the top playback routes pass signed iPhone tests and the stock media c
 - [ ] Close catalog and detail differences. Audit Jellyfin sorting and filters, ordinary library and playlist actions, review integrations, additional title and People actions, and physical Voice Search. Preserve stable pagination and exact title, source and account identity.
 - [ ] Broaden Discover, Requests and Calendar. Verify remaining server slider types, advanced Calendar options, Seerr administration, issue notifications and terminated-app notification actions. Cover physical notification delivery and exact deep links.
 - [ ] Finish multi-device viewing and remote control. Reproduce any Jellyfin SyncPlay reconnect failure, verify Jellyfin in-player controls and companions on separate devices, and expand authorized remote navigation. Include drift, interrupted playback, late join and authority changes.
+
+- [ ] Verify Jellyfin Series Add to Playlist as a complete episode expansion. Stock Jellyfin 12.4 stores the selected Series as its ordered episodes. Cover exact authorized membership, order and already-present episodes before enabling the Series action in native catalog menus.
 
 Exit with signed navigation and accessibility proof across provider/account transitions, stock sessions for provider-dependent changes, and matched fixture or device proof for external integrations.
 
