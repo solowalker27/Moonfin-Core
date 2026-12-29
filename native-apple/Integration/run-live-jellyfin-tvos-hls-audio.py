@@ -4,6 +4,7 @@
 import argparse
 from array import array
 from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
@@ -18,6 +19,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import sleep
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from zipfile import ZipFile
 
 NATIVE = Path(__file__).resolve().parents[1]
 DIAGNOSTICS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-playback-info.py"))
@@ -42,16 +44,21 @@ TEST = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVChoose
 IPHONE_TEST = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneSwitchesHLSAudioOnTheSelectedEdition"
 ENGLISH = ("eng", "English", "default")
 JAPANESE = ("jpn", "Japanese", "0")
+EARLY_CREDITS = (18, 36)
+CHAPTER_SEGMENTS_SHA256 = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d70e4aae5337"
 
 
 def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *, seconds=96,
-              tracks=(ENGLISH, JAPANESE), bitmaps=()):
+              tracks=(ENGLISH, JAPANESE), bitmaps=(), chapters=None):
     assert len(tones) == len(tracks)
+    chapter_input = ["-f", "ffmetadata", "-i", str(chapters)] if chapters else []
+    chapter_map = ["-map_chapters", str(1 + len(tones) + len(bitmaps))] if chapters else []
     subprocess.run([
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "2",
         "-f", "lavfi", "-i", f"color=c=navy:s=640x360:r=24:d={seconds}",
         *(value for tone in tones for value in ("-f", "lavfi", "-i", f"sine=frequency={tone}:duration={seconds}")),
         *(value for path, _, _ in bitmaps for value in ("-f", "sup", "-i", str(path))),
+        *chapter_input,
         "-map", "0:v:0",
         *(value for number in range(1, len(tones) + 1) for value in ("-map", f"{number}:a:0")),
         *(value for index, (_, title, disposition) in enumerate(bitmaps) for value in (
@@ -62,6 +69,7 @@ def write_cut(stem, tones, nfo, edl, text="Caption decoy", end="00:00:36,000", *
             f"-metadata:s:a:{index}", f"language={language}", f"-metadata:s:a:{index}", f"title={name} Signal",
             f"-disposition:a:{index}", disposition,
         )),
+        *chapter_map,
         "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "copy",
         str(stem.with_suffix(".mkv")),
     ], check=True)
@@ -99,13 +107,35 @@ def create_media(root, with_srt=False, *, with_pgs=False):
                   bitmaps=bitmaps.get(edition, ()))
 
 
-def create_episode_media(root, *, next_episode=False, ambiguous=False, ambiguous_bitmap=False, with_srt=False, with_pgs=False):
+def create_episode_media(root, *, next_episode=False, ambiguous=False, ambiguous_bitmap=False, with_srt=False,
+                         with_pgs=False, early_credits=False):
     show = root / "media" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
     (show / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title></tvshow>\n")
     (season / "season.nfo").write_text("<season><seasonnumber>1</seasonnumber></season>\n")
     bitmaps = write_switch_bitmaps(root) if with_pgs else {}
+    chapters = None
+    if early_credits:
+        chapters = root / "credits.ffmetadata"
+        start, end = (seconds * 1000 for seconds in EARLY_CREDITS)
+        chapters.write_text(f""";FFMETADATA1
+[CHAPTER]
+TIMEBASE=1/1000
+START=0
+END={start}
+title=Main Episode
+[CHAPTER]
+TIMEBASE=1/1000
+START={start}
+END={end}
+title=Credits
+[CHAPTER]
+TIMEBASE=1/1000
+START={end}
+END=96000
+title=Epilogue
+""")
     successor_bitmaps = ()
     if with_pgs and next_episode:
         write_bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
@@ -133,8 +163,10 @@ def create_episode_media(root, *, next_episode=False, ambiguous=False, ambiguous
         else:
             text = (CAPTION if cut == EDITION else DECOY_CAPTION) if with_srt else "Caption decoy"
             end = "00:00:13,000" if with_srt else "00:00:36,000"
-            write_cut(stem, tones, nfo, edl, text, end, seconds=30 if next_episode else 96,
-                      bitmaps=bitmaps.get(cut, ()))
+            selected_chapters = chapters if cut == EDITION else None
+            seconds = 30 if next_episode and not selected_chapters else 96
+            write_cut(stem, tones, nfo, edl, text, end, seconds=seconds,
+                      bitmaps=bitmaps.get(cut, ()), chapters=selected_chapters)
 
 
 def exact_episode(viewer, owner, admin):
@@ -172,7 +204,7 @@ def exact_episode(viewer, owner, admin):
 
 
 def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_episode=False, ambiguous=False,
-            ambiguous_bitmap=False):
+            ambiguous_bitmap=False, early_credits=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
@@ -284,6 +316,19 @@ def prepare(address, with_srt=False, *, with_pgs=False, episode=False, next_epis
             assert len(original_bitmaps | {extract(successor["Id"], next_source, track)
                                            for track in (*next_bitmaps, next_forced)}) == 4 + len(next_bitmaps)
             scope["next"]["bitmapIndex"] = None if ambiguous_bitmap else next_bitmaps[0]["Index"]
+    if early_credits:
+        task = next(entry for entry in admin.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan")
+        admin.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
+        for _ in range(45):
+            segments = viewer.request(f"/MediaSegments/{item['Id']}")["Items"]
+            credits = next((segment for segment in segments if segment["Type"] == "Outro"), None)
+            if credits:
+                break
+            sleep(1)
+        else:
+            raise RuntimeError("The authenticated stock Chapter Segments provider did not publish Credits.")
+        assert (credits["StartTicks"], credits["EndTicks"]) == tuple(seconds * 10_000_000 for seconds in EARLY_CREDITS)
+        scope["creditsStart"], scope["creditsEnd"] = credits["StartTicks"], credits["EndTicks"]
     library, = [row["Id"] for row in viewer.request(f"/Users/{owner}/Views")["Items"] if row["Name"] == LIBRARY]
     return {"owner": owner, "library": library, "item": item["Id"], "source": source["Id"],
             "edition": source["Name"], "decoy": decoy["Id"], "audio": [track["Index"] for track in audio],
@@ -308,10 +353,14 @@ def frequency(segment):
 
 class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
     def exchange(self):
-        if urlsplit(self.path).path == "/fixture/release-next":
+        route = urlsplit(self.path).path
+        if route in {"/fixture/release-next", "/fixture/release-next-encoder"}:
             if self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
                 return self.reply(404)
-            self.server.released_next.set()
+            release = self.server.released_next if route == "/fixture/release-next" else self.server.released_next_encoder
+            if release is None:
+                return self.reply(404)
+            release.set()
             with self.server.lock:
                 body = json.dumps(self.server.receipt).encode()
             return self.reply(200, body)
@@ -330,14 +379,20 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
         exact_plan = self.command == "POST" and path == f"/Items/{self.server.fixture_item}/PlaybackInfo"
         self.mismatches_caption = (self.server.mode == "mismatched-caption" and exact_plan and body and self.authorized(query)
                                    and json.loads(body).get("AudioStreamIndex") == self.server.stock["audio"][1])
-        if (self.server.mode == "release-refused" and self.command == "DELETE"
-                and path == "/Videos/ActiveEncodings" and self.authorized(query)):
+        if (self.command == "DELETE" and path == "/Videos/ActiveEncodings" and self.authorized(query)
+                and (self.server.mode == "release-refused" or self.server.released_next_encoder is not None)):
             with self.server.lock:
                 terminal_session = self.server.next_stop_session
-            refuses_release = terminal_session is not None and terminal_session == query.get("playsessionid")
-            if refuses_release:
-                self.observe_response(path, query, body, 409)
-                return 409
+            if terminal_session is not None and terminal_session == query.get("playsessionid"):
+                release = self.server.released_next_encoder
+                if release is not None:
+                    with self.server.lock:
+                        stopped = next(row for row in self.server.receipt["events"]
+                                       if row["event"] == "stop" and row["session"] == terminal_session and row["status"] == 204)
+                        self.server.receipt["events"].append(dict(stopped, event="encoderPending"))
+                if self.server.mode == "release-refused" or (release is not None and not release.wait(timeout=25)):
+                    self.observe_response(path, query, body, 409)
+                    return 409
         if (self.server.mode in {"held", "refused", "release-refused", "ambiguous", "ambiguous-bitmap", "close-held"}
                 and path == "/Sessions/Playing/Stopped"
                 and body and self.authorized(query)):
@@ -378,6 +433,12 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
         if self.command in {"POST", "PATCH"} and path.lower().startswith("/users/") and path.lower().endswith("/configuration"):
             with self.server.lock:
                 self.server.receipt["viewerConfigurationWrites"] += 1
+        if self.server.released_next_encoder is not None and self.command == "GET" and path.startswith("/MediaSegments/"):
+            with self.server.lock:
+                self.server.receipt["events"].append({
+                    "event": "segments", "item": path.rsplit("/", 1)[-1], "status": status,
+                    "authorized": self.authorized(query),
+                })
         if (successor := self.server.stock.get("next")) and self.command == "GET":
             if path == f"/Users/{self.server.viewer_id}/Items/{successor['item']}":
                 with self.server.lock:
@@ -509,6 +570,9 @@ def main():
     parser.add_argument("--iphone-next-episode", action="store_true", help="Verify Episode HLS audio carries through iPhone Next Up.")
     parser.add_argument("--iphone-terminal-autoplay", action="store_true",
                         help="Use the native terminal countdown for iPhone HLS audio and embedded PGS.")
+    parser.add_argument("--chapter-segments", type=Path,
+                        help="Use the pinned Chapter Segments archive to exercise the early iPhone Credits offer.")
+    parser.add_argument("--iphone-credits-autoplay", action="store_true", help="Use the native iPhone Credits countdown.")
     parser.add_argument("--tv-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the Apple TV Episodes picker.")
     parser.add_argument("--iphone-episodes-picker", action="store_true", help="Verify Episode HLS audio carries through the iPhone Episodes picker.")
     parser.add_argument("--plugin-build", type=Path, required=True)
@@ -527,6 +591,14 @@ def main():
         parser.error("--iphone-caption-pgs requires the iPhone HLS fixture")
     if args.iphone_terminal_autoplay and not (args.iphone_next_episode and args.iphone_caption_pgs):
         parser.error("--iphone-terminal-autoplay requires --iphone-next-episode and --iphone-caption-pgs")
+    early_credits = args.chapter_segments is not None
+    if early_credits and not (args.platform == "iphone" and args.iphone_next_episode and args.iphone_caption_pgs
+                             and not args.iphone_terminal_autoplay):
+        parser.error("--chapter-segments requires the iPhone early Next Up fixture with embedded PGS")
+    if args.iphone_credits_autoplay and not early_credits:
+        parser.error("--iphone-credits-autoplay requires --chapter-segments")
+    if early_credits and sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA256:
+        parser.error("Use the official ABI 12 Chapter Segments Provider 5.0.0.0 archive.")
     with_pgs = args.tv_caption_pgs or args.iphone_caption_pgs
     if args.mode == "mismatched-caption" and not (args.caption_srt or with_pgs):
         parser.error("mismatched-caption requires an SRT or embedded PGS fixture")
@@ -559,10 +631,17 @@ def main():
         root = Path(temp)
         if episode:
             create_episode_media(root, next_episode=successor, ambiguous=ambiguous,
-                                 ambiguous_bitmap=ambiguous_bitmap, with_srt=args.caption_srt, with_pgs=with_pgs)
+                                 ambiguous_bitmap=ambiguous_bitmap, with_srt=args.caption_srt, with_pgs=with_pgs,
+                                 early_credits=early_credits)
         else:
             create_media(root, args.caption_srt, with_pgs=with_pgs)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
+        if early_credits:
+            plugin = root / "config/plugins/Chapter Segments"
+            plugin.mkdir()
+            with ZipFile(args.chapter_segments) as archive:
+                for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
+                    (plugin / name).write_bytes(archive.read(name))
         (root / "cache").mkdir()
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
@@ -574,8 +653,10 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, args.caption_srt, with_pgs=with_pgs,
                                       episode=episode, next_episode=successor, ambiguous=ambiguous,
-                                      ambiguous_bitmap=ambiguous_bitmap)
+                                      ambiguous_bitmap=ambiguous_bitmap, early_credits=early_credits)
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
+            if early_credits:
+                print("Stock Chapter Segments published the authenticated original Outro.", flush=True)
             if args.caption_srt:
                 print("The ordinary viewer could read the exact edition's external SRT cue.", flush=True)
             if with_pgs:
@@ -585,11 +666,14 @@ def main():
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
                 relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
                 relay.lock, relay.released, relay.released_next = Lock(), Event(), Event()
+                relay.released_next_encoder = Event() if early_credits else None
                 relay.stock, relay.mode, relay.samples = stock, args.mode, samples
                 relay.sampled = set()
                 episode_scope = {key: stock[key] for key in ("title", "series", "season", "sibling", "decoy", "startTicks")} if episode else None
                 if successor:
                     episode_scope["next"] = stock["next"]
+                if early_credits:
+                    episode_scope.update(creditsStart=stock["creditsStart"], creditsEnd=stock["creditsEnd"])
                 relay.receipt = {"events": [], "plans": [], "playlists": [], "signals": [], "sampleErrors": [],
                                  "audioIndices": stock["audio"], "caption": stock["caption"], "bitmap": stock["bitmap"],
                                  "episode": episode_scope, "mismatchedCaptions": 0,
@@ -625,6 +709,8 @@ def main():
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] = "1"
                 if args.iphone_terminal_autoplay:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_TERMINAL_AUTOPLAY"] = "1"
+                if args.iphone_credits_autoplay:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_HLS_CREDITS_AUTOPLAY"] = "1"
                 if args.iphone_episode or args.iphone_next_episode or args.iphone_episodes_picker:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
@@ -646,6 +732,8 @@ def main():
                         relay.closing = True
                     relay.released.set()
                     relay.released_next.set()
+                    if relay.released_next_encoder is not None:
+                        relay.released_next_encoder.set()
                     relay.shutdown()
                     thread.join()
                     samples.shutdown(wait=True)

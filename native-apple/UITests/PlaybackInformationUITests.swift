@@ -2426,8 +2426,8 @@ final class PlaybackInformationUITests: XCTestCase {
         let activeSRT = environment["MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] == "1"
         let activePGS = environment["MOONFIN_IPHONE_JELLYFIN_HLS_PGS"] == "1"
         let manualPick = environment["MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] == "1"
-        let terminalAutoplay = environment["MOONFIN_IPHONE_HLS_TERMINAL_AUTOPLAY"] == "1"
-        let terminalTimeout = 9
+        let autoplay = environment["MOONFIN_IPHONE_HLS_TERMINAL_AUTOPLAY"] == "1"
+            || environment["MOONFIN_IPHONE_HLS_CREDITS_AUTOPLAY"] == "1"
         struct Episode: Decodable {
             struct Successor: Decodable {
                 let item: String
@@ -2446,11 +2446,15 @@ final class PlaybackInformationUITests: XCTestCase {
             let decoy: String
             let startTicks: Int64
             let next: Successor?
+            let creditsStart: Int64?
+            let creditsEnd: Int64?
         }
         let episode = try environment["MOONFIN_IPHONE_HLS_AUDIO_EPISODE"].map {
             try JSONDecoder().decode(Episode.self, from: Data($0.utf8))
         }
         let episodeCaption = episode != nil && (activeSRT || activePGS)
+        let earlyCredits = episode?.creditsStart != nil
+        let timeoutSeconds = earlyCredits ? 15 : 9
         let expectsReplacement = mode == "held" || episode?.next != nil
         struct Receipt: Decodable {
             struct Signal: Decodable {
@@ -2519,10 +2523,12 @@ final class PlaybackInformationUITests: XCTestCase {
                                "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "2000000",
                                "-playback.skipForwardSeconds", "10"]
         if episode?.next != nil {
-            app.launchArguments += ["-autoplayNextEpisode", terminalAutoplay ? "YES" : "NO",
-                                    "-playback.nextUpTimeout", terminalAutoplay ? String(terminalTimeout * 1_000) : "0",
-                                    "-playback.nextUpDisplay", "extended", "-replace_skip_outro_with_next_up", "NO"]
-            if terminalAutoplay { app.launchArguments += ["-playback.mediaSegmentCountdown", "both"] }
+            app.launchArguments += ["-autoplayNextEpisode", autoplay ? "YES" : "NO",
+                                    "-playback.nextUpTimeout", autoplay ? String(timeoutSeconds * 1_000) : "0",
+                                    "-playback.nextUpDisplay", "extended",
+                                    "-replace_skip_outro_with_next_up", earlyCredits ? "YES" : "NO"]
+            if autoplay { app.launchArguments += ["-playback.mediaSegmentCountdown", "both"] }
+            if earlyCredits { app.launchArguments += ["-siloMediaSegmentActions", "intro:askToSkip,outro:askToSkip"] }
         }
         app.launch()
         defer { app.terminate() }
@@ -2812,18 +2818,41 @@ final class PlaybackInformationUITests: XCTestCase {
             } else {
                 originalClock = next.originalEnd
                 toggleTransport(from: resume, to: pause)
-                _ = try await wait("The Japanese original Episode must naturally finish at its exact source end.",
-                                   timeout: .seconds(42)) {
-                    $0.events.contains { $0.event == "stopPending" && exact($0, in: active) }
-                }
                 let playNext = app.buttons["playback.next-up.play"].firstMatch
-                XCTAssertTrue(playNext.waitForExistence(timeout: 10) && playNext.isHittable, app.debugDescription)
+                if let creditsStart = episode.creditsStart, let creditsEnd = episode.creditsEnd {
+                    _ = try await wait("Stock must provide an authenticated Outro for the exact original Episode.") {
+                        $0.events.contains { $0.event == "segments" && $0.item == item && $0.authorized && $0.status == 200 }
+                    }
+                    XCTAssertTrue(playNext.waitForExistence(timeout: 23), app.debugDescription)
+                    XCTAssertFalse(app.buttons["Skip Credits"].firstMatch.exists)
+                    let beforePause = try await receipt().events.count
+                    toggleTransport(from: pause, to: resume)
+                    let credits = try await wait("Native Pause must hold the exact Japanese source inside its playable Credits.") {
+                        $0.events.dropFirst(beforePause).contains { $0.event == "progress" && exact($0, in: active)
+                            && $0.paused == true && (creditsStart..<creditsEnd).contains($0.ticks ?? -1) }
+                    }
+                    let clock = try XCTUnwrap(credits.events.last {
+                        $0.event == "progress" && exact($0, in: active) && $0.paused == true
+                    }?.ticks)
+                    XCTAssertLessThan(clock, originalClock)
+                    XCTAssertFalse(credits.events.contains { $0.event.hasPrefix("stop") && $0.session == active })
+                    XCTAssertFalse(credits.events.contains { $0.item == next.item || $0.source == next.source })
+                    try await assertExternalPGSPixels(.green, in: app, stage: "original Japanese episode paused during Credits")
+                    print("The original Episode paused in its authenticated Outro at source ticks \(clock).")
+                } else {
+                    _ = try await wait("The Japanese original Episode must naturally finish at its exact source end.",
+                                       timeout: .seconds(42)) {
+                        $0.events.contains { $0.event == "stopPending" && exact($0, in: active) }
+                    }
+                    XCTAssertTrue(playNext.waitForExistence(timeout: 10), app.debugDescription)
+                }
+                XCTAssertTrue(playNext.isHittable, app.debugDescription)
                 XCTAssertTrue(playNext.label.contains(next.title) || app.staticTexts[next.title].firstMatch.exists)
                 let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
-                if terminalAutoplay {
+                if autoplay {
                     XCTAssertTrue(countdown.waitForExistence(timeout: 4), app.debugDescription)
                     let remaining = try XCTUnwrap(countdown.label.split(separator: ":").last.flatMap { Int($0) })
-                    XCTAssertTrue((1...terminalTimeout).contains(remaining), countdown.label)
+                    XCTAssertTrue((1...timeoutSeconds).contains(remaining), countdown.label)
                     try await Task.sleep(for: .seconds(remaining) + .milliseconds(800))
                 } else {
                     XCTAssertFalse(countdown.exists)
@@ -2856,6 +2885,17 @@ final class PlaybackInformationUITests: XCTestCase {
                 return
             }
             _ = try await receipt("release-next", method: "POST")
+            if earlyCredits {
+                let pendingEncoder = try await wait("The exact accepted old Stop must be followed by the held encoder release.") {
+                    $0.events.contains { $0.event == "encoderPending" && exact($0, in: active) }
+                }
+                XCTAssertTrue(pendingEncoder.events.contains {
+                    $0.event == "stop" && exact($0, in: active) && $0.status == 204 && $0.ticks == originalClock
+                })
+                XCTAssertFalse(pendingEncoder.events.contains { $0.event == "encoderRelease" && $0.session == active })
+                XCTAssertFalse(pendingEncoder.events.contains { $0.item == next.item || $0.source == next.source })
+                _ = try await receipt("release-next-encoder", method: "POST")
+            }
 
             if mode == "refused" || mode == "release-refused" {
                 let deniedEvent = mode == "refused" ? "stop" : "encoderRelease"

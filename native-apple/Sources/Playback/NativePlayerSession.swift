@@ -4451,7 +4451,8 @@ final class NativePlayerSession {
         let carriesJellyfinNextUpTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinNextUpTracks()
         finishedJellyfinEmbeddedTracks = carriesJellyfinNextUpTracks ? activeJellyfinEmbeddedPGSTracks() : nil
         #if os(iOS)
-        if trigger == .playbackEnd, case .jellyfinEmbeddedPGS(.some(_)) = finishedJellyfinEmbeddedTracks?.subtitle,
+        if trigger == .playbackEnd || trigger == .creditsNextUp,
+           case .jellyfinEmbeddedPGS(.some(_)) = finishedJellyfinEmbeddedTracks?.subtitle,
            let audio = activeJellyfinHLSAudioForHandoff(requiresEmbeddedPGS: true) {
             finishedJellyfinEmbeddedTracks?.audio = audio
         }
