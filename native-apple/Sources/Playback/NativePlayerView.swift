@@ -345,7 +345,7 @@ struct NativePlayerView: View {
     }
 
     typealias EpisodeStepRetirement = @MainActor () async -> NativePlayerSession.JellyfinQueueRetirement
-    typealias EpisodeStep = (PlaybackEpisodeTrackSelection, @escaping EpisodeStepRetirement) -> Void
+    typealias EpisodeStep = (JellyfinEpisodeStepIntent, @escaping EpisodeStepRetirement) -> Void
 
     struct EpisodeVideoSteps {
         let next: EpisodeStep?
@@ -2251,7 +2251,7 @@ struct NativePlayerView: View {
         case .seek(let position):
             Task { await session.seekFromNavigation(to: position) }
         case .previousOccurrence:
-            steps.previous?(session.directJellyfinEpisodeStepTrackSelection()) {
+            steps.previous?(session.jellyfinEpisodeStepIntent()) {
                 await session.retireJellyfinPlaybackForEpisodeStep()
             }
         }
@@ -2264,7 +2264,7 @@ struct NativePlayerView: View {
         case .seek(let position):
             Task { await session.seekFromNavigation(to: position) }
         case .nextOccurrence:
-            steps.next?(session.directJellyfinEpisodeStepTrackSelection()) {
+            steps.next?(session.jellyfinEpisodeStepIntent()) {
                 await session.retireJellyfinPlaybackForEpisodeStep()
             }
         }

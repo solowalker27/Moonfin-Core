@@ -228,6 +228,12 @@ struct PlaybackServer {
         let explicitCastTrack = selectedTracks.map { ($0.audioIndex ?? -1) >= 0 || $0.subtitles.needsEncoding } ?? false
         let requiresTranscoding = forceTranscoding || (googleCast ? explicitCastTrack : selectedTracks != nil)
         let isJellyfinVideo = request.serverKind == .jellyfin && !request.isAudio && !request.isLive
+        #if os(iOS)
+        let verifiedEpisodeStep = !forceTranscoding && quality == nil ? selectedTracks?.jellyfinEpisodeStepHLS : nil
+        let stripsUnusedSubtitleEncode = jellyfinBitmapSelection == .off || verifiedEpisodeStep != nil
+        #else
+        let stripsUnusedSubtitleEncode = jellyfinBitmapSelection == .off
+        #endif
         let offersOptimizedHLS = !googleCast && isJellyfinVideo && !forceTranscoding && selectedTracks?.subtitles.needsEncoding != true
         let bitrate: Int? = if googleCast {
             ChromecastDeviceProfile.bitrate(request.maxStreamingBitrate)
@@ -387,9 +393,20 @@ struct PlaybackServer {
             query.append(URLQueryItem(name: "AllowVideoStreamCopy", value: "false"))
         }
         if let selectedTracks, !googleCast || requiresTranscoding {
-            try Self.apply(selectedTracks, source: source.id, to: &query)
+            do {
+                try Self.apply(selectedTracks, source: source.id, to: &query)
+            } catch {
+                #if os(iOS)
+                if verifiedEpisodeStep != nil, usesServerEncoder {
+                    let rejected = Stream(url: urlAndMethod.0, sourceID: source.id, sessionID: info.sessionID,
+                                          liveStreamID: nil, runtime: nil, method: urlAndMethod.1, usesServerEncoder: true)
+                    try await releaseRejectedJellyfinHLSEpisodeStep(rejected)
+                }
+                #endif
+                throw error
+            }
         }
-        if jellyfinBitmapSelection == .off, Self.jellyfinSubtitleQuery(in: query).methods == ["encode"] {
+        if stripsUnusedSubtitleEncode, Self.jellyfinSubtitleQuery(in: query).methods == ["encode"] {
             // Jellyfin 12.4 keeps its default Encode method even when no subtitle index is selected.
             query.removeAll { $0.name.caseInsensitiveCompare("SubtitleMethod") == .orderedSame }
         }
@@ -450,6 +467,12 @@ struct PlaybackServer {
             jellyfinBitmapTracks: bitmapTracks,
             jellyfinBitmapSelection: selectedBitmap
         )
+        #if os(iOS)
+        if let verifiedEpisodeStep, info.sources.count != 1 || !matchesJellyfinHLSEpisodeStep(verifiedEpisodeStep, in: resolved) {
+            try await releaseRejectedJellyfinHLSEpisodeStep(resolved)
+            throw Self.selectedTrackFailure
+        }
+        #endif
         #if os(iOS) || os(tvOS)
         let supportsCanonicalSecondarySubRip = request.isMovie || (request.isEpisode && request.episodeContext != nil)
         if !googleCast, supportsCanonicalSecondarySubRip,
@@ -598,6 +621,31 @@ struct PlaybackServer {
             if existing.isEmpty { query.append(field) }
         }
     }
+
+    #if os(iOS)
+    func cleanJellyfinHLSEpisodeStepMenu(in stream: Stream) -> JellyfinHLSAudioMenu? {
+        guard request.isEpisode, request.trackSelection?.subtitles == .off,
+              stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              stream.information?.container == "MKV", stream.information?.video?.codec == "MPEG4",
+              let query = jellyfinHLSQuery(in: stream) else { return nil }
+        let subtitles = Self.jellyfinSubtitleQuery(in: query)
+        guard subtitles.indices == ["-1"], !subtitles.methods.contains("encode") else { return nil }
+        return jellyfinHLSAudio(in: stream)
+    }
+
+    func matchesJellyfinHLSEpisodeStep(_ expected: JellyfinEpisodeStepHLS, in stream: Stream) -> Bool {
+        guard let menu = cleanJellyfinHLSEpisodeStepMenu(in: stream) else { return false }
+        guard let audio = expected.audio else { return true }
+        let offered = menu.tracks.first(where: { $0.id == menu.selected }).flatMap(JellyfinMovieNativeAudio.init)
+        return menu.selected == audio.index && offered == audio && audio.hasUniqueNativeLanguage(in: menu.tracks)
+    }
+
+    private func releaseRejectedJellyfinHLSEpisodeStep(_ stream: Stream) async throws {
+        let released = await Task { await release(stream, requiresAcceptedEncoderRelease: true) }.value
+        try Task.checkCancellation()
+        guard released else { throw PlaybackFailure("Jellyfin did not confirm the unused playback session ended.") }
+    }
+    #endif
 
     #if os(iOS) || os(tvOS)
     func jellyfinHLSAudio(in stream: Stream) -> JellyfinHLSAudioMenu? {

@@ -7411,6 +7411,16 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockIPhoneJellyfinEpisodeStepsCarryExplicitAudioAndPrimaryOff() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false)
+    }
+
+    @MainActor
+    func testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: true)
+    }
+
+    @MainActor
+    private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 let item: String
@@ -7433,13 +7443,19 @@ final class PlaybackInformationUITests: XCTestCase {
                 let method: String?
                 let status: Int
                 let authorized: Bool
+                let audioIndex: Int?
+                let subtitleIndex: Int?
+                let encodesSubtitles: Bool?
+                let alternateGroups: Int?
+                let frequency: Int?
             }
             let transport: [Event]
         }
         let fixture = ProcessInfo.processInfo.environment
+        let fixtureKey = hls ? "MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" : "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let user = fixture["MOONFIN_BROWSE_SEARCH_USER"], let password = fixture["MOONFIN_BROWSE_SEARCH_PASSWORD"],
-              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let payload = fixture["MOONFIN_IPHONE_EPISODE_STEP_CARRY"] else {
+              let key = fixture["MOONFIN_BROWSE_SEARCH_KEY"], let payload = fixture[fixtureKey] else {
             throw XCTSkip("Run with the stock iPhone Episode track carry fixture.")
         }
         continueAfterFailure = false
@@ -7469,14 +7485,14 @@ final class PlaybackInformationUITests: XCTestCase {
             event.authorized && event.item == episode.item && event.source == episode.source && event.session == session
         }
         func start(_ episode: Stock.Episode, ordinal: Int) async throws -> (String, [Receipt.Event]) {
-            let state = try await wait("The exact episode must start Direct Play at its original EDL opening.") {
+            let state = try await wait("The exact Episode must start at its original EDL opening.") {
                 $0.filter { $0.event == "start" }.count == ordinal
             }
             let row = try XCTUnwrap(state.last { $0.event == "start" })
             XCTAssertEqual(row.item, episode.item)
             XCTAssertEqual(row.source, episode.source)
             XCTAssertEqual(row.position, episode.opening)
-            XCTAssertEqual(row.method, "DirectPlay")
+            XCTAssertEqual(row.method, hls ? "Transcode" : "DirectPlay")
             XCTAssertEqual(row.status, 204)
             XCTAssertTrue(row.authorized)
             return (try XCTUnwrap(row.session), state)
@@ -7504,7 +7520,9 @@ final class PlaybackInformationUITests: XCTestCase {
             let audio = reveal("playback.audioTracks")
             XCTAssertTrue((audio.value as? String)?.contains(language) == true, app.debugDescription)
             if primaryOff {
-                XCTAssertEqual(reveal("playback.externalSubtitles").value as? String, "Off", app.debugDescription)
+                if !hls || app.buttons["playback.externalSubtitles"].firstMatch.exists {
+                    XCTAssertEqual(reveal("playback.externalSubtitles").value as? String, "Off", app.debugDescription)
+                }
                 let photo = XCUIScreen.main.screenshot()
                 let recognition = VNRecognizeTextRequest()
                 try VNImageRequestHandler(data: photo.pngRepresentation).perform([recognition])
@@ -7512,6 +7530,19 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertFalse(text.localizedCaseInsensitiveContains("AUTOMATIC CARRIER CAPTION"))
                 attach(photo, named: "iPhone manual Episode step \(language) audio and primary Off")
             }
+        }
+        func verifyRendition(_ episode: Stock.Episode, session: String, index: Int, tone: Int,
+                             requiresCleanFlag: Bool = true) async throws {
+            guard hls else { return }
+            let events = try await wait("Decode actual stock audio from the authorized active HLS rendition.") {
+                $0.contains { $0.event == "pcm" && exact($0, episode, session) }
+            }
+            let signal = try XCTUnwrap(events.first { $0.event == "pcm" && exact($0, episode, session) })
+            XCTAssertEqual(signal.audioIndex, index)
+            XCTAssertEqual(signal.subtitleIndex, -1)
+            if requiresCleanFlag { XCTAssertEqual(signal.encodesSubtitles, false) }
+            XCTAssertEqual(signal.alternateGroups, 0)
+            XCTAssertEqual(Double(try XCTUnwrap(signal.frequency)), Double(tone), accuracy: 35)
         }
         func step(_ label: String) { choose("playback.episodeSteps", label: label) }
         func moveToFinalChapter(_ session: String, after count: Int) async throws -> [Receipt.Event] {
@@ -7529,18 +7560,49 @@ final class PlaybackInformationUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: user, password: password)
-        openStockResultFromSearch(stock.title, item: stock.series, in: app)
-        let play = app.buttons["detail.play-container"].firstMatch
+        let originTitle = hls ? first.title : stock.title
+        openStockResultFromSearch(originTitle, item: hls ? first.item : stock.series, in: app)
+        if hls {
+            let subtitles = app.buttons["detail.subtitles"].firstMatch
+            for _ in 0..<4 where !subtitles.isHittable { app.swipeUp() }
+            XCTAssertTrue(subtitles.isHittable, app.debugDescription)
+            subtitles.tap()
+            let off = app.buttons["Off"].firstMatch
+            XCTAssertTrue(off.waitForExistence(timeout: 8), app.debugDescription)
+            off.tap()
+            XCTAssertEqual(subtitles.value as? String, "Off")
+        }
+        let playIdentifier = hls ? "detail.play" : "detail.play-container"
+        let play = app.buttons[playIdentifier].firstMatch
+        for _ in 0..<4 where !play.isHittable { app.swipeDown() }
         XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
         play.tap()
-        let (original, opening) = try await start(first, ordinal: 1)
-        let paused = try await pause(first, original, after: opening.count)
+        let (initial, opening) = try await start(first, ordinal: 1)
+        let paused = try await pause(first, initial, after: opening.count)
         try verifyTracks("English", primaryOff: false)
+        try await verifyRendition(first, session: initial, index: 1, tone: 440, requiresCleanFlag: false)
         choose("playback.audioTracks", label: "Japanese")
-        choose("playback.externalSubtitles", label: "Off")
+        let original: String
+        let settled: [Receipt.Event]
+        if hls {
+            settled = try await wait("Select the Japanese rendition on the same paused original.") {
+                $0.filter { $0.event == "start" && $0.item == first.item }.count == 2
+            }
+            let selected = try XCTUnwrap(settled.last { $0.event == "start" })
+            original = try XCTUnwrap(selected.session)
+            XCTAssertNotEqual(original, initial)
+            XCTAssertTrue(exact(selected, first, original))
+            XCTAssertEqual(selected.method, "Transcode")
+            XCTAssertEqual(selected.paused, true)
+            try await verifyRendition(first, session: original, index: 2, tone: 720)
+        } else {
+            original = initial
+            settled = paused
+            choose("playback.externalSubtitles", label: "Off")
+        }
         try verifyTracks("Japanese")
-        let chapter = try await moveToFinalChapter(original, after: paused.count)
-        XCTAssertFalse(chapter.contains { $0.event == "stop" || $0.event == "approval" })
+        let chapter = try await moveToFinalChapter(original, after: settled.count)
+        XCTAssertFalse(chapter.dropFirst(settled.count).contains { $0.event == "stop" || $0.event == "approval" })
 
         step("Next")
         let refused = try await wait("Refusal leaves the explicit tracks and exact original active.") {
@@ -7559,39 +7621,60 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertFalse(held.contains { $0.item == second.item })
         _ = try await receipt("release")
-        let (next, nextStarted) = try await start(second, ordinal: 2)
+        if hls {
+            let enc = try await wait("Hold the exact encoder DELETE after accepted Stop, before approving any successor.") {
+                $0.contains { $0.event == "encoderPending" && exact($0, first, original) }
+            }
+            XCTAssertFalse(enc.contains { $0.item == second.item })
+            XCTAssertTrue(enc.contains { $0.event == "stop" && $0.status == 204 && exact($0, first, original) })
+            _ = try await receipt("release-encoder")
+        }
+        let offset = hls ? 1 : 0
+        let (next, nextStarted) = try await start(second, ordinal: 2 + offset)
         let nextPaused = try await pause(second, next, after: nextStarted.count)
         XCTAssertLessThan(try XCTUnwrap(nextPaused.last { $0.event == "progress" }?.position), 40_000_000)
         try verifyTracks("Japanese")
+        try await verifyRendition(second, session: next, index: 3, tone: 910)
         step("Previous")
-        let (back, backStarted) = try await start(first, ordinal: 3)
+        let (back, backStarted) = try await start(first, ordinal: 3 + offset)
         let backPaused = try await pause(first, back, after: backStarted.count)
         try verifyTracks("Japanese")
+        try await verifyRendition(first, session: back, index: 2, tone: 720)
         _ = try await moveToFinalChapter(back, after: backPaused.count)
         step("Next")
-        let (secondAgain, again) = try await start(second, ordinal: 4)
+        let (secondAgain, again) = try await start(second, ordinal: 4 + offset)
         _ = try await pause(second, secondAgain, after: again.count)
         try verifyTracks("Japanese")
         step("Next")
-        let (last, fallback) = try await start(ambiguous, ordinal: 5)
+        let (last, fallback) = try await start(ambiguous, ordinal: 5 + offset)
         _ = try await pause(ambiguous, last, after: fallback.count)
         try verifyTracks("English")
-        await closeNativePlayer(in: app, returningTo: stock.title, playActionIdentifier: "detail.play-container")
-        let final = try await wait("Native Close retires the final exact session.") {
-            $0.contains { $0.event == "stop" && $0.status == 204 && exact($0, ambiguous, last) }
+        try await verifyRendition(ambiguous, session: last, index: 1, tone: 520)
+        await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
+        let final = try await wait("Native Close retires the final exact session.") { events in
+            events.contains { $0.event == "stop" && $0.status == 204 && exact($0, ambiguous, last) }
+                && (!hls || events.contains { $0.event == "encoderRelease" && $0.status == 204 && exact($0, ambiguous, last) })
         }
-        XCTAssertFalse(final.contains { $0.event == "encoderRelease" || $0.event == "encoderPending" })
+        let releases = final.enumerated().filter { $0.element.event == "encoderRelease" }
+        if !hls { XCTAssertTrue(releases.isEmpty) }
         let starts = final.enumerated().filter { $0.element.event == "start" }
         let stops = final.enumerated().filter { $0.element.event == "stop" && $0.element.status == 204 }
         let approvals = final.enumerated().filter { $0.element.event == "approval" }
         XCTAssertEqual(stops.map(\.element.session), starts.map(\.element.session))
         XCTAssertEqual(approvals.map(\.element.item), [second.item, first.item, second.item, ambiguous.item])
         XCTAssertTrue(approvals.allSatisfy { $0.element.status == 200 && $0.element.authorized })
-        for (offset, approval) in approvals.enumerated() {
-            XCTAssertLessThan(stops[offset].offset, approval.offset)
-            XCTAssertLessThan(approval.offset, starts[offset + 1].offset)
+        if hls {
+            XCTAssertEqual(releases.map(\.element.session), starts.map(\.element.session))
+            XCTAssertTrue(releases.allSatisfy { $0.element.authorized && $0.element.status == 204 })
+            for (stop, release) in zip(stops, releases) { XCTAssertLessThan(stop.offset, release.offset) }
         }
-        XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), starts.map(\.element.item))
+        for (index, approval) in approvals.enumerated() {
+            XCTAssertLessThan(stops[index + offset].offset, approval.offset)
+            if hls { XCTAssertLessThan(releases[index + offset].offset, approval.offset) }
+            XCTAssertLessThan(approval.offset, starts[index + 1 + offset].offset)
+        }
+        let edlStarts = hls ? starts.dropFirst() : starts[...]
+        XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), edlStarts.map(\.element.item))
         XCTAssertTrue(again.count < final.count)
     }
 

@@ -400,7 +400,20 @@ struct JellyfinSeriesAudioChoices {
     }
 }
 
+#if os(iOS)
+struct JellyfinEpisodeStepHLS: Hashable, Sendable {
+    let audio: JellyfinMovieNativeAudio?
+}
+#endif
+
 #if os(iOS) || os(tvOS)
+enum JellyfinEpisodeStepIntent {
+    case direct(PlaybackEpisodeTrackSelection)
+    #if os(iOS)
+    case hlsOff(PlaybackEpisodeTrackIdentity?)
+    #endif
+}
+
 struct JellyfinEpisodeStepStartup {
     let primarySubtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?
     let audio: JellyfinSeriesAudioChoices.Startup?
@@ -408,7 +421,50 @@ struct JellyfinEpisodeStepStartup {
     static func approve(_ selection: PlaybackEpisodeTrackSelection, from current: PlaybackRequest,
                         to next: PlaybackRequest, viewer: ServerSession) async -> Self? {
         guard !selection.isEmpty, next.trackSelection?.isExplicit != true,
-              let scope = JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: current, to: next, viewer: viewer),
+              let (scope, source) = await exactSuccessor(from: current, to: next, viewer: viewer),
+              source.container?.caseInsensitiveCompare("mp4") == .orderedSame else { return nil }
+
+        let primarySubtitle: JellyfinSeriesPrimarySubtitleChoices.Startup? = selection.subtitle == .off
+            ? .init(scope: scope, saved: nil, carried: .off, verifiedEpisodeStepItemID: next.itemID) : nil
+        let audio: JellyfinSeriesAudioChoices.Startup?
+        if let descriptor = exactAudio(selection.audio, in: source) {
+            audio = .init(scope: scope, itemID: next.itemID, sourceID: next.mediaSourceID,
+                          identity: descriptor.identity, verifiedEpisodeStepAudio: descriptor)
+        } else {
+            audio = nil
+        }
+        return primarySubtitle == nil && audio == nil ? nil : Self(primarySubtitle: primarySubtitle, audio: audio)
+    }
+
+    #if os(iOS)
+    static func approveHLS(_ audio: PlaybackEpisodeTrackIdentity?, from current: PlaybackRequest,
+                           to next: PlaybackRequest, viewer: ServerSession) async -> PlaybackTrackSelection? {
+        guard current.maxStreamingBitrate == nil, next.maxStreamingBitrate == nil,
+              next.trackSelection?.audioIndex == nil, next.trackSelection?.subtitles.needsEncoding != true,
+              let (_, source) = await exactSuccessor(from: current, to: next, viewer: viewer),
+              source.container?.caseInsensitiveCompare("mkv") == .orderedSame,
+              source.mediaInformation?.tracks.filter({ $0.kind == .video }).map(\.codec) == ["MPEG4"] else { return nil }
+        let descriptor = exactAudio(audio, in: source)
+        var selection = PlaybackTrackSelection()
+        selection.changeSource(to: source.id)
+        selection.audioIndex = descriptor?.index
+        selection.subtitles = .off
+        selection.jellyfinEpisodeStepHLS = JellyfinEpisodeStepHLS(audio: descriptor)
+        return selection
+    }
+    #endif
+
+    private static func exactAudio(_ identity: PlaybackEpisodeTrackIdentity?, in source: MediaItem.Source)
+        -> JellyfinMovieNativeAudio? {
+        guard let identity, let tracks = source.mediaInformation?.tracks,
+              let track = JellyfinSeriesAudioChoices.match(identity, in: tracks),
+              let descriptor = JellyfinMovieNativeAudio(track), descriptor.hasUniqueNativeLanguage(in: tracks) else { return nil }
+        return descriptor
+    }
+
+    private static func exactSuccessor(from current: PlaybackRequest, to next: PlaybackRequest, viewer: ServerSession) async
+        -> (JellyfinSeriesPrimarySubtitleChoices.Scope, MediaItem.Source)? {
+        guard let scope = JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: current, to: next, viewer: viewer),
               next.mediaSourceID == nil || next.mediaSourceID?.caseInsensitiveCompare(next.itemID) == .orderedSame,
               let request = try? MediaServer(session: viewer).request(
                 path: ["Users", viewer.userID, "Items", next.itemID],
@@ -421,21 +477,8 @@ struct JellyfinEpisodeStepStartup {
               let episode = try? JSONDecoder().decode(MediaItem.self, from: data), !Task.isCancelled,
               episode.id == next.itemID, episode.type == "Episode", episode.seriesID == scope.seriesID,
               let sources = episode.mediaSources, sources.count == 1, let source = sources.first,
-              source.id.caseInsensitiveCompare(next.itemID) == .orderedSame,
-              source.container?.caseInsensitiveCompare("mp4") == .orderedSame else { return nil }
-
-        let primarySubtitle: JellyfinSeriesPrimarySubtitleChoices.Startup? = selection.subtitle == .off
-            ? .init(scope: scope, saved: nil, carried: .off, verifiedEpisodeStepItemID: next.itemID) : nil
-        let audio: JellyfinSeriesAudioChoices.Startup?
-        if let identity = selection.audio, let tracks = source.mediaInformation?.tracks,
-           let track = JellyfinSeriesAudioChoices.match(identity, in: tracks),
-           let descriptor = JellyfinMovieNativeAudio(track), descriptor.hasUniqueNativeLanguage(in: tracks) {
-            audio = .init(scope: scope, itemID: next.itemID, sourceID: next.mediaSourceID,
-                          identity: descriptor.identity, verifiedEpisodeStepAudio: descriptor)
-        } else {
-            audio = nil
-        }
-        return primarySubtitle == nil && audio == nil ? nil : Self(primarySubtitle: primarySubtitle, audio: audio)
+              source.id.caseInsensitiveCompare(next.itemID) == .orderedSame else { return nil }
+        return (scope, source)
     }
 }
 #endif

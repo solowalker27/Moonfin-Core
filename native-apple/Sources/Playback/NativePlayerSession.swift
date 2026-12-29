@@ -1178,6 +1178,34 @@ final class NativePlayerSession {
         await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: true)
     }
 
+    func jellyfinEpisodeStepIntent() -> JellyfinEpisodeStepIntent {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, permitsEpisodeTracks, hasExactJellyfinEpisodeChapters,
+           startedReporting, streamingQuality == .automatic, qualityOverride == nil, !forceTranscoding,
+           request.maxStreamingBitrate == nil, request.trackSelection?.subtitles == .off,
+           let stream, let item = player.currentItem, let server,
+           let menu = server.cleanJellyfinHLSEpisodeStepMenu(in: stream) {
+            if let chosen = activeJellyfinHLSAudioForHandoff() {
+                let match = JellyfinSeriesAudioChoices.match(chosen, in: menu.tracks).flatMap(JellyfinMovieNativeAudio.init)
+                let identity = match.flatMap { descriptor in
+                    descriptor.index == menu.selected && descriptor.hasUniqueNativeLanguage(in: menu.tracks)
+                        ? descriptor.identity : nil
+                }
+                return .hlsOff(identity)
+            }
+            if let startup = request.trackSelection?.jellyfinEpisodeStepHLS,
+               server.matchesJellyfinHLSEpisodeStep(startup, in: stream) {
+                mediaTracks.synchronizeSelection(for: item)
+                if selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil,
+                   selectedExternalSubtitle == nil, selectedBurnedSubtitleID == nil {
+                    return .hlsOff(startup.audio?.identity)
+                }
+            }
+        }
+        #endif
+        return .direct(directJellyfinEpisodeStepTrackSelection())
+    }
+
     func directJellyfinEpisodeStepTrackSelection() -> PlaybackEpisodeTrackSelection {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return PlaybackEpisodeTrackSelection() }

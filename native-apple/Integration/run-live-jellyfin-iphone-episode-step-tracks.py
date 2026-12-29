@@ -2,10 +2,13 @@
 """Check stock iPhone and Apple TV Direct Play track carry through deliberate Episode transport."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
 import os
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -14,11 +17,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import sleep
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 NATIVE = Path(__file__).resolve().parents[1]
 STEPS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-episode-steps.py"))
 DVR = STEPS["DVR"]
+HLS_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
 SERIES = "Carried Signals"
 LIBRARY = "Episode Track Carry"
 VIEWER = "episode-track-viewer"
@@ -39,7 +43,7 @@ EPISODES = (
 )
 
 
-def write_media(root):
+def write_media(root, *, hls=False):
     series = root / "media" / SERIES
     season = series / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -61,6 +65,8 @@ def write_media(root):
             mapping += ["-map", f"{offset + 1}:a"]
             tracks += [f"-metadata:s:a:{offset}", f"language={language}", f"-metadata:s:a:{offset}", f"handler_name={name}",
                        f"-disposition:a:{offset}", "default" if offset == 0 else "0"]
+            if hls:
+                tracks += [f"-metadata:s:a:{offset}", f"title={name}"]
         caption_input = len(audio) + 1
         source += ["-i", str(caption)]
         mapping += ["-map", f"{caption_input}:s"]
@@ -69,10 +75,10 @@ def write_media(root):
         subprocess.run([
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", *source, *mapping,
             "-map_chapters", str(caption_input + 1) if has_chapters else "-1",
-            "-c:v", "libx264", "-preset", "ultrafast", "-g", "24", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-c:s", "mov_text", *tracks, "-metadata:s:s:0", "language=eng",
+            "-c:v", "mpeg4" if hls else "libx264", *([] if hls else ["-preset", "ultrafast"]), "-g", "24", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-c:s", "srt" if hls else "mov_text", *tracks, "-metadata:s:s:0", "language=eng",
             "-metadata:s:s:0", "handler_name=Automatic English", "-disposition:s:0", "default+forced",
-            "-movflags", "+faststart", str(stem.with_suffix(".mp4")),
+            *([] if hls else ["-movflags", "+faststart"]), str(stem.with_suffix(".mkv" if hls else ".mp4")),
         ], check=True)
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{title}</title><season>1</season><episode>{ordinal}</episode>"
@@ -80,7 +86,7 @@ def write_media(root):
         (season / "edl" / f"{stem.name}.edl").write_text(f"0 {opening} 0\n" + ("14 19 0\n" if has_chapters else ""))
 
 
-def prepare(address):
+def prepare(address, *, hls=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     version = administrator.request("/System/Info/Public")["Version"]
@@ -92,6 +98,10 @@ def prepare(address):
     assert not login["User"]["Policy"]["IsAdministrator"]
     owner = login["User"]["Id"]
     viewer.authorization += f', Token="{login["AccessToken"]}"'
+    if hls:
+        config = viewer.request("/Users/Me")["Configuration"]
+        config.update(AudioLanguagePreference="eng")
+        viewer.request("/Users/Configuration", "POST", config)
     administrator.add_library(LIBRARY, "tvshows", "/media")
     administrator.request("/Library/Refresh", "POST")
     for _ in range(45):
@@ -109,10 +119,11 @@ def prepare(address):
         source, = detail["MediaSources"]
         assert detail["Id"] == source["Id"] == item and detail["Type"] == "Episode" and detail["Name"] == title
         tracks = [row for row in source["MediaStreams"] if row.get("Type") == "Audio"]
-        assert source["Container"] == "mp4"
+        assert source["Container"] == ("mkv" if hls else "mp4")
         assert [row["Language"] for row in tracks] == [language for language, _, _ in audio]
         assert all(row["Codec"] == "aac" and row["Profile"] == "LC" and row.get("IsExternal") is False for row in tracks)
-        captions = [row for row in source["MediaStreams"] if row.get("Type") == "Subtitle" and row.get("Codec") == "mov_text"]
+        subtitle_codecs = {"srt", "subrip"} if hls else {"mov_text"}
+        captions = [row for row in source["MediaStreams"] if row.get("Type") == "Subtitle" and row.get("Codec") in subtitle_codecs]
         caption, = captions
         assert caption.get("IsExternal") is False and caption.get("IsDefault") is True
         assert [row["StartPositionTicks"] for row in (detail.get("Chapters") or [])] == ([0, 200_000_000] if has_chapters else [])
@@ -170,9 +181,123 @@ class CarryRelay(STEPS["EpisodeStepRelay"]):
             super().observe_response(path, query, body, status)
 
 
+class HLSCarryRelay(CarryRelay):
+    def request_rejection(self, path, query, body):
+        if not self.authenticated(query):
+            return None
+        server = self.server
+        first = server.stock["episodes"][0]
+        with server.lock:
+            originals = [row for row in server.receipt["transport"] if row["event"] == "start" and row["item"] == first["item"]]
+            original = originals[1] if len(originals) > 1 else None
+        if not original:
+            return None
+        if self.command == "POST" and path == "/Sessions/Playing/Stopped":
+            report = json.loads(body)
+            if (report["ItemId"], report["MediaSourceId"], report["PlaySessionId"]) != (first["item"], first["source"], original["session"]):
+                return None
+            with server.lock:
+                server.attempts += 1
+                attempt = server.attempts
+                if attempt == 2:
+                    server.receipt["transport"].append(dict(original, event="stopPending", status=0, position=report["PositionTicks"]))
+            if attempt == 1 or (attempt == 2 and not server.released.wait(timeout=24)):
+                self.observe_response(path, query, body, 409)
+                return 409
+        if self.command == "DELETE" and path == "/Videos/ActiveEncodings" and query.get("playsessionid") == original["session"]:
+            with server.lock:
+                server.receipt["transport"].append(dict(original, event="encoderPending", status=0))
+            if not server.encoder_released.wait(timeout=24):
+                self.observe_response(path, query, body, 409)
+                return 409
+        return None
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        route = urlsplit(self.path)
+        query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+        source, session = query.get("mediasourceid"), query.get("playsessionid")
+        server = self.server
+        if status == 200 and body.startswith(b"#EXTM3U") and source and session and self.authenticated(query):
+            episode = next((row for row in server.stock["episodes"] if row["source"] == source), None)
+            if episode:
+                lines = body.decode().splitlines()
+                segments = []
+                elapsed, duration = 0.0, None
+                for line in lines:
+                    if line.startswith("#EXTINF:"):
+                        duration = float(line.removeprefix("#EXTINF:").split(",", 1)[0])
+                    elif duration is not None and line and not line.startswith("#"):
+                        segments.append((elapsed, line))
+                        elapsed += duration
+                        duration = None
+                if segments:
+                    event = dict(event="rendition", item=episode["item"], source=source, session=session, authorized=True,
+                                 status=status, audioIndex=int(query.get("audiostreamindex", "-1")),
+                                 subtitleIndex=int(query.get("subtitlestreamindex", "0")),
+                                 encodesSubtitles=query.get("subtitlemethod", "").lower() == "encode",
+                                 alternateGroups=sum(line.startswith("#EXT-X-MEDIA:") and "TYPE=AUDIO" in line for line in lines))
+                    with server.lock:
+                        if session not in server.sampled:
+                            server.sampled.add(session)
+                            server.receipt["transport"].append(event)
+                            init = next((match[1] for line in lines if line.startswith("#EXT-X-MAP:")
+                                         and (match := re.search(r'URI="([^"]+)"', line))), None)
+                            authorization = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
+                            token = authorization[1] if authorization else query["api_key"]
+                            server.samples.submit(self.sample, self.path, event, token, init, segments)
+        return super().reply(status, body, content_type, headers)
+
+    def sample(self, playlist, event, token, init, segments):
+        server = self.server
+
+        def read(relative):
+            target = urlsplit(urljoin(server.upstream.geturl() + playlist, relative))
+            if (target.scheme, target.netloc) != (server.upstream.scheme, server.upstream.netloc):
+                raise ValueError("Stock HLS segment escaped its exact origin.")
+            connection = HTTPConnection(target.hostname, target.port, timeout=8)
+            try:
+                connection.request("GET", target.path + ("?" + target.query if target.query else ""), headers={"X-Emby-Token": token})
+                response = connection.getresponse()
+                if response.status != 200:
+                    raise ValueError("Stock did not deliver the exact authored HLS segment.")
+                return response.read()
+            finally:
+                connection.close()
+
+        start = None
+        for _ in range(80):
+            with server.lock:
+                start = next((row for row in server.receipt["transport"] if row["event"] == "start"
+                              and row["session"] == event["session"] and row["source"] == event["source"] and row["authorized"]), None)
+            if start:
+                break
+            sleep(0.15)
+        if not start:
+            return
+        position = (start["position"] or 0) / 10_000_000
+        current = max((index for index, (time, _) in enumerate(segments) if time <= position), default=0)
+        try:
+            header = read(init) if init else b""
+            for _, segment in segments[current:current + 2]:
+                try:
+                    frequency = server.frequency(header + read(segment))
+                except (OSError, ValueError, subprocess.CalledProcessError):
+                    continue
+                with server.lock:
+                    server.receipt["transport"].append(dict(event, event="pcm", frequency=frequency))
+                break
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            return
+
+
 def verify(args, address, stock, password):
-    with ThreadingHTTPServer(("127.0.0.1", 0), CarryRelay) as relay:
-        from urllib.parse import urlsplit
+    relay_type = HLSCarryRelay if args.hls else CarryRelay
+    with ExitStack() as cleanup:
+        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), relay_type))
+        if args.hls:
+            relay.frequency = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-hls-audio.py"))["frequency"]
+            relay.samples = cleanup.enter_context(ThreadPoolExecutor(max_workers=2))
+            relay.sampled = set()
 
         relay.upstream, relay.viewer_id, relay.stock = urlsplit(address), stock["viewer"], stock
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -181,9 +306,10 @@ def verify(args, address, stock, password):
         relay.receipt = {"transport": [], "meter": [], "stock": {key: value for key, value in stock.items() if key != "viewer"}}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
-        selectors = APPLE_TV_SELECTORS if args.apple_tv else IPHONE_SELECTORS
+        selectors = [HLS_SELECTOR] if args.hls else (APPLE_TV_SELECTORS if args.apple_tv else IPHONE_SELECTORS)
         scheme = "MoonfinNativeTV" if args.apple_tv else "MoonfinNative"
-        fixture_key = "MOONFIN_TV_EPISODE_STEP_CARRY" if args.apple_tv else "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
+        fixture_key = ("MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" if args.hls else
+                       "MOONFIN_TV_EPISODE_STEP_CARRY" if args.apple_tv else "MOONFIN_IPHONE_EPISODE_STEP_CARRY")
         env = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
             "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": VIEWER,
@@ -215,7 +341,9 @@ def verify(args, address, stock, password):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
-    parser.add_argument("--apple-tv", action="store_true")
+    platform = parser.add_mutually_exclusive_group()
+    platform.add_argument("--apple-tv", action="store_true")
+    platform.add_argument("--hls", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
@@ -226,7 +354,7 @@ def main():
         parser.error("The simulator requires DerivedData and fresh result and receipt paths.")
     with TemporaryDirectory(prefix="moonfin-stock-iphone-episode-step-tracks-") as temporary:
         root = Path(temporary)
-        write_media(root)
+        write_media(root, hls=args.hls)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         container = subprocess.check_output([
@@ -237,7 +365,7 @@ def main():
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, password = prepare(address)
+            stock, password = prepare(address, hls=args.hls)
             print(json.dumps({key: stock[key] for key in ("series", "version", "episodes")}, sort_keys=True), flush=True)
             if args.device:
                 verify(args, address, stock, password)
