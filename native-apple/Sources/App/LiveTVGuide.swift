@@ -659,9 +659,17 @@ struct LiveTVGuideProgramWatch {
 
     @MainActor
     func watch(_ program: LiveTVProgram, channels: () async throws -> [LiveTVItem]) async throws {
+        try await watch(program, channel: { try await confirmedChannel(in: channels) })
+    }
+
+    @MainActor
+    func watch(_ program: LiveTVProgram, channel read: () async throws -> LiveTVItem) async throws {
         try requireAuthorization()
         guard action(for: program, at: .now) != nil else { throw Unavailable.channel }
-        try await watchChannel(in: channels)
+        let channel = try await read()
+        try requireAuthorization()
+        guard channel.id == channelID else { throw Unavailable.channel }
+        tune(channel)
     }
 
     @MainActor
@@ -1784,6 +1792,7 @@ struct LiveTVGuideView: View {
                           guideWatch: authorizesChannelWatch.map {
                               LiveTVGuideProgramWatch(channelID: channel.id, authorized: $0, tune: tune)
                           }, standaloneRecordingScope: standaloneRecordingScope(for: channel.id),
+                          tuneStandaloneGuideChannel: tune,
                           closeStandaloneGuide: closeStandalone, onGuideRecordingChanged: {
                               if currentChannelID == nil { standaloneRecordingRevision += 1 }
                               onRecordingChanged?()

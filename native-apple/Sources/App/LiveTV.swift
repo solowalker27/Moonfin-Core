@@ -535,7 +535,7 @@ struct LiveTVClient {
     }
 
     @MainActor
-    func standaloneGuideFavoriteChannel(in scope: LiveTVStandaloneGuideRecordingScope) async throws -> LiveTVItem {
+    func standaloneGuideChannel(in scope: LiveTVStandaloneGuideRecordingScope) async throws -> LiveTVItem {
         try Task.checkCancellation()
         guard session.kind == .jellyfin, scope.authorized(), !scope.channelID.isEmpty else {
             throw LiveTVGuideProgramWatch.Unavailable.profile
@@ -543,9 +543,14 @@ struct LiveTVClient {
         let channel: LiveTVItem = try await exactLiveTVItemResponse(path: ["LiveTv", "Channels", scope.channelID])
         try Task.checkCancellation()
         guard scope.authorized() else { throw LiveTVGuideProgramWatch.Unavailable.profile }
-        guard channel.id == scope.channelID, channel.userData?.isFavorite != nil else {
-            throw LiveTVGuideProgramWatch.Unavailable.channel
-        }
+        guard channel.id == scope.channelID else { throw LiveTVGuideProgramWatch.Unavailable.channel }
+        return channel
+    }
+
+    @MainActor
+    func standaloneGuideFavoriteChannel(in scope: LiveTVStandaloneGuideRecordingScope) async throws -> LiveTVItem {
+        let channel = try await standaloneGuideChannel(in: scope)
+        guard channel.userData?.isFavorite != nil else { throw LiveTVGuideProgramWatch.Unavailable.channel }
         return channel
     }
 
@@ -1062,6 +1067,7 @@ struct LiveTVProgramView: View {
     var requiresFreshSchedule = false
     var guideWatch: LiveTVGuideProgramWatch? = nil
     var standaloneRecordingScope: LiveTVStandaloneGuideRecordingScope? = nil
+    var tuneStandaloneGuideChannel: ((LiveTVItem) -> Void)? = nil
     var closeStandaloneGuide: (() -> Void)? = nil
     var onGuideRecordingChanged: (() -> Void)? = nil
     var onGuideFavoriteChanged: (() -> Void)? = nil
@@ -1126,6 +1132,17 @@ struct LiveTVProgramView: View {
         }
     }
 
+    private var airingChannelWatch: LiveTVGuideProgramWatch? {
+        if let guideWatch { return guideWatch }
+        #if os(iOS)
+        if let scope = standaloneRecordingScope, let tuneStandaloneGuideChannel {
+            return LiveTVGuideProgramWatch(channelID: scope.channelID, authorized: scope.authorized,
+                                           tune: tuneStandaloneGuideChannel)
+        }
+        #endif
+        return nil
+    }
+
     var body: some View {
         List {
             ProgramLabel(program: program)
@@ -1138,16 +1155,16 @@ struct LiveTVProgramView: View {
             if let overview = program.overview, !overview.isEmpty {
                 Text(overview)
             }
-            if let guideWatch {
+            if let airingChannelWatch {
                 let now = Date.now
                 let boundaries = [program.start, program.end].compactMap { $0 }.filter { $0 > now }.sorted()
                 TimelineView(.explicit([now] + boundaries)) { _ in
-                    if let action = guideWatch.action(for: program, at: .now) {
+                    if let action = airingChannelWatch.action(for: program, at: .now) {
                         Button { watchingGuideChannel = true } label: {
                             Label { Text(action.title) } icon: { Image(systemName: "play.fill") }
                         }
                         .disabled(watchingGuideChannel || confirmedGuideCancellation != nil)
-                        .accessibilityIdentifier("playback.guide.watchChannel")
+                        .accessibilityIdentifier(guideWatch == nil ? "liveGuide.standalone.watchChannel" : "playback.guide.watchChannel")
                     }
                 }
             } else if program.isAiring(at: .now) {
@@ -1202,10 +1219,16 @@ struct LiveTVProgramView: View {
             Button("OK", role: .cancel) { guideWatchError = nil }
         } message: { Text(guideWatchError ?? "") }
         .task(id: watchingGuideChannel) {
-            guard watchingGuideChannel, let guideWatch else { return }
+            guard watchingGuideChannel, let airingChannelWatch else { return }
             defer { watchingGuideChannel = false }
             do {
-                try await guideWatch.watch(program, channels: client.channels)
+                if guideWatch != nil {
+                    try await airingChannelWatch.watch(program, channels: client.channels)
+                } else if let scope = standaloneRecordingScope {
+                    try await airingChannelWatch.watch(program, channel: {
+                        try await client.standaloneGuideChannel(in: scope)
+                    })
+                }
             } catch where Task.isCancelled {
                 return
             } catch {
