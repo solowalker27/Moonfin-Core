@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin iPhone merged Search results | Catalog workstream. Match exact same-type provider identities when All Open Servers and Merge Libraries are enabled. | Verify the source chooser, cancellation and access checks across two ordinary Jellyfin servers. |
-| Jellyfin iPhone collapsed album mini-player | Music workstream. Verify the existing native inline accessory during real browsing. | Check compact Next and Stop and the exact queue when the tab bar collapses. |
+| Jellyfin iPhone music playlist while browsing | Music workstream. Audit exact online audio-only Jellyfin playlist queues for the native mini-player. | Confirm duplicate occurrence preservation, authorized artwork and compact controls. |
 | Jellyfin Apple TV primary text subtitles on manual Episode steps | Playback workstream. Audit native Siri selection for the verified iPhone embedded text handoff. | Verify the exact visual cue, independent audio, and safe ambiguity when moving between episodes. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone inline album mini-player, `90d112fb9`. One focused signed iOS 27.2 stock test collapsed the native tab bar by scrolling a real library. The native action sheet appeared above Search and both physical Next and Stop taps worked without reopening the player. Jellyfin recorded one Start and Stop for each exact track. Dedicated resources were retired.
 - Jellyfin Apple TV album playback while browsing, `0d90176c3`. Two focused signed stock checks verified that Siri Menu closes the nested Queue first, then returns to the original Details while the album keeps playing. Now Playing reopened the exact session and queue and restored the focused Library on return. Explicit Close sent one Stop after one original Start. Dedicated resources were retired.
 - Jellyfin Apple TV Random Library sort, `197662f9c`. Two focused signed stock checks verified raw filtered paging with overlapping pages, deduplication, the exact searched Movie, and Siri Menu and adjacent focus after Details. TV Shows Random and independent saved Movie preferences passed. Jellyfin can reshuffle each page independently. Dedicated resources were retired.
 - Jellyfin iPhone embedded text subtitles on manual Direct Play episode steps, `137697aa6`. Two focused signed stock checks verified the actual reordered Spanish cue in both directions, independent Japanese AAC, exact EDL positions, and no successor after a refused Stop. Indistinguishable native language options fall back to Automatic. Dedicated resources were retired.
