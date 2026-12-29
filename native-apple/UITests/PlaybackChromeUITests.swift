@@ -206,6 +206,183 @@ final class PlaybackChromeUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 5), app.debugDescription)
     }
 
+    // Pinned in-player Leave Group removes only this viewer and restores local transport.
+    func testStockJellyfinLeavesSyncPlayInTheSameLocalPlayer() async throws {
+        struct Receipt: Decodable {
+            struct StockGroup: Decodable {
+                let id: String
+                let participants: [String]
+                let state: String
+
+                enum CodingKeys: String, CodingKey {
+                    case id = "GroupId", participants = "Participants", state = "State"
+                }
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let occurrence: String?
+            }
+
+            let id: String
+            let name: String
+            let item: String
+            let title: String
+            let owner: String
+            let guest: String
+            let events: [Event]
+            let ownerSeeks: [Int64]
+            let stock: StockGroup
+
+            var leaves: [Event] { events.filter { $0.path == "/SyncPlay/Leave" } }
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var groupTransport: [Event] {
+                events.filter { ["/SyncPlay/Stop", "/SyncPlay/Pause", "/SyncPlay/Unpause", "/SyncPlay/Seek",
+                                 "/SyncPlay/SetNewQueue"].contains($0.path) }
+            }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_SYNCPLAY_LEAVE_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_SYNCPLAY_LEAVE_PASSWORD"], let key = env["MOONFIN_SYNCPLAY_LEAVE_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin SyncPlay owner and join-only viewer.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observed(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(14)
+            var current = try await state()
+            while !predicate(current), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                current = try await state()
+            }
+            XCTAssertTrue(predicate(current), description)
+            return current
+        }
+
+        let initial = try await state()
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        for (field, text) in [(app.textFields["login.address"], address), (app.textFields["login.username"], initial.guest),
+                              (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(text)
+        }
+        app.buttons["login.signIn"].tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let skipSave = app.buttons["Not Now"]
+        if skipSave.waitForExistence(timeout: 3) { skipSave.tap() }
+        let homeGroup = app.buttons["syncPlay.home"]
+        XCTAssertTrue(homeGroup.waitForExistence(timeout: 8), app.debugDescription)
+        homeGroup.tap()
+        let join = app.buttons["syncPlay.join." + initial.id]
+        XCTAssertTrue(join.waitForExistence(timeout: 8), app.debugDescription)
+        join.tap()
+        _ = try await observed("Stock group has the separate owner and exact join-only iPhone viewer.") {
+            $0.stock.id == initial.id && Set($0.stock.participants) == Set([initial.owner, initial.guest])
+        }
+        _ = try await state("start")
+
+        let group = app.buttons["syncPlay.player.group"]
+        let queue = app.buttons["syncPlay.transport.queue"]
+        let position = app.sliders["syncPlay.transport.position"]
+        let sheet = app.navigationBars["SyncPlay Group"]
+        let leave = app.buttons["syncPlay.player.leave"]
+        let done = sheet.buttons["Done"]
+        XCTAssertTrue(group.waitForExistence(timeout: 20) && queue.exists, app.debugDescription)
+        _ = try await observed("The authorized guest opened exactly the stock occurrence and reported Ready.") {
+            $0.starts.contains { $0.authorized && $0.item == initial.item && $0.session != nil }
+                && $0.events.contains { $0.path == "/SyncPlay/Ready" && $0.authorized && $0.occurrence != nil && (200..<300).contains($0.status) }
+        }
+        _ = try await state("pause")
+        let ready = try await observed("The exact guest player is paused at eight source seconds in the same stock group.") {
+            $0.stock.id == initial.id && Set($0.stock.participants) == Set([initial.owner, initial.guest])
+                && $0.events.contains {
+                    $0.path == "/Sessions/Playing/Progress" && $0.authorized && $0.item == initial.item
+                        && $0.paused == true && abs(($0.ticks ?? 0) - 80_000_000) < 10_000_000
+                }
+        }
+        let start = try XCTUnwrap(ready.starts.last)
+        XCTAssertEqual(ready.starts.count, 1)
+        let session = try XCTUnwrap(start.session)
+        XCTAssertTrue(position.exists, app.debugDescription)
+
+        func openGroup() {
+            group.tap()
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Group, " + initial.name].exists && leave.exists, app.debugDescription)
+            let viewers = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", initial.owner)).firstMatch
+            XCTAssertTrue(viewers.exists && viewers.label.contains(initial.guest), app.debugDescription)
+            XCTAssertTrue(app.switches["syncPlay.player.ignoreWait"].exists, app.debugDescription)
+        }
+
+        openGroup()
+        done.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8) && position.exists, app.debugDescription)
+        let passive = try await state()
+        XCTAssertTrue(passive.leaves.isEmpty && passive.stops.isEmpty && passive.groupTransport.isEmpty)
+        XCTAssertEqual(Set(passive.stock.participants), Set([initial.owner, initial.guest]))
+
+        openGroup()
+        _ = try await state("deny")
+        leave.tap()
+        XCTAssertTrue(app.staticTexts["syncPlay.player.leaveError"].waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await state()
+        XCTAssertTrue(sheet.exists && leave.isEnabled, app.debugDescription)
+        XCTAssertEqual(refused.leaves.map(\.status), [403])
+        XCTAssertEqual(Set(refused.stock.participants), Set([initial.owner, initial.guest]))
+        XCTAssertTrue(refused.stops.isEmpty && refused.groupTransport.isEmpty)
+        _ = try await state("allow")
+
+        leave.tap()
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(group.waitForNonExistence(timeout: 8) && !queue.exists && !position.exists, app.debugDescription)
+        let detached = try await observed("Stock kept the owner and acknowledged exactly one guest Leave.") {
+            $0.stock.id == initial.id && $0.stock.participants == [initial.owner]
+                && $0.leaves.contains { $0.authorized && (200..<300).contains($0.status) }
+        }
+        XCTAssertEqual(detached.leaves.count, 2)
+        XCTAssertTrue(detached.leaves.allSatisfy(\.authorized))
+        XCTAssertEqual(detached.starts.count, 1)
+        XCTAssertTrue(detached.stops.isEmpty && detached.groupTransport.isEmpty)
+        _ = try await state("owner-seek")
+
+        let close = app.revealPlayerCloseControl()
+        XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
+        close.tap()
+        let stopped = try await observed("Local Close stopped only the exact original native playback session.") {
+            $0.stops.count == 1 && $0.stops[0].session == session && $0.stops[0].item == initial.item
+        }
+        XCTAssertEqual(stopped.starts.count, 1)
+        XCTAssertEqual(stopped.leaves.count, 2)
+        XCTAssertEqual(stopped.ownerSeeks, [80_000_000, 160_000_000])
+        XCTAssertEqual(stopped.stock.participants, [initial.owner])
+        let final = try XCTUnwrap(stopped.stops.first)
+        XCTAssertTrue(final.authorized && (200..<300).contains(final.status))
+        XCTAssertEqual(Double(try XCTUnwrap(final.ticks)) / 10_000_000, 8, accuracy: 1.5)
+        XCTAssertTrue(stopped.groupTransport.isEmpty)
+        XCTAssertTrue(app.navigationBars["SyncPlay"].waitForExistence(timeout: 8), app.debugDescription)
+    }
+
     private func openVideo() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "-resumePlayback", "NO", "-videoPlaybackTimeLayoutByProfile", "{}"]

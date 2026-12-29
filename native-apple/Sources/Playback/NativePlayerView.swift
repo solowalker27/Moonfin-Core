@@ -141,7 +141,11 @@ struct NativePlayerView: View {
     private let onCreditsSkipped: (() -> Void)?
     let syncPlay: SyncPlayPlayback?
     let watchParty: MoonbaseWatchPartyPlayer?
-    private var synchronized: Bool { syncPlay != nil || watchParty != nil }
+    private var activeSyncPlay: SyncPlayPlayback? {
+        guard let syncPlay, !syncPlay.isDetached else { return nil }
+        return syncPlay
+    }
+    private var synchronized: Bool { activeSyncPlay != nil || watchParty != nil }
     private var canUseAudiobookControls: Bool { !synchronized && session.offersAudiobookControls }
     private var showsAudioNowPlaying: Bool {
         guard !synchronized, !session.request.isLive else { return false }
@@ -1167,8 +1171,8 @@ struct NativePlayerView: View {
             #endif
         }
         .overlay(alignment: .bottom) {
-            if let syncPlay {
-                SyncPlayControls(playback: syncPlay, player: session)
+            if let activeSyncPlay {
+                SyncPlayControls(playback: activeSyncPlay, player: session)
             } else if let watchParty {
                 MoonbaseWatchPartyControls(playback: watchParty)
             }
@@ -3288,8 +3292,8 @@ struct NativePlayerView: View {
     }
 
     private func close() {
-        if let syncPlay {
-            syncPlay.stop()
+        if let activeSyncPlay {
+            activeSyncPlay.stop()
             return
         }
         pendingLiveChannel = nil

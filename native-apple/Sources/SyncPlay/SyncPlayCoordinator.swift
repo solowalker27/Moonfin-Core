@@ -13,6 +13,7 @@ struct SyncPlaySelection: Equatable, Identifiable {
 final class SyncPlayCoordinator {
     private(set) var groups: [SyncPlayGroup] = []
     private(set) var selection: SyncPlaySelection?
+    private(set) var detachedPlaybackID: String?
     private(set) var loading = false
     private(set) var changingMembership = false
     private(set) var isReconnecting = false
@@ -37,6 +38,13 @@ final class SyncPlayCoordinator {
     @ObservationIgnored private var mostRecentCommand: SyncPlayCommand?
     @ObservationIgnored private var commandToApply: SyncPlayCommand?
     @ObservationIgnored private var clockSample: SyncPlayTimeSample?
+    private struct PlaybackDeparture {
+        let groupID: String
+        let selectionID: String
+        var acknowledged = false
+    }
+
+    @ObservationIgnored private var playbackDeparture: PlaybackDeparture?
     @ObservationIgnored private var activePlayerID: String?
     @ObservationIgnored private weak var activePlayer: NativePlayerSession?
     @ObservationIgnored private var membershipAttempt = 0
@@ -98,6 +106,43 @@ final class SyncPlayCoordinator {
         }
     }
 
+    func leaveCurrentPlayback(_ selection: SyncPlaySelection, player: NativePlayerSession) async throws {
+        guard let groupID = group?.id, !isReconnecting, !changingMembership,
+              self.selection?.id == selection.id, activePlayerID == selection.id, activePlayer === player else {
+            throw CancellationError()
+        }
+
+        changingMembership = true
+        playbackDeparture = PlaybackDeparture(groupID: groupID, selectionID: selection.id)
+        defer {
+            if playbackDeparture?.selectionID == selection.id {
+                playbackDeparture = nil
+                changingMembership = false
+            }
+        }
+
+        do {
+            _ = try await client.send(.leave)
+        } catch {
+            guard playbackDeparture?.acknowledged == true else { throw error }
+        }
+        guard playbackDeparture?.selectionID == selection.id else { throw CancellationError() }
+        playbackDeparture?.acknowledged = true
+
+        let previousSeek = driftSeek
+        let previousCommand = commandApplication
+        clearCommand()
+        await previousSeek?.value
+        await previousCommand?.value
+        guard playbackDeparture?.selectionID == selection.id, group?.id == groupID,
+              self.selection?.id == selection.id, activePlayer === player else { throw CancellationError() }
+
+        detachedPlaybackID = selection.id
+        resetGroup()
+        disconnectSocket()
+        await refresh()
+    }
+
     func recoverConnection() async {
         guard let groupID = group?.id, !changingMembership, !isReconnecting else { return }
         isReconnecting = true
@@ -148,7 +193,8 @@ final class SyncPlayCoordinator {
     }
 
     func closeConnection() {
-        let shouldLeave = group != nil || changingMembership
+        let shouldLeave = (group != nil || changingMembership) && playbackDeparture == nil
+        detachedPlaybackID = nil
         membershipAttempt += 1
         resetGroup()
         disconnectSocket()
@@ -164,7 +210,7 @@ final class SyncPlayCoordinator {
     }
 
     func perform(_ request: SyncPlayRequest) async {
-        guard let groupID = group?.id, !isReconnecting else { return }
+        guard let groupID = group?.id, !isReconnecting, playbackDeparture == nil else { return }
         do {
             _ = try await client.send(request)
             if case .ignoreWait(let enabled) = request, group?.id == groupID { ignoreWait = enabled }
@@ -219,6 +265,7 @@ final class SyncPlayCoordinator {
 
     private func changeMembership(_ action: SyncPlayRequest) async {
         guard group == nil, !changingMembership else { return }
+        detachedPlaybackID = nil
         changingMembership = true
         membershipAttempt += 1
         let attempt = membershipAttempt
@@ -328,6 +375,7 @@ final class SyncPlayCoordinator {
     }
 
     private func resetGroup() {
+        playbackDeparture = nil
         state = SyncPlayGroupState()
         selection = nil
         changingMembership = false
@@ -342,6 +390,13 @@ final class SyncPlayCoordinator {
     }
 
     private func receive(_ event: SyncPlayEvent) {
+        if let departure = playbackDeparture {
+            if case .left(let groupID) = event, groupID == departure.groupID || groupID.isEmpty {
+                playbackDeparture?.acknowledged = true
+                return
+            }
+            if departure.acknowledged { return }
+        }
         let previousGroup = group
         let previousQueue = queue
         switch event {
@@ -461,7 +516,7 @@ final class SyncPlayCoordinator {
     }
 
     private func monitorBuffering(_ player: NativePlayerSession, selection: SyncPlaySelection) async {
-        guard !isReconnecting, commandToApply == nil, commandApplication == nil,
+        guard !isReconnecting, playbackDeparture == nil, commandToApply == nil, commandApplication == nil,
               driftSeek == nil, driftAdjustment == nil else { return }
         let playlistItemID = selection.item.id
         let waiting = player.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
@@ -488,7 +543,7 @@ final class SyncPlayCoordinator {
 
     private func correctDrift(_ player: NativePlayerSession, selection: SyncPlaySelection) {
         guard let syncPoint, group?.state == .playing, self.selection?.id == selection.id,
-              !isReconnecting, !bufferingReported, commandApplication == nil else { return }
+              !isReconnecting, playbackDeparture == nil, !bufferingReported, commandApplication == nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let position = player.navigationPosition
         let rendering = player.player.timeControlStatus == .playing && driftSeek == nil

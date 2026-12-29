@@ -543,7 +543,9 @@ struct MoonfinLibraryShell: View {
         if let syncPlay = playback.syncPlay {
             NativePlayerView(request: playback.request, onFinish: { _ in
                 playbackFinished(playback.request)
-                Task { await syncPlay.coordinator.finished(syncPlay.selection) }
+                if !syncPlay.isDetached {
+                    Task { await syncPlay.coordinator.finished(syncPlay.selection) }
+                }
             }, onPosition: { ticks in
                 playbackPositionChanged(playback.request, ticks)
             }, syncPlay: syncPlay)
@@ -1233,7 +1235,7 @@ struct MoonfinLibraryShell: View {
     private func presentSyncPlay(_ selection: SyncPlaySelection?) async {
         guard let syncPlay, let session, !kidsModePolicy.enabled else { return }
         guard let selection else {
-            if playback?.syncPlay != nil { playback = nil }
+            if let current = playback?.syncPlay, !current.isDetached { playback = nil }
             return
         }
 

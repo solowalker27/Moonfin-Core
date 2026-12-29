@@ -106,6 +106,9 @@ struct SyncPlayPlayback {
     let selection: SyncPlaySelection
 
     @MainActor
+    var isDetached: Bool { coordinator.detachedPlaybackID == selection.id }
+
+    @MainActor
     func stop() {
         if coordinator.isReconnecting {
             coordinator.closeConnection()
@@ -121,6 +124,9 @@ struct SyncPlayControls: View {
     let player: NativePlayerSession
     @State private var scrubPosition: Double?
     @State private var showsQueue = false
+    #if os(iOS)
+    @State private var showsGroup = false
+    #endif
 
     private var coordinator: SyncPlayCoordinator { playback.coordinator }
     private var playing: Bool { coordinator.group?.state == .playing }
@@ -147,6 +153,12 @@ struct SyncPlayControls: View {
                     .disabled(coordinator.queue.map { $0.index + 1 >= $0.items.count && $0.repeatMode == .none } ?? true)
                 Button("Group Queue", systemImage: "list.bullet") { showsQueue = true }
                     .accessibilityIdentifier("syncPlay.transport.queue")
+                #if os(iOS)
+                if UIDevice.current.userInterfaceIdiom == .phone {
+                    Button("SyncPlay Group", systemImage: "person.2.wave.2") { showsGroup = true }
+                        .accessibilityIdentifier("syncPlay.player.group")
+                }
+                #endif
             }
             .labelStyle(.iconOnly)
             .buttonStyle(.glass)
@@ -162,6 +174,11 @@ struct SyncPlayControls: View {
                 SyncPlayQueueView(coordinator: coordinator, close: { showsQueue = false })
             }
         }
+        #if os(iOS)
+        .sheet(isPresented: $showsGroup) {
+            SyncPlayPlayerGroupView(playback: playback, player: player)
+        }
+        #endif
     }
 
     @ViewBuilder
@@ -191,6 +208,66 @@ struct SyncPlayControls: View {
 
     private func send(_ action: SyncPlayRequest) { Task { await coordinator.perform(action) } }
 }
+
+#if os(iOS)
+private struct SyncPlayPlayerGroupView: View {
+    @Environment(\.dismiss) private var dismiss
+    let playback: SyncPlayPlayback
+    let player: NativePlayerSession
+    @State private var leaveError: String?
+
+    private var coordinator: SyncPlayCoordinator { playback.coordinator }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let group = coordinator.group {
+                    Section {
+                        LabeledContent("Group", value: group.name)
+                        if !group.participants.isEmpty {
+                            LabeledContent("Participants", value: group.participants.formatted(.list(type: .and)))
+                        }
+                    }
+                    Section {
+                        Toggle("Don’t Wait for This Device", isOn: Binding(
+                            get: { coordinator.ignoreWait },
+                            set: { value in Task { await coordinator.perform(.ignoreWait(value)) } }
+                        ))
+                        .accessibilityIdentifier("syncPlay.player.ignoreWait")
+                    }
+                    Section {
+                        Button("Leave Group", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                            Task { await leave() }
+                        }
+                        .accessibilityIdentifier("syncPlay.player.leave")
+                        if let leaveError {
+                            Text(leaveError)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("syncPlay.player.leaveError")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("SyncPlay Group")
+            .disabled(coordinator.changingMembership || coordinator.isReconnecting)
+            .interactiveDismissDisabled(coordinator.changingMembership)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private func leave() async {
+        leaveError = nil
+        do {
+            try await coordinator.leaveCurrentPlayback(playback.selection, player: player)
+        } catch is CancellationError {
+        } catch {
+            leaveError = error.localizedDescription
+        }
+    }
+}
+#endif
 
 extension SyncPlayGroup.Status {
     var title: String {
