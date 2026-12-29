@@ -53,8 +53,10 @@ struct MoonfinLibraryShell: View {
     @State private var notifiedLibraryItem: NotifiedLibraryItem?
     @State private var notifiedTab = DestinationTab.libraries
     @Environment(\.scenePhase) private var scenePhase
+    #if os(iOS) || os(tvOS)
+    @Environment(\.jellyfinTitleDelivery) private var jellyfinTitleDelivery
+    #endif
     #if os(tvOS)
-    @Environment(\.jellyfinTVTitleDelivery) private var jellyfinTVTitleDelivery
     @AppStorage(JellyfinTVTopShelfMode.storageKey) private var topShelfMode = JellyfinTVTopShelfMode.latestMedia
     #endif
     #if os(iOS)
@@ -309,8 +311,10 @@ struct MoonfinLibraryShell: View {
             }
             .onDisappear { watchParties?.disconnect() }
             .task(id: jellyfinSessionSocket) { await listenForJellyfinSessionEvents(jellyfinSessionSocket) }
+            #if os(iOS) || os(tvOS)
+            .task(id: jellyfinTitleDelivery.wrappedValue?.id) { await openDeliveredJellyfinTitle() }
+            #endif
             #if os(tvOS)
-            .task(id: jellyfinTVTitleDelivery.wrappedValue?.id) { await openDeliveredJellyfinTitle() }
             .task(id: topShelfLoad) {
                 let load = topShelfLoad
                 let publisher = JellyfinTVTopShelfPublisher.shared
@@ -882,19 +886,26 @@ struct MoonfinLibraryShell: View {
         selectedTab = .libraries
     }
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     private func openDeliveredJellyfinTitle() async {
-        guard let delivery = jellyfinTVTitleDelivery.wrappedValue else { return }
+        guard let delivery = jellyfinTitleDelivery.wrappedValue else { return }
         defer {
-            if jellyfinTVTitleDelivery.wrappedValue?.id == delivery.id { jellyfinTVTitleDelivery.wrappedValue = nil }
+            if jellyfinTitleDelivery.wrappedValue?.id == delivery.id { jellyfinTitleDelivery.wrappedValue = nil }
         }
         let revision = accounts.activeProfileRevision
         guard let session, accounts.active == session, !kidsModePolicy.enabled, playback == nil,
               delivery.profileRevision == nil || delivery.profileRevision == revision,
               let item = try? await delivery.link.resolve(on: session), !Task.isCancelled,
-              jellyfinTVTitleDelivery.wrappedValue?.id == delivery.id, playback == nil else { return }
+              jellyfinTitleDelivery.wrappedValue?.id == delivery.id, playback == nil else { return }
+        #if os(iOS)
+        guard ["Movie", "Series", "Episode"].contains(item.type), !item.isTrailer,
+              item.isVirtualItem != true, item.isMissing != true, item.isPlaceholder != true else { return }
+        let request = NotifiedLibraryItem(item: item, session: session, companion: nil, profileRevision: revision)
+        #else
         var request = NotifiedLibraryItem(item: item, session: session, companion: nil, profileRevision: revision)
+        #endif
         guard canOpenNotificationLibraryItem(request) else { return }
+        #if os(tvOS)
         if delivery.link.action == .play {
             let intent = NativeMediaBarActivation.Intent(item: item, accountID: session.accountID, source: .topShelf) {
                 accounts.active == session && accounts.activeProfileRevision == revision
@@ -904,6 +915,7 @@ struct MoonfinLibraryShell: View {
             guard intent.eligible(policy: kidsModePolicy) else { return }
             request.playbackIntent = intent
         }
+        #endif
         if quickLook != nil { closeQuickLook() }
         let destination = [.home, .libraries, .search].contains(selectedTab) ? selectedTab : .home
         notifiedTab = destination

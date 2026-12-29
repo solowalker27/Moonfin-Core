@@ -71,6 +71,105 @@ final class PlaybackInformationUITests: XCTestCase {
         let wrongViewer: Int
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneOpensOnlyExactCurrentTitleDisplayLinks() async throws {
+        struct Stock: Decodable {
+            struct Title: Decodable { let id: String; let title: String }
+            let movie: Title
+            let series: Title
+            let episode: Title
+            let library: Title
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable { let item: String; let status: Int; let authorized: Bool }
+            let opened: [String]
+            let details: [Read]
+            let transport: [String]
+            let writes: [String]
+            let redirectFollowed: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_IPHONE_TITLE_LINK_"
+        guard let origin = environment[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let address = environment[prefix + "SERVER"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let raw = environment[prefix + "STOCK"],
+              let user = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"] else {
+            throw XCTSkip("Run with the stock iPhone Jellyfin title link fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func request(_ action: String = "state", post: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/" + action))
+            if post { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func openLink(_ action: String) async throws {
+            _ = try await request("open/" + action, post: true)
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let confirmation = springboard.alerts.containing(.button, identifier: "Open").firstMatch
+            if confirmation.waitForExistence(timeout: 2) {
+                confirmation.buttons["Open"].tap()
+                XCTAssertTrue(confirmation.waitForNonExistence(timeout: 5), springboard.debugDescription)
+            }
+        }
+        func awaitRead(_ id: String, status: Int) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var receipt = try await request()
+            while !receipt.details.contains(where: { $0.item == id && $0.status == status && $0.authorized }),
+                  ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await request()
+            }
+            XCTAssertTrue(receipt.details.contains { $0.item == id && $0.status == status && $0.authorized },
+                          "Expected the exact authorized detail response with status \(status). Reads: \(receipt.details)")
+        }
+
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: user, password: password)
+        openStockTab("Libraries", in: app)
+        let libraries = app.navigationBars["Libraries"]
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(libraries.waitForExistence(timeout: 8), app.debugDescription)
+        let rejected = ["wrong-prefix", "wrong-viewer", "wrong-origin", "unbound", "play", "credentials"]
+        for action in rejected {
+            try await openLink(action)
+            XCTAssertTrue(libraries.exists && !details.exists, app.debugDescription)
+        }
+        let rejectedState = try await request()
+        XCTAssertEqual(rejectedState.opened, rejected)
+        XCTAssertTrue(rejectedState.details.isEmpty && rejectedState.transport.isEmpty)
+
+        for (action, id, status) in [("missing", String(repeating: "6", count: 32), 404),
+                                     ("redirect", String(repeating: "5", count: 32), 302),
+                                     ("unsupported", stock.library.id, 200)] {
+            try await openLink(action)
+            try await awaitRead(id, status: status)
+            XCTAssertTrue(libraries.exists && !details.exists, app.debugDescription)
+        }
+
+        for (action, item) in [("movie", stock.movie), ("series", stock.series), ("episode", stock.episode)] {
+            try await openLink(action)
+            XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+            let title = app.staticTexts.matching(NSPredicate(
+                format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", item.title
+            )).firstMatch
+            XCTAssertTrue(title.waitForExistence(timeout: 8), app.debugDescription)
+            try await awaitRead(item.id, status: 200)
+            details.buttons["BackButton"].tap()
+            XCTAssertTrue(libraries.waitForExistence(timeout: 8) && !details.exists, app.debugDescription)
+        }
+        let finished = try await request()
+        XCTAssertTrue(finished.transport.isEmpty && finished.writes.isEmpty && finished.redirectFollowed == 0)
+        XCTAssertEqual(finished.opened, rejected + ["missing", "redirect", "unsupported", "movie", "series", "episode"])
+    }
+
     // Translates Search's context action and the Series/episode distinction in item_detail_screen.dart.
     @MainActor
     func testStockJellyfinIPhoneSearchSeriesAndEpisodesPlayTheExactAuthorizedChild() async throws {

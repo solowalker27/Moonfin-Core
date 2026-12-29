@@ -1,7 +1,7 @@
 import SwiftUI
 
-#if os(tvOS)
-struct JellyfinTVTitleLink: Equatable {
+#if os(iOS) || os(tvOS)
+struct JellyfinTitleLink: Equatable {
     enum Action: String { case display = "item", play }
 
     let action: Action
@@ -83,14 +83,18 @@ struct JellyfinTVTitleLink: Equatable {
     }
 }
 
-struct JellyfinTVTitleDelivery: Equatable, Identifiable {
+#if os(tvOS)
+typealias JellyfinTVTitleLink = JellyfinTitleLink
+#endif
+
+struct JellyfinTitleDelivery: Equatable, Identifiable {
     let id = UUID()
-    let link: JellyfinTVTitleLink
+    let link: JellyfinTitleLink
     let profileRevision: UUID?
 }
 
 extension EnvironmentValues {
-    @Entry var jellyfinTVTitleDelivery: Binding<JellyfinTVTitleDelivery?> = .constant(nil)
+    @Entry var jellyfinTitleDelivery: Binding<JellyfinTitleDelivery?> = .constant(nil)
 }
 #endif
 
@@ -148,8 +152,8 @@ private struct MoonfinRootView: View {
     @AppStorage(NativeDetailStylePreferences.storageKey) private var detailStyleData = Data()
     @AppStorage(NativeMediaBarPreferences.storageKey) private var mediaBarData = Data()
     @State private var finishedDemoWelcome = false
-    #if os(tvOS)
-    @State private var jellyfinTVTitleDelivery: JellyfinTVTitleDelivery?
+    #if os(iOS) || os(tvOS)
+    @State private var jellyfinTitleDelivery: JellyfinTitleDelivery?
     #endif
 
     #if os(iOS)
@@ -262,8 +266,8 @@ private struct MoonfinRootView: View {
         }
         #endif
         .onChange(of: accounts.active?.accountID, initial: true) { previous, id in
-            #if os(tvOS)
-            if previous != nil && previous != id { jellyfinTVTitleDelivery = nil }
+            #if os(iOS) || os(tvOS)
+            if previous != nil && previous != id { jellyfinTitleDelivery = nil }
             #endif
             #if os(iOS)
             if !demo, let previous, previous != id {
@@ -289,16 +293,21 @@ private struct MoonfinRootView: View {
         } message: {
             Text(accounts.error ?? "")
         }
-        #if os(tvOS)
-        .environment(\.jellyfinTVTitleDelivery, $jellyfinTVTitleDelivery)
+        #if os(iOS) || os(tvOS)
+        .environment(\.jellyfinTitleDelivery, $jellyfinTitleDelivery)
         .onOpenURL { url in
             guard !demo, !accounts.kidsMode.isEnabled,
                   accounts.isRestoring || accounts.active?.kind == .jellyfin,
-                  let link = JellyfinTVTitleLink(url) else { return }
-            jellyfinTVTitleDelivery = .init(link: link, profileRevision: accounts.active.map { _ in accounts.activeProfileRevision })
+                  let link = JellyfinTitleLink(url) else { return }
+            #if os(iOS)
+            guard UIDevice.current.userInterfaceIdiom == .phone,
+                  link.action == .display, link.server != nil,
+                  let active = accounts.active, link.permits(active) else { return }
+            #endif
+            jellyfinTitleDelivery = .init(link: link, profileRevision: accounts.active.map { _ in accounts.activeProfileRevision })
         }
         .onChange(of: accounts.isRestoring) { _, restoring in
-            if !restoring && accounts.active == nil { jellyfinTVTitleDelivery = nil }
+            if !restoring && accounts.active == nil { jellyfinTitleDelivery = nil }
         }
         #endif
     }
