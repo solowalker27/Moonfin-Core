@@ -58,6 +58,12 @@ struct PlaybackSubtitleTrack: Identifiable, Hashable, Sendable {
             && secondaryRestoreMetadata?.isExternal == true && TextSubtitleFormat(codec: secondaryRestoreMetadata?.codec) == .webvtt
     }
 
+    var jellyfinEpisodeStartupTextFormat: TextSubtitleFormat? {
+        if isJellyfinExternalSubRip { return .subrip }
+        if isJellyfinExternalWebVTT { return .webvtt }
+        return nil
+    }
+
     func matchesSourceMetadata(of other: PlaybackSubtitleTrack) -> Bool {
         if let plexSource, let otherSource = other.plexSource { return plexSource == otherSource }
         if let serverPath, let otherPath = other.serverPath { return serverPath == otherPath }

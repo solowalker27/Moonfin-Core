@@ -72,18 +72,18 @@ struct PlaybackRequest: Identifiable {
 }
 
 extension PlaybackRequest {
-    var nativeJellyfinEpisodeWebVTT: (subtitle: PlaybackSubtitleTrack, audio: JellyfinMovieNativeAudio?)? {
+    var nativeJellyfinEpisodeExternalText: (subtitle: PlaybackSubtitleTrack, audio: JellyfinMovieNativeAudio?)? {
         #if os(iOS)
         guard serverKind == .jellyfin, isEpisode, !isMovie, !isAudio, !isLive, serverURL != nil,
               localURL == nil, activeRecording == nil, cinemaPreroll == nil, jellyfinSeriesAudioStartup == nil,
               episodeContext?.seriesID.isEmpty == false, !itemID.isEmpty, !userID.isEmpty,
               accountID?.isEmpty == false, !accessToken.isEmpty, !authorization.isEmpty, let selection = trackSelection,
-              selection.audioIndex == selection.jellyfinEpisodeWebVTTAudio?.index,
+              selection.audioIndex == selection.jellyfinEpisodeExternalTextAudio?.index,
               let sourceID = selection.sourceID, sourceID == mediaSourceID,
               sourceID.caseInsensitiveCompare(itemID) == .orderedSame,
-              let track = selection.jellyfinEpisodeWebVTT, track.isJellyfinExternalWebVTT,
+              let track = selection.jellyfinEpisodeExternalText, track.jellyfinEpisodeStartupTextFormat != nil,
               selection.subtitles == .track(track.id) else { return nil }
-        return (track, selection.jellyfinEpisodeWebVTTAudio)
+        return (track, selection.jellyfinEpisodeExternalTextAudio)
         #else
         return nil
         #endif

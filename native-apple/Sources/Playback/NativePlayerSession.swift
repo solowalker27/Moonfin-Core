@@ -2925,10 +2925,10 @@ final class NativePlayerSession {
         }
         #if os(iOS) || os(tvOS)
         if let selection = request.trackSelection {
-            let episodeWebVTT = request.nativeJellyfinEpisodeWebVTT
-            let sidecar = selection.nativeJellyfinMovieSidecar ?? episodeWebVTT?.subtitle
+            let episodeExternalText = request.nativeJellyfinEpisodeExternalText
+            let sidecar = selection.nativeJellyfinMovieSidecar ?? episodeExternalText?.subtitle
             let embedded = selection.nativeJellyfinMovieEmbeddedText
-            let audio = selection.nativeJellyfinMovieAudio ?? episodeWebVTT?.audio
+            let audio = selection.nativeJellyfinMovieAudio ?? episodeExternalText?.audio
             if selection.prefersNativeJellyfinMovieSubtitleOff || sidecar != nil || embedded != nil || audio != nil {
                 return try await prepareJellyfinNativeSelectedTracks(selection, sidecar: sidecar, embedded: embedded,
                                                                      audio: audio, using: server, attempt: attempt)
@@ -2966,11 +2966,11 @@ final class NativePlayerSession {
         #endif
         let allowsAlternateTracks = selection.hasNativeAlternateJellyfinMovieTracks(parentID: request.itemID,
                                                                                       sourceID: request.mediaSourceID)
-        let usesEpisodeWebVTT = request.nativeJellyfinEpisodeWebVTT.map {
+        let usesEpisodeExternalText = request.nativeJellyfinEpisodeExternalText.map {
             $0.subtitle == sidecar && $0.audio == audio
         } == true
         guard request.serverKind == .jellyfin,
-              (request.isMovie && !request.isEpisode) || usesEpisodeWebVTT, !request.isAudio, !request.isLive, !startsPaused,
+              (request.isMovie && !request.isEpisode) || usesEpisodeExternalText, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
               (selection.audioIndex == nil && (selection.subtitles == .off || sidecar != nil || embedded != nil)) || audio != nil,
@@ -2998,7 +2998,7 @@ final class NativePlayerSession {
                                                    itemID: request.itemID, mediaSourceID: resolvedSource)
                 do {
                     let cues = try await client.loadExactText(trackID: track.id)
-                    guard !usesEpisodeWebVTT || !cues.isEmpty else { throw JellyfinMovieTrackFailure.subtitleUnavailable }
+                    guard !usesEpisodeExternalText || !cues.isEmpty else { throw JellyfinMovieTrackFailure.subtitleUnavailable }
                     return (track.id, cues)
                 } catch {
                     try Task.checkCancellation()
@@ -3552,7 +3552,8 @@ final class NativePlayerSession {
                 if let sidecar = prepared.jellyfinNativeMovieSidecar {
                     selectedExternalSubtitle = sidecar.trackID
                     setExternalSubtitle(sidecar.cues)
-                    if let track = request.nativeJellyfinEpisodeWebVTT?.subtitle, track.id == sidecar.trackID,
+                    if let track = request.nativeJellyfinEpisodeExternalText?.subtitle,
+                       track.isJellyfinExternalWebVTT, track.id == sidecar.trackID,
                        jellyfinDirectEpisodeWebVTTScope(for: track, in: stream) != nil {
                         verifiedJellyfinDirectEpisodeWebVTT = track
                     }
@@ -3583,7 +3584,8 @@ final class NativePlayerSession {
                 prompt = .playback(String(localized: "The selected audio track is unavailable."), canTranscode: canTranscode)
                 return
             }
-            if request.nativeJellyfinEpisodeWebVTT?.audio?.identity == audio.identity {
+            if let episodeText = request.nativeJellyfinEpisodeExternalText, episodeText.subtitle.isJellyfinExternalWebVTT,
+               episodeText.audio?.identity == audio.identity {
                 recordedEpisodeTracks.audio = audio.identity
             }
         }

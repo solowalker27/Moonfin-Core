@@ -13029,11 +13029,20 @@ final class PlaybackInformationUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneEpisodeDetailsSubRipUsesExactSource() async throws {
+        try await verifyStockJellyfinIPhoneDetailsSidecar(.direct, episode: true, episodeSubRip: true)
+        for mode in DetailsSidecarMode.allCases {
+            try await verifyStockJellyfinIPhoneDetailsSidecar(mode, episode: true, explicitAudio: true, episodeSubRip: true)
+        }
+    }
+
     private enum DetailsSidecarMode: Int, CaseIterable { case direct, incompatible, redirect }
 
     @MainActor
     private func verifyStockJellyfinIPhoneDetailsSidecar(_ mode: DetailsSidecarMode, webVTT: Bool = false,
-                                                        episode: Bool = false, explicitAudio: Bool = false) async throws {
+                                                        episode: Bool = false, explicitAudio: Bool = false,
+                                                        episodeSubRip: Bool = false) async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
@@ -13047,7 +13056,8 @@ final class PlaybackInformationUITests: XCTestCase {
             let audioName: String?
         }
         let env = ProcessInfo.processInfo.environment
-        let fixtureKey = explicitAudio ? "MOONFIN_IPHONE_EPISODE_AAC_WEBVTT"
+        let fixtureKey = episodeSubRip ? "MOONFIN_IPHONE_EPISODE_EXTERNAL_SUBRIP"
+            : explicitAudio ? "MOONFIN_IPHONE_EPISODE_AAC_WEBVTT"
             : episode ? "MOONFIN_IPHONE_EPISODE_EXTERNAL_WEBVTT"
             : webVTT ? "MOONFIN_IPHONE_MOVIE_EXTERNAL_WEBVTT" : "MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"
         guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -13114,12 +13124,13 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(subtitles.value as? String, movie.captionName)
         XCTAssertEqual(audio.value as? String, explicitAudio ? movie.audioName : "Automatic")
         let beforePlay = try await reports()
-        XCTAssertTrue(beforePlay.allSatisfy { webVTT && $0.event == "webvttApproval" })
+        let approvalEvent = episodeSubRip ? "episodeTextApproval" : "webvttApproval"
+        XCTAssertTrue(beforePlay.allSatisfy { (webVTT || episodeSubRip) && $0.event == approvalEvent })
 
-        func verifiesWebVTTApproval(_ events: [SubtitleReport]) throws {
-            if !webVTT { return }
+        func verifiesFreshTextApproval(_ events: [SubtitleReport]) throws {
+            guard webVTT || episodeSubRip else { return }
             let approval = try XCTUnwrap(events.lastIndex {
-                $0.event == "webvttApproval" && $0.item == movie.item && $0.status == 200 && $0.authorized
+                $0.event == approvalEvent && $0.item == movie.item && $0.status == 200 && $0.authorized
             })
             let firstPlan = try XCTUnwrap(events.firstIndex { $0.event == "negotiate" })
             XCTAssertGreaterThanOrEqual(approval, beforePlay.count)
@@ -13136,7 +13147,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(failure.staticTexts["The selected subtitle is unavailable."].exists, app.debugDescription)
             XCTAssertFalse(failure.buttons["Try Server Transcoding"].exists)
             let refused = try await reports()
-            try verifiesWebVTTApproval(refused)
+            try verifiesFreshTextApproval(refused)
             let plan = try XCTUnwrap(refused.first { $0.event == "negotiate" })
             XCTAssertNil(plan.requestedAudioIndex)
             if explicitAudio {
@@ -13147,7 +13158,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 })
             }
             XCTAssertEqual(refused.filter {
-                $0.event != "webvttApproval" && (!explicitAudio || $0.event != "stream")
+                $0.event != approvalEvent && (!explicitAudio || $0.event != "stream")
             }.map(\.event), ["negotiate", "subtitle"])
             let read = try XCTUnwrap(refused.first { $0.event == "subtitle" })
             XCTAssertEqual(read.status, 302)
@@ -13171,9 +13182,9 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(start.status, 204)
         XCTAssertEqual(start.ticks, movie.startTicks)
         XCTAssertEqual(start.method, direct ? "DirectPlay" : "Transcode")
-        try verifiesWebVTTApproval(started)
+        try verifiesFreshTextApproval(started)
         let negotiations = started.filter { $0.event == "negotiate" }
-        if webVTT {
+        if webVTT || episodeSubRip {
             let automaticAudio = try XCTUnwrap(movie.automaticAudioIndex)
             if explicitAudio {
                 XCTAssertNotEqual(requestedAudioIndex, automaticAudio)
@@ -13216,7 +13227,7 @@ final class PlaybackInformationUITests: XCTestCase {
 
         let closingClock: SubtitleReport
         if direct {
-            if explicitAudio {
+            if explicitAudio || episodeSubRip {
                 tapIPhonePGSNativeTransport(in: app)
             } else {
                 let pauseControl = nativeTransport(in: app, paused: false).firstMatch
@@ -13239,8 +13250,9 @@ final class PlaybackInformationUITests: XCTestCase {
                 XCTAssertTrue(activeAudio.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
                 XCTAssertTrue((activeAudio.value as? String)?.contains(explicitAudio ? "Japanese" : "English") == true,
                               app.debugDescription)
-                let screenshot = explicitAudio ? "iPhone Episode Details exact Japanese AAC and WebVTT"
-                    : "iPhone Episode Details exact WebVTT"
+                let format = episodeSubRip ? "SubRip" : "WebVTT"
+                let screenshot = explicitAudio ? "iPhone Episode Details exact Japanese AAC and \(format)"
+                    : "iPhone Episode Details exact \(format)"
                 try captureVisibleSecondaryCue(movie.cue, cue: cue, in: app, named: screenshot)
             }
             attach(XCUIScreen.main.screenshot(), named: "Direct Play exact French external \(webVTT ? "WebVTT" : "SubRip") on the original EDL clock")

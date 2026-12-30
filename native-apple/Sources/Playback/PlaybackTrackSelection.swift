@@ -86,8 +86,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var embeddedJellyfinPGS: EmbeddedJellyfinPGS?
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
     var jellyfinMovieWebVTT: PlaybackSubtitleTrack?
-    var jellyfinEpisodeWebVTT: PlaybackSubtitleTrack?
-    var jellyfinEpisodeWebVTTAudio: JellyfinMovieNativeAudio?
+    var jellyfinEpisodeExternalText: PlaybackSubtitleTrack?
+    var jellyfinEpisodeExternalTextAudio: JellyfinMovieNativeAudio?
     var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
     var jellyfinMovieNativeAudio: JellyfinMovieNativeAudio?
     #if os(iOS) || os(tvOS)
@@ -164,8 +164,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         embeddedJellyfinPGS = nil
         jellyfinExternalSubRip = nil
         jellyfinMovieWebVTT = nil
-        jellyfinEpisodeWebVTT = nil
-        jellyfinEpisodeWebVTTAudio = nil
+        jellyfinEpisodeExternalText = nil
+        jellyfinEpisodeExternalTextAudio = nil
         jellyfinMovieEmbeddedText = nil
         jellyfinMovieNativeAudio = nil
         #if os(iOS) || os(tvOS)
@@ -200,8 +200,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.audioIndex = nil
             selection.plexAudioChoice = nil
             selection.jellyfinMovieNativeAudio = nil
-            selection.jellyfinEpisodeWebVTT = nil
-            selection.jellyfinEpisodeWebVTTAudio = nil
+            selection.jellyfinEpisodeExternalText = nil
+            selection.jellyfinEpisodeExternalTextAudio = nil
             #if os(iOS) || os(tvOS)
             selection.jellyfinAlternateMovieTracksParentID = nil
             #endif
@@ -212,8 +212,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.prefersNativeJellyfinExternalPGS = false
             selection.embeddedJellyfinPGS = nil
             selection.jellyfinMovieEmbeddedText = nil
-            selection.jellyfinEpisodeWebVTT = nil
-            selection.jellyfinEpisodeWebVTTAudio = nil
+            selection.jellyfinEpisodeExternalText = nil
+            selection.jellyfinEpisodeExternalTextAudio = nil
         }
         if selection.plexEmbeddedSubtitle?.id != selection.subtitles.serverIndex { selection.plexEmbeddedSubtitle = nil }
         if selection.plexSidecarSubtitle?.id != selection.subtitles.serverIndex { selection.plexSidecarSubtitle = nil }

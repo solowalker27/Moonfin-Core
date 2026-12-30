@@ -1807,14 +1807,14 @@ struct MediaDetailView: View {
                    let source = sources.first, source.id == context.source.sourceID,
                    details.tracks.filter({ $0.id == index }).count == 1,
                    let tracks = source.subtitleStreams?.tracks.filter({ $0.id == index }), tracks.count == 1,
-                   let webVTT = tracks.first, webVTT.isJellyfinExternalWebVTT {
+                   let text = tracks.first, text.jellyfinEpisodeStartupTextFormat != nil {
                     if let audioIndex = trackSelection.audioIndex, choices.audioIndex == audioIndex,
                        explicitSeriesAudioScope == context.source,
                        let audio = source.mediaInformation?.tracks.filter({ $0.id == audioIndex }), audio.count == 1 {
-                        choices.jellyfinEpisodeWebVTTAudio = audio.first.flatMap(JellyfinMovieNativeAudio.init)
+                        choices.jellyfinEpisodeExternalTextAudio = audio.first.flatMap(JellyfinMovieNativeAudio.init)
                     }
-                    if trackSelection.audioIndex == nil || choices.jellyfinEpisodeWebVTTAudio != nil {
-                        choices.jellyfinEpisodeWebVTT = webVTT
+                    if trackSelection.audioIndex == nil || choices.jellyfinEpisodeExternalTextAudio != nil {
+                        choices.jellyfinEpisodeExternalText = text
                     }
                 }
                 #endif
