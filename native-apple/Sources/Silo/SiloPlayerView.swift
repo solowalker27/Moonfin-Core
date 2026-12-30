@@ -451,9 +451,10 @@ private struct SiloPlayerView: View {
     }
 
     private var markerPlanID: UUID? {
+        let preferences = PlaybackMarkerPreferences(raw: markerActions)
         guard case .catalog(let title, _, _, _, _, _) = presentation,
               title.kind == .movie || title.kind == .episode,
-              PlaybackMarkerPreferences(raw: markerActions).needsMarkers else { return nil }
+              PlaybackMarkerKind.siloKinds.contains(where: { preferences[$0] != .disabled }) else { return nil }
         return activePlan?.subtitleRevision
     }
 

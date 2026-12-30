@@ -1,7 +1,20 @@
 import Foundation
 
 enum PlaybackMarkerKind: String, CaseIterable, Identifiable, Sendable {
-    case intro, recap, preview, credits
+    case intro, recap, preview, commercial, credits
+
+    static let introAndCredits: [Self] = [.intro, .credits]
+    static let siloKinds: [Self] = [.intro, .recap, .preview, .credits]
+
+    init?(serverType: String) {
+        switch serverType.lowercased() {
+        case "outro": self = .credits
+        case "credits": return nil
+        case let name: self.init(rawValue: name)
+        }
+    }
+
+    var isIntroOrCredits: Bool { self == .intro || self == .credits }
 
     var id: String { rawValue }
     var preferenceKey: String { self == .credits ? "outro" : rawValue }
@@ -11,6 +24,7 @@ enum PlaybackMarkerKind: String, CaseIterable, Identifiable, Sendable {
         case .intro: String(localized: "Intro")
         case .recap: String(localized: "Recap")
         case .preview: String(localized: "Preview")
+        case .commercial: String(localized: "Commercial")
         case .credits: String(localized: "Credits")
         }
     }
@@ -20,6 +34,7 @@ enum PlaybackMarkerKind: String, CaseIterable, Identifiable, Sendable {
         case .intro: String(localized: "Skip Intro")
         case .recap: String(localized: "Skip Recap")
         case .preview: String(localized: "Skip Preview")
+        case .commercial: String(localized: "Skip Commercial")
         case .credits: String(localized: "Skip Credits")
         }
     }
@@ -90,19 +105,14 @@ struct PlaybackMarkerState {
     private var previousPosition: Double?
 
     mutating func decision(at position: Double, in segments: [PlaybackServer.Segment],
-                           preferences: PlaybackMarkerPreferences) -> Decision {
+                           preferences: PlaybackMarkerPreferences, allowsAdditionalKinds: Bool = false) -> Decision {
         if let previousPosition, position < previousPosition {
             consumed = consumed.filter { position > $0.range.lowerBound }
         }
         previousPosition = position
-        guard let segment = segments.first(where: { $0.range.contains(position) }),
-              !consumed.contains(segment) else { return .none }
-        let kind: PlaybackMarkerKind
-        switch segment.type.lowercased() {
-        case "intro": kind = .intro
-        case "outro": kind = .credits
-        default: return .none
-        }
+        guard let segment = segments.first(where: {
+            $0.range.contains(position) && $0.kind.map { allowsAdditionalKinds || $0.isIntroOrCredits } == true
+        }), !consumed.contains(segment), let kind = segment.kind else { return .none }
         let action = preferences[kind]
         guard let minimum = action.minimumDuration,
               segment.endTicks - segment.startTicks >= Int64(minimum * 10_000_000) else { return .none }

@@ -28,7 +28,7 @@ struct SiloMarkerSettingsView: View {
                 }
                 #endif
                 Section("Skip Segments") {
-                    PlaybackMarkerPreferencePickers(kinds: PlaybackMarkerKind.allCases,
+                    PlaybackMarkerPreferencePickers(kinds: PlaybackMarkerKind.siloKinds,
                                                     identifierPrefix: "silo.marker-settings")
                 }
                 Section {

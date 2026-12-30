@@ -28,7 +28,8 @@ struct SiloMarkerResponse: Decodable, Sendable {
         init(from decoder: Decoder) throws {
             let fields = try? decoder.container(keyedBy: CodingKeys.self)
             let name = try? fields?.decode(String.self, forKey: .kind)
-            kind = name.flatMap { PlaybackMarkerKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+            let parsed = name.flatMap { PlaybackMarkerKind(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
+            kind = parsed.flatMap { PlaybackMarkerKind.siloKinds.contains($0) ? $0 : nil }
             start = (try? fields?.decode(Double.self, forKey: .startSeconds)) ?? (try? fields?.decode(Double.self, forKey: .start))
             end = (try? fields?.decode(Double.self, forKey: .endSeconds)) ?? (try? fields?.decode(Double.self, forKey: .end))
         }
@@ -55,7 +56,7 @@ struct SiloMarkerResponse: Decodable, Sendable {
         fileID = try? fields.identifier(forKey: .fileID)
         let occurrences = (try? fields.decode([Timing].self, forKey: .occurrences)) ?? []
         if occurrences.isEmpty {
-            timing = PlaybackMarkerKind.allCases.compactMap { kind in
+            timing = PlaybackMarkerKind.siloKinds.compactMap { kind in
                 guard let key = CodingKeys(rawValue: kind.rawValue),
                       let time = try? fields.decode(Timing.self, forKey: key) else { return nil }
                 return (kind, time)

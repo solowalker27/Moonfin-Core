@@ -99,9 +99,16 @@ struct MoonfinSettingsView: View {
         return accounts.active?.kind == .jellyfin && PlaybackMarkerPreferences(raw: mediaSegmentActions)[.credits] == .prompt
     }
 
+    private var playbackMarkerKinds: [PlaybackMarkerKind] {
+        #if os(iOS)
+        if isPhone && accounts.active?.kind == .jellyfin { return PlaybackMarkerKind.allCases }
+        #endif
+        return PlaybackMarkerKind.introAndCredits
+    }
+
     private var promptsForSegment: Bool {
         let preferences = PlaybackMarkerPreferences(raw: mediaSegmentActions)
-        return preferences[.intro] == .prompt || preferences[.credits] == .prompt
+        return playbackMarkerKinds.contains { preferences[$0] == .prompt }
     }
 
     private var offersSkipAutoHide: Bool {
@@ -1440,7 +1447,7 @@ struct MoonfinSettingsView: View {
 
     @ViewBuilder private var skipSegmentSettings: some View {
         Form {
-            PlaybackMarkerPreferencePickers(kinds: [.intro, .credits], identifierPrefix: "playback.marker-settings")
+            PlaybackMarkerPreferencePickers(kinds: playbackMarkerKinds, identifierPrefix: "playback.marker-settings")
             let showsNextUp = automationPreference(\.display, edit: PlaybackAutomationEdit.display).wrappedValue != .disabled
             #if os(iOS)
             let offersCountdown = isPhone && (promptsForSegment || showsNextUp)
@@ -1473,7 +1480,9 @@ struct MoonfinSettingsView: View {
                 }
                 .accessibilityLabel("Auto Hide Skip Button")
                 .accessibilityValue(Text(markerAutoHide.title))
-                .accessibilityHint("Automatically dismiss the skip intro and outro button after a few seconds.")
+                .accessibilityHint(playbackMarkerKinds.count > 2
+                                   ? Text("Automatically dismiss the skip button after a few seconds.")
+                                   : Text("Automatically dismiss the skip intro and outro button after a few seconds."))
                 .accessibilityIdentifier("playback.marker-settings.autoHide")
             }
         }

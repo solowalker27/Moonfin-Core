@@ -5007,7 +5007,8 @@ final class NativePlayerSession {
     private func updateMarker(at position: Double) {
         guard automaticMarkerSeek == nil, !isFinished, prompt == nil else { return }
         let active: PlaybackServer.Segment?
-        switch markerState.decision(at: position, in: segments, preferences: markerPreferences) {
+        switch markerState.decision(at: position, in: segments, preferences: markerPreferences,
+                                    allowsAdditionalKinds: supportsJellyfinAdditionalMarkers) {
         case .none:
             active = nil
         case .prompt(let segment):
@@ -5058,17 +5059,43 @@ final class NativePlayerSession {
     }
     #endif
 
+    private var supportsJellyfinAdditionalMarkers: Bool {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
+              request.isMovie || request.isEpisode, request.localURL == nil, request.activeRecording == nil,
+              !request.authorization.isEmpty, let origin = request.serverURL, let stream,
+              stream.method == "DirectPlay", !stream.usesServerEncoder, stream.liveStreamID == nil,
+              stream.sessionID?.isEmpty == false, stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              PlaybackHTTP.sameOrigin(origin, stream.url), player.currentItem != nil else { return false }
+        return !player.isExternalPlaybackActive
+        #else
+        return false
+        #endif
+    }
+
     private var allowsMarkers: Bool {
         request.supportsMediaSegments && !request.isLive && !request.isAudio && !startsPaused && request.cinemaPreroll == nil
-            && (markerPreferences[.intro] != .disabled || markerPreferences[.credits] != .disabled)
+    }
+
+    private var enablesIntroOrCredits: Bool {
+        PlaybackMarkerKind.introAndCredits.contains { markerPreferences[$0] != .disabled }
     }
 
     private func loadMarkers(attempt: Int) {
         guard allowsMarkers, request.serverKind != .emby, let server else { return }
+        let includesIntroAndCredits = enablesIntroOrCredits
+        let includesAdditionalMarkers = supportsJellyfinAdditionalMarkers && PlaybackMarkerKind.allCases.contains {
+            !$0.isIntroOrCredits && markerPreferences[$0] != .disabled
+        }
+        guard includesIntroAndCredits || includesAdditionalMarkers else { return }
         let runtime = stream?.runtime
+        let item = player.currentItem
         markerTask?.cancel()
         markerTask = Task {
-            guard let loaded = try? await server.loadSegments(runtime: runtime), generation == attempt, !Task.isCancelled else { return }
+            guard let loaded = try? await server.loadSegments(runtime: runtime, includesAdditionalJellyfinMarkers: includesAdditionalMarkers,
+                                                              preservesIntroAndCredits: includesIntroAndCredits),
+                  generation == attempt, !Task.isCancelled,
+                  !includesAdditionalMarkers || player.currentItem === item else { return }
             segments = loaded
             timeChanged()
         }
@@ -5105,7 +5132,7 @@ final class NativePlayerSession {
         jellyfinTimelineSheets.removeAll()
         #endif
         navigationTask?.cancel()
-        let includeMarkers = allowsMarkers && request.serverKind == .emby
+        let includeMarkers = allowsMarkers && enablesIntroOrCredits && request.serverKind == .emby
         #if os(tvOS)
         let includeChapterArtwork = supportsTVChapterArtwork(for: stream)
         #else

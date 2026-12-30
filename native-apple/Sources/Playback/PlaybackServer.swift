@@ -119,14 +119,17 @@ struct PlaybackServer {
         let type: String
         let startTicks: Int64
         let endTicks: Int64
+        var itemID: String?
 
         enum CodingKeys: String, CodingKey {
             case type = "Type"
             case startTicks = "StartTicks"
             case endTicks = "EndTicks"
+            case itemID = "ItemId"
         }
 
-        var title: String { type.caseInsensitiveCompare("Intro") == .orderedSame ? "Skip Intro" : "Skip Credits" }
+        var kind: PlaybackMarkerKind? { PlaybackMarkerKind(serverType: type) }
+        var title: String { kind?.skipTitle ?? String(localized: "Skip") }
         var range: Range<Double> { Double(startTicks) / 10_000_000..<Double(endTicks) / 10_000_000 }
 
         var skipTarget: Double {
@@ -975,16 +978,32 @@ struct PlaybackServer {
         await plex.restoreSubtitleSelection(in: original)
     }
 
-    func loadSegments(runtime: Double?) async throws -> [Segment] {
+    func loadSegments(runtime: Double?, includesAdditionalJellyfinMarkers: Bool = false,
+                      preservesIntroAndCredits: Bool = true) async throws -> [Segment] {
         if request.serverKind == .plex {
             guard let plex, !request.accessToken.isEmpty else { return [] }
             return try await plex.loadMarkers(itemID: request.itemID, runtime: runtime)
         }
         let url = baseURL.appending(component: "MediaSegments").appending(component: request.itemID)
-        let data = try await send(url)
+        var exactAdditionalMarkers = includesAdditionalJellyfinMarkers && request.serverKind == .jellyfin
+        let data: Data
+        if exactAdditionalMarkers {
+            do {
+                data = try await send(url, refusesRedirects: true)
+            } catch where preservesIntroAndCredits && !Task.isCancelled {
+                exactAdditionalMarkers = false
+                data = try await send(url)
+            }
+        } else {
+            data = try await send(url)
+        }
         let index = try JSONDecoder().decode(Segments.self, from: data)
-        return index.items.filter {
-            ["intro", "outro"].contains($0.type.lowercased()) && $0.startTicks >= 0 && $0.endTicks > $0.startTicks
+        return index.items.filter { segment in
+            guard let kind = segment.kind, segment.startTicks >= 0, segment.endTicks > segment.startTicks else { return false }
+            if kind.isIntroOrCredits { return true }
+            guard exactAdditionalMarkers, let runtime, runtime.isFinite,
+                  segment.itemID?.caseInsensitiveCompare(request.itemID) == .orderedSame else { return false }
+            return segment.range.upperBound <= runtime
         }
     }
 

@@ -3577,7 +3577,7 @@ struct NativePlayerView: View {
             Group {
                 #if os(iOS)
                 if usesIPhoneJellyfinMarkerOffer {
-                    if showsIPhoneMarkerOffer { iPhoneMarkerOffer(marker) }
+                    if showsIPhoneMarkerOffer, let kind = marker.kind { iPhoneMarkerOffer(marker, kind: kind) }
                 } else {
                     basicMarkerButton(marker)
                 }
@@ -3638,7 +3638,7 @@ struct NativePlayerView: View {
         expiredIPhoneMarkerOffer = offer
     }
 
-    private func iPhoneMarkerOffer(_ marker: PlaybackServer.Segment) -> some View {
+    private func iPhoneMarkerOffer(_ marker: PlaybackServer.Segment, kind: PlaybackMarkerKind) -> some View {
         VStack(spacing: 8) {
             Button("Dismiss", systemImage: "xmark") {
                 guard session.marker == marker else { return }
@@ -3649,20 +3649,20 @@ struct NativePlayerView: View {
             .buttonBorderShape(.circle)
             .accessibilityIdentifier("playback.marker.dismiss")
             if markerCountdownStyle == .none {
-                iPhoneMarkerButton(marker, countdown: nil)
+                iPhoneMarkerButton(marker, kind: kind, countdown: nil)
             } else {
                 TimelineView(.periodic(from: .now, by: 0.2)) { _ in
-                    iPhoneMarkerButton(marker, countdown: PlaybackMarkerCountdown(style: markerCountdownStyle,
-                                                                                  range: marker.range,
-                                                                                  position: session.navigationPosition))
+                    iPhoneMarkerButton(marker, kind: kind, countdown: PlaybackMarkerCountdown(style: markerCountdownStyle,
+                                                                                              range: marker.range,
+                                                                                              position: session.navigationPosition))
                 }
             }
         }
     }
 
-    private func iPhoneMarkerButton(_ marker: PlaybackServer.Segment, countdown: PlaybackMarkerCountdown?) -> some View {
-        let kind: PlaybackMarkerKind = marker.type.caseInsensitiveCompare("Intro") == .orderedSame ? .intro : .credits
-        return Button {
+    private func iPhoneMarkerButton(_ marker: PlaybackServer.Segment, kind: PlaybackMarkerKind,
+                                    countdown: PlaybackMarkerCountdown?) -> some View {
+        Button {
             Task { await session.skipMarker(marker) }
         } label: {
             HStack(spacing: 8) {
