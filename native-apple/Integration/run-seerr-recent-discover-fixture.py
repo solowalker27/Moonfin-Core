@@ -88,6 +88,7 @@ class Fixture(BaseHTTPRequestHandler):
     expanded_shelves = False
     category_shelves = False
     inline_managed_shelves = False
+    inline_managed_continuation = False
     hold_watchlist = Event()
     watchlist_held = Event()
     watchlist_released = Event()
@@ -477,13 +478,17 @@ class Fixture(BaseHTTPRequestHandler):
             finally:
                 self.managed_page_finished.set()
         elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["1"]}:
+            more = [
+                {"id": identifier, "title": f"Inline Managed Film {identifier}"}
+                for identifier in range(970, 981)
+            ] if self.inline_managed_continuation else []
             self.respond({"page": 1, "totalPages": 3, "results": [
                 {"id": 961, "title": "Inline Managed Film"},
                 {"id": 961, "title": "Duplicate Managed Film"},
                 {"id": 962, "title": "Available Managed Film", "mediaInfo": {"status": 5}},
                 {"id": 963, "title": "Adult Managed Film", "adult": True},
                 {"id": 964, "title": "Blocked Managed Film", "mediaInfo": {"status": 6}},
-            ]})
+            ] + more})
         elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["2"]}:
             self.respond({"page": 2, "totalPages": 3, "results": [
                 {"id": 965, "title": "Partially Available Managed Film", "mediaInfo": {"status": 4}},
@@ -513,7 +518,10 @@ if __name__ == "__main__":
     parser.add_argument("--popular-upcoming-shelves", action="store_true")
     parser.add_argument("--category-shelves", action="store_true")
     parser.add_argument("--inline-managed-shelves", action="store_true")
+    parser.add_argument("--inline-managed-continuation", action="store_true")
     args = parser.parse_args()
+    args.inline_managed_shelves |= args.inline_managed_continuation
+    Fixture.inline_managed_continuation = args.inline_managed_continuation
     Fixture.discover_shelves = (args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
                                 or args.inline_managed_shelves or args.discover_shortcuts or args.browse_result_filters)
     Fixture.shortcuts = args.discover_shortcuts or args.browse_result_filters

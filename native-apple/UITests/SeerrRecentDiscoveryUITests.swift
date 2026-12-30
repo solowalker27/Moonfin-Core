@@ -509,6 +509,80 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         XCTAssertTrue(receipt.mutations.isEmpty)
     }
 
+    // Flutter's Discover ScrollNotification appends authorized slider pages on the current rail.
+    @MainActor
+    func testJellyfinManagedRailContinuesInPlaceAndRestoresTheExactCard() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_MANAGED_RAIL_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the opt-in managed Discover rail continuation fixture.")
+        }
+        let fixture = try discoverShelvesFixture()
+        let app = try openDiscover(username: "viewer")
+        choose("Shelves", in: app)
+
+        let row = "seerr.discovery.managed.82:13"
+        let heading = app.staticTexts[row + ".heading"]
+        let first = app.buttons[row + ".movie:961"]
+        let rail = app.scrollViews[row + ".rail"].firstMatch
+        let more = app.buttons[row + ".more"]
+        let later = app.buttons[row + ".movie:965"]
+        func moviePages(_ receipt: ShelfReceipt) -> [ShelfReceipt.Read] {
+            receipt.managedPages.filter { $0.path == "/discover/movies" }
+        }
+
+        reveal(first, in: app)
+        XCTAssertTrue(heading.exists)
+        XCTAssertTrue(rail.exists, "The authorized server shelf needs a distinct native horizontal rail.")
+        let preview = try await shelfReceipt(fixture)
+        XCTAssertEqual(moviePages(preview).compactMap { $0.query?["page"] }, ["1"])
+        XCTAssertFalse(later.exists)
+
+        for _ in 0..<12 {
+            if moviePages(try await shelfReceipt(fixture)).count > 1 { break }
+            rail.swipeLeft()
+        }
+        let filtered = try await shelfReceipt(fixture) { moviePages($0).count > 1 }
+        XCTAssertEqual(moviePages(filtered).compactMap { $0.query?["page"] }, ["1", "2"])
+        XCTAssertFalse(later.exists)
+        XCTAssertFalse(app.buttons[row + ".movie:967"].exists)
+        for _ in 0..<3 where !more.isHittable { rail.swipeLeft() }
+        XCTAssertTrue(more.isHittable, "A fully filtered remote page must leave a deliberate continuation.")
+        more.tap()
+
+        let complete = try await shelfReceipt(fixture) { moviePages($0).count > 2 }
+        XCTAssertEqual(moviePages(complete).map(\.query), [
+            ["keywords": "2301", "page": "1"], ["keywords": "2301", "page": "2"], ["keywords": "2301", "page": "3"],
+        ])
+        XCTAssertTrue(later.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !later.isHittable { rail.swipeLeft() }
+        XCTAssertTrue(later.isHittable, app.debugDescription)
+        XCTAssertFalse(more.exists, "A completed provider cursor must not expose another request.")
+        let latePosition = later.frame.midX
+        later.tap()
+        XCTAssertTrue(app.navigationBars["Exact Inline Managed Film Details"].waitForExistence(timeout: 10), app.debugDescription)
+        back(in: app)
+        XCTAssertTrue(rail.waitForExistence(timeout: 8))
+        XCTAssertTrue(later.isHittable, "Back must restore the loaded occurrence, without a second horizontal search.")
+        XCTAssertEqual(later.frame.midX, latePosition, accuracy: 32)
+
+        let drillIn = app.buttons[row + ".all"]
+        tapVisible(drillIn, in: app)
+        XCTAssertTrue(app.navigationBars["Inline Film Shelf"].waitForExistence(timeout: 8))
+        reveal(app.buttons["seerr.related.item.movie:965"], in: app)
+        XCTAssertFalse(app.buttons["seerr.related.item.movie:967"].exists)
+        XCTAssertFalse(app.buttons["seerr.shelf.more"].exists)
+        back(in: app)
+        XCTAssertTrue(rail.waitForExistence(timeout: 8))
+        XCTAssertTrue(later.isHittable)
+
+        let final = try await shelfReceipt(fixture)
+        XCTAssertEqual(moviePages(final).map(\.query), moviePages(complete).map(\.query))
+        XCTAssertTrue(moviePages(final).allSatisfy { $0.user == "viewer" })
+        XCTAssertEqual(final.calls("/settings/discover", user: "viewer"), preview.calls("/settings/discover", user: "viewer"))
+        XCTAssertEqual(final.calls("/movie/965", user: "viewer"), 1)
+        XCTAssertEqual(final.unauthorized, [])
+        XCTAssertTrue(final.mutations.isEmpty)
+    }
+
     @MainActor
     func testInlineManagedShelvesDiscardAHeldPageAcrossProfileSwitch() async throws {
         let fixture = try managedShelvesFixture()

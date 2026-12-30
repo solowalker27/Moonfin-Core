@@ -124,6 +124,7 @@ struct SeerrPagedTitlesView: View {
     var kind: SeerrKind? = nil
     let moreIdentifier: String
     var initialPage: SeerrPage? = nil
+    var initialResults: SeerrPagedTitleResults? = nil
     var excludesAvailable = false
     var browseResultFilter: SeerrBrowseResultFilter? = nil
     var isCurrent: @MainActor () -> Bool = { true }
@@ -161,7 +162,10 @@ struct SeerrPagedTitlesView: View {
             .navigationTitle(title)
             .task {
                 guard !started, isCurrent() else { return }
-                if let initialPage {
+                if let initialResults {
+                    results = initialResults
+                    started = true
+                } else if let initialPage {
                     results.append(initialPage, requestedPage: 1, kind: kind, excludesAvailable: excludesAvailable)
                     started = true
                 } else {
