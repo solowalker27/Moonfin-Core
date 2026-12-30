@@ -44,6 +44,8 @@ struct MoonbaseLinkedRowOrderEntry: Equatable {
 enum MoonbaseHomeOrderBuiltin: String, CaseIterable {
     case genres, studios, seasonal
     case recentlyReleased = "recentlyreleased"
+    case favoriteMovies = "favoritemovies"
+    case favoriteShows = "favoriteseries"
     case resume
     case nextUp = "nextup"
 
@@ -55,6 +57,8 @@ enum MoonbaseHomeOrderBuiltin: String, CaseIterable {
         case .studios: HomeLayout.studios
         case .seasonal: HomeLayout.seasonal
         case .recentlyReleased: HomeLayout.recentlyReleased
+        case .favoriteMovies: HomeSupplement.favoriteMovies.id
+        case .favoriteShows: HomeSupplement.favoriteShows.id
         case .resume: HomeLayout.resume
         case .nextUp: HomeLayout.nextUp
         }
@@ -66,6 +70,8 @@ enum MoonbaseHomeOrderBuiltin: String, CaseIterable {
         case .studios: String(localized: "Studios")
         case .seasonal: String(localized: "Seasonal Row")
         case .recentlyReleased: String(localized: "Recently Released")
+        case .favoriteMovies: HomeSupplement.favoriteMovies.title
+        case .favoriteShows: HomeSupplement.favoriteShows.title
         case .resume: String(localized: "Continue Watching")
         case .nextUp: String(localized: "Next Up")
         }

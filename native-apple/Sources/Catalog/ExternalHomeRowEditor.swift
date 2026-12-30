@@ -163,12 +163,22 @@ struct ExternalHomeRowsEditor: View {
     private func mixedHomeOrder(using feature: ExternalHomeRowsFeature) -> [String] {
         let linked = linkedOrder(using: feature).map(\.row.chart.homeRowID)
         let activityMerged = layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+        let compatible = syncOrderDefaults(using: feature)
         let builtins = MoonbaseHomeOrderBuiltin.allCases.filter { !activityMerged || $0 != .nextUp }
-            .map(\.homeRowID).filter { homeOrderDefaults.contains($0) && layout.isEnabled(row: $0, accountID: accountID) }
+            .map(\.homeRowID).filter { compatible.contains($0) && layout.isEnabled(row: $0, accountID: accountID) }
         guard !linked.isEmpty, !builtins.isEmpty else { return [] }
         let eligible = Set(linked + builtins)
         return layout.rows(defaults: homeOrderDefaults + linked, accountID: accountID,
                            moonbaseOrderEndpoint: feature.orderEndpoint).filter(eligible.contains)
+    }
+
+    private func syncOrderDefaults(using feature: ExternalHomeRowsFeature) -> [String] {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, feature.client.server.session.kind == .jellyfin {
+            return homeOrderDefaults
+        }
+        #endif
+        return homeOrderDefaults.filter { $0 != HomeSupplement.favoriteMovies.id && $0 != HomeSupplement.favoriteShows.id }
     }
 
     private func isCurrent(_ starting: Data, using feature: ExternalHomeRowsFeature) -> Bool {
@@ -259,7 +269,7 @@ struct ExternalHomeRowsEditor: View {
         let starting = layoutData
         let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
         do {
-            let result = try await client.synchronize(layout: HomeLayout(data: starting), peerOrderDefaults: homeOrderDefaults) {
+            let result = try await client.synchronize(layout: HomeLayout(data: starting), peerOrderDefaults: syncOrderDefaults(using: feature)) {
                 kidsModePolicy.allows(.requests) && feature.isCurrent(in: accounts, accountID: accountID) && layoutData == starting
             }
             guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID),

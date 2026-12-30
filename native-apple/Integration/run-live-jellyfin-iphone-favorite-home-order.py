@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Check iPhone mixed Favorites order against disposable Jellyfin and installed Moonbase."""
+
+import argparse
+from contextlib import contextmanager
+from copy import deepcopy
+from datetime import datetime, timezone
+from hashlib import sha256
+from http.server import ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import runpy
+import secrets
+import subprocess
+from tempfile import TemporaryDirectory
+from threading import Lock, Thread
+from time import sleep
+from urllib.parse import urlencode, urlsplit
+from zipfile import ZipFile
+
+
+NATIVE = Path(__file__).resolve().parents[1]
+DVR = runpy.run_path(NATIVE / "Integration/run-live-jellyfin-dvr.py")
+BROWSE = runpy.run_path(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py")
+TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
+        "testJellyfinMixedHomeOrderSynchronizesBothFavoriteShelves")
+CONFIG = "/Plugins/8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b/Configuration"
+RAW = "/Moonfin/Settings"
+MOBILE = RAW + "/Profile/mobile"
+FAVORITES = {"Movie": "Exact Mixed Stock Movie", "Series": "Exact Mixed Stock Show"}
+CUSTOM = "custom_row_170"
+TYPES = ["favoriteseries", CUSTOM, "favoritemovies"]
+EXPECTED = [CUSTOM, "favoriteseries", "favoritemovies"]
+PARAMS = {"id": "25"}
+
+
+def canonical(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def make_fixture(root, archive):
+    for name in ("config", "cache", "media"):
+        (root / name).mkdir()
+    plugin = root / "config/plugins/Moonfin"
+    plugin.mkdir(parents=True)
+    with ZipFile(archive) as package:
+        if "Moonfin.Server.dll" not in package.namelist():
+            raise RuntimeError("The package does not contain the Jellyfin Moonbase plugin.")
+        package.extractall(plugin)
+
+    # The installed plugin serves one synthetic cache entry through its real
+    # custom row endpoint. No third-party list credential is needed.
+    digest = sha256(canonical(PARAMS).encode()).hexdigest().upper()
+    cache_key = f"tmdb:user_list:{digest}"
+    entry = {"cachedAt": datetime.now(timezone.utc).isoformat(), "ratingsFilled": True,
+             "items": [{"id": 25, "name": "Exact Cached Moonbase Pick", "type": "Movie", "providerIds": {"Tmdb": "25"}}]}
+    data = root / "config/plugins/configurations/Moonfin"
+    data.mkdir(parents=True)
+    (data / "custom_rows_cache.json").write_text(canonical({cache_key + suffix: entry for suffix in ("", ":en", ":en-us")}))
+
+    movie_name = FAVORITES["Movie"]
+    movie = root / f"media/movies/{movie_name} (2025)"
+    movie.mkdir(parents=True)
+    (movie / f"{movie_name}.nfo").write_text(f"<movie><title>{movie_name}</title><year>2025</year></movie>")
+    media = movie / f"{movie_name}.mp4"
+    subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=navy:s=160x90:r=24",
+                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(media)], check=True)
+    show_name = FAVORITES["Series"]
+    show = root / f"media/shows/{show_name}"
+    (show / "Season 01").mkdir(parents=True)
+    (show / "tvshow.nfo").write_text(f"<tvshow><title>{show_name}</title></tvshow>")
+    os.link(media, show / "Season 01" / f"{show_name} S01E01.mp4")
+
+
+def publish(client, name, fields):
+    reply = client.request(f"{RAW}/Profile/{name}", "POST", {"profile": fields, "clientId": "fixture-peer-device"})
+    assert any(key.lower() == "success" and value is True for key, value in reply.items())
+
+
+def row_id(row):
+    return row.get("pluginSection") or row["type"]
+
+
+def bootstrap(address):
+    admin = DVR["Jellyfin"](address)
+    DVR["initialize_server"](admin, secrets.token_urlsafe(18))
+    config = admin.request(CONFIG)
+    known_keys = {key.lower(): key for key in config}
+    config[known_keys.get("tmdbapikey", "TmdbApiKey")] = "synthetic-local-cache-fixture"
+    config[known_keys.get("enablesettingssync", "EnableSettingsSync")] = True
+    admin.request(CONFIG, "POST", config)
+    admin.add_library("Fixture Movies", "movies", "/media/movies")
+    admin.add_library("Fixture Shows", "tvshows", "/media/shows")
+
+    def viewer(name):
+        password = secrets.token_urlsafe(18)
+        admin.request("/Users/New", "POST", {"Name": name, "Password": password})
+        client = DVR["Jellyfin"](address)
+        login = client.request("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": password})
+        assert not login["User"]["Policy"]["IsAdministrator"]
+        client.authorization += ', Token="' + login["AccessToken"] + '"'
+        return client, login["User"]["Id"], password
+
+    # The stock startup wizard seeds its own administrator named viewer.
+    owner, owner_id, password = viewer("favorite-order-viewer")
+    peer, peer_id, _ = viewer("favorite-order-peer")
+    admin.request("/Library/Refresh", "POST")
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie,Series"})
+    for _ in range(45):
+        media = owner.request(f"/Users/{owner_id}/Items?{query}")["Items"]
+        selected = {item["Type"]: item["Id"] for item in media if FAVORITES.get(item["Type"]) == item["Name"]}
+        if selected.keys() == FAVORITES.keys():
+            break
+        sleep(1)
+    else:
+        raise RuntimeError("Stock Jellyfin did not index both synthetic favorites.")
+    for item in selected.values():
+        owner.request(f"/UserFavoriteItems/{item}", "POST")
+        assert owner.request(f"/Users/{owner_id}/Items/{item}")["UserData"]["IsFavorite"] is True
+        assert peer.request(f"/Users/{peer_id}/Items/{item}")["UserData"]["IsFavorite"] is False
+
+    ping = owner.request("/Moonfin/Ping")
+    assert ping["installed"] and ping["settingsSyncEnabled"] and ping["tmdbAvailable"]
+    print(f"Jellyfin {admin.request('/System/Info/Public')['Version']}, Moonbase {ping['version']}", flush=True)
+    rows = [
+        {"type": "favoriteseries", "order": 5, "enabled": True},
+        {"type": "future_fixture_layout", "order": 9, "enabled": False},
+        {"type": "none", "order": 15, "enabled": True, "kind": "pluginDynamic", "serverId": "custom",
+         "pluginSource": "custom", "pluginSection": CUSTOM, "pluginDisplayText": "Exact Mixed Picks",
+         "pluginAdditionalData": canonical({"source": "tmdb", "type": "user_list", "params": PARAMS})},
+        {"type": "collections", "order": 21, "enabled": False},
+        {"type": "favoritemovies", "order": 28, "enabled": True},
+    ]
+    publish(owner, "global", {"hideHomeUnwatchedCount": False})
+    publish(owner, "tv", {"mediaBarItemCount": 7})
+    publish(owner, "mobile", {"mediaBarItemCount": 4, "homeSections": rows})
+    publish(peer, "mobile", {"mediaBarItemCount": 2, "homeSections": [{"type": "genres", "order": 2, "enabled": True}]})
+    initial = owner.request(RAW)
+    assert initial["mobile"]["homeSections"] == owner.request(RAW + "/Resolved/mobile")["homeSections"]
+    layout = initial["mobile"]["homeSections"]
+    assert [row_id(row) for row in layout] == ["favoriteseries", "future_fixture_layout", CUSTOM, "collections", "favoritemovies"]
+    assert initial["mobile"]["mediaBarItemCount"] == 4 and initial["tv"]["mediaBarItemCount"] == 7
+    custom = owner.request("/Moonfin/CustomRows/Items?" + urlencode({"source": "tmdb", "type": "user_list",
+                           "params": canonical(PARAMS), "language": "en-US"}))
+    assert custom["success"] and [item["name"] for item in custom["items"]] == ["Exact Cached Moonbase Pick"]
+    return owner, owner_id, password, peer, selected, initial
+
+
+class Relay(BROWSE["LibraryRelay"]):
+    def catalog_rejection(self, path, query):
+        return None
+
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        if status == 200 and urlsplit(self.path).path == "/Moonfin/CustomRows/Items":
+            page = json.loads(body)
+            if page.get("success") and [item["name"] for item in page.get("items", [])] == ["Exact Cached Moonbase Pick"]:
+                with self.server.lock:
+                    self.server.cached_custom_requests += 1
+        return super().reply(status, body, content_type, headers)
+
+    def exchange(self):
+        route = urlsplit(self.path)
+        server = self.server
+        if route.path.startswith("/fixture/"):
+            if self.headers.get("X-Moonfin-Favorite-Order-Key") != server.fixture_key:
+                return self.reply(404)
+            with server.lock:
+                if route.path == "/fixture/race" and self.command == "POST":
+                    server.race_in_reads = 2
+                elif route.path == "/fixture/restore-and-lose-receipt" and self.command == "POST":
+                    publish(server.owner, "mobile", {"homeSections": server.original_layout})
+                    server.lose_receipt = True
+                elif route.path != "/fixture/state" or self.command != "GET":
+                    return self.reply(404)
+                return self.reply(200, canonical(server.state()).encode())
+        if route.path == RAW and self.command == "GET" and self.is_viewer(f"/Users/{server.viewer_id}/Items"):
+            with server.lock:
+                if server.race_in_reads:
+                    server.race_in_reads -= 1
+                    if not server.race_in_reads:
+                        edited = deepcopy(server.original_layout)
+                        edited[1]["enabled"] = True
+                        publish(server.owner, "mobile", {"homeSections": edited})
+                        server.raced = True
+                if server.lose_receipt and server.writes and not server.lost_receipt:
+                    server.lost_receipt = True
+                    return self.reply(503)
+        return super().exchange()
+
+    def request_rejection(self, path, query, body):
+        server = self.server
+        viewer_path = f"/Users/{server.viewer_id}/Items"
+        if path.startswith("/Moonfin/") and not self.is_viewer(viewer_path):
+            return 401
+        if path != MOBILE or self.command != "POST":
+            return None
+        with server.lock:
+            server.attempts += 1
+            expected = {"clientId": "moonfin-native-apple", "profile": {"homeSections": server.expected_layout}}
+            return None if server.attempts == 1 and json.loads(body) == expected else 422
+
+    def observe_response(self, path, query, body, status):
+        server = self.server
+        with server.lock:
+            if self.command == "POST" and path == MOBILE and status == 200:
+                server.writes += 1
+            if self.command == "GET" and status == 200 and path == f"/Users/{server.viewer_id}/Items" and self.is_viewer(path):
+                if query.get("isfavorite", "").lower() == "true" or "IsFavorite" in query.get("filters", "").split(","):
+                    server.stock_types.add(query.get("includeitemtypes"))
+
+    do_GET = exchange
+    do_POST = exchange
+
+
+@contextmanager
+def jellyfin(archive):
+    with TemporaryDirectory(prefix="moonfin-favorite-home-order-server-") as folder:
+        root = Path(folder)
+        make_fixture(root, archive)
+        arguments = ["docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096"]
+        for name in ("config", "cache", "media"):
+            mount = f"type=bind,source={root / name},target=/{name}"
+            arguments.extend(["--mount", mount + (",readonly" if name == "media" else "")])
+        container = subprocess.check_output(arguments + ["ghcr.io/jellyfin/jellyfin:12.4"], text=True).strip()
+        print("Dedicated mixed Favorites Jellyfin container " + container, flush=True)
+        try:
+            port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
+            yield "http://" + port
+        finally:
+            subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+
+
+def signed_case(address, stock, options):
+    owner, owner_id, password, peer, selected, baseline = stock
+    with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
+        relay.upstream = urlsplit(address)
+        relay.owner, relay.viewer_id = owner, owner_id
+        relay.original_layout = baseline["mobile"]["homeSections"]
+        relay.expected_layout = deepcopy(relay.original_layout)
+        earlier, later = 0, 2
+        relay.expected_layout[earlier], relay.expected_layout[later] = relay.expected_layout[later], relay.expected_layout[earlier]
+        relay.expected_layout[earlier]["order"], relay.expected_layout[later]["order"] = 5, 15
+        relay.tokens, relay.stock_types = set(), set()
+        relay.lock = Lock()
+        relay.fixture_key = secrets.token_urlsafe(20)
+        relay.race_in_reads = relay.attempts = relay.writes = relay.cached_custom_requests = 0
+        relay.lose_receipt = relay.lost_receipt = relay.raced = False
+        peer_baseline = peer.request(RAW)
+
+        def state():
+            saved = owner.request(RAW)
+            sections = saved["mobile"]["homeSections"]
+            preserved = sections == relay.expected_layout and all(saved.get(key) == baseline.get(key) for key in ("global", "tv"))
+            preserved = preserved and saved["mobile"]["mediaBarItemCount"] == baseline["mobile"]["mediaBarItemCount"]
+            order = [row_id(row) for row in sorted(sections, key=lambda row: row["order"]) if row_id(row) in TYPES]
+            for kind, item in selected.items():
+                assert owner.request(f"/Users/{owner_id}/Items/{item}")["UserData"]["IsFavorite"] is True, kind
+            return {"writes": relay.writes, "attempts": relay.attempts, "lostReceipt": relay.lost_receipt, "raced": relay.raced,
+                    "cachedCustomRequests": relay.cached_custom_requests,
+                    "ownerOrder": order, "preserved": preserved, "stockFavorites": sorted(relay.stock_types.intersection(FAVORITES)),
+                    "peerUnchanged": peer.request(RAW) == peer_baseline}
+
+        relay.state = state
+        thread = Thread(target=relay.serve_forever, daemon=True)
+        thread.start()
+        try:
+            environment = dict(os.environ, **{
+                "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_URL": f"http://127.0.0.1:{relay.server_port}",
+                "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_PASSWORD": password,
+                "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_KEY": relay.fixture_key,
+            })
+            subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                            "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data),
+                            "-resultBundlePath", str(options.result_bundle), "-jobs", "3", "-parallel-testing-enabled", "NO",
+                            "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST],
+                           env=environment, check=True)
+            summary = json.loads(subprocess.check_output([
+                "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", options.result_bundle,
+            ]))
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
+            final = state()
+            assert final["writes"] == final["attempts"] == 1 and final["ownerOrder"] == EXPECTED and final["preserved"]
+            assert final["cachedCustomRequests"] > 0 and final["raced"]
+        finally:
+            relay.shutdown()
+            thread.join()
+            print("Mixed Favorites receipt " + canonical(state()), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("moonbase_archive", type=Path)
+    parser.add_argument("device", nargs="?")
+    parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--result-bundle", type=Path)
+    options = parser.parse_args()
+    if not options.probe and not all((options.device, options.derived_data, options.result_bundle)):
+        parser.error("For the signed case provide the dedicated device and build/result paths.")
+    with jellyfin(options.moonbase_archive) as address:
+        stock = bootstrap(address)
+        if not options.probe:
+            signed_case(address, stock, options)
+
+
+if __name__ == "__main__":
+    main()
