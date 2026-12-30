@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**102 of 132 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**104 of 132 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 25 | 0 | 3 | 2 |
-| iPhone and shared catalog | 32 | 2 | 3 | 1 |
+| iPhone and shared catalog | 34 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 0 | 3 | 1 |
 | iPad | 9 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **102** | **3** | **19** | **8** |
+| **Total** | **104** | **1** | **19** | **8** |
 
-**Active work** covers iPhone Watch Together reconnect, Seerr Issue Updates navigation, and iPad saved Episode Details.
+**Active work** covers iPad saved Episode Details. The next Watch Together recovery and Discover workflows are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -100,9 +100,9 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Lyrics across song changes** | iPhone Lyrics stays open as a Jellyfin album advances, clears the old lines and shows the current song’s lyrics. |
 | Complete | **Sort Seerr Requests** | iPhone offers Newest and Last Modified, preserving the authorized requester, status, exact paging and Details Back. |
 | Complete | **Calendar Countdown Go to Series** | An eligible iPhone Jellyfin Countdown episode opens its exact authorized parent Series and returns to the same release. |
-| In progress | **Open Seerr Issues from Issue Updates** | Route the exact delivered companion destination to the current authorized viewer’s Issues list on iPhone. |
+| Complete | **Open Seerr Issues from Issue Updates** | iPhone opens the current authorized Issues list from the exact Jellyfin companion destination. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
-| In progress | **Watch Together reconnect after a missed seek** | Wait for the exact Jellyfin queue and original source time before an iPhone guest can resume the same paused occurrence. |
+| Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
 
@@ -255,7 +255,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
-- Discover and Requests foundations, including watchlists, issues and Calendar filters. iPhone and Apple TV sort Seerr Requests by Newest or Last Modified.
+- Discover and Requests foundations include watchlists, Issues and Calendar filters. iPhone and Apple TV sort Requests, and iPhone Issue Updates opens the authorized Issues list.
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
@@ -275,7 +275,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
 - Artist Play and Shuffle on iPhone and Apple TV keep the exact credited queue while browsing.
 - Jellyfin Watch Together rosters and refresh, Join or Leave, queue editing and playback modes on iPhone and Apple TV.
-- Stock SyncPlay reconnect, album Create and Join, authorized Apple TV Siri Play/Pause, and exact Group Queue focus.
+- Jellyfin SyncPlay supports exact paused iPhone reconnect after a missed seek, album Create and Join, Apple TV Siri Play/Pause and Group Queue focus.
 
 ### Platform, personal and provider foundations
 
