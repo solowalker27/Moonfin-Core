@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**101 of 130 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**102 of 130 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 32 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 0 | 3 | 1 |
-| iPad | 8 | 2 | 3 | 1 |
+| iPad | 9 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **101** | **3** | **19** | **7** |
+| **Total** | **102** | **2** | **19** | **7** |
 
-**Active work** covers iPhone Jellyfin Watch Together reconnect, iPad Search keyboard Back, and iPad Agenda reminders.
+**Active work** covers iPhone Jellyfin Watch Together reconnect and iPad Search keyboard Back. The next Discover notification action is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -170,8 +170,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Adaptive Search Quick Look** | iPad Jellyfin Movie Search keeps its exact preview and query when Quick Look changes between native sheet and drawer. |
 | Complete | **Adaptive Appearance previews** | iPad Detail Style and Home Rows show live samples beside wide layouts or above narrow controls and keep saved selections. |
 | Complete | **Wide Guide programme preview** | The wide iPad Jellyfin Guide shows the exact airing and keeps its selection, filter and window through rotation and Details Back. |
-| In progress | **Inline Agenda reminders** | Schedule and remove an exact owned Jellyfin release reminder from the iPad Agenda at both widths. |
-| Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar reminder actions, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
+| Complete | **Inline Agenda reminders** | Schedule or remove the exact owned Jellyfin release reminder in both iPad Agenda layouts, retaining the selected release and period. |
+| Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish additional Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | In progress | **Search keyboard Back** | Let Escape close the current Jellyfin Movie Search preview or Details layer on iPad while preserving query and results. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
@@ -257,7 +257,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
-- iPhone Agenda offers inline reminders, and eligible Countdown episodes can open the exact local parent Series.
+- iPhone and iPad Agenda offer inline reminders. Eligible iPhone Countdown episodes open the exact local parent Series.
 - Apple TV Agenda offers Go to Series with exact authorization and Siri return focus.
 
 ### Music and shared playback
