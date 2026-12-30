@@ -2,20 +2,18 @@
 
 ## Progress at a glance
 
-**57 of 85 work packages complete. 28 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**58 of 85 work packages complete. 27 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 10 | 0 | 3 | 2 |
 | iPhone and shared catalog | 18 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 19 | 1 | 3 | 1 |
+| Apple TV | 20 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **57** | **1** | **20** | **7** |
-
-**Active work** covers Apple TV album Repeat.
+| **Total** | **58** | **0** | **20** | **7** |
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -101,7 +99,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Active tracks in Playback Info** | The supported native TV Info tab marks exact selected audio and SubRip and preserves Siri transport on return. |
 | Complete | **Guide, DVR and audiobook playback** | Siri browsing and actions for covered guide and recordings routes, with verified audiobook chapter and next-file controls. |
 | Complete | **Album and private playlist browsing** | Menu back to browsing, continued audio, and Now Playing reopening for eligible album and Play All routes. |
-| In progress | **Album Repeat** | Cycle Off, All and One with the Siri Remote during local Jellyfin album playback and retain the mode in Now Playing. |
+| Complete | **Album Repeat** | Siri Remote provides Off, All and One for local Jellyfin Direct Play albums at natural track end and retains the mode in Now Playing. |
 | Complete | **Standalone songs while browsing** | Apple TV retains the exact authorized Music-library song through Siri Menu, browsing, Now Playing and Close. |
 | Complete | **Playback from a private playlist row** | Exact selected music occurrence and surrounding queue, with stale-order protection and Siri Menu or Now Playing. |
 | Complete | **Jellyfin Watch Together on Siri Remote** | Group directory, Ignore Wait, exact group queue, room transport and album Create and Join on covered routes. |
@@ -115,7 +113,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover shelf continuation** | Configured rails load later pages in place and preserve loaded cards and Siri focus through Details and See All. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
-| Planned | **Player focus after overlays** | Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
+| Planned | **Remaining player controls and focus** | Extend Music Repeat to manual transport and encoded albums. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
 | Planned | **Phone-to-TV certificate import** | Implement authenticated pairing and HTTPS-origin-scoped certificate import, then verify on hardware. |
 
@@ -219,6 +217,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone Lyrics stays open through Jellyfin album track changes and displays the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Next and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
+- Apple TV supports Repeat Off, All and One at natural track end for local Jellyfin Direct Play albums.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
