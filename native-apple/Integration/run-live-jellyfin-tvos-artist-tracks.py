@@ -19,6 +19,7 @@ NATIVE = Path(__file__).resolve().parents[1]
 ARTIST = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-artist-tracks.py"))
 ALBUM = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-album-browsing.py"))
 TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVArtistPlayAllRetainsExactCreditedTracks"
+SHUFFLE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVArtistShuffleRetainsEveryCreditedTrack"
 
 
 class ArtistBrowsingRelay(ARTIST["ArtistRelay"]):
@@ -29,6 +30,7 @@ class ArtistBrowsingRelay(ARTIST["ArtistRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--shuffle", action="store_true", help="Run the Apple TV Artist Shuffle selector.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -37,11 +39,16 @@ def main():
     with ExitStack() as cleanup:
         address, _, viewer, user, _, _, items, version = ARTIST["fixture"](cleanup)
         artist_id = items[ARTIST["ARTIST"]]["Id"]
-        raw = ARTIST["page"](viewer, user, artist_id, 0, 100)["Items"]
-        credited = [row for row in raw if any(credit["Id"] == artist_id for credit in row.get("ArtistItems", []))]
-        assert [row["Name"] for row in credited] == ARTIST["ORDER"]
-        assert [row["Name"] for row in raw if row not in credited] == ["Album Credit Only Tone"]
-        assert all(row["MediaType"] == "Audio" and row["Type"] == "Audio" and row.get("MediaSources") for row in credited)
+        def ordered_credits():
+            raw = ARTIST["page"](viewer, user, artist_id, 0, 100)["Items"]
+            credited = [row for row in raw if any(credit["Id"] == artist_id for credit in row.get("ArtistItems", []))]
+            if ([row["Name"] for row in credited] == ARTIST["ORDER"]
+                    and [row["Name"] for row in raw if row not in credited] == ["Album Credit Only Tone"]
+                    and all(row["MediaType"] == "Audio" and row["Type"] == "Audio"
+                            and row.get("MediaSources") for row in credited)):
+                return credited
+
+        credited = ARTIST["WAIT_FOR"](ordered_credits, "Stock did not index the exact Artist credits and order.", timeout=45)
         first = credited[0]
         source = Request(viewer.address + f"/Audio/{first['Id']}/stream.m4a?Static=true",
                          headers={"Authorization": viewer.authorization})
@@ -61,7 +68,7 @@ def main():
         relay.receipt = dict(version=version, artist=artist_id, artistTitle=ARTIST["ARTIST"], album=credited[0]["Album"],
                              tracks=[dict(id=row["Id"], title=row["Name"]) for row in credited],
                              albumCreditOnly=items["Album Credit Only Tone"]["Id"], stockToneHz=stock_tone,
-                             signedIn=[], trackReads=[], events=[], unexpectedWrites=[])
+                             signedIn=[], eligibilityReads=[], trackReads=[], events=[], unexpectedWrites=[])
 
         def snapshot():
             with relay.lock:
@@ -83,7 +90,7 @@ def main():
                 "-scheme", "MoonfinNativeTV", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + ALBUM["SEED"], "-only-testing:" + TEST,
+                "-only-testing:" + ALBUM["SEED"], "-only-testing:" + (SHUFFLE if args.shuffle else TEST),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")

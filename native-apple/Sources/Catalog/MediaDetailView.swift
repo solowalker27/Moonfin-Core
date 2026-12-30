@@ -47,7 +47,7 @@ struct MediaDetailView: View {
     @State private var metadataAccountID: String?
     @State private var confirmedPlexArtwork: PlexArtworkScope?
     @State private var playbackPreparation: Task<Void, Never>?
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var confirmedArtistShuffle: ArtistShuffleSelection?
     #endif
     @State private var episodeActivityTask: Task<Void, Never>?
@@ -508,7 +508,7 @@ struct MediaDetailView: View {
                 }
             }
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .task(id: artistShuffleSelection) { await refreshArtistShuffleAvailability() }
         #endif
         .onDisappear {
@@ -1444,7 +1444,7 @@ struct MediaDetailView: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private struct ArtistShuffleSelection: Equatable {
         let scope: ContainerPlaybackPlan.MusicBrowsingScope
         let artistID: String
@@ -1462,13 +1462,18 @@ struct MediaDetailView: View {
 
     private func refreshArtistShuffleAvailability() async {
         guard !Task.isCancelled else { return }
+        #if os(iOS)
         confirmedArtistShuffle = nil
-        guard let selection = artistShuffleSelection, let server = catalog.server else { return }
+        #endif
+        guard let selection = artistShuffleSelection, let server = catalog.server else {
+            confirmedArtistShuffle = nil
+            return
+        }
         let tracks = try? await server.jellyfinMusicTracks(for: selection.artistID, checksShuffleAvailability: true) {
             artistShuffleSelection == selection
         }
-        guard !Task.isCancelled, artistShuffleSelection == selection, tracks?.count == 2 else { return }
-        confirmedArtistShuffle = selection
+        guard !Task.isCancelled, artistShuffleSelection == selection else { return }
+        confirmedArtistShuffle = tracks?.count == 2 ? selection : nil
     }
     #endif
 
@@ -1486,30 +1491,30 @@ struct MediaDetailView: View {
 
     private func prepareArtistPlayback(in scope: ContainerPlaybackPlan.MusicBrowsingScope, shuffle: Bool = false) {
         @MainActor func isCurrent() -> Bool {
-            #if os(iOS)
-            if shuffle, !canShuffleArtist { return false }
-            #elseif os(tvOS)
+            #if os(tvOS)
             guard !tvPlaybackIsPresented else { return false }
             #endif
-            return artistMusicBrowsingScope == scope
+            return artistMusicBrowsingScope == scope && (!shuffle || canShuffleArtist)
         }
 
         guard playbackPreparation == nil, isCurrent(), let server = catalog.server, let playContainer else { return }
         #if os(tvOS)
-        lastTVContainerPlaybackAction = .primary
+        lastTVContainerPlaybackAction = shuffle ? .shuffle : .primary
         #endif
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
                 let tracks = try await server.jellyfinMusicTracks(for: item.id, whileCurrent: isCurrent)
                 guard !Task.isCancelled, isCurrent() else { return }
-                #if os(iOS)
                 if shuffle, tracks.count < 2 {
+                    #if os(tvOS)
+                    lastTVContainerPlaybackAction = .primary
+                    if tvPlaybackActionFocus == .shuffle { tvPlaybackActionFocus = .primary }
+                    #endif
                     confirmedArtistShuffle = nil
                     message = String(localized: "Shuffle requires at least two playable tracks.")
                     return
                 }
-                #endif
                 guard let plan = ContainerPlaybackPlanner.artist(in: shuffle ? tracks.shuffled() : tracks, scope: scope) else {
                     message = String(localized: "No playable tracks found.")
                     return
@@ -1586,7 +1591,7 @@ struct MediaDetailView: View {
             #if os(tvOS)
             .focused($tvPlaybackActionFocus, equals: .primary)
             #endif
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             if canShuffleArtist {
                 Button("Shuffle", systemImage: "shuffle") {
                     prepareArtistPlayback(in: scope, shuffle: true)
@@ -1594,6 +1599,9 @@ struct MediaDetailView: View {
                 .buttonStyle(.bordered)
                 .disabled(playbackPreparation != nil)
                 .accessibilityIdentifier("detail.artist.shuffle")
+                #if os(tvOS)
+                .focused($tvPlaybackActionFocus, equals: .shuffle)
+                #endif
             }
             #endif
         }
@@ -1758,6 +1766,7 @@ struct MediaDetailView: View {
 
     private var restoredTVPlaybackAction: TVPlaybackAction? {
         guard let lastTVContainerPlaybackAction else { return nil }
+        if lastTVContainerPlaybackAction == .shuffle, artistMusicBrowsingScope != nil, !canShuffleArtist { return .primary }
         if case .playlistRow(let index, _, _) = lastTVContainerPlaybackAction {
             guard children.indices.contains(index),
                   playlistRowFocus(children[index], at: index) == lastTVContainerPlaybackAction else { return .primary }
