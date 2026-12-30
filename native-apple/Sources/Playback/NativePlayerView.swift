@@ -109,6 +109,7 @@ struct NativePlayerView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
     @State private var keyboardFocusRequest = UUID()
+    @Environment(\.scenePhase) private var playbackScenePhase
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var controlsLock = PlaybackControlsLock()
     @State private var landscapeLock = PlaybackLandscapeLock()
@@ -120,6 +121,7 @@ struct NativePlayerView: View {
     @State private var usesPausedDescriptionTransport = false
     @State private var nativeVideoReady = false
     @State private var pictureSkipFeedback: PictureSkipFeedback?
+    @State private var pictureSpeedItem: AVPlayerItem?
     @State private var isSeekingFromPicture = false
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
@@ -913,6 +915,25 @@ struct NativePlayerView: View {
             }
             #endif
         }
+        #if os(iOS)
+        .overlay(alignment: .top) {
+            if pictureSpeedItem != nil {
+                Label {
+                    Text(verbatim: PlaybackVideoSpeed.double.title)
+                } icon: {
+                    Image(systemName: "forward.fill")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.top, 12)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("playback.pictureSpeed")
+            }
+        }
+        #endif
         .overlay(alignment: .top) {
             #if os(iOS)
             let usesLiveActionLayout = UIDevice.current.userInterfaceIdiom == .phone && usesPictureInPictureSurface
@@ -1376,6 +1397,12 @@ struct NativePlayerView: View {
                 // The seek momentarily pauses AVPlayer behind the visible controls.
                 guard !isSeekingFromPicture, status == session.player.timeControlStatus else { return }
                 updateNativeTransportStatus(status)
+            }
+            .onChange(of: pictureSpeedTarget.map(ObjectIdentifier.init)) {
+                if pictureSpeedItem !== pictureSpeedTarget { endPictureSpeedHold() }
+            }
+            .onReceive(session.player.publisher(for: \.isExternalPlaybackActive).receive(on: RunLoop.main)) { external in
+                if external { endPictureSpeedHold() }
             }
             .onChange(of: dismissedNextUpPreview) { _, dismissed in
                 guard dismissed, earlyCreditsPlayerItem != nil else { return }
@@ -1972,6 +1999,7 @@ struct NativePlayerView: View {
                                             || usesPausedDescriptionTransport || pausedDescription != nil,
                                           allowsAutomaticPictureInPicture: allowsAutomaticPictureInPicture,
                                           allowsVideoDoubleTap: allowsVideoDoubleTap,
+                                          allowsVideoSpeedHold: pictureSpeedTarget != nil,
                                           onInteraction: playerSurfaceInteracted, onDisplayReadiness: { nativeVideoReady = $0 })
                 .overlay { videoDoubleTapFeedback }
         } else {
@@ -2881,6 +2909,22 @@ struct NativePlayerView: View {
             && pausedDescription == nil && !keepsPlayerActionsVisible
     }
 
+    private var pictureSpeedTarget: AVPlayerItem? {
+        guard allowsVideoDoubleTap, !showsPlayerActions, !isSeekingFromPicture,
+              playbackScenePhase == .active, transportStatus == .playing, !hasCompatibilityPlayback,
+              session.request.isMovie || session.request.isEpisode,
+              session.videoPlaybackSpeedOptions.contains(.double)
+        else { return nil }
+        return session.player.currentItem
+    }
+
+    private func endPictureSpeedHold() {
+        guard let item = pictureSpeedItem else { return }
+        pictureSpeedItem = nil
+        let player = session.player
+        if player.currentItem === item, player.timeControlStatus != .paused { player.play() }
+    }
+
     private struct PictureSkipFeedback: Identifiable {
         let id = UUID()
         let direction: PlaybackSkipDirection
@@ -2931,6 +2975,16 @@ struct NativePlayerView: View {
                 }
                 isSeekingFromPicture = false
                 updateNativeTransportStatus(session.player.timeControlStatus)
+            }
+        case .videoSpeedHold(let active):
+            if active {
+                guard pictureSpeedItem == nil, let item = pictureSpeedTarget,
+                      session.player.timeControlStatus == .playing else { return }
+                pictureSpeedItem = item
+                // A rate override leaves AVPlayer's default rate and the speed preference intact.
+                session.player.rate = PlaybackVideoSpeed.double.rawValue
+            } else {
+                endPictureSpeedHold()
             }
         case .controls:
             actionChrome.reveal()
@@ -3501,6 +3555,9 @@ struct NativePlayerView: View {
     }
 
     private func stopPlayerSession() {
+        #if os(iOS)
+        endPictureSpeedHold()
+        #endif
         #if os(tvOS)
         // The cast handoff owns the exact source's in-flight Stop and release.
         if isOpeningTVCastPerson {

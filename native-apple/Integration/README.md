@@ -1566,6 +1566,16 @@ TMPDIR=/private/tmp python3 native-apple/Integration/run-live-jellyfin-double-ta
 
 A disposable Jellyfin 12.4 instance bookmarks a synthetic movie for an ordinary viewer. The signed iPhone test checks the exact source clock for both saved skip intervals, normal single-tap controls, the hidden controls during a skip, Controls Lock, and return to details.
 
+## iPhone temporary video speed
+
+Run the stock workflow on a booted, dedicated iPhone simulator with the compiled EDL plugin. It measures the authored source frames while the picture is held at 2× and after it returns to the selected 1.25× rate. It also checks visible and paused controls, single-tap reveal, double-tap rewind, and one accepted Direct Play Stop for the original EDL source.
+
+```sh
+python3 native-apple/Integration/run-live-jellyfin-hold-speed.py SIMULATOR_ID \
+  --plugin-build /private/tmp/moonfin-edl-plugin --derived-data /private/tmp/MoonfinHoldSpeedDerived \
+  --result-bundle /private/tmp/MoonfinHoldSpeed.xcresult --receipt /private/tmp/MoonfinHoldSpeed.json
+```
+
 ## Apple TV Jellyfin playlist Next
 
 Run `run-live-jellyfin-library-browse-search.py` on a dedicated Apple TV simulator with `--tv-playlist-next held` and `--tv-playlist-next rejected`, using a separate result bundle for each run. The stock fixture puts a real 64-second chapter in a movie that appears twice in the same saved playlist. The signed Siri Remote opens the second occurrence, verifies that the original video keeps playing while it inspects Queue, and selects Next in Playback Options. The first Next seeks to the exact chapter on the current source. The second waits for the same session's Stop before opening the actual final playlist member. The rejected command resumes the current video. The fixture reads back both repeated entries and their exact stored order.

@@ -141,6 +141,104 @@ final class PlaybackResumeRewindUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
     }
 
+    // Pinned video_player_screen.dart temporary speed, surface tap and double-tap handling.
+    @MainActor
+    func testStockJellyfinIPhonePictureHoldTemporarilyDoublesSpeed() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_HOLD_SPEED_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let user = fixture["MOONFIN_HOLD_SPEED_USER"], let viewerID = fixture["MOONFIN_HOLD_SPEED_VIEWER"],
+              let password = fixture["MOONFIN_HOLD_SPEED_PASSWORD"], let key = fixture["MOONFIN_HOLD_SPEED_KEY"],
+              let authorization = fixture["MOONFIN_HOLD_SPEED_AUTHORIZATION"],
+              let item = fixture["MOONFIN_HOLD_SPEED_ITEM"] else {
+            throw XCTSkip("Run the disposable Jellyfin hold-speed integration.")
+        }
+        continueAfterFailure = false
+        func record(_ phase: String) async throws {
+            var request = URLRequest(url: address.appending(path: "fixture/sample/" + phase))
+            request.httpMethod = "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 202)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "YES", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-playback.skipBackSeconds", "15", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address.absoluteString),
+                               (app.textFields["login.username"], user), (app.secureTextFields["login.password"], password)] {
+            reveal(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        let skipPasswordSave = app.buttons["Not Now"]
+        if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
+
+        let title = "Moonfin Hold Speed Fixture"
+        selectTab("Search", in: app, destination: app.searchFields.firstMatch)
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText(title)
+        tap(app.buttons["catalog.item." + item])
+        tap(app.buttons["detail.play"])
+
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.42))
+        let info = app.buttons["playback.information.open"]
+        let pause = app.buttons["Pause"].firstMatch
+        let speed = app.buttons["playback.speed"]
+        if !speed.waitForExistence(timeout: 3) { picture.tap() }
+        tap(speed)
+        tap(app.buttons["1.25×"].firstMatch)
+        XCTAssertEqual(speed.value as? String, "1.25×")
+
+        // The independent frame clock verifies that a hold while the controls are up does not alter playback.
+        try await record("visible")
+        picture.press(forDuration: 3.0)
+        XCTAssertTrue(info.isHittable)
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !info.isHittable && !pause.exists
+        }, object: nil)
+        await fulfillment(of: [hidden], timeout: 10)
+        XCTAssertFalse(info.isHittable, "The picture should be eligible only after its controls are hidden.")
+
+        try await record("held")
+        picture.press(forDuration: 7.0)
+        XCTAssertFalse(app.staticTexts["playback.pictureSpeed"].exists, "Release must remove the 2× indicator.")
+        XCTAssertFalse(info.isHittable, "A hold and release leave the player controls hidden.")
+
+        try await record("released")
+        try await Task.sleep(for: .seconds(5))
+        picture.tap()
+        XCTAssertTrue(info.waitForExistence(timeout: 4), "A single picture tap still reveals the controls.")
+        XCTAssertEqual(speed.value as? String, "1.25×", "The selected speed must never become the temporary speed.")
+        if !pause.isHittable { picture.tap() }
+        tap(pause)
+        let anchor = try await reportedPosition(at: address, authorization: authorization, titleName: title,
+                                                 sourceID: item, userID: viewerID, paused: true)
+        XCTAssertGreaterThan(anchor, 190_000_000)
+        try await record("paused")
+        picture.press(forDuration: 3.0)
+        let stillPaused = try await reportedPosition(at: address, authorization: authorization, titleName: title,
+                                                      sourceID: item, userID: viewerID, paused: true)
+        XCTAssertLessThanOrEqual(abs(stillPaused - anchor), 500_000, "A paused hold must not start playback or seek.")
+        picture.doubleTap()
+        let rewound = try await reportedPosition(at: address, authorization: authorization, titleName: title,
+                                                  sourceID: item, userID: viewerID, paused: true,
+                                                  expected: anchor - 150_000_000)
+        XCTAssertEqual(Double(rewound - anchor) / 10_000_000, -15, accuracy: 0.2)
+        let evidence = XCTAttachment(string: "Jellyfin original clock held at \(anchor) and rewound to \(rewound). Selected speed 1.25×.")
+        evidence.name = "Source-clock reporting before and after the signed hold"
+        evidence.lifetime = .keepAlways
+        add(evidence)
+        tap(app.revealPlayerCloseControl())
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
+    }
+
     @MainActor
     func testStockJellyfinSwitchesExactPGSOnTheEDLSourceClock() async throws {
         let environment = ProcessInfo.processInfo.environment
