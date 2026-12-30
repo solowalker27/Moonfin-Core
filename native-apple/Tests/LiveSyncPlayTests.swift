@@ -239,6 +239,185 @@ final class LiveSyncPlayTests: XCTestCase {
         await owner.leave()
     }
 
+    #if os(iOS)
+    @MainActor
+    func testPausedIPhoneRejoinWaitsForTheExactOriginalOccurrenceAndSourceClock() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let key = environment["MOONFIN_SYNCPLAY_REJOIN_KEY"],
+              let itemID = environment["MOONFIN_SYNCPLAY_REJOIN_ITEM"] else {
+            throw XCTSkip("Run with the disposable stock two-viewer SyncPlay rejoin fixture.")
+        }
+        continueAfterFailure = false
+
+        struct Signal: Decodable {
+            let heldOccurrence: String?
+            let heldTicks: Int64?
+            let acknowledgedPausedRejoin: Bool
+            let guestReadyTicks: [Int64]
+            let guestReadyOccurrences: [String]
+            let guestReadyPlaying: [Bool]
+            let guestWrites: [String]
+            let guestJoins: Int
+            let starts: [String: [String]]
+            let stops: [String: [String]]
+            let playbackInfo: [String: Int]
+            let edlRequests: Int
+            let transcodeRequests: Int
+        }
+        func signal(_ action: String = "state") async throws -> Signal {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Signal.self, from: data)
+        }
+
+        let (ownerSession, guestSession) = try await sessions()
+        XCTAssertNotEqual(ownerSession.userID, guestSession.userID)
+        XCTAssertNotEqual(ownerSession.deviceID, guestSession.deviceID)
+        let owner = SyncPlayCoordinator(session: ownerSession)
+        let guest = SyncPlayCoordinator(session: guestSession)
+        defer { owner.closeConnection(); guest.closeConnection() }
+
+        let hosted = try await MediaServer(session: ownerSession).item(itemID)
+        let authorized = try await MediaServer(session: guestSession).item(itemID)
+        XCTAssertEqual(hosted.id, itemID)
+        XCTAssertEqual(authorized.id, itemID)
+        XCTAssertEqual(hosted.mediaSources?.first?.id, itemID)
+        XCTAssertEqual(authorized.mediaSources?.first?.id, itemID)
+
+        await owner.create("Exact authorized original")
+        let group = try XCTUnwrap(owner.group, owner.error ?? "Expected the ordinary host’s group.")
+        await guest.refresh()
+        try await guest.join(XCTUnwrap(guest.groups.first { $0.id == group.id }))
+        XCTAssertEqual(guest.group?.id, group.id)
+        let client = SyncPlayClient(server: MediaServer(session: ownerSession))
+        _ = try await client.send(.setQueue([itemID, itemID], index: 1, position: 8))
+        try await eventually("Both ordinary viewers received the same exact second occurrence") {
+            owner.selection != nil && guest.selection != nil && owner.queue?.currentItem == guest.queue?.currentItem
+        }
+        let firstSelection = try XCTUnwrap(owner.selection)
+        let secondSelection = try XCTUnwrap(guest.selection)
+        let occurrences = try XCTUnwrap(guest.queue?.items)
+        XCTAssertEqual(occurrences.map(\.itemID), [itemID, itemID])
+        XCTAssertEqual(secondSelection.item, occurrences[1])
+        XCTAssertNotEqual(occurrences[0].id, occurrences[1].id)
+        let first = player(for: hosted, session: ownerSession, selection: firstSelection)
+        let second = player(for: authorized, session: guestSession, selection: secondSelection)
+        let ownerPlayback = Task { await owner.play(first, selection: firstSelection) }
+        let guestPlayback = Task { await guest.play(second, selection: secondSelection) }
+        defer {
+            ownerPlayback.cancel()
+            guestPlayback.cancel()
+            first.stop()
+            second.stop()
+        }
+
+        try await eventually("Both players rendered the unedited Original after stock Ready") {
+            first.player.rate == 1 && second.player.rate == 1
+        }
+        await owner.perform(.pause)
+        try await eventually("The owner and guest deliberately paused") {
+            owner.group?.state == .paused && guest.group?.state == .paused && first.player.rate == 0 && second.player.rate == 0
+        }
+        await owner.perform(.seek(8))
+        try await eventually("Both players parked on original source time eight") {
+            owner.group?.state == .paused && guest.group?.state == .paused
+                && abs(first.navigationPosition - 8) < 0.1 && abs(second.navigationPosition - 8) < 0.1
+        }
+        XCTAssertEqual(guest.selection?.id, secondSelection.id)
+        XCTAssertEqual(second.playbackInformation?.methodTitle, "Direct Play")
+        XCTAssertTrue(second.isExactJellyfinSyncPlayOriginal)
+        let nativeItem = try XCTUnwrap(second.player.currentItem)
+        let guestPlaybackID = try XCTUnwrap(second.resolvedPlaySessionID)
+        let ownerPlaybackID = try XCTUnwrap(first.resolvedPlaySessionID)
+        let baseline = try await signal()
+        XCTAssertEqual(baseline.starts, ["host": [ownerPlaybackID], "guest": [guestPlaybackID]])
+        XCTAssertEqual(baseline.playbackInfo, ["host": 1, "guest": 1])
+        XCTAssertTrue(baseline.stops.isEmpty)
+
+        _ = try await signal("interrupt")
+        try await eventually("The actual guest socket was interrupted and native recovery began") { guest.isReconnecting }
+        await owner.perform(.seek(17))
+        try await eventually("Only the uninterrupted host reached and parked at original time seventeen") {
+            owner.group?.state == .paused && first.player.rate == 0 && abs(first.navigationPosition - 17) < 0.1
+        }
+        XCTAssertEqual(second.navigationPosition, 8, accuracy: 0.1)
+        _ = try await signal("allow-connect")
+
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(4)
+        var held = try await signal()
+        while held.heldOccurrence == nil, clock.now < deadline {
+            try await clock.sleep(for: .milliseconds(75))
+            held = try await signal()
+        }
+        XCTAssertTrue(held.acknowledgedPausedRejoin)
+        XCTAssertEqual(held.heldOccurrence, occurrences[1].id)
+        XCTAssertEqual(held.heldTicks, 170_000_000)
+        XCTAssertEqual(held.guestJoins, 1)
+        try await Task.sleep(for: .milliseconds(650))
+        await guest.perform(.seek(32))
+        await guest.perform(.play)
+        XCTAssertTrue(guest.isReconnecting)
+        XCTAssertEqual(second.navigationPosition, 8, accuracy: 0.1)
+        XCTAssertEqual(second.player.rate, 0)
+        let beforeAuthority = try await signal()
+        XCTAssertTrue(beforeAuthority.guestReadyTicks.isEmpty)
+        XCTAssertTrue(beforeAuthority.guestWrites.isEmpty)
+        XCTAssertTrue(beforeAuthority.stops.isEmpty)
+        XCTAssertEqual(beforeAuthority.starts, baseline.starts)
+
+        _ = try await signal("release-queue")
+        try await eventually("The same held guest applied the confirmed paused original clock") {
+            !guest.isReconnecting && guest.group?.state == .paused
+                && second.player.rate == 0 && abs(second.navigationPosition - 17) < 0.1
+        }
+        let readyDeadline = clock.now + .seconds(4)
+        var confirmed = try await signal()
+        while confirmed.guestReadyTicks.isEmpty, clock.now < readyDeadline {
+            try await clock.sleep(for: .milliseconds(75))
+            confirmed = try await signal()
+        }
+        XCTAssertEqual(confirmed.guestReadyOccurrences, [secondSelection.item.id])
+        XCTAssertEqual(confirmed.guestReadyPlaying, [false])
+        XCTAssertEqual(confirmed.guestReadyTicks.count, 1)
+        let readyTicks = try XCTUnwrap(confirmed.guestReadyTicks.first)
+        XCTAssertEqual(Double(readyTicks), 170_000_000, accuracy: 500_000)
+        XCTAssertEqual(guest.selection?.id, secondSelection.id)
+        XCTAssertEqual(guest.queue?.items, occurrences)
+        XCTAssertTrue(second.player.currentItem === nativeItem)
+        XCTAssertEqual(second.resolvedPlaySessionID, guestPlaybackID)
+        XCTAssertEqual(confirmed.playbackInfo, baseline.playbackInfo)
+        XCTAssertEqual(confirmed.starts, baseline.starts)
+        XCTAssertTrue(confirmed.stops.isEmpty)
+        XCTAssertTrue(confirmed.guestWrites.isEmpty)
+
+        await owner.perform(.play)
+        try await eventually("The host's subsequent authorized Unpause resumed both same Original sessions") {
+            first.player.rate == 1 && second.player.rate == 1
+                && first.navigationPosition > 17.2 && second.navigationPosition > 17.2
+        }
+        XCTAssertEqual(first.navigationPosition, second.navigationPosition, accuracy: 0.6)
+        XCTAssertTrue(second.player.currentItem === nativeItem)
+        XCTAssertEqual(second.resolvedPlaySessionID, guestPlaybackID)
+        await guest.leave()
+        await owner.leave()
+        await first.stopAndWaitForReporting()
+        await second.stopAndWaitForReporting()
+        let afterClose = try await signal()
+        XCTAssertEqual(afterClose.starts, baseline.starts)
+        XCTAssertEqual(afterClose.stops, ["host": [ownerPlaybackID], "guest": [guestPlaybackID]])
+        XCTAssertEqual(afterClose.playbackInfo, baseline.playbackInfo)
+        XCTAssertEqual(afterClose.guestJoins, 1)
+        XCTAssertEqual(afterClose.guestWrites, [])
+        XCTAssertEqual(afterClose.edlRequests, 0)
+        XCTAssertEqual(afterClose.transcodeRequests, 0)
+    }
+    #endif
+
     private func sessions() async throws -> (ServerSession, ServerSession) {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"] else {

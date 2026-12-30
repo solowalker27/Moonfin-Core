@@ -1,6 +1,9 @@
 import AVFoundation
 import Foundation
 import Observation
+#if os(iOS)
+import UIKit
+#endif
 
 struct SyncPlaySelection: Equatable, Identifiable {
     let item: SyncPlayQueueItem
@@ -53,6 +56,15 @@ final class SyncPlayCoordinator {
     @ObservationIgnored private weak var activePlayer: NativePlayerSession?
     @ObservationIgnored private var membershipAttempt = 0
     @ObservationIgnored private var membershipReceipt = 0
+    private struct PausedVideoRejoin {
+        let selection: SyncPlaySelection
+        let item: AVPlayerItem
+        let playSessionID: String
+        var joined = false
+        var snapshot: SyncPlayQueue?
+        var command: SyncPlayCommand?
+    }
+    @ObservationIgnored private var pausedVideoRejoin: PausedVideoRejoin?
     @ObservationIgnored private var albumHandoffID: UUID?
     #if os(tvOS)
     @ObservationIgnored private var compensatingAlbumJoinGroupID: String?
@@ -165,8 +177,12 @@ final class SyncPlayCoordinator {
         isReconnecting = true
         membershipAttempt += 1
         let attempt = membershipAttempt
+        let pausedVideo = pausedVideoRejoinCandidate()
         defer {
-            if membershipAttempt == attempt { isReconnecting = false }
+            if membershipAttempt == attempt {
+                pausedVideoRejoin = nil
+                isReconnecting = false
+            }
         }
 
         disconnectSocket()
@@ -183,6 +199,7 @@ final class SyncPlayCoordinator {
             do {
                 if delay > 0 { try await Task.sleep(for: .seconds(delay)) }
                 guard group?.id == groupID, membershipAttempt == attempt else { return }
+                pausedVideoRejoin = pausedVideo
                 activePlayer?.player.pause()
                 try await connect()
                 guard group?.id == groupID, membershipAttempt == attempt else { return }
@@ -191,9 +208,12 @@ final class SyncPlayCoordinator {
                 let receipt = membershipReceipt
                 _ = try await client.send(.join(groupID))
                 let clock = ContinuousClock()
-                let deadline = clock.now + .seconds(3)
+                let deadline = clock.now + .seconds(pausedVideo == nil ? 3 : 8)
                 while clock.now < deadline, group?.id == groupID, membershipAttempt == attempt, socket != nil {
-                    if membershipReceipt != receipt { return }
+                    if membershipReceipt != receipt {
+                        if pausedVideoRejoin == nil { return }
+                        if await restorePausedVideoRejoin(attempt: attempt) { return }
+                    }
                     try await Task.sleep(for: .milliseconds(100))
                 }
             } catch is CancellationError {
@@ -207,6 +227,39 @@ final class SyncPlayCoordinator {
         guard group?.id == groupID, membershipAttempt == attempt else { return }
         resetGroup()
         error = "Couldn’t reconnect to the SyncPlay group."
+    }
+
+    private func pausedVideoRejoinCandidate() -> PausedVideoRejoin? {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone,
+           let selection, queue?.currentItem == selection.item, activePlayerID == selection.id,
+           let player = activePlayer, player.player.rate == 0, player.isExactJellyfinSyncPlayOriginal,
+           let item = player.player.currentItem, let playSessionID = player.resolvedPlaySessionID {
+            return PausedVideoRejoin(selection: selection, item: item, playSessionID: playSessionID)
+        }
+        #endif
+        return nil
+    }
+
+    private func restorePausedVideoRejoin(attempt: Int) async -> Bool {
+        guard let recovery = pausedVideoRejoin, let snapshot = recovery.snapshot,
+              let player = activePlayer, activePlayerID == recovery.selection.id, player.isReadyForSyncPlay,
+              player.player.currentItem === recovery.item, player.resolvedPlaySessionID == recovery.playSessionID,
+              let duration = player.navigationDuration, snapshot.startPosition < duration else { return false }
+        if abs(player.navigationPosition - snapshot.startPosition) > 0.05 {
+            guard await player.seekFromNavigation(to: snapshot.startPosition, reportsActivity: false) else { return false }
+        }
+        guard !Task.isCancelled, membershipAttempt == attempt, socket != nil,
+              let current = pausedVideoRejoin, current.snapshot == snapshot,
+              selection?.id == recovery.selection.id, activePlayer === player,
+              player.player.currentItem === recovery.item, player.resolvedPlaySessionID == recovery.playSessionID,
+              abs(player.navigationPosition - snapshot.startPosition) <= 0.05 else { return false }
+
+        pausedVideoRejoin = nil
+        readyPending = true
+        startClockSync()
+        if let command = current.command { receive(command) }
+        return true
     }
 
     func closeConnection() {
@@ -797,6 +850,7 @@ final class SyncPlayCoordinator {
 
     private func resetGroup() {
         playbackDeparture = nil
+        pausedVideoRejoin = nil
         state = SyncPlayGroupState()
         verifiedAlbumJoin = nil
         selection = nil
@@ -831,10 +885,19 @@ final class SyncPlayCoordinator {
         switch event {
         case .joined(var joined):
             guard changingMembership || joined.id == group?.id else { return }
+            if pausedVideoRejoin != nil {
+                if joined.state == .paused {
+                    pausedVideoRejoin?.joined = true
+                } else {
+                    pausedVideoRejoin = nil
+                }
+            }
             if isReconnecting || group?.id != joined.id {
                 if joined.state == .playing || joined.state == .paused { joined.state = .waiting }
-                if isReconnecting && joined.state == .waiting { readyPending = selection != nil }
-                startClockSync()
+                if pausedVideoRejoin == nil {
+                    if isReconnecting && joined.state == .waiting { readyPending = selection != nil }
+                    startClockSync()
+                }
             }
             membershipReceipt += 1
             state.receive(.joined(joined))
@@ -845,9 +908,23 @@ final class SyncPlayCoordinator {
             error = message
             resetGroup()
         case .queue(let groupID, let queue) where groupID == group?.id:
+            if let recovery = pausedVideoRejoin {
+                guard recovery.joined, queue.reason == .newPlaylist, let current = queue.currentItem else { return }
+                if current.id == recovery.selection.item.id {
+                    guard current == recovery.selection.item else { return }
+                    if !queue.isPlaying {
+                        state.receive(event)
+                        pruneQueueTitles(using: queue)
+                        pausedVideoRejoin?.snapshot = queue
+                        return
+                    }
+                    readyPending = true
+                }
+                pausedVideoRejoin = nil
+                startClockSync()
+            }
             state.receive(event)
-            let currentIDs = Set(queue.items.map(\.itemID))
-            queueTitles = queueTitles.filter { currentIDs.contains($0.key) }
+            pruneQueueTitles(using: queue)
             guard albumHandoffID == nil, queue.replaces(previousQueue) else { return }
             publishSelection(from: queue, groupID: groupID)
         case .state(let groupID, let status) where groupID == group?.id:
@@ -862,6 +939,11 @@ final class SyncPlayCoordinator {
         default:
             state.receive(event)
         }
+    }
+
+    private func pruneQueueTitles(using queue: SyncPlayQueue) {
+        let currentIDs = Set(queue.items.map(\.itemID))
+        queueTitles = queueTitles.filter { currentIDs.contains($0.key) }
     }
 
     private func publishSelection(from queue: SyncPlayQueue, groupID: String, albumJoinItem: MediaItem? = nil) {
@@ -879,6 +961,12 @@ final class SyncPlayCoordinator {
     }
 
     private func receive(_ command: SyncPlayCommand) {
+        if let recovery = pausedVideoRejoin {
+            guard recovery.joined, state.accepts(command), command.playlistItemID == recovery.selection.item.id,
+                  command.emittedAt >= (recovery.command?.emittedAt ?? .distantPast) else { return }
+            pausedVideoRejoin?.command = command
+            return
+        }
         guard state.accepts(command), command != mostRecentCommand,
               command.emittedAt >= (mostRecentCommand?.emittedAt ?? .distantPast) else { return }
         mostRecentCommand = command

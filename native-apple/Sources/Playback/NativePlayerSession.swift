@@ -1505,6 +1505,18 @@ final class NativePlayerSession {
 
     var isReadyForSyncPlay: Bool { !isLoading && !seeking && player.currentItem?.status == .readyToPlay }
 
+    #if os(iOS)
+    var isExactJellyfinSyncPlayOriginal: Bool {
+        guard startsPaused, startedReporting, player.currentItem?.status == .readyToPlay, !isFinished, prompt == nil,
+              request.serverKind == .jellyfin, !request.isAudio, !request.isLive, !request.usesJellyfinEDL,
+              request.localURL == nil, let origin = request.serverURL, !request.authorization.isEmpty,
+              let stream, stream.method == "DirectPlay", !stream.usesServerEncoder, stream.liveStreamID == nil,
+              stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              stream.sessionID?.isEmpty == false else { return false }
+        return PlaybackHTTP.sameOrigin(origin, stream.url)
+    }
+    #endif
+
     var resolvedPlaySessionID: String? { stream?.sessionID }
 
     func applyWatchPartyPosition(_ position: Double, playing: Bool, tolerance: Double) async {
