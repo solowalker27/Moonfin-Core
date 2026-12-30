@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**64 of 92 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**64 of 94 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 14 | 0 | 3 | 2 |
+| iPhone and shared playback | 14 | 1 | 3 | 2 |
 | iPhone and shared catalog | 19 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 21 | 0 | 3 | 1 |
+| Apple TV | 21 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **64** | **1** | **20** | **7** |
+| **Total** | **64** | **3** | **20** | **7** |
 
-**Active work** covers syncing favorite Home shelves alongside a linked custom row. The next iPhone and Apple TV playback slices are being audited.
+**Active work** covers iPhone Next Up WebVTT, Apple TV album chapters, and syncing favorite Home shelves alongside a linked custom row.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -46,6 +46,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Full-screen album Previous and Next** | iPhone adds track Previous and Next for chapterless Jellyfin Direct Play albums and retains the same Now Playing when minimized. |
 | Complete | **WebVTT in the Episodes picker** | Eligible iPhone Jellyfin Direct Play episodes keep the exact caption and independent audio when chosen from the picker, with captions Off for ambiguous matches. |
 | Complete | **iPhone album Repeat** | Eligible local Jellyfin Direct Play albums offer Off, All and One, including natural track changes while minimized and mini-player Next. |
+| In progress | **WebVTT through terminal Next Up** | Carry the exact WebVTT caption and independent audio through eligible iPhone Jellyfin automatic episode changes after accepted Stop. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
@@ -109,6 +110,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Album and private playlist browsing** | Menu back to browsing, continued audio, and Now Playing reopening for eligible album and Play All routes. |
 | Complete | **Album Repeat** | Siri Remote provides Off, All and One for local Jellyfin Direct Play albums at natural track end and retains the mode in Now Playing. |
 | Complete | **Album Previous and Next** | Siri Remote controls honor Repeat on chapterless Jellyfin Direct Play albums and preserve focus and Now Playing. |
+| In progress | **Chapter-aware album transport** | Prefer verified chapters to track changes during eligible Apple TV Jellyfin Direct Play albums, with Siri focus and Repeat preserved. |
 | Complete | **Standalone songs while browsing** | Apple TV retains the exact authorized Music-library song through Siri Menu, browsing, Now Playing and Close. |
 | Complete | **Playback from a private playlist row** | Exact selected music occurrence and surrounding queue, with stale-order protection and Siri Menu or Now Playing. |
 | Complete | **Jellyfin Watch Together on Siri Remote** | Group directory, Ignore Wait, exact group queue, room transport and album Create and Join on covered routes. |
