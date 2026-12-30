@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**85 of 114 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**87 of 114 work packages complete. 27 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 28 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 0 | 3 | 1 |
-| iPad | 2 | 2 | 3 | 1 |
+| iPad | 4 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **85** | **3** | **19** | **7** |
+| **Total** | **87** | **1** | **19** | **7** |
 
-**Active work** covers iPhone private playlist drag and iPad cold launch and adaptive Calendar. The next Original download route is being audited.
+**Active work** covers iPhone private playlist drag. The next Original download and iPad layout routes are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -154,9 +154,9 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Native tablet shell** | Top tabs and sidebar with shared title, library and search flows. |
 | Complete | **Shared player compatibility** | Targeted signed tablet playback controls, source-time and Playback Info flows on covered paths. |
-| In progress | **iPad cold launch on iOS 27** | Resolve the baseline scene startup crash before testing dedicated iPad flows. |
-| In progress | **Adaptive Calendar Month** | Give iPad a side-by-side month and selected-day view on wider layouts, preserving the same date and filters when stacked. |
-| Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish wide Calendar and Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
+| Complete | **iPad cold launch on iOS 27** | A fresh iPad window scene opens native sign-in on iOS 27. |
+| Complete | **Adaptive Calendar Month** | iPad Jellyfin Month Calendar stacks or splits by available space and retains the selected day, filters and release Details across rotation. |
+| Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar Agenda, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
 | Planned | **Tablet release checkpoint** | Complete signed compact and regular size checks and integrated Jellyfin acceptance after the Apple TV user-facing gate. |
@@ -263,6 +263,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
+- iPad native sign-in launches on iOS 27. Calendar Month adapts to landscape and portrait while retaining the exact release.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links.
 - Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
