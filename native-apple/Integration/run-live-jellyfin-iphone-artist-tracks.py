@@ -33,6 +33,7 @@ LIBRARY = "Exact Artist Music"
 VIEWER = "artist-music-viewer"
 ALBUM = runpy.run_path(str(SOURCE / "Integration/run-live-jellyfin-iphone-album-accessory.py"))
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockArtistPlayAllRetainsExactCreditedTracks"
+SHUFFLE = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockArtistShuffleRetainsEveryCreditedTrack"
 
 def fixture(cleanup):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-artist-tracks-")))
@@ -98,7 +99,7 @@ class ArtistRelay(ALBUM["AlbumRelay"]):
                 and "artistids" in query and query.get("includeitemtypes") == "Audio")
 
     def catalog_rejection(self, path, query):
-        if self.records_tracks(path, query) and not self.server.receipt["trackReads"]:
+        if self.records_tracks(path, query) and query.get("limit") != "2" and not self.server.receipt["trackReads"]:
             return 403
         return super().catalog_rejection(path, query)
 
@@ -107,9 +108,11 @@ class ArtistRelay(ALBUM["AlbumRelay"]):
         query = {key.lower(): value for key, value in parse_qsl(route.query)}
         if self.records_tracks(route.path, query):
             payload = json.loads(body) if status == 200 else {}
+            # The two-track read only determines whether to expose Shuffle.
+            reads = "eligibilityReads" if query.get("limit") == "2" else "trackReads"
             with self.server.lock:
-                self.server.receipt["trackReads"].append(dict(
-                    artist=query.get("artistids"), authorized=self.authorized(), status=status,
+                self.server.receipt.setdefault(reads, []).append(dict(
+                    artist=query.get("artistids"), authorized=self.authorized(), status=status, limit=query.get("limit"),
                     start=query.get("startindex"), order=query.get("sortby"), recursive=query.get("recursive"),
                     total=payload.get("TotalRecordCount"), items=[row["Id"] for row in payload.get("Items", [])]))
         return super().reply(status, body, content_type, headers)
@@ -118,6 +121,7 @@ class ArtistRelay(ALBUM["AlbumRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--shuffle", action="store_true", help="Run the iPhone Artist Shuffle selector.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
@@ -126,11 +130,16 @@ def main():
     with ExitStack() as cleanup:
         address, _, viewer, viewer_id, password, _, items, version = fixture(cleanup)
         artist_id = items[ARTIST]["Id"]
-        raw = page(viewer, viewer_id, artist_id, 0, 100)["Items"]
-        credited = [row for row in raw if any(credit["Id"] == artist_id for credit in row.get("ArtistItems", []))]
-        assert [row["Name"] for row in credited] == ORDER
-        assert [row["Name"] for row in raw if row not in credited] == ["Album Credit Only Tone"]
-        assert all(row["MediaType"] == "Audio" and row["Type"] == "Audio" and row.get("MediaSources") for row in credited)
+        def ordered_credits():
+            raw = page(viewer, viewer_id, artist_id, 0, 100)["Items"]
+            credited = [row for row in raw if any(credit["Id"] == artist_id for credit in row.get("ArtistItems", []))]
+            if ([row["Name"] for row in credited] == ORDER
+                    and [row["Name"] for row in raw if row not in credited] == ["Album Credit Only Tone"]
+                    and all(row["MediaType"] == "Audio" and row["Type"] == "Audio"
+                            and row.get("MediaSources") for row in credited)):
+                return credited
+
+        credited = WAIT_FOR(ordered_credits, "Stock did not finish indexing the exact Artist credits and order.", timeout=45)
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ArtistRelay))
         relay.upstream = urlsplit(address)
         relay.viewer_id = viewer_id
@@ -139,7 +148,7 @@ def main():
         relay.lock = Lock()
         relay.receipt = dict(version=version, viewer=VIEWER, artist=artist_id, artistTitle=ARTIST,
                              album=credited[0]["Album"], tracks=[dict(id=row["Id"], title=row["Name"]) for row in credited],
-                             albumCreditOnly=items["Album Credit Only Tone"]["Id"], signedIn=[], trackReads=[], events=[],
+                             albumCreditOnly=items["Album Credit Only Tone"]["Id"], signedIn=[], eligibilityReads=[], trackReads=[], events=[],
                              unexpectedWrites=[])
 
         def snapshot():
@@ -159,7 +168,7 @@ def main():
                 "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST,
+                "-only-testing:" + (SHUFFLE if args.shuffle else TEST),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")

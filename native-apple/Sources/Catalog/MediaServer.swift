@@ -875,7 +875,8 @@ extension MediaServer {
     }
 
     @MainActor
-    func jellyfinMusicTracks(for artistID: String, whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+    func jellyfinMusicTracks(for artistID: String, checksShuffleAvailability: Bool = false,
+                             whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
         func checkScope() throws {
             try Task.checkCancellation()
             guard whileCurrent() else { throw CancellationError() }
@@ -884,6 +885,7 @@ extension MediaServer {
         try checkScope()
         let artist = try await jellyfinMusicArtist(artistID)
         try checkScope()
+        let pageSize = checksShuffleAvailability ? 2 : Self.pageSize
         var offset = 0
         var expectedTotal: Int?
         var seen = Set<String>()
@@ -897,14 +899,14 @@ extension MediaServer {
                 URLQueryItem(name: "SortOrder", value: "Ascending"),
                 URLQueryItem(name: "Fields", value: "MediaSources,UserData"),
                 URLQueryItem(name: "StartIndex", value: String(offset)),
-                URLQueryItem(name: "Limit", value: String(Self.pageSize)),
+                URLQueryItem(name: "Limit", value: String(pageSize)),
                 URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
             ]
             let listing = try request(path: ["Users", session.userID, "Items"], query: query)
             let page = try JSONDecoder().decode(JellyfinArtistTrackPage.self, from: try await send(listing))
             try checkScope()
             guard expectedTotal == nil || expectedTotal == page.total, page.start == offset, page.total >= offset,
-                  page.items.count <= min(Self.pageSize, page.total - offset),
+                  page.items.count <= min(pageSize, page.total - offset),
                   !page.items.isEmpty || offset == page.total else { throw MediaServerError.invalidResponse }
             expectedTotal = page.total
             offset += page.items.count
@@ -919,6 +921,7 @@ extension MediaServer {
                       track.mediaSources?.contains(where: { !$0.id.isEmpty }) == true,
                       EpisodeQueuePlanner.hasAvailableMedia(track) else { continue }
                 tracks.append(track)
+                if checksShuffleAvailability, tracks.count == pageSize { return tracks }
             }
         } while offset < (expectedTotal ?? 0)
         return tracks
