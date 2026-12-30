@@ -31,4 +31,4 @@ In the Cast-enabled build, open the Chromecast button during Jellyfin, Emby, or 
 
 Chromecast is also available during Silo movie and episode playback. Moonfin starts a receiver session for the current edition and ends the session on the device. Silo saves the receiver’s position on the title’s timeline. Stopping the cast returns to the title.
 
-See [feature coverage and verification](PARITY.md) for the Swift tests translated from Flutter and parity gaps. The [live Jellyfin runner](Integration/README.md) provisions a disposable server and exercises real EDL playback.
+Track shipped and remaining work in the [parity roadmap](PARITY-ROADMAP.md). The [verification guide](PARITY.md) maps Flutter behaviors to Swift tests. The [live Jellyfin runner](Integration/README.md) provisions a disposable server and exercises real EDL playback.
