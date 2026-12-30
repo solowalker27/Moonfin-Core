@@ -325,6 +325,155 @@ final class ReleaseCalendarPreferencesUITests: XCTestCase {
         })
     }
 
+    // Both pinned mobile Agenda layouts keep an eligible release’s reminder independent of selection.
+    @MainActor
+    func testIPadAgendaBellsScheduleAndCancelTheExactEpisodeAcrossLayouts() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_IPAD_AGENDA_REMINDERS_URL"],
+              let origin = URL(string: address), origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run the signed iPad Agenda reminder companion fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Event: Decodable, Equatable {
+                let method: String
+                let owner: String
+                let key: String?
+                let keys: [String]
+                let status: Int
+            }
+
+            let events: [Event]
+            let viewers: [String: [String]]
+            let reads: [String: Int]
+            let unexpectedWrites: Int
+            let unauthorized: Int
+            let playback: Int
+        }
+
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarSpoilerSafe", "NO"]
+        device.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 10), .completed, app.debugDescription, file: file, line: line)
+        }
+        func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            XCTAssertTrue(element.isHittable, app.debugDescription, file: file, line: line)
+            element.tap()
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/ipad-agenda-reminders"))
+            request.setValue("ipad-agenda-exact-reminders", forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func peerKeys() async throws -> [String] {
+            struct Page: Decodable {
+                struct Reminder: Decodable { let Key: String }
+                let Reminders: [Reminder]
+            }
+            var request = URLRequest(url: origin.appending(path: "Moonfin/Calendar/Reminders"))
+            request.setValue("MediaBrowser Token=\"fixture-calendar-peer-token\"", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Page.self, from: data).Reminders.map(\.Key)
+        }
+        func bell(_ suffix: String) -> XCUIElement { app.buttons["calendar.agenda.reminder." + suffix].firstMatch }
+        func release(_ suffix: String) -> XCUIElement { app.buttons["calendar.release." + suffix].firstMatch }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "viewer")] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        let home = app.navigationBars["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        let savePassword = app.sheets["Save Password?"].buttons["Not Now"]
+        if savePassword.waitForExistence(timeout: 3) { savePassword.tap() }
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        let homeCalendar = app.buttons["home.release-calendar"].firstMatch
+        if homeCalendar.waitForExistence(timeout: 4) {
+            tap(homeCalendar)
+        } else {
+            tap(home.buttons["OverflowBarButtonItem"])
+            tap(app.buttons["Release Calendar"].firstMatch)
+        }
+
+        let calendar = app.navigationBars["Release Calendar"].firstMatch
+        let upcoming = app.buttons["Upcoming"].firstMatch
+        let recent = app.buttons["Recently aired"].firstMatch
+        let preview = app.descendants(matching: .any)["calendar.agenda.preview"].firstMatch
+        let later = release("sonarr:502")
+        let selectedBell = bell("sonarr:501")
+        let otherBell = bell("radarr:451:cinema")
+        let laterOverview = "A release beyond this month."
+        XCTAssertTrue(calendar.waitForExistence(timeout: 10), app.debugDescription)
+        until { preview.exists && upcoming.isSelected && selectedBell.label == "Remind me" }
+        XCTAssertEqual(otherBell.label, "Remove Reminder")
+        XCTAssertTrue(release("sonarr:505").exists && release("sonarr:506").exists, app.debugDescription)
+        XCTAssertFalse(bell("sonarr:505").exists)
+        XCTAssertFalse(bell("sonarr:506").exists)
+
+        tap(later)
+        until { later.isSelected && preview.staticTexts[laterOverview].exists }
+        let peerBefore = try await peerKeys()
+        XCTAssertEqual(peerBefore, ["episode:860:2:1", "movie:912"])
+        let initial = try await receipt()
+        XCTAssertEqual(initial.viewers["viewer"], ["movie:451"])
+        XCTAssertTrue(initial.events.allSatisfy { $0.method == "GET" })
+        XCTAssertEqual(initial.reads, ["sonarr": 1, "radarr": 1])
+
+        tap(selectedBell)
+        until { selectedBell.label == "Remove Reminder" && later.isSelected && preview.staticTexts[laterOverview].exists }
+        XCTAssertTrue(calendar.exists && upcoming.isSelected)
+        XCTAssertEqual(otherBell.label, "Remove Reminder")
+        let scheduled = try await receipt()
+        XCTAssertEqual(scheduled.viewers["viewer"], ["episode:860:2:1", "movie:451"])
+
+        device.orientation = .portrait
+        until { app.frame.width < app.frame.height && upcoming.isSelected
+            && !preview.exists && selectedBell.label == "Remove Reminder" }
+        tap(selectedBell)
+        until { selectedBell.label == "Remind me" && calendar.exists && upcoming.isSelected }
+        XCTAssertEqual(otherBell.label, "Remove Reminder")
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height && upcoming.isSelected && later.isSelected
+            && preview.staticTexts[laterOverview].exists && selectedBell.label == "Remind me" }
+        tap(recent)
+        until { recent.isSelected && preview.staticTexts["The newest aired tablet episode."].exists }
+        XCTAssertTrue(calendar.exists)
+        XCTAssertFalse(selectedBell.exists)
+        XCTAssertTrue(bell("sonarr:511").exists)
+
+        let peerAfter = try await peerKeys()
+        XCTAssertEqual(peerAfter, peerBefore)
+        let final = try await receipt()
+        XCTAssertEqual(final.viewers, ["viewer": ["movie:451"], "peer": peerBefore])
+        XCTAssertEqual(final.reads, initial.reads)
+        XCTAssertEqual(final.events.filter { $0.method != "GET" }, [
+            .init(method: "POST", owner: "viewer", key: "episode:860:2:1", keys: ["episode:860:2:1", "movie:451"], status: 200),
+            .init(method: "DELETE", owner: "viewer", key: "episode:860:2:1", keys: ["movie:451"], status: 204),
+        ])
+        XCTAssertEqual(final.unexpectedWrites, 0)
+        XCTAssertEqual(final.unauthorized, 0)
+        XCTAssertEqual(final.playback, 0)
+    }
+
     @MainActor
     func testIPadCalendarAgendaKeepsAuthorizedPeriodSelectionAcrossLayouts() async throws {
         guard UIDevice.current.userInterfaceIdiom == .pad,

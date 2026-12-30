@@ -110,8 +110,7 @@ struct ReleaseCalendarView: View {
     #if os(iOS)
     private var agendaReminderOwner: ServerSession? {
         let owner = client.server.session
-        guard UIDevice.current.userInterfaceIdiom == .phone, showsAgendaPeriods,
-              availability.supportsReminders, preferences.offersReminders,
+        guard showsAgendaPeriods, availability.supportsReminders, preferences.offersReminders,
               agendaAccounts?.active == owner, agendaKidsMode.allows(.calendar),
               entries.contains(where: { $0.playableID == nil && $0.reminderKey != nil })
         else { return nil }
@@ -767,7 +766,7 @@ struct ReleaseCalendarView: View {
         #elseif os(iOS)
         if usesTabletMonthLayout || usesTabletAgendaLayout {
             let isPreviewed = entry.id == tabletAgendaPreviewID
-            Button {
+            let row = Button {
                 if usesTabletAgendaLayout {
                     tabletAgendaSelection = entry.id
                     if tabletAgendaPreviewID != nil && !isPreviewed { return }
@@ -778,13 +777,20 @@ struct ReleaseCalendarView: View {
             }
             .accessibilityIdentifier("calendar.release.\(entry.id)")
             .accessibilityAddTraits(isPreviewed ? .isSelected : [])
+
+            Group {
+                if let reminder = inlineAgendaReminder(for: entry) {
+                    agendaRowWithReminder(entry, reminder: reminder) {
+                        row.buttonStyle(.plain)
+                    }
+                } else {
+                    row
+                }
+            }
             .listRowBackground(isPreviewed ? Color.accentColor.opacity(0.12) : nil)
-        } else if let owner = agendaReminderOwner, let snapshot = agendaReminderSnapshot, snapshot.owner == owner,
-           entry.playableID == nil, let key = entry.reminderKey {
-            HStack(spacing: 8) {
+        } else if let reminder = inlineAgendaReminder(for: entry) {
+            agendaRowWithReminder(entry, reminder: reminder) {
                 ordinaryReleaseLink(entry, presentation: presentation, now: now)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                agendaReminderButton(entry, key: key, isSet: snapshot.keys.contains(key))
             }
         } else {
             ordinaryReleaseLink(entry, presentation: presentation, now: now)
@@ -805,6 +811,21 @@ struct ReleaseCalendarView: View {
     }
 
     #if os(iOS)
+    private func inlineAgendaReminder(for entry: ReleaseCalendarEntry) -> (key: String, isSet: Bool)? {
+        guard let owner = agendaReminderOwner, let snapshot = agendaReminderSnapshot, snapshot.owner == owner,
+              entry.playableID == nil, let key = entry.reminderKey else { return nil }
+        return (key, snapshot.keys.contains(key))
+    }
+
+    private func agendaRowWithReminder<Row: View>(_ entry: ReleaseCalendarEntry, reminder: (key: String, isSet: Bool),
+                                                   @ViewBuilder row: () -> Row) -> some View {
+        HStack(spacing: 8) {
+            row()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            agendaReminderButton(entry, key: reminder.key, isSet: reminder.isSet)
+        }
+    }
+
     private func agendaReminderButton(_ entry: ReleaseCalendarEntry, key: String, isSet: Bool) -> some View {
         let title = isSet ? LocalizedStringKey("Remove Reminder") : LocalizedStringKey("Remind me")
         return Button {
