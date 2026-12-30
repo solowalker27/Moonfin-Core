@@ -33,9 +33,54 @@ struct DownloadNetworkPolicy {
     }
 }
 
+struct DownloadTransportPreferences: Codable, Equatable, Sendable {
+    var quality: OfflineDownloadQuality
+    var wifiOnly: Bool
+    var storageLimitMB: Int
+
+    static func legacy(in defaults: UserDefaults) -> Self {
+        Self(quality: .smartDefault(defaults.string(forKey: OfflineDownloadQuality.smartDefaultKey)),
+             wifiOnly: defaults.bool(forKey: DownloadNetworkPolicy.wifiOnlyKey),
+             storageLimitMB: max(0, defaults.integer(forKey: DownloadStoragePolicy.limitMBKey)))
+    }
+}
+
+struct DownloadTransportPreferencesByAccount {
+    static let storageKey = "downloadTransportPreferencesByAccount"
+
+    private var values: [String: DownloadTransportPreferences]
+
+    init(data: Data) {
+        values = (try? JSONDecoder().decode([String: DownloadTransportPreferences].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(values)) ?? Data() }
+
+    func effective(for accountID: String?, legacy: DownloadTransportPreferences) -> DownloadTransportPreferences {
+        accountID.flatMap { values[$0] } ?? legacy
+    }
+
+    mutating func set(_ preferences: DownloadTransportPreferences, for accountID: String) {
+        values[accountID] = preferences
+    }
+
+    @MainActor
+    static func supports(_ accountID: String) -> Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && accountID.hasPrefix(ServerKind.jellyfin.rawValue + "|")
+    }
+
+    @MainActor
+    static func current(for accountID: String, in defaults: UserDefaults = .standard) -> DownloadTransportPreferences {
+        let legacy = DownloadTransportPreferences.legacy(in: defaults)
+        guard supports(accountID) else { return legacy }
+        return Self(data: defaults.data(forKey: storageKey) ?? Data()).effective(for: accountID, legacy: legacy)
+    }
+}
+
 struct DownloadSettingsView: View {
     @Environment(DownloadLibrary.self) private var downloads
     @Environment(Accounts.self) private var accounts
+    @AppStorage(DownloadTransportPreferencesByAccount.storageKey) private var accountTransportData = Data()
     @AppStorage(DownloadActivity.preferenceKey) private var reportActivity = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnly = false
     @AppStorage(DownloadStoragePolicy.limitMBKey) private var storageLimitMB = 0
@@ -46,10 +91,34 @@ struct DownloadSettingsView: View {
     @AppStorage(AutoDownloadPreferences.keepUnwatchedKey) private var keepUnwatched = AutoDownloadPlanner.defaultKeepUnwatched
     @AppStorage(AutoDownloadRemovalDelay.preferenceKey) private var removeWatched = AutoDownloadRemovalDelay.never
 
+    private var scopedAccount: ServerSession? {
+        guard let account = accounts.active, DownloadTransportPreferencesByAccount.supports(account.accountID),
+              !accounts.kidsMode.isEnabled else { return nil }
+        return account
+    }
+
+    private func transportBinding<Value>(_ field: WritableKeyPath<DownloadTransportPreferences, Value>,
+                                         legacy: Binding<Value>) -> Binding<Value> {
+        guard let account = scopedAccount else { return legacy }
+        let revision = accounts.activeProfileRevision
+        return Binding {
+            let defaults = DownloadTransportPreferences(quality: .smartDefault(smartDefaultQuality),
+                                                       wifiOnly: wifiOnly, storageLimitMB: storageLimitMB)
+            return DownloadTransportPreferencesByAccount(data: accountTransportData)
+                .effective(for: account.accountID, legacy: defaults)[keyPath: field]
+        } set: { value in
+            guard scopedAccount == account, accounts.activeProfileRevision == revision else { return }
+            var updated = DownloadTransportPreferencesByAccount.current(for: account.accountID)
+            updated[keyPath: field] = value
+            var policies = DownloadTransportPreferencesByAccount(data: accountTransportData)
+            policies.set(updated, for: account.accountID)
+            accountTransportData = policies.data
+        }
+    }
+
     private var qualitySelection: Binding<OfflineDownloadQuality> {
-        Binding(get: { OfflineDownloadQuality.smartDefault(smartDefaultQuality) }, set: { quality in
-            smartDefaultQuality = quality.rawValue
-        })
+        transportBinding(\.quality, legacy: Binding(get: { OfflineDownloadQuality.smartDefault(smartDefaultQuality) },
+                                                     set: { smartDefaultQuality = $0.rawValue }))
     }
 
     private var allowsBackgroundRefresh: Bool {
@@ -85,7 +154,7 @@ struct DownloadSettingsView: View {
                 GlobalSmartDownloadSettingsSection(accountID: session.accountID)
             }
             Section("Network") {
-                Toggle("Wi-Fi Only Downloads", isOn: $wifiOnly)
+                Toggle("Wi-Fi Only Downloads", isOn: transportBinding(\.wifiOnly, legacy: $wifiOnly))
                     .accessibilityIdentifier("settings.downloads.wifiOnly")
             }
             Section("Transfers") {
@@ -108,9 +177,10 @@ struct DownloadSettingsView: View {
                     .accessibilityIdentifier("settings.downloads.reportActivity")
                 }
             }
+            let storage = transportBinding(\.storageLimitMB, legacy: $storageLimitMB)
             Section("Storage") {
-                Picker("Storage Limit", selection: $storageLimitMB) {
-                    ForEach(DownloadStoragePolicy.options(including: storageLimitMB), id: \.self) { amount in
+                Picker("Storage Limit", selection: storage) {
+                    ForEach(DownloadStoragePolicy.options(including: storage.wrappedValue), id: \.self) { amount in
                         Text(storageLimitTitle(amount)).tag(amount)
                     }
                 }
@@ -140,6 +210,17 @@ struct DownloadSettingsView: View {
                 .accessibilityIdentifier("settings.downloads.auto.removeWatched")
             } footer: {
                 Text("Pausing keeps your followed series and saved episodes. Background checks use Original quality and require a saved profile that opens without a PIN. iOS chooses when to check.")
+            }
+            if let account = scopedAccount {
+                let revision = accounts.activeProfileRevision
+                Section {
+                    NavigationLink("Download Settings Sync") {
+                        MoonbaseDownloadPolicyView(session: account) {
+                            scopedAccount == account && accounts.activeProfileRevision == revision
+                        }
+                    }
+                    .accessibilityIdentifier("settings.downloads.sync")
+                }
             }
         }
         .navigationTitle("Download Settings")

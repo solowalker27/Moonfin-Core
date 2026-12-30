@@ -36,11 +36,14 @@ final class AutoDownloadBackgroundRefresh {
             guard UIApplication.shared.isProtectedDataAvailable else { return true }
             return DownloadLibrary.production.hasBackgroundAutomaticDownloadWork(
                 for: owner, followEnabled: defaults.object(forKey: AutoDownloadPreferences.enabledKey) as? Bool ?? true,
-                smartQuality: OfflineDownloadQuality.smartDefault(defaults.string(forKey: OfflineDownloadQuality.smartDefaultKey))
+                smartQuality: DownloadTransportPreferencesByAccount.current(for: owner, in: defaults).quality
             )
         },
         loadSession: { try await previouslyAuthorizedSession(for: $0) },
-        networkAllowed: { await DownloadLibrary.production.canCheckAutomaticEpisodesInBackground() },
+        networkAllowed: {
+            guard let owner = eligibleStartupAccount(in: .standard) else { return false }
+            return await DownloadLibrary.production.canCheckAutomaticEpisodesInBackground(for: owner)
+        },
         perform: { session, canContinue in
             let library = DownloadLibrary.production
             await library.refreshGlobalSmartDownloads(session: session, mode: .background) {
@@ -209,7 +212,7 @@ final class AutoDownloadBackgroundRefresh {
         guard UIApplication.shared.isProtectedDataAvailable, eligibleStartupAccount(in: defaults) == accountID,
               let session = try AccountKeychain().load().first(where: { $0.accountID == accountID }),
               permitsLocalProfile(session) else { return nil }
-        let wifiOnly = defaults.bool(forKey: DownloadNetworkPolicy.wifiOnlyKey)
+        let wifiOnly = DownloadTransportPreferencesByAccount.current(for: accountID, in: defaults).wifiOnly
         let pin = MoonbasePINClient(account: session, transport: { request in
             var request = request
             if wifiOnly { request.allowsCellularAccess = false }

@@ -74,6 +74,7 @@ struct MoonfinLibraryShell: View {
     @State private var followedEvents = AutoDownloadEventDebouncer()
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followsNewEpisodes = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
+    @AppStorage(DownloadTransportPreferencesByAccount.storageKey) private var accountDownloadTransportData = Data()
     #endif
     @State private var playback: PresentedPlayback?
     #if os(tvOS)
@@ -155,7 +156,11 @@ struct MoonfinLibraryShell: View {
         guard let session, session.kind == .jellyfin else { return JellyfinSessionSocket() }
         #if os(iOS)
         let following = followedEventSession == session
-        let wifiOnly = wifiOnlyDownloads && !remoteControlActive
+        let legacy = DownloadTransportPreferences(quality: .original, wifiOnly: wifiOnlyDownloads, storageLimitMB: 0)
+        let scopedOwner = DownloadTransportPreferencesByAccount.supports(session.accountID) ? session.accountID : nil
+        let downloadWiFiOnly = DownloadTransportPreferencesByAccount(data: accountDownloadTransportData)
+            .effective(for: scopedOwner, legacy: legacy).wifiOnly
+        let wifiOnly = !remoteControlActive && downloadWiFiOnly
         #else
         let following = false
         let wifiOnly = false
@@ -409,14 +414,14 @@ struct MoonfinLibraryShell: View {
     }
 
     private func canCheckDownloadEvents(_ session: ServerSession) -> Bool {
-        authorizesAutoDownload(session) && (!wifiOnlyDownloads || downloads.wifiAvailability == .available)
+        authorizesAutoDownload(session) && (!downloads.wifiOnlyEnabled(for: session.accountID) || downloads.wifiAvailability == .available)
             && ((followsNewEpisodes && canCheckFollowedEvents(session))
                 || downloads.globalSmartSettings(for: session.accountID).isEnabled)
     }
 
     private func canCheckFollowedEvents(_ session: ServerSession) -> Bool {
         authorizesAutoDownload(session) && downloads.autoDownloadsEnabled
-            && (!downloads.wifiOnlyEnabled || downloads.wifiAvailability == .available)
+            && (!downloads.wifiOnlyEnabled(for: session.accountID) || downloads.wifiAvailability == .available)
             && !downloads.autoDownloadSubscriptions(for: session.accountID).isEmpty
     }
 
@@ -425,7 +430,7 @@ struct MoonfinLibraryShell: View {
     }
 
     private func runFollowedEventCheck(_ session: ServerSession) async {
-        var path = OfflineDownloadConnection.changes(requiredInterface: downloads.wifiOnlyEnabled ? .wifi : nil).makeAsyncIterator()
+        var path = OfflineDownloadConnection.changes(requiredInterface: downloads.wifiOnlyEnabled(for: session.accountID) ? .wifi : nil).makeAsyncIterator()
         guard await path.next() == true, !Task.isCancelled, canCheckDownloadEvents(session) else { return }
         await downloads.refreshFollowedEpisodes(session: session) { canCheckFollowedEvents(session) }
         await downloads.refreshGlobalSmartDownloads(session: session) { canCheckDownloadEvents(session) }
@@ -452,8 +457,9 @@ struct MoonfinLibraryShell: View {
     }
 
     private func refreshDownloadsOnWiFi() async {
-        guard scenePhase == .active, downloads.wifiAvailability == .available, downloads.wifiOnlyEnabled,
-              kidsModePolicy.allows(.downloads), let session, accounts.active?.accountID == session.accountID else { return }
+        guard scenePhase == .active, downloads.wifiAvailability == .available,
+              kidsModePolicy.allows(.downloads), let session, accounts.active?.accountID == session.accountID,
+              downloads.wifiOnlyEnabled(for: session.accountID) else { return }
         await downloads.refreshSmartDownloads(session: session)
         await downloads.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
         await downloads.refreshGlobalSmartDownloads(session: session) { authorizesAutoDownload(session) }
@@ -2008,7 +2014,7 @@ struct MoonfinLibraryShell: View {
 
     private func download(_ item: MediaItem, quality: OfflineDownloadQuality) {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
-        guard session == nil || downloads.canPrepareRemoteDownload() else { return }
+        guard session == nil || downloads.canPrepareRemoteDownload(for: session?.accountID) else { return }
         if let session, session.kind == .plex {
             Task {
                 do {

@@ -5,6 +5,107 @@ import XCTest
 
 @MainActor
 final class DownloadQueueTests: XCTestCase {
+    func testStockDownloadPolicySeedsExactFilesAndProtectsAdmittedTransfers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_DOWNLOAD_SYNC_URL"], let url = URL(string: address), url.host() == "127.0.0.1"
+        else { throw XCTSkip("Run with the disposable stock download transport settings fixture.") }
+        continueAfterFailure = false
+        let itemID = try XCTUnwrap(environment["MOONFIN_DOWNLOAD_SYNC_ITEM"])
+        let enrolled = DownloadLibrary.production
+        let owners: [(suffix: String, position: Int64)] = [("OWNER", 30_000_000), ("PEER", 60_000_000)]
+        var sessions: [ServerSession] = []
+        for entry in owners {
+            let name = try XCTUnwrap(environment["MOONFIN_DOWNLOAD_SYNC_\(entry.suffix)_NAME"])
+            let password = try XCTUnwrap(environment["MOONFIN_DOWNLOAD_SYNC_\(entry.suffix)_PASSWORD"])
+            let scope = try XCTUnwrap(environment["MOONFIN_DOWNLOAD_SYNC_\(entry.suffix)_ID"])
+            let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: name, password: password,
+                                                       deviceID: "stock-download-policy-seed")
+            XCTAssertEqual(session.userID, scope)
+            sessions.append(session)
+            let server = MediaServer(session: session)
+            let movie = try await server.item(itemID)
+            let source = try XCTUnwrap(movie.mediaSources?.first)
+            XCTAssertEqual(source.id, itemID)
+            let request = try server.downloadRequest(for: itemID, mediaSourceID: source.id)
+            enrolled.download(itemID: itemID, title: movie.name, accountID: session.accountID, request: request,
+                              runtimeTicks: movie.runtimeTicks, mediaType: movie.type, mediaSourceID: source.id,
+                              quality: .original, useBackgroundTransfer: false)
+            let deadline = ContinuousClock.now + .seconds(25)
+            while enrolled.items(for: session.accountID).isEmpty, enrolled.error == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let original = try XCTUnwrap(enrolled.items(for: session.accountID).first, enrolled.error ?? "Expected the owner’s Original.")
+            XCTAssertEqual(original.itemID, itemID)
+            XCTAssertEqual(original.mediaSourceID, itemID)
+            XCTAssertGreaterThan(try XCTUnwrap(original.localFileSize(in: enrolled.folder)), 0)
+            enrolled.savePosition(entry.position, for: original)
+        }
+
+        let folder = temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let owner = MediaServer(session: sessions[0])
+        let peer = MediaServer(session: sessions[1])
+        let ownerID = owner.session.accountID
+        let peerID = peer.session.accountID
+        let transport = Transport()
+        let (updates, wifi) = AsyncStream<Bool>.makeStream()
+        defer { wifi.finish() }
+        let legacy = DownloadTransportPreferences(quality: .original, wifiOnly: false, storageLimitMB: 0)
+        let opaque = try MoonbaseDownloadPolicyClient.Policy(json: [
+            "defaultDownloadQuality": "future2160p", "downloadWifiOnly": true, "downloadStorageLimitMb": 1,
+        ])
+        XCTAssertTrue(opaque.qualityIsUnsupported)
+        XCTAssertEqual(opaque.applying(to: legacy).quality, .original)
+        XCTAssertNil(opaque.changes(to: legacy).json["defaultDownloadQuality"])
+        XCTAssertThrowsError(try MoonbaseDownloadPolicyClient.Policy(json: ["downloadStorageLimitMb": true]))
+        var policies = DownloadTransportPreferencesByAccount(data: Data())
+        let library = DownloadLibrary(folder: folder, background: transport, wifiUpdates: updates,
+                                      maximumConcurrent: { 1 }, accountTransportPreferences: {
+            policies.effective(for: $0, legacy: legacy)
+        })
+        try request("running", owner, library)
+        try request("already-queued", owner, library, estimate: 2_000_000)
+        let alreadyAdmitted = try XCTUnwrap(transport.started.first)
+        XCTAssertTrue(alreadyAdmitted.request.allowsCellularAccess)
+        XCTAssertTrue(library.isQueued("\(ownerID)|already-queued", accountID: ownerID))
+
+        let incoming = DownloadTransportPreferences(quality: .high1080p, wifiOnly: true, storageLimitMB: 1)
+        policies.set(incoming, for: ownerID)
+        XCTAssertEqual(library.transportPreferences(for: ownerID), incoming)
+        XCTAssertEqual(library.transportPreferences(for: peerID), legacy)
+        XCTAssertFalse(library.canPrepareRemoteDownload(for: ownerID))
+        XCTAssertTrue(library.canPrepareRemoteDownload(for: peerID))
+        XCTAssertTrue(transport.canceled.isEmpty)
+        XCTAssertEqual(library.transferIDs(for: ownerID), ["\(ownerID)|running", "\(ownerID)|already-queued"])
+
+        transport.fail(alreadyAdmitted.id)
+        XCTAssertEqual(transport.items, ["running", "already-queued"])
+        XCTAssertTrue(try XCTUnwrap(transport.started.last).request.allowsCellularAccess)
+        wifi.yield(true)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while library.wifiAvailability != .available, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(library.wifiAvailability, .available)
+
+        try request("new-too-large", owner, library, estimate: 2_000_000)
+        try request("new-owner", owner, library, estimate: 500_000)
+        try request("new-peer", peer, library, estimate: 2_000_000)
+        transport.fail(try XCTUnwrap(transport.started.last).id)
+        XCTAssertEqual(transport.items, ["running", "already-queued", "new-owner"])
+        XCTAssertEqual(library.failed(for: ownerID).first { $0.itemID == "new-too-large" }?.reason,
+                       "Storage limit reached. Free up space or increase the limit.")
+        let futureOwner = try XCTUnwrap(transport.started.last)
+        XCTAssertFalse(futureOwner.request.allowsCellularAccess)
+        XCTAssertEqual(futureOwner.request.value(forHTTPHeaderField: "Authorization"), owner.session.authorization)
+        transport.fail(futureOwner.id)
+        XCTAssertEqual(transport.items, ["running", "already-queued", "new-owner", "new-peer"])
+        let futurePeer = try XCTUnwrap(transport.started.last)
+        XCTAssertTrue(futurePeer.request.allowsCellularAccess)
+        XCTAssertEqual(futurePeer.request.value(forHTTPHeaderField: "Authorization"), peer.session.authorization)
+        XCTAssertTrue(transport.canceled.isEmpty)
+    }
+
     // Translated from test/offline/download_retry_state_test.dart.
     func testDefaultTwoSlotsAndSharedFIFOWithProfileScopedDuplicateIDs() throws {
         let folder = temporaryFolder()

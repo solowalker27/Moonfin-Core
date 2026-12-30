@@ -148,6 +148,7 @@ final class DownloadLibrary {
         let request: URLRequest
         let useBackgroundTransfer: Bool
         let requiresBackgroundTransfer: Bool
+        let transportPreferences: DownloadTransportPreferences?
     }
 
     enum AutomaticEpisodeCheck: Equatable {
@@ -161,6 +162,7 @@ final class DownloadLibrary {
     private let maximumConcurrent: () -> Int
     private let progressTime: () -> TimeInterval
     private let smartDownloadQuality: () -> OfflineDownloadQuality
+    private let accountTransportPreferences: (String) -> DownloadTransportPreferences?
     private let followDownloadsEnabled: () -> Bool
     private let followKeepUnwatched: () -> Int
     private let followRemovalDelay: () -> AutoDownloadRemovalDelay
@@ -230,7 +232,11 @@ final class DownloadLibrary {
                       AutoDownloadRemovalDelay.setting(UserDefaults.standard.object(forKey: AutoDownloadRemovalDelay.preferenceKey) as? Int)
                   },
                   followStorageAlerts: demo ? nil : .shared, activity: demo ? nil : .shared,
-                  terminalNotices: demo ? nil : .shared)
+                  terminalNotices: demo ? nil : .shared,
+                  accountTransportPreferences: { accountID in
+                      guard !demo, DownloadTransportPreferencesByAccount.supports(accountID) else { return nil }
+                      return DownloadTransportPreferencesByAccount.current(for: accountID)
+                  })
     }
 
     init(folder: URL, background: (any BackgroundDownloadTransport)? = nil,
@@ -244,7 +250,8 @@ final class DownloadLibrary {
          followKeepUnwatched: @escaping () -> Int = { AutoDownloadPlanner.defaultKeepUnwatched },
          followRemovalDelay: @escaping () -> AutoDownloadRemovalDelay = { .never },
          followStorageAlerts: DownloadStorageAlerts? = nil, activity: DownloadActivity? = nil,
-         terminalNotices: DownloadTerminalNotices? = nil) {
+         terminalNotices: DownloadTerminalNotices? = nil,
+         accountTransportPreferences: @escaping (String) -> DownloadTransportPreferences? = { _ in nil }) {
         self.folder = folder
         self.background = background
         self.wifiOnly = wifiOnly
@@ -253,6 +260,7 @@ final class DownloadLibrary {
         self.maximumConcurrent = maximumConcurrent
         self.progressTime = progressTime
         self.smartDownloadQuality = smartDownloadQuality
+        self.accountTransportPreferences = accountTransportPreferences
         self.followDownloadsEnabled = followDownloadsEnabled
         self.followKeepUnwatched = followKeepUnwatched
         self.followRemovalDelay = followRemovalDelay
@@ -321,14 +329,21 @@ final class DownloadLibrary {
         transferRateExpiry?.cancel()
     }
 
-    var wifiOnlyEnabled: Bool { wifiOnly() }
-
-    private var networkPolicy: DownloadNetworkPolicy {
-        DownloadNetworkPolicy(wifiOnly: wifiOnlyEnabled, availability: wifiAvailability)
+    func transportPreferences(for accountID: String? = nil) -> DownloadTransportPreferences {
+        accountID.flatMap(accountTransportPreferences)
+            ?? .init(quality: smartDownloadQuality(), wifiOnly: wifiOnly(), storageLimitMB: storageLimit())
     }
 
-    func canPrepareRemoteDownload() -> Bool {
-        admitsRemoteDownload(using: networkPolicy, automatic: false)
+    func wifiOnlyEnabled(for accountID: String? = nil) -> Bool {
+        transportPreferences(for: accountID).wifiOnly
+    }
+
+    private func networkPolicy(for accountID: String? = nil) -> DownloadNetworkPolicy {
+        DownloadNetworkPolicy(wifiOnly: wifiOnlyEnabled(for: accountID), availability: wifiAvailability)
+    }
+
+    func canPrepareRemoteDownload(for accountID: String? = nil) -> Bool {
+        admitsRemoteDownload(using: networkPolicy(for: accountID), automatic: false)
     }
 
     private func admitsRemoteDownload(using policy: DownloadNetworkPolicy, automatic: Bool) -> Bool {
@@ -337,8 +352,8 @@ final class DownloadLibrary {
         return false
     }
 
-    private func admitsStorage(for transfer: Transfer) -> Bool {
-        let policy = DownloadStoragePolicy(limitMB: storageLimit())
+    private func admitsStorage(for transfer: Transfer, limitMB: Int) -> Bool {
+        let policy = DownloadStoragePolicy(limitMB: limitMB)
         let waiting = Set(waitingDownloads.map(\.id))
         let reservations = transferDetails.values.compactMap { active in
             active.id != transfer.id && !waiting.contains(active.id) ? active.estimatedBytes : nil
@@ -365,8 +380,8 @@ final class DownloadLibrary {
         }
     }
 
-    private func automaticStorageHeadroom() -> Int64? {
-        let policy = DownloadStoragePolicy(limitMB: storageLimit())
+    private func automaticStorageHeadroom(for accountID: String) -> Int64? {
+        let policy = DownloadStoragePolicy(limitMB: transportPreferences(for: accountID).storageLimitMB)
         return policy.headroom(completedBytes: policy.isLimited ? completedDownloadBytes() : 0,
                                reservations: transferDetails.values.compactMap(\.estimatedBytes),
                                availableVolumeBytes: availableVolumeBytes(folder))
@@ -456,7 +471,9 @@ final class DownloadLibrary {
             return
         }
         let isLocal = request.url?.isFileURL == true
-        guard isLocal || admitsRemoteDownload(using: networkPolicy, automatic: automatic) else { return }
+        let preferences = accountTransportPreferences(accountID)
+        let policy = DownloadNetworkPolicy(wifiOnly: preferences?.wifiOnly ?? wifiOnly(), availability: wifiAvailability)
+        guard isLocal || admitsRemoteDownload(using: policy, automatic: automatic) else { return }
         let localSize = request.url.flatMap { url in
             url.isFileURL ? (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init) : nil
         }
@@ -479,7 +496,8 @@ final class DownloadLibrary {
         }
         begin(transfer)
         waitingDownloads.append(WaitingDownload(id: id, request: request, useBackgroundTransfer: useBackgroundTransfer,
-                                                requiresBackgroundTransfer: requiresBackgroundTransfer))
+                                                requiresBackgroundTransfer: requiresBackgroundTransfer,
+                                                transportPreferences: preferences))
         startWaitingDownloads()
     }
 
@@ -492,7 +510,8 @@ final class DownloadLibrary {
             let next = waitingDownloads.removeFirst()
             guard let transfer = transferDetails[next.id] else { continue }
             start(transfer, request: next.request, useBackgroundTransfer: next.useBackgroundTransfer,
-                  requiresBackgroundTransfer: next.requiresBackgroundTransfer)
+                  requiresBackgroundTransfer: next.requiresBackgroundTransfer,
+                  transportPreferences: next.transportPreferences)
         }
     }
 
@@ -505,16 +524,18 @@ final class DownloadLibrary {
     }
 
     private func start(_ transfer: Transfer, request: URLRequest, useBackgroundTransfer: Bool,
-                       requiresBackgroundTransfer: Bool) {
+                       requiresBackgroundTransfer: Bool, transportPreferences: DownloadTransportPreferences?) {
         let id = transfer.id
         let isLocal = request.url?.isFileURL == true
-        let policy = networkPolicy
+        let policy = DownloadNetworkPolicy(wifiOnly: transportPreferences?.wifiOnly ?? wifiOnly(),
+                                           availability: wifiAvailability)
         guard isLocal || admitsRemoteDownload(using: policy, automatic: transfer.automatic) else {
             end(transfer)
             return
         }
-        guard admitsStorage(for: transfer) else {
-            holdFollowingAutomaticDownloads(after: transfer)
+        let admittedLimit = transportPreferences?.storageLimitMB
+        guard admitsStorage(for: transfer, limitMB: admittedLimit ?? storageLimit()) else {
+            holdFollowingAutomaticDownloads(after: transfer, admittedLimit: admittedLimit)
             end(transfer)
             return
         }
@@ -589,7 +610,7 @@ final class DownloadLibrary {
         }
     }
 
-    private func holdFollowingAutomaticDownloads(after transfer: Transfer) {
+    private func holdFollowingAutomaticDownloads(after transfer: Transfer, admittedLimit: Int?) {
         let accountID = transfer.accountID
         guard let kind = transfer.automation, let seriesID = transfer.seriesID else { return }
         switch kind {
@@ -599,10 +620,12 @@ final class DownloadLibrary {
             guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID) != nil else { return }
         case .globalSmart: break
         }
-        // Preserve the order of this mode if capacity changed while the
-        // batch waited. Transfers from another rule still own their slots.
-        let later = waitingDownloads.compactMap { transferDetails[$0.id] }.filter {
-            $0.accountID == accountID && $0.seriesID == seriesID && $0.automation == kind
+        // Keep the batch in order while letting jobs with a different admitted cap recheck their own capacity.
+        let later = waitingDownloads.compactMap { waiting -> Transfer? in
+            guard waiting.transportPreferences?.storageLimitMB == admittedLimit,
+                  let next = transferDetails[waiting.id],
+                  next.accountID == accountID, next.seriesID == seriesID, next.automation == kind else { return nil }
+            return next
         }
         let ids = Set(later.map(\.id))
         waitingDownloads.removeAll { ids.contains($0.id) }
@@ -897,7 +920,7 @@ final class DownloadLibrary {
 
     func retry(_ id: String, accountID: String, session: ServerSession?, localSource: URL? = nil) {
         guard let failure = failed(for: accountID).first(where: { $0.id == id }) else { return }
-        if let session, session.accountID == accountID, !canPrepareRemoteDownload() { return }
+        if let session, session.accountID == accountID, !canPrepareRemoteDownload(for: accountID) { return }
         if let session, session.accountID == accountID, session.kind == .plex {
             Task {
                 do {
@@ -1151,14 +1174,14 @@ final class DownloadLibrary {
             || (smartQuality == .original && globalSmartSettings(for: accountID).isEnabled)
     }
 
-    func canCheckAutomaticEpisodesInBackground() async -> Bool {
-        let interface = wifiOnlyEnabled ? NWInterface.InterfaceType.wifi : nil
+    func canCheckAutomaticEpisodesInBackground(for accountID: String? = nil) async -> Bool {
+        let interface = wifiOnlyEnabled(for: accountID) ? NWInterface.InterfaceType.wifi : nil
         var path = OfflineDownloadConnection.changes(requiredInterface: interface).makeAsyncIterator()
         guard await path.next() == true, !Task.isCancelled else { return false }
-        while wifiOnlyEnabled && wifiAvailability == .unknown {
+        while wifiOnlyEnabled(for: accountID) && wifiAvailability == .unknown {
             do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
         }
-        return networkPolicy.rejection == nil
+        return networkPolicy(for: accountID).rejection == nil
     }
 
     private var availableBackgroundSlots: Int {
@@ -1181,7 +1204,7 @@ final class DownloadLibrary {
             let seriesID = subscription.seriesID
             let identity = subscription.identity
             if mode == .background {
-                guard networkPolicy.rejection == nil,
+                guard networkPolicy(for: accountID).rejection == nil,
                       canUseBackgroundTransfer(for: URLRequest(url: session.baseURL)) else { return }
                 if availableBackgroundSlots == 0 {
                     guard followRemovalDelay() != .never,
@@ -1191,12 +1214,12 @@ final class DownloadLibrary {
             guard autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity,
                   findingFollowedEpisodes.insert(identity).inserted else { continue }
             defer { findingFollowedEpisodes.remove(identity) }
-            if let restriction = networkPolicy.rejection {
+            if let restriction = networkPolicy(for: accountID).rejection {
                 setAutomaticError(restriction, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 continue
             }
             do {
-                let episodes = try await client.followedEpisodes(for: seriesID, wifiOnly: wifiOnlyEnabled)
+                let episodes = try await client.followedEpisodes(for: seriesID, wifiOnly: wifiOnlyEnabled(for: accountID))
                 try Task.checkCancellation()
                 guard autoDownloadsEnabled, canContinue(),
                       autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }
@@ -1204,7 +1227,7 @@ final class DownloadLibrary {
                 try Task.checkCancellation()
                 guard autoDownloadsEnabled, canContinue(),
                       autoDownloadSubscription(seriesID: seriesID, accountID: accountID)?.identity == identity else { continue }
-                if mode == .background, networkPolicy.rejection != nil { return }
+                if mode == .background, networkPolicy(for: accountID).rejection != nil { return }
                 setAutomaticError(nil, kind: .followedSeries, seriesID: seriesID, accountID: accountID)
                 let saved = Set(items(for: accountID).compactMap(\.itemID))
                 let inFlight = Set(transferDetails.values.filter { $0.accountID == accountID }.map(\.itemID))
@@ -1237,7 +1260,7 @@ final class DownloadLibrary {
             count += storageHold(kind: .followedSeries, seriesID: subscription.seriesID, accountID: accountID)?.count ?? 0
         }
         await followStorageAlerts.report(accountID: accountID, blocked: blocked) {
-            autoDownloadsEnabled && networkPolicy.rejection == nil && canContinue()
+            autoDownloadsEnabled && networkPolicy(for: accountID).rejection == nil && canContinue()
                 && checked == Set(autoDownloadSubscriptions(for: accountID).map(\.identity))
         }
     }
@@ -1336,10 +1359,11 @@ final class DownloadLibrary {
         let server = MediaServer(session: session)
         let watches = GlobalSmartDownloadClient(server: server)
         let episodes = SmartDownloadClient(server: server)
+        let accountID = session.accountID
         await refreshGlobalSmartDownloads(session: session, mode: mode, isAuthorized: isAuthorized, history: { offset, limit in
-            try await watches.history(offset: offset, limit: limit, policy: self.networkPolicy)
+            try await watches.history(offset: offset, limit: limit, policy: self.networkPolicy(for: accountID))
         }, episodes: { id in
-            try await episodes.episodes(for: id, wifiOnly: self.wifiOnlyEnabled)
+            try await episodes.episodes(for: id, wifiOnly: self.wifiOnlyEnabled(for: accountID))
         })
     }
 
@@ -1349,9 +1373,9 @@ final class DownloadLibrary {
         let accountID = session.accountID
         guard GlobalSmartDownloadClient.supports(session.kind), !session.token.isEmpty,
               globalSmartSettings(for: accountID).isEnabled, isAuthorized(),
-              !Task.isCancelled, networkPolicy.rejection == nil else { return }
+              !Task.isCancelled, networkPolicy(for: accountID).rejection == nil else { return }
         if mode == .background {
-            guard smartDownloadQuality() == .original, availableBackgroundSlots > 0,
+            guard transportPreferences(for: accountID).quality == .original, availableBackgroundSlots > 0,
                   canUseBackgroundTransfer(for: URLRequest(url: session.baseURL)) else { return }
         }
         guard globalSmartScanning.insert(accountID).inserted else {
@@ -1369,8 +1393,8 @@ final class DownloadLibrary {
             let settings = globalSmartSettings(for: accountID)
             guard let enabledAt = settings.enabledAt else { return }
             func canContinue() -> Bool {
-                guard !Task.isCancelled, isAuthorized(), networkPolicy.rejection == nil,
-                      mode == .foreground || smartDownloadQuality() == .original else { return false }
+                guard !Task.isCancelled, isAuthorized(), networkPolicy(for: accountID).rejection == nil,
+                      mode == .foreground || transportPreferences(for: accountID).quality == .original else { return false }
                 let current = globalSmartSettings(for: accountID)
                 return current.enabledAt == enabledAt && current.keepReady == settings.keepReady
             }
@@ -1543,7 +1567,7 @@ final class DownloadLibrary {
         let queue = (plan.toQueue + retries).sorted(by: SmartDownloadPlanner.airedBefore)
         setAutomaticError(nil, kind: .globalSmart, seriesID: seriesID, accountID: accountID)
         let admitted = enqueueAutomaticEpisodes(queue, seriesID: seriesID, seriesTitle: seriesTitle,
-                                                quality: smartDownloadQuality(), kind: .globalSmart, client: client,
+                                                quality: transportPreferences(for: accountID).quality, kind: .globalSmart, client: client,
                                                 requiresBackgroundTransfer: mode == .background)
 
         // A waiting job can still encounter a lower cap at slot admission.
@@ -1718,7 +1742,10 @@ final class DownloadLibrary {
             for subscription in smartSubscriptions(for: accountID) {
                 guard !Task.isCancelled else { return }
                 do {
-                    let episodes = try await client.episodes(for: subscription.seriesID)
+                    let preferences = accountTransportPreferences(accountID)
+                    if preferences != nil, networkPolicy(for: accountID).rejection != nil { return }
+                    let episodes = try await client.episodes(for: subscription.seriesID,
+                                                             wifiOnly: preferences?.wifiOnly ?? false)
                     try Task.checkCancellation()
                     updateSmartDownloads(
                         seriesID: subscription.seriesID, accountID: accountID, episodes: episodes,
@@ -1765,7 +1792,7 @@ final class DownloadLibrary {
             removeFile(file)
         }
         enqueueAutomaticEpisodes(plan.toQueue, seriesID: seriesID, seriesTitle: subscription.title,
-                                 quality: smartDownloadQuality(), kind: .smart, client: client)
+                                 quality: transportPreferences(for: accountID).quality, kind: .smart, client: client)
     }
 
     @discardableResult
@@ -1784,7 +1811,7 @@ final class DownloadLibrary {
                     return nil
                 }
             }
-        let headroom = candidates.isEmpty ? nil : automaticStorageHeadroom()
+        let headroom = candidates.isEmpty ? nil : automaticStorageHeadroom(for: accountID)
         let estimates = candidates.map { $0.prepared.estimatedBytes }
         let ready = SmartDownloadPlanner.storagePrefixCount(estimates: estimates, headroom: headroom)
         let hold = candidates.dropFirst(ready).first.map {

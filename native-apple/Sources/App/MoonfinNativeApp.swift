@@ -168,6 +168,7 @@ private struct MoonfinRootView: View {
     @Environment(DownloadLibrary.self) private var downloads
     @AppStorage(AutoDownloadBackgroundRefresh.enabledKey) private var backgroundDownloadEnabled = false
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followEnabled = true
+    @AppStorage(DownloadTransportPreferencesByAccount.storageKey) private var accountDownloadTransportData = Data()
     @AppStorage(OfflineDownloadQuality.smartDefaultKey) private var smartDefaultQuality = OfflineDownloadQuality.original.rawValue
     @State private var hasEnteredForeground = false
     @State private var pendingStartupTitle: JellyfinTitleLink?
@@ -187,9 +188,13 @@ private struct MoonfinRootView: View {
     private var backgroundDownloadContext: BackgroundDownloadContext {
         let candidate = accounts.active.flatMap { session in
             let eligibleStartup = accounts.startupBehavior == .lastUsed || accounts.usesActiveProfileAtStartup
+            let scopedOwner = DownloadTransportPreferencesByAccount.supports(session.accountID) ? session.accountID : nil
+            let legacy = DownloadTransportPreferences(quality: .smartDefault(smartDefaultQuality),
+                                                     wifiOnly: false, storageLimitMB: 0)
+            let policy = DownloadTransportPreferencesByAccount(data: accountDownloadTransportData)
+                .effective(for: scopedOwner, legacy: legacy)
             let hasWork = downloads.hasBackgroundAutomaticDownloadWork(
-                for: session.accountID, followEnabled: followEnabled,
-                smartQuality: OfflineDownloadQuality.smartDefault(smartDefaultQuality)
+                for: session.accountID, followEnabled: followEnabled, smartQuality: policy.quality
             )
             return backgroundDownloadEnabled && eligibleStartup && hasWork
                 && !accounts.alwaysAuthenticate && !accounts.kidsMode.isEnabled ? session : nil
