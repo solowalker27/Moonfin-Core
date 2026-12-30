@@ -52,7 +52,7 @@ final class NativePlayerSession {
 
     var canUseCompatibilityPlayback: Bool {
         guard let stream, !compatibilityAttempted, prompt != nil, !hasExplicitPlexTracks,
-              request.trackSelection?.nativeJellyfinMovieSubRip == nil,
+              request.trackSelection?.nativeJellyfinMovieSidecar == nil,
               request.trackSelection?.nativeJellyfinMovieEmbeddedText == nil,
               request.trackSelection?.nativeJellyfinMovieAudio == nil else { return false }
         if request.localURL != nil {
@@ -724,7 +724,7 @@ final class NativePlayerSession {
                 let retainsAlternateOff = preparedNativeItem?.jellyfinNativeMovieSubtitleOff != nil
                     && request.trackSelection?.hasNativeAlternateJellyfinMovieTracks(parentID: request.itemID,
                                                                                     sourceID: request.mediaSourceID) == true
-                if preparedNativeItem?.jellyfinNativeMovieSubRip != nil || preparedNativeItem?.jellyfinNativeMovieEmbeddedText != nil
+                if preparedNativeItem?.jellyfinNativeMovieSidecar != nil || preparedNativeItem?.jellyfinNativeMovieEmbeddedText != nil
                     || preparedNativeItem?.jellyfinNativeMovieAudio != nil || retainsAlternateOff {
                     preparedMovieTracksAwaitingEdlChoice = preparedNativeItem
                 }
@@ -2759,7 +2759,7 @@ final class NativePlayerSession {
         #if os(iOS) || os(tvOS)
         var jellyfinHLSReplacementSubtitleOff: PreparedNativeSubtitleOff?
         var jellyfinNativeMovieSubtitleOff: PreparedNativeSubtitleOff?
-        var jellyfinNativeMovieSubRip: (trackID: Int, cues: PlaybackSubtitleCues)?
+        var jellyfinNativeMovieSidecar: (trackID: Int, cues: PlaybackSubtitleCues)?
         #endif
     }
 
@@ -2798,11 +2798,11 @@ final class NativePlayerSession {
         }
         #if os(iOS) || os(tvOS)
         if let selection = request.trackSelection {
-            let subRip = selection.nativeJellyfinMovieSubRip
+            let sidecar = selection.nativeJellyfinMovieSidecar
             let embedded = selection.nativeJellyfinMovieEmbeddedText
             let audio = selection.nativeJellyfinMovieAudio
-            if selection.prefersNativeJellyfinMovieSubtitleOff || subRip != nil || embedded != nil || audio != nil {
-                return try await prepareJellyfinNativeMovieTracks(selection, subRip: subRip, embedded: embedded,
+            if selection.prefersNativeJellyfinMovieSubtitleOff || sidecar != nil || embedded != nil || audio != nil {
+                return try await prepareJellyfinNativeMovieTracks(selection, sidecar: sidecar, embedded: embedded,
                                                                   audio: audio, using: server, attempt: attempt)
             }
         }
@@ -2830,7 +2830,7 @@ final class NativePlayerSession {
 
     #if os(iOS) || os(tvOS)
     private func prepareJellyfinNativeMovieTracks(
-        _ selection: PlaybackTrackSelection, subRip: PlaybackSubtitleTrack?, embedded: JellyfinMovieEmbeddedText?,
+        _ selection: PlaybackTrackSelection, sidecar: PlaybackSubtitleTrack?, embedded: JellyfinMovieEmbeddedText?,
         audio: JellyfinMovieNativeAudio?, using server: PlaybackServer, attempt: Int
     ) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
         #if os(iOS)
@@ -2842,7 +2842,7 @@ final class NativePlayerSession {
               request.isMovie, !request.isEpisode, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
-              (selection.audioIndex == nil && (selection.subtitles == .off || subRip != nil || embedded != nil)) || audio != nil,
+              (selection.audioIndex == nil && (selection.subtitles == .off || sidecar != nil || embedded != nil)) || audio != nil,
               let sourceID = selection.sourceID, request.mediaSourceID == sourceID,
               sourceID.caseInsensitiveCompare(request.itemID) == .orderedSame || allowsAlternateTracks else { return nil }
 
@@ -2851,7 +2851,7 @@ final class NativePlayerSession {
             resolved = try await server.resolve(preferringNativeJellyfinSubtitle: true)
         } catch {
             try Task.checkCancellation()
-            if allowsAlternateTracks || subRip != nil || embedded != nil || audio != nil { throw error }
+            if allowsAlternateTracks || sidecar != nil || embedded != nil || audio != nil { throw error }
             return nil
         }
         if attempt == generation, !Task.isCancelled,
@@ -2873,8 +2873,8 @@ final class NativePlayerSession {
                 }
             }
             let standaloneCue: (trackID: Int, cues: PlaybackSubtitleCues)?
-            if let subRip, audio == nil {
-                standaloneCue = try await loadCue(subRip)
+            if let sidecar, audio == nil {
+                standaloneCue = try await loadCue(sidecar)
             } else {
                 standaloneCue = nil
             }
@@ -2889,7 +2889,7 @@ final class NativePlayerSession {
                 let captionMatch: NativeMediaTracks.EpisodeTrackMatch? = if let embedded {
                     await NativeMediaTracks.matchingEpisodeTrack(embedded.identity, kind: .legible, in: item.playerItem.asset)
                 } else { nil }
-                let needsOff = selection.subtitles == .off || subRip != nil
+                let needsOff = selection.subtitles == .off || sidecar != nil
                 let off = needsOff ? await PreparedNativeSubtitleOff(asset: item.playerItem.asset) : nil
                 if attempt == generation, !Task.isCancelled,
                    audio == nil || audioMatch != nil, embedded == nil || captionMatch != nil,
@@ -2899,10 +2899,10 @@ final class NativePlayerSession {
                     let selection = item.playerItem.currentMediaSelection
                     if audioMatch.map({ selection.selectedMediaOption(in: $0.group) == $0.option }) != false,
                        captionMatch.map({ selection.selectedMediaOption(in: $0.group) == $0.option }) != false {
-                        if let subRip, audio != nil {
-                            item.jellyfinNativeMovieSubRip = try await loadCue(subRip)
+                        if let sidecar, audio != nil {
+                            item.jellyfinNativeMovieSidecar = try await loadCue(sidecar)
                         } else {
-                            item.jellyfinNativeMovieSubRip = standaloneCue
+                            item.jellyfinNativeMovieSidecar = standaloneCue
                         }
                         if attempt == generation, !Task.isCancelled {
                             item.jellyfinNativeMovieAudio = audioMatch
@@ -2920,7 +2920,7 @@ final class NativePlayerSession {
         try Task.checkCancellation()
         guard attempt == generation else { throw CancellationError() }
         guard released else {
-            if subRip != nil || embedded != nil || audio != nil { throw JellyfinMovieTrackFailure.unusedEncoder }
+            if sidecar != nil || embedded != nil || audio != nil { throw JellyfinMovieTrackFailure.unusedEncoder }
             throw PlaybackFailure("Jellyfin did not confirm the unused playback session ended.")
         }
         return nil
@@ -3403,7 +3403,7 @@ final class NativePlayerSession {
         }
         if let off = prepared.jellyfinNativeMovieSubtitleOff ?? hlsAudioSubtitleOff {
             if off.apply(to: item) {
-                if let sidecar = prepared.jellyfinNativeMovieSubRip {
+                if let sidecar = prepared.jellyfinNativeMovieSidecar {
                     selectedExternalSubtitle = sidecar.trackID
                     setExternalSubtitle(sidecar.cues)
                 } else if let externalSubRip, let sidecar = request.trackSelection?.jellyfinExternalSubRip,
@@ -3427,7 +3427,7 @@ final class NativePlayerSession {
             }
         }
         if let audio = prepared.jellyfinNativeMovieAudio,
-           prepared.jellyfinNativeMovieEmbeddedText != nil || prepared.jellyfinNativeMovieSubRip != nil,
+           prepared.jellyfinNativeMovieEmbeddedText != nil || prepared.jellyfinNativeMovieSidecar != nil,
            item.currentMediaSelection.selectedMediaOption(in: audio.group) != audio.option {
             isLoading = false
             prompt = .playback(String(localized: "The selected audio track is unavailable."), canTranscode: canTranscode)

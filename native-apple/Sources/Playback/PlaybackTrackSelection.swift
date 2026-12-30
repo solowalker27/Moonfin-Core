@@ -85,6 +85,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var prefersNativeJellyfinMovieSubtitleOff = false
     var embeddedJellyfinPGS: EmbeddedJellyfinPGS?
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
+    var jellyfinMovieWebVTT: PlaybackSubtitleTrack?
     var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
     var jellyfinMovieNativeAudio: JellyfinMovieNativeAudio?
     #if os(iOS) || os(tvOS)
@@ -99,6 +100,20 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         guard let track = jellyfinExternalSubRip, track.isJellyfinExternalSubRip,
               subtitles == .track(track.id), audioIndex == nil || exactJellyfinMovieAudio != nil else { return nil }
         return track
+    }
+
+    var nativeJellyfinMovieWebVTT: PlaybackSubtitleTrack? {
+        #if os(iOS)
+        guard let track = jellyfinMovieWebVTT, track.isJellyfinExternalWebVTT,
+              audioIndex == nil, subtitles == .track(track.id) else { return nil }
+        return track
+        #else
+        return nil
+        #endif
+    }
+
+    var nativeJellyfinMovieSidecar: PlaybackSubtitleTrack? {
+        nativeJellyfinMovieSubRip ?? nativeJellyfinMovieWebVTT
     }
 
     var nativeJellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText? {
@@ -146,6 +161,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         prefersNativeJellyfinMovieSubtitleOff = false
         embeddedJellyfinPGS = nil
         jellyfinExternalSubRip = nil
+        jellyfinMovieWebVTT = nil
         jellyfinMovieEmbeddedText = nil
         jellyfinMovieNativeAudio = nil
         #if os(iOS) || os(tvOS)

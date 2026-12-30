@@ -1781,6 +1781,15 @@ struct MediaDetailView: View {
                     if explicitPrimarySubtitleScope == scope,
                        choices.audioIndex == nil || choices.jellyfinMovieNativeAudio != nil {
                         describeNativeJellyfinMovieCaption(&choices, source: exactSource, tracks: details.tracks)
+                        #if os(iOS)
+                        if UIDevice.current.userInterfaceIdiom == .phone, scope.session.kind == .jellyfin,
+                           choices.audioIndex == nil, case .track(let index) = choices.subtitles,
+                           details.tracks.filter({ $0.id == index }).count == 1 {
+                            choices.jellyfinMovieWebVTT = exactSource?.subtitleStreams?.tracks.first {
+                                $0.id == index && $0.isJellyfinExternalWebVTT
+                            }
+                        }
+                        #endif
                     }
                 }
                 #endif

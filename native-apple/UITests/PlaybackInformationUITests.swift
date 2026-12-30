@@ -11711,6 +11711,7 @@ final class PlaybackInformationUITests: XCTestCase {
         let hlsSubtitleIndex: Int?
         let hlsSubtitleMethod: String?
         let hlsAudioIndex: Int?
+        let offeredAutomaticAudioIndex: Int?
         let reportedContainer: String?
         let bitrate: Int?
         let videoBitrate: Int?
@@ -12836,10 +12837,19 @@ final class PlaybackInformationUITests: XCTestCase {
         try await verifyStockJellyfinIPhoneMovieDetailsSubRip(.redirect)
     }
 
-    private enum MovieSubRipMode: Int { case direct, incompatible, redirect }
+    @MainActor
+    func testStockJellyfinIPhoneMovieDetailsWebVTTUsesExactSource() async throws {
+        let failurePathsOnly = ProcessInfo.processInfo.environment["MOONFIN_IPHONE_MOVIE_WEBVTT_FAILURE_PATHS"] == "1"
+        let modes: [MovieSidecarMode] = failurePathsOnly ? [.incompatible, .redirect] : MovieSidecarMode.allCases
+        for mode in modes {
+            try await verifyStockJellyfinIPhoneMovieDetailsSubRip(mode, webVTT: true)
+        }
+    }
+
+    private enum MovieSidecarMode: Int, CaseIterable { case direct, incompatible, redirect }
 
     @MainActor
-    private func verifyStockJellyfinIPhoneMovieDetailsSubRip(_ mode: MovieSubRipMode) async throws {
+    private func verifyStockJellyfinIPhoneMovieDetailsSubRip(_ mode: MovieSidecarMode, webVTT: Bool = false) async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
@@ -12848,13 +12858,15 @@ final class PlaybackInformationUITests: XCTestCase {
             let captionName: String
             let cue: String
             let startTicks: Int64
+            let automaticAudioIndex: Int?
         }
         let env = ProcessInfo.processInfo.environment
+        let fixtureKey = webVTT ? "MOONFIN_IPHONE_MOVIE_EXTERNAL_WEBVTT" : "MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"
         guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let viewer = env["MOONFIN_BROWSE_SEARCH_USER"],
               let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
-              let data = env["MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"]?.data(using: .utf8) else {
-            throw XCTSkip("Run with the canonical stock Jellyfin Movie SubRip fixture.")
+              let data = env[fixtureKey]?.data(using: .utf8) else {
+            throw XCTSkip("Run with the canonical stock Jellyfin Movie sidecar fixture.")
         }
         let movies = try JSONDecoder().decode([Movie].self, from: data)
         continueAfterFailure = false
@@ -12901,7 +12913,17 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(subtitles.value as? String, movie.captionName)
         XCTAssertEqual(audio.value as? String, "Automatic")
         let beforePlay = try await reports()
-        XCTAssertTrue(beforePlay.isEmpty)
+        XCTAssertTrue(beforePlay.allSatisfy { webVTT && $0.event == "webvttApproval" })
+
+        func verifiesWebVTTApproval(_ events: [SubtitleReport]) throws {
+            if !webVTT { return }
+            let approval = try XCTUnwrap(events.lastIndex {
+                $0.event == "webvttApproval" && $0.item == movie.item && $0.status == 200 && $0.authorized
+            })
+            let firstPlan = try XCTUnwrap(events.firstIndex { $0.event == "negotiate" })
+            XCTAssertGreaterThanOrEqual(approval, beforePlay.count)
+            XCTAssertLessThan(approval, firstPlan)
+        }
 
         let play = app.buttons["detail.play"].firstMatch
         for _ in 0..<5 where !play.isHittable { app.swipeDown() }
@@ -12913,7 +12935,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(failure.staticTexts["The selected subtitle is unavailable."].exists, app.debugDescription)
             XCTAssertFalse(failure.buttons["Try Server Transcoding"].exists)
             let refused = try await reports()
-            XCTAssertEqual(refused.map(\.event), ["negotiate", "subtitle"])
+            try verifiesWebVTTApproval(refused)
+            XCTAssertEqual(refused.filter { $0.event != "webvttApproval" }.map(\.event), ["negotiate", "subtitle"])
             let read = try XCTUnwrap(refused.last)
             XCTAssertEqual(read.status, 302)
             XCTAssertEqual(read.item, movie.item)
@@ -12936,7 +12959,13 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(start.status, 204)
         XCTAssertEqual(start.ticks, movie.startTicks)
         XCTAssertEqual(start.method, direct ? "DirectPlay" : "Transcode")
+        try verifiesWebVTTApproval(started)
         let negotiations = started.filter { $0.event == "negotiate" }
+        if webVTT {
+            let automaticAudio = try XCTUnwrap(movie.automaticAudioIndex)
+            XCTAssertTrue(negotiations.allSatisfy { $0.offeredAutomaticAudioIndex == automaticAudio })
+            XCTAssertEqual(negotiations.first?.reportedContainer?.lowercased(), "mov")
+        }
         XCTAssertEqual(negotiations.map(\.allowsDirectPlay), direct ? [true] : [true, false])
         XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, movie.track])
         XCTAssertTrue(negotiations.allSatisfy {
@@ -12974,7 +13003,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let cue = app.staticTexts["playback.subtitleText"].firstMatch
             let ink = try measureIPhoneCaptionFill(cue, in: app, as: .white, background: nil)
             XCTAssertGreaterThan(ink.matching, 100, "The exact clock-aligned French cue must have visible glyphs.")
-            attach(XCUIScreen.main.screenshot(), named: "Direct Play exact French external SubRip on the original EDL clock")
+            attach(XCUIScreen.main.screenshot(), named: "Direct Play exact French external \(webVTT ? "WebVTT" : "SubRip") on the original EDL clock")
         } else {
             func advancesFallback(_ event: SubtitleReport) -> Bool {
                 event.event == "progress" && event.source == movie.source && event.session == session

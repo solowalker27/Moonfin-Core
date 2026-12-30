@@ -207,12 +207,15 @@ struct PlaybackServer {
             && selectedTracks?.hasNativeAlternateJellyfinMovieTracks(parentID: request.itemID, sourceID: requestedSource) == true
         let nativeMovie = canonicalJellyfinMovie || alternateJellyfinMovie
         let movieSubRip = nativeMovie ? selectedTracks?.nativeJellyfinMovieSubRip : nil
+        let movieWebVTT = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieWebVTT : nil
+        let movieSidecar = movieSubRip ?? movieWebVTT
         let movieEmbedded = nativeMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
         let movieAudio = nativeMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
-        if alternateJellyfinMovie, let source = requestedSource, preferringNativeJellyfinSubtitle, !forceTranscoding {
-            try await approveAlternateMovieTracks(movieAudio, sourceID: source, subRip: movieSubRip, embedded: movieEmbedded)
+        if alternateJellyfinMovie || movieWebVTT != nil,
+           let source = requestedSource, preferringNativeJellyfinSubtitle, !forceTranscoding {
+            try await approveJellyfinMovieTracks(movieAudio, sourceID: source, sidecar: movieSidecar, embedded: movieEmbedded)
         }
-        let nativeMovieCaptionIndex = movieSubRip?.id ?? movieEmbedded?.index
+        let nativeMovieCaptionIndex = movieSidecar?.id ?? movieEmbedded?.index
         let selectsNativeMovieTracks = alternateJellyfinMovie || nativeMovieCaptionIndex != nil || movieAudio != nil
         if selectsNativeMovieTracks, preferringNativeJellyfinSubtitle, !forceTranscoding {
             selectedTracks = nil
@@ -349,8 +352,9 @@ struct PlaybackServer {
                 let tracks = source.information.tracks.filter { $0.id == index }
                 if tracks.count != 1 {
                     captionMatches = false
-                } else if let movieSubRip {
-                    captionMatches = source.mediaStreams?.tracks.filter { $0.id == index } == [movieSubRip]
+                } else if let movieSidecar {
+                    captionMatches = source.mediaStreams?.tracks.filter { $0.id == index } == [movieSidecar]
+                        && (movieWebVTT == nil || ["MP4", "MOV"].contains(source.information.container?.uppercased() ?? ""))
                 } else {
                     captionMatches = tracks.first.flatMap(JellyfinMovieEmbeddedText.init) == movieEmbedded
                 }
@@ -1019,8 +1023,8 @@ struct PlaybackServer {
     }
 
     #if os(iOS) || os(tvOS)
-    private func approveAlternateMovieTracks(_ audio: JellyfinMovieNativeAudio?, sourceID: String,
-                                              subRip: PlaybackSubtitleTrack?, embedded: JellyfinMovieEmbeddedText?) async throws {
+    private func approveJellyfinMovieTracks(_ audio: JellyfinMovieNativeAudio?, sourceID: String,
+                                              sidecar: PlaybackSubtitleTrack?, embedded: JellyfinMovieEmbeddedText?) async throws {
         let path = baseURL.appending(component: "Users").appending(component: request.userID)
             .appending(component: "Items").appending(component: request.itemID)
         let url = path.appending(queryItems: [URLQueryItem(name: "Fields", value: "MediaSources")])
@@ -1047,11 +1051,11 @@ struct PlaybackServer {
                 throw JellyfinMovieTrackFailure.audioUnavailable
             }
         }
-        if let captionIndex = subRip?.id ?? embedded?.index {
+        if let captionIndex = sidecar?.id ?? embedded?.index {
             let matches = source.mediaInformation?.tracks.filter { $0.id == captionIndex } ?? []
             guard matches.count == 1, let track = matches.first else { throw JellyfinMovieTrackFailure.subtitleUnavailable }
-            if let subRip {
-                guard track.isExternal == true, source.subtitleStreams?.tracks.filter({ $0.id == captionIndex }) == [subRip] else {
+            if let sidecar {
+                guard track.isExternal == true, source.subtitleStreams?.tracks.filter({ $0.id == captionIndex }) == [sidecar] else {
                     throw JellyfinMovieTrackFailure.subtitleUnavailable
                 }
             } else if JellyfinMovieEmbeddedText(track) != embedded {
