@@ -199,7 +199,9 @@ class DiagnosticRelay(LIBRARY["LibraryRelay"]):
                     self.server.tokens.add(login["AccessToken"])
                     self.server.caption_tokens[login["AccessToken"]] = viewer
         iphone_preplay_pgs = getattr(self.server, "iphone_preplay_pgs", False)
-        if (status == 200 and (self.server.quality_stop or iphone_preplay_pgs)
+        correlates_playback_session = (self.server.quality_stop or iphone_preplay_pgs
+                                       or getattr(self.server, "iphone_hls_reconnect", False))
+        if (status == 200 and correlates_playback_session
                 and len(fields) == 3 and fields[0] == "Items" and fields[2] == "PlaybackInfo"):
             playback = json.loads(body)
             with self.server.lock:

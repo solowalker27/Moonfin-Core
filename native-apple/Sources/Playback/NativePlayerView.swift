@@ -875,7 +875,7 @@ struct NativePlayerView: View {
                 ProgressView("Switching Channel…")
                     .tint(.white)
                     .foregroundStyle(.white)
-            } else if session.liveRecoveryAttempt != nil {
+            } else if session.liveRecoveryAttempt != nil || session.isReconnectingJellyfinHLS {
                 ProgressView("Reconnecting…")
                     .tint(.white)
                     .foregroundStyle(.white)

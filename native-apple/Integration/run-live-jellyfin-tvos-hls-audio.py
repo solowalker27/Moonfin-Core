@@ -14,6 +14,7 @@ import re
 import runpy
 import secrets
 import shutil
+import socket
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
@@ -593,10 +594,103 @@ class AudioRelay(DIAGNOSTICS["DiagnosticRelay"]):
             server.receipt["sampleErrors"].append(last_error)
 
 
+class IPhoneReconnectRelay(AudioRelay):
+    """Interrupt only the authorized original rendition for each test phase."""
+
+    def exchange(self):
+        route = urlsplit(self.path)
+        server = self.server
+        prefix = "/fixture/reconnect/"
+        if route.path.startswith(prefix):
+            if self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key:
+                return self.reply(404)
+            action = route.path.removeprefix(prefix)
+            with server.lock:
+                if action in {"resume", "refuse", "close"}:
+                    server.reconnect_phase = action
+                    server.reconnect_original = None
+                    server.released.clear()
+                    server.released_next.clear()
+                elif action == "release-stop":
+                    server.released.set()
+                elif action == "release-encoder":
+                    server.released_next.set()
+                else:
+                    return self.reply(404)
+            return self.reply(200, b"{}")
+
+        query = {key.lower(): values[0] for key, values in parse_qs(route.query).items()}
+        fields = route.path.strip("/").split("/")
+        original = query.get("mediasourceid", "").replace("-", "").lower()
+        fixture = server.stock["source"].replace("-", "").lower()
+        session = query.get("playsessionid")
+        segment = re.fullmatch(r"(\d+)\.(ts|mp4)", fields[-1])
+        if (self.command == "GET" and len(fields) >= 3 and fields[0].lower() == "videos"
+                and fields[1].replace("-", "").lower() == fixture and original == fixture
+                and session and self.authorized(query)):
+            with server.lock:
+                if server.reconnect_phase and fields[-1].lower() in {"master.m3u8", "main.m3u8"}:
+                    if server.reconnect_original is None:
+                        server.reconnect_original = session
+                drops = (session == server.reconnect_original and segment and int(segment[1]) >= 4)
+                if drops:
+                    server.receipt["transportDrops"].append({"session": session, "segment": int(segment[1])})
+            if drops:
+                # No response is a severed connection. AVFoundation decides how long to retry.
+                self.close_connection = True
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                self.connection.close()
+                return
+        return super().exchange()
+
+    do_GET = do_POST = exchange
+
+    def request_rejection(self, path, query, body):
+        server = self.server
+        if self.command == "POST" and path == "/Sessions/Playing/Stopped" and body and self.authorized(query):
+            report = json.loads(body)
+            session = report.get("PlaySessionId")
+            with server.lock:
+                holds = (session and session == server.reconnect_original
+                         and report.get("ItemId") == server.stock["item"]
+                         and report.get("MediaSourceId") == server.stock["source"]
+                         and not any(event["event"] == "stopPending" and event["session"] == session
+                                     for event in server.receipt["events"]))
+                if holds:
+                    phase = server.reconnect_phase
+                    original = next(event for event in server.receipt["events"]
+                                    if event["event"] == "start" and event["session"] == session)
+                    server.receipt["events"].append(dict(original, event="stopPending", ticks=report["PositionTicks"]))
+            if holds:
+                released = server.released.wait(timeout=22)
+                if phase == "refuse" or not released:
+                    self.observe_response(path, query, body, 409)
+                    return 409
+        if path == "/Videos/ActiveEncodings" and self.command == "DELETE" and self.authorized(query):
+            session = query.get("playsessionid")
+            with server.lock:
+                holds = session and session == server.reconnect_original and server.reconnect_phase == "resume"
+                if holds:
+                    stopped = next(event for event in server.receipt["events"]
+                                   if event["event"] == "stop" and event["session"] == session and event["status"] == 204)
+                    server.receipt["events"].append(dict(stopped, event="encoderPending"))
+            if holds and not server.released_next.wait(timeout=22):
+                self.observe_response(path, query, body, 409)
+                return 409
+        return super().request_rejection(path, query, body)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--platform", choices=("tvos", "iphone"), default="tvos")
+    parser.add_argument("--iphone-reconnect", action="store_true",
+                        help="Verify a real terminal connection loss and exact iPhone HLS recovery ownership.")
+    parser.add_argument("--reconnect-close-only", action="store_true",
+                        help="Run only the terminal recovery cancellation and exact candidate cleanup phase.")
     parser.add_argument("--iphone-episode", action="store_true", help="Use an exact iPhone Episode, alternate version and sibling.")
     parser.add_argument("--tv-episode", action="store_true", help="Use an exact Apple TV Episode, alternate version and sibling.")
     parser.add_argument("--tv-next-episode", action="store_true", help="Verify Episode HLS audio carries through Apple TV Next Up.")
@@ -671,6 +765,11 @@ def main():
     if ambiguous_bitmap and not (args.iphone_episodes_picker and args.iphone_caption_pgs):
         parser.error("ambiguous-bitmap requires the iPhone embedded PGS Episodes picker fixture")
     episode = args.iphone_episode or args.tv_episode or successor
+    if args.reconnect_close_only and not args.iphone_reconnect:
+        parser.error("--reconnect-close-only requires --iphone-reconnect")
+    if args.iphone_reconnect and (args.platform != "iphone" or episode or args.caption_srt
+                                 or with_pgs or args.info_active_tracks or args.mode != "held"):
+        parser.error("--iphone-reconnect requires the canonical iPhone HLS Movie fixture")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-hls-audio-") as temp:
@@ -700,8 +799,8 @@ def main():
             stock, password = prepare(address, args.caption_srt, with_pgs=with_pgs,
                                       episode=episode, next_episode=successor, ambiguous=ambiguous,
                                       ambiguous_bitmap=ambiguous_bitmap, early_credits=early_credits, missing_srt=missing_srt)
-            if args.info_active_tracks:
-                assert stock["item"].lower() == stock["source"].lower(), "Playback Info requires the exact canonical Movie source."
+            if args.info_active_tracks or args.iphone_reconnect:
+                assert stock["item"].lower() == stock["source"].lower(), "This workflow requires the exact canonical Movie source."
             print("Stock authorized both distinct MKV editions, exact audio indices and EDL.", flush=True)
             if early_credits:
                 print("Stock Chapter Segments published the authenticated original Outro.", flush=True)
@@ -711,7 +810,8 @@ def main():
                 print("Stock verified the exact successor external SRT or its absence beside a same-language embedded decoy.", flush=True)
             if with_pgs:
                 print("Stock authorized distinct embedded SUP data on the exact edition and its two decoys.", flush=True)
-            with (ThreadingHTTPServer(("127.0.0.1", 0), AudioRelay) as relay,
+            relay_handler = IPhoneReconnectRelay if args.iphone_reconnect else AudioRelay
+            with (ThreadingHTTPServer(("127.0.0.1", 0), relay_handler) as relay,
                   ThreadPoolExecutor(max_workers=2) as samples):
                 relay.upstream, relay.viewer_id = urlsplit(address), stock["owner"]
                 relay.fixture_item, relay.fixture_key = stock["item"], secrets.token_urlsafe(24)
@@ -729,6 +829,10 @@ def main():
                                  "audioIndices": stock["audio"], "caption": stock["caption"], "bitmap": stock["bitmap"],
                                  "episode": episode_scope, "mismatchedCaptions": 0,
                                  "viewerConfigurationWrites": 0}
+                if args.iphone_reconnect:
+                    relay.iphone_hls_reconnect = True
+                    relay.reconnect_phase = relay.reconnect_original = None
+                    relay.receipt["transportDrops"] = []
                 relay.tokens, relay.intercepted, relay.closing = set(), False, False
                 relay.next_stop_session = None
                 relay.quality_stop = relay.inline_scrub = relay.inline_capture = None
@@ -772,6 +876,10 @@ def main():
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_AUDIO_EPISODE"] = json.dumps(episode_scope | {"seriesTitle": SERIES})
                 scheme = "MoonfinNative" if iphone else "MoonfinNativeTV"
                 tests = (IPHONE_TEST,) if iphone else (SEED, TEST)
+                if args.iphone_reconnect:
+                    env["TEST_RUNNER_MOONFIN_IPHONE_HLS_RECONNECT"] = "close" if args.reconnect_close_only else "all"
+                    tests = ("MoonfinNativeUITests/PlaybackInformationUITests/"
+                             "testStockJellyfinIPhoneReconnectsExactHLSMovieAfterTerminalNetworkLoss",)
                 try:
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),

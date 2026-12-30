@@ -8931,6 +8931,232 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneReconnectsExactHLSMovieAfterTerminalNetworkLoss() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let workflow = environment["MOONFIN_IPHONE_HLS_RECONNECT"],
+              let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", let key = environment["MOONFIN_BROWSE_SEARCH_KEY"],
+              let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"],
+              let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"] else {
+            throw XCTSkip("Run the disposable stock Jellyfin iPhone HLS reconnect fixture.")
+        }
+        XCTAssertEqual(item, source)
+        continueAfterFailure = false
+        executionTimeAllowance = 300
+
+        struct Receipt: Decodable {
+            struct Drop: Decodable {
+                let session: String
+                let segment: Int
+            }
+            struct Playlist: Decodable {
+                let session: String
+                let source: String?
+                let audioIndex: String?
+                let subtitleIndex: String?
+                let audioGroups: Int
+            }
+            struct Signal: Decodable {
+                let session: String
+                let source: String
+                let frequency: Int
+                let authorized: Bool
+            }
+            let events: [SubtitleReport]
+            let transportDrops: [Drop]
+            let playlists: [Playlist]
+            let signals: [Signal]
+            let audioIndices: [Int]
+        }
+
+        func get(_ action: String? = nil) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: action.map { "fixture/reconnect/" + $0 } ?? "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            request.httpMethod = action == nil ? "GET" : "POST"
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return action == nil ? try JSONDecoder().decode(Receipt.self, from: data) : try await get()
+        }
+
+        func wait(_ reason: String, timeout: Duration = .seconds(15),
+                  until condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var latest = try await get()
+            while !condition(latest) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                latest = try await get()
+            }
+            XCTAssertTrue(condition(latest), reason)
+            return latest
+        }
+
+        func starts(_ receipt: Receipt) -> [SubtitleReport] {
+            receipt.events.filter { $0.event == "start" && $0.authorized && $0.item == item && $0.source == source }
+        }
+
+        func selected(_ receipt: Receipt, _ session: String, audio: Int) -> Bool {
+            receipt.playlists.contains {
+                $0.session == session && $0.source == source && $0.audioIndex == String(audio)
+                    && $0.subtitleIndex == "-1" && $0.audioGroups == 0
+            } && receipt.signals.contains {
+                $0.session == session && $0.source == source && $0.authorized && abs($0.frequency - 440) <= 25
+            }
+        }
+
+        func finish(_ original: String, in receipt: Receipt) {
+            XCTAssertEqual(receipt.events.filter {
+                $0.event == "stop" && $0.session == original && $0.item == item && $0.source == source
+                    && $0.authorized && $0.status == 204
+            }.count, 1)
+            XCTAssertEqual(receipt.events.filter {
+                $0.event == "encoderRelease" && $0.session == original && $0.authorized && $0.status == 204
+            }.count, 1)
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0"]
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+        let title = "HLS Audio Stock Feature"
+        openStockResultFromSearch(title, item: item, in: app)
+
+        func start(_ phase: String, after count: Int) async throws -> (session: String, candidate: String, parkedTicks: Int64) {
+            let detailsSubtitles = app.buttons["detail.subtitles"].firstMatch
+            for _ in 0..<6 where !detailsSubtitles.isHittable { app.swipeUp() }
+            XCTAssertTrue(detailsSubtitles.isHittable)
+            detailsSubtitles.tap()
+            let menu = app.navigationBars["Subtitle Track"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 6))
+            let off = app.buttons["Off"].firstMatch
+            XCTAssertTrue(off.waitForExistence(timeout: 7) && off.isHittable)
+            off.tap()
+            XCTAssertTrue(menu.waitForNonExistence(timeout: 6))
+            let play = app.buttons["detail.play"].firstMatch
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            _ = try await get(phase)
+            openPlayback(in: app)
+            let initial = try await wait("The authorized original must begin playing before the fault.") {
+                starts($0).count == count + 1
+            }
+            let first = try XCTUnwrap(starts(initial).last)
+            let session = try XCTUnwrap(first.session)
+            let audio = try XCTUnwrap(initial.audioIndices.first)
+            XCTAssertEqual(first.ticks, 40_000_000)
+            XCTAssertEqual(first.paused, false)
+            XCTAssertEqual(first.method, "Transcode")
+            let stopped = try await wait("Terminal AVFoundation network failure must reach exact old Stop.",
+                                         timeout: .seconds(60)) { candidate in
+                candidate.events.contains { $0.event == "stopPending" && $0.session == session }
+            }
+            XCTAssertTrue(stopped.transportDrops.contains { $0.session == session && $0.segment >= 4 })
+            XCTAssertTrue(selected(stopped, session, audio: audio))
+            XCTAssertEqual(starts(stopped).count, count + 1, "A held Stop must have no successor Start.")
+            XCTAssertTrue(stopped.events.contains {
+                $0.event == "edl" && $0.item == item && $0.source == source && $0.authorized && $0.status == 200
+            })
+            let parked = try XCTUnwrap(stopped.events.first { $0.event == "stopPending" && $0.session == session })
+            let ticks = try XCTUnwrap(parked.ticks)
+            XCTAssertGreaterThan(ticks, 44_000_000)
+            XCTAssertLessThan(ticks, 140_000_000)
+            let candidate = try XCTUnwrap(stopped.events.last {
+                $0.event == "negotiate" && $0.item == item && $0.source == source && $0.authorized && $0.status == 200
+                    && $0.requestedAudioIndex == audio && $0.requestedSubtitleIndex == -1 && $0.session != session
+            })
+            return (session, try XCTUnwrap(candidate.session), ticks)
+        }
+
+        var completedStarts = 0
+        if workflow != "close" {
+            let original = try await start("resume", after: 0)
+            XCTAssertTrue(app.staticTexts["Reconnecting…"].waitForExistence(timeout: 7), app.debugDescription)
+            attach(app.screenshot(), named: "Exact stopped-picture recovery while Jellyfin holds Stop")
+            _ = try await get("release-stop")
+            let heldEncoder = try await wait("The exact old encoder must also wait before adoption.") {
+                $0.events.contains { $0.event == "encoderPending" && $0.session == original.session }
+            }
+            XCTAssertEqual(starts(heldEncoder).count, 1)
+            _ = try await get("release-encoder")
+            let resumed = try await wait("The original must reopen exactly once, render AAC and advance.") {
+                guard let replacement = starts($0).last?.session, replacement != original.session,
+                      let audio = $0.audioIndices.first, selected($0, replacement, audio: audio) else { return false }
+                return $0.events.contains {
+                    $0.event == "progress" && $0.session == replacement && ($0.ticks ?? 0) > original.parkedTicks + 500_000
+                        && $0.paused == false && $0.authorized && $0.item == item && $0.source == source
+                }
+            }
+            finish(original.session, in: resumed)
+            let successor = try XCTUnwrap(starts(resumed).last)
+            let successorID = try XCTUnwrap(successor.session)
+            XCTAssertEqual(starts(resumed).count, 2)
+            XCTAssertEqual(successorID, original.candidate)
+            XCTAssertEqual(successor.paused, false)
+            XCTAssertEqual(successor.method, "Transcode")
+            XCTAssertLessThanOrEqual(abs(try XCTUnwrap(successor.ticks) - original.parkedTicks), 10)
+            XCTAssertTrue(resumed.events.contains {
+                $0.event == "negotiate" && $0.session == successorID && $0.source == source && $0.authorized
+                    && $0.requestedAudioIndex == resumed.audioIndices.first && $0.requestedSubtitleIndex == -1
+            })
+            XCTAssertTrue(app.staticTexts["Reconnecting…"].waitForNonExistence(timeout: 8), app.debugDescription)
+            await closeNativePlayer(in: app, returningTo: title)
+            let completed = try await wait("Native Close must stop and release the recovered exact session.") {
+                $0.events.contains { $0.event == "encoderRelease" && $0.session == successorID && $0.status == 204 }
+            }
+            finish(successorID, in: completed)
+
+            let refused = try await start("refuse", after: 2)
+            _ = try await get("release-stop")
+            let denied = try await wait("Refused exact old Stop must be observable.") {
+                $0.events.contains { $0.event == "stop" && $0.session == refused.session && $0.status == 409 }
+            }
+            XCTAssertEqual(starts(denied).count, 3)
+            XCTAssertFalse(denied.events.contains { $0.event == "encoderRelease" && $0.session == refused.session })
+            let alert = app.alerts.firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            let closeAlert = alert.buttons["Close Player"]
+            XCTAssertTrue(closeAlert.exists, app.debugDescription)
+            closeAlert.tap()
+            XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+            let refusedFinished = try await wait("Close must retire the original whose recovery was refused.") {
+                $0.events.contains { $0.event == "encoderRelease" && $0.session == refused.session && $0.status == 204 }
+            }
+            finish(refused.session, in: refusedFinished)
+            XCTAssertEqual(starts(refusedFinished).count, 3)
+            XCTAssertEqual(refusedFinished.events.filter {
+                $0.event == "encoderRelease" && $0.session == refused.candidate && $0.authorized && $0.status == 204
+            }.count, 1)
+            completedStarts = 3
+        }
+
+        let cancelled = try await start("close", after: completedStarts)
+        let closeRecovery = app.buttons["playback-close"]
+        XCTAssertTrue(closeRecovery.waitForExistence(timeout: 8) && closeRecovery.isHittable, app.debugDescription)
+        closeRecovery.tap()
+        XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await get("release-stop")
+        let final = try await wait("Closing while Stop was held must release the exact old and unused encoders.") {
+            let released = $0.events.filter { $0.event == "encoderRelease" && $0.authorized && $0.status == 204 }
+            return Set(released.compactMap(\.session)).isSuperset(of: [cancelled.session, cancelled.candidate])
+        }
+        finish(cancelled.session, in: final)
+        XCTAssertEqual(starts(final).count, completedStarts + 1)
+        XCTAssertEqual(final.events.filter {
+            $0.event == "encoderRelease" && $0.session == cancelled.candidate && $0.status == 204
+        }.count, 1)
+        XCTAssertFalse(final.events.contains {
+            $0.session == cancelled.candidate && ["start", "stop", "progress"].contains($0.event)
+        })
+        XCTAssertTrue(final.events.filter { ["start", "stop", "edl", "negotiate"].contains($0.event) }.allSatisfy {
+            $0.authorized && $0.item == item && ($0.source == nil || $0.source == source)
+        })
+        XCTAssertFalse(final.events.contains { $0.event == "subtitle" || $0.event == "stream" })
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneSwitchesHLSAudioOnTheSelectedEdition() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",

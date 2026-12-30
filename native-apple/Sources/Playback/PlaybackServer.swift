@@ -750,7 +750,7 @@ struct PlaybackServer {
     }
 
     func replacingJellyfinHLSQuality(_ choice: StreamingQuality, in previous: Stream,
-                                     retaining subtitle: JellyfinHLSQualitySubtitle, position: Double) async throws -> Stream {
+                                     retaining subtitle: JellyfinHLSQualitySubtitle?, position: Double) async throws -> Stream {
         guard let source = previous.sourceID,
               let audio = jellyfinCleanHLSAudioTrack(in: previous) else {
             throw PlaybackFailure("The current stream cannot change streaming quality.")
@@ -772,7 +772,7 @@ struct PlaybackServer {
             await release(replacement)
             throw PlaybackFailure("The server did not provide a stream on the original media timeline.")
         }
-        guard subtitle.matches(replacement) else {
+        if let subtitle, !subtitle.matches(replacement) {
             await release(replacement)
             throw PlaybackFailure(String(localized: "The selected subtitle is unavailable."))
         }

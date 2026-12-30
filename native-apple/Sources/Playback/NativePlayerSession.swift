@@ -152,6 +152,7 @@ final class NativePlayerSession {
     private(set) var liveTVTimeShift: LiveTVTimeShiftState?
     private(set) var isSeekingLiveTV = false
     private(set) var liveRecoveryAttempt: Int?
+    private(set) var isReconnectingJellyfinHLS = false
     private(set) var externalSubtitleTracks: [PlaybackSubtitleTrack] = []
     private(set) var burnedSubtitleTracks: [ServerRenderedSubtitleTrack] = []
     private(set) var selectedBurnedSubtitleID: Int?
@@ -431,6 +432,12 @@ final class NativePlayerSession {
     @ObservationIgnored private var liveRecovery = LiveTVRecoveryState()
     @ObservationIgnored private var liveRecoveryWatch: Task<Void, Never>?
     @ObservationIgnored private var liveRecoveryWork: Task<Void, Never>?
+    #if os(iOS)
+    @ObservationIgnored private var jellyfinHLSReconnect: Task<Void, Never>?
+    @ObservationIgnored private var jellyfinHLSReconnectDeadline: ContinuousClock.Instant?
+    @ObservationIgnored private var jellyfinHLSStablePlaybackSince: ContinuousClock.Instant?
+    @ObservationIgnored private var jellyfinHLSWantsPlayback = false
+    #endif
     @ObservationIgnored private var transportObservation: NSKeyValueObservation?
     @ObservationIgnored private var editsOriginalMute: Bool?
     @ObservationIgnored private var lastNonzeroPlaybackVolume: Float = 1
@@ -2456,6 +2463,14 @@ final class NativePlayerSession {
         liveRecoveryWork = nil
         liveRecovery = LiveTVRecoveryState()
         liveRecoveryAttempt = nil
+        #if os(iOS)
+        jellyfinHLSReconnect?.cancel()
+        jellyfinHLSReconnect = nil
+        jellyfinHLSReconnectDeadline = nil
+        jellyfinHLSStablePlaybackSince = nil
+        jellyfinHLSWantsPlayback = false
+        isReconnectingJellyfinHLS = false
+        #endif
         #if MOONFIN_AETHER_COMPATIBILITY
         compatibilityClock?.cancel()
         compatibilityClock = nil
@@ -3117,6 +3132,9 @@ final class NativePlayerSession {
                          restoresSeriesPrimarySubtitle: Bool = false) async {
         isLoading = true
         let shouldPlay = autoplay ?? !startsPaused
+        #if os(iOS)
+        jellyfinHLSWantsPlayback = shouldPlay
+        #endif
         timeline = PlaybackTimeline(policy: policy, offset: stream.partOffset, duration: stream.runtime)
         let position = timeline.resolve(mediaTime: request.isLive ? 0 : initialTime)
         if position.isFinished {
@@ -4134,10 +4152,10 @@ final class NativePlayerSession {
     private func adoptJellyfinHLSRendition(_ replacement: PlaybackServer.Stream, replacing previous: PlaybackServer.Stream,
                                          using server: PlaybackServer, prepared: PreparedItem,
                                          item: AVPlayerItem, attempt: Int, retainsSubtitle: Bool,
-                                         quality: StreamingQuality? = nil) async throws {
+                                         quality: StreamingQuality? = nil, reconnectAutoplay: Bool? = nil) async throws {
         let position = currentMediaTime
         let policy = timeline.policy
-        let autoplay = !isPaused
+        let autoplay = reconnectAutoplay ?? !isPaused
         let rate = player.rate > 0 ? player.rate : player.defaultRate
         if retainsSubtitle {
             updateSubtitleText()
@@ -4161,7 +4179,7 @@ final class NativePlayerSession {
                 stream = previous
                 startedReporting = true
                 seeking = false
-                if autoplay { player.playImmediately(atRate: rate) }
+                if autoplay, reconnectAutoplay == nil { player.playImmediately(atRate: rate) }
                 throw PlaybackFailure("Jellyfin did not confirm the previous playback session ended.")
             }
             await server.release(previous)
@@ -4554,6 +4572,9 @@ final class NativePlayerSession {
                     self.updateLivePlaybackIntent()
                     guard !self.isLoading, !self.seeking, !self.isFinished,
                           self.prompt == nil, !self.hasTemporaryNavigationPause else { return }
+                    #if os(iOS)
+                    self.jellyfinHLSWantsPlayback = !self.isPaused
+                    #endif
                     self.considerUnpauseRewind()
                     if self.player.rate == 0 { self.onActivity?() }
                 }
@@ -4574,10 +4595,11 @@ final class NativePlayerSession {
             center.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.itemEnded(item) }
             },
-            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] _ in
+            center.addObserver(forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main) { [weak self] notice in
+                let error = notice.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
                 MainActor.assumeIsolated {
                     guard let self, self.player.currentItem === item else { return }
-                    if !self.handleLiveFailure(in: item) { self.playbackFailed() }
+                    self.handlePlaybackFailure(in: item, error: error)
                 }
             },
             center.addObserver(forName: AVPlayerItem.playbackStalledNotification, object: item, queue: .main) { [weak self] _ in
@@ -4605,7 +4627,7 @@ final class NativePlayerSession {
                     if explicitlyStartsWithSubtitlesOff { self.mediaTracks.keepEmbeddedSubtitlesOff(for: item) }
                     self.updateVideoSpeedOptions(for: item)
                 case .failed:
-                    if !self.handleLiveFailure(in: item) { self.playbackFailed() }
+                    self.handlePlaybackFailure(in: item, error: item.error as NSError?)
                 default: break
                 }
             }
@@ -4705,6 +4727,9 @@ final class NativePlayerSession {
     }
 
     private func timeChanged(afterSeek: Bool = false) {
+        #if os(iOS)
+        confirmJellyfinHLSReconnectPlayback()
+        #endif
         guard !seeking, !isFinished, prompt == nil else { return }
         if recordedCappedPlexSubtitle != nil, mediaTracks.selectedEmbeddedSubtitle != nil, let item = player.currentItem {
             // HLS can settle its legible selection after the selection notification.
@@ -5157,6 +5182,143 @@ final class NativePlayerSession {
         isLoading = false
         prompt = .playback("The live channel stopped responding.", canTranscode: false)
     }
+
+    private func handlePlaybackFailure(in item: AVPlayerItem, error: NSError?) {
+        if handleLiveFailure(in: item) { return }
+        #if os(iOS)
+        if handleJellyfinHLSConnectionLoss(in: item, error: error) { return }
+        #endif
+        playbackFailed()
+    }
+
+    #if os(iOS)
+    private func handleJellyfinHLSConnectionLoss(in item: AVPlayerItem, error: NSError?) -> Bool {
+        if jellyfinHLSReconnect != nil { return true }
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.isMovie, !startsPaused,
+              request.trackSelection?.subtitles == .off, !player.isExternalPlaybackActive,
+              !isLoading, !isFinished, !seeking, !hasTemporaryNavigationPause, prompt == nil,
+              !isChangingStreamingQuality, !isSwitchingBurnedSubtitle, selectedBurnedSubtitleID == nil,
+              selectedExternalSubtitle == nil, selectedSecondaryExternalSubtitle == nil,
+              streamingQuality == .automatic, !forceTranscoding, startedReporting,
+              let server, let original = stream, original.partOffset == 0,
+              original.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              original.preferredExternalSubtitle == nil, server.jellyfinCleanHLSAudioTrack(in: original) != nil,
+              Self.jellyfinHLSNetworkError(error) == .networkConnectionLost else { return false }
+
+        let attempt = generation
+        let position = currentMediaTime
+        let autoplay = jellyfinHLSWantsPlayback
+        jellyfinHLSStablePlaybackSince = nil
+        let deadline = jellyfinHLSReconnectDeadline ?? (ContinuousClock.now + .seconds(120))
+        jellyfinHLSReconnectDeadline = deadline
+        isReconnectingJellyfinHLS = true
+        isLoading = true
+        jellyfinHLSReconnect = Task { [weak self, weak item] in
+            guard let self, let item else { return }
+            await self.reopenJellyfinHLSMovie(original, item: item, server: server, position: position,
+                                            autoplay: autoplay, deadline: deadline, attempt: attempt)
+        }
+        return true
+    }
+
+    private func reopenJellyfinHLSMovie(_ original: PlaybackServer.Stream, item: AVPlayerItem, server: PlaybackServer,
+                                       position: Double, autoplay: Bool, deadline: ContinuousClock.Instant,
+                                       attempt: Int) async {
+        defer {
+            if generation == attempt {
+                jellyfinHLSReconnect = nil
+                isReconnectingJellyfinHLS = false
+                isLoading = false
+            }
+        }
+
+        var delay = Duration.seconds(1)
+        while ContinuousClock.now + delay < deadline {
+            guard (try? await Task.sleep(for: delay)) != nil,
+                  generation == attempt, player.currentItem === item, !Task.isCancelled else { return }
+            delay = min(.seconds(15), delay * 2)
+            let replacement: PlaybackServer.Stream
+            do {
+                replacement = try await server.replacingJellyfinHLSQuality(.automatic, in: original, retaining: nil,
+                                                                           position: position)
+            } catch {
+                guard generation == attempt, !Task.isCancelled else { return }
+                if Self.jellyfinHLSNetworkError(error as NSError) != nil { continue }
+                break
+            }
+
+            var prepared: PreparedItem
+            do {
+                guard generation == attempt, player.currentItem === item, !Task.isCancelled else {
+                    throw CancellationError()
+                }
+                prepared = try await prepareItem(for: replacement)
+                guard try await prepared.playerItem.asset.load(.isPlayable),
+                      let off = await PreparedNativeSubtitleOff(asset: prepared.playerItem.asset),
+                      off.apply(to: prepared.playerItem) else {
+                    throw PlaybackFailure("The server could not prepare a compatible stream.")
+                }
+                prepared.jellyfinHLSReplacementSubtitleOff = off
+                guard generation == attempt, player.currentItem === item, !Task.isCancelled,
+                      startedReporting, !seeking, prompt == nil else { throw CancellationError() }
+            } catch {
+                // Close cancels recovery while this attempt still owns the unused encoder.
+                _ = await Task { await server.release(replacement) }.value
+                guard generation == attempt, !Task.isCancelled else { return }
+                if Self.jellyfinHLSNetworkError(error as NSError) != nil { continue }
+                break
+            }
+
+            // Only this transaction may Stop the original and release its exact encoder.
+            do {
+                try await adoptJellyfinHLSRendition(replacement, replacing: original, using: server, prepared: prepared,
+                                                    item: item, attempt: attempt, retainsSubtitle: false,
+                                                    reconnectAutoplay: autoplay)
+                return
+            } catch {
+                _ = await Task { await server.release(replacement) }.value
+                break
+            }
+        }
+
+        guard generation == attempt, player.currentItem === item, !Task.isCancelled else { return }
+        playbackFailed(at: position)
+    }
+
+    private static func jellyfinHLSNetworkError(_ error: NSError?) -> URLError.Code? {
+        var error = error
+        for _ in 0..<8 {
+            guard let current = error else { return nil }
+            if current.domain == NSURLErrorDomain {
+                let code = URLError.Code(rawValue: current.code)
+                switch code {
+                case .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .timedOut:
+                    return code
+                default:
+                    return nil
+                }
+            }
+            error = current.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return nil
+    }
+
+    private func confirmJellyfinHLSReconnectPlayback() {
+        guard jellyfinHLSReconnectDeadline != nil else { return }
+        guard jellyfinHLSReconnect == nil, player.timeControlStatus == .playing else {
+            jellyfinHLSStablePlaybackSince = nil
+            return
+        }
+        let now = ContinuousClock.now
+        let since = jellyfinHLSStablePlaybackSince ?? now
+        if now - since >= .seconds(30) {
+            jellyfinHLSReconnectDeadline = nil
+            jellyfinHLSStablePlaybackSince = nil
+        } else {
+            jellyfinHLSStablePlaybackSince = since
+        }
+    }
+    #endif
 
     private func playbackFailed(at position: Double? = nil) {
         guard !isFinished else { return }
