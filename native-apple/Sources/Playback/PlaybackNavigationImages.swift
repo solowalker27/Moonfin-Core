@@ -52,10 +52,14 @@ enum PlaybackNavigationImages {
     }
 
     static func localChapters(for asset: AVAsset) async -> [PlaybackChapter] {
-        guard let locales = try? await asset.load(.availableChapterLocales),
-              let locale = locales.first(where: { $0.language.languageCode == Locale.current.language.languageCode })
-                    ?? locales.first,
-              let groups = try? await asset.loadChapterMetadataGroups(withTitleLocale: locale) else { return [] }
+        (try? await embeddedChapters(for: asset)) ?? []
+    }
+
+    static func embeddedChapters(for asset: AVAsset) async throws -> [PlaybackChapter] {
+        let locales = try await asset.load(.availableChapterLocales)
+        guard let locale = locales.first(where: { $0.language.languageCode == Locale.current.language.languageCode })
+                    ?? locales.first else { return [] }
+        let groups = try await asset.loadChapterMetadataGroups(withTitleLocale: locale)
         var chapters: [PlaybackChapter] = []
         for (index, group) in groups.enumerated() {
             let name = try? await group.items.first(where: { $0.commonKey == .commonKeyTitle })?.load(.stringValue)

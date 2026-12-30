@@ -271,6 +271,15 @@ struct QueuePlayerView: View {
         .onChange(of: albumBrowsing.map(albumSelection), initial: true) { _, selection in
             if let albumBrowsing, albumBrowsing.authorizes() { albumBrowsing.scope.selection = selection }
         }
+        #if os(tvOS)
+        .onChange(of: albumBrowsing?.isMinimized == true) { wasMinimized, isMinimized in
+            guard wasMinimized, !isMinimized, authorizesAlbumTransport(),
+                  albumBrowsing?.scope.playbackID == queue.playbackID, let player = albumBrowsing?.scope.player,
+                  player.offersTVAlbumTransport, !player.navigation.chapters.isEmpty else { return }
+            let direction = albumTransportFocus?.playbackID == queue.playbackID ? albumTransportFocus?.direction : nil
+            albumTransportFocus = .init(playbackID: queue.playbackID, direction: direction ?? .next)
+        }
+        #endif
         .task(id: albumBrowsing?.scope.command?.id) {
             if let albumBrowsing { await performAlbumCommand(albumBrowsing) }
         }
@@ -646,21 +655,42 @@ struct QueuePlayerView: View {
             authorizesAlbumTransport() && queue.playbackID == playbackID && !queue.didFinishCurrent
                 && albumBrowsing?.scope.player === player && !playbackStopUnconfirmed
         }
-        guard isCurrent(), albumBrowsing?.isMinimized == false, player.offersChapterlessAlbumTransport,
+        func offersTransport() -> Bool {
+            #if os(tvOS)
+            player.offersTVAlbumTransport
+            #else
+            player.offersChapterlessAlbumTransport
+            #endif
+        }
+        guard isCurrent(), albumBrowsing?.isMinimized == false, offersTransport(),
               episodeTransition == nil, nextUpTransition == nil, albumRepeatTransition == nil, albumBrowsing?.scope.command == nil,
               !showsQueue, !showsEpisodes, !queueSelectionStopRejected, let duration = player.navigationDuration else { return }
         #if os(iOS)
         guard !player.player.isExternalPlaybackActive else { return }
         #endif
 
-        let mode = albumRepeatMode
-        switch queue.albumManualStep(direction, mode: mode, elapsed: player.navigationPosition) {
-        case .restart, .finish:
-            let destination = direction == .previous ? 0 : duration
+        func seek(to destination: Double) {
             Task {
-                guard isCurrent(), player.offersChapterlessAlbumTransport else { return }
+                guard isCurrent(), offersTransport() else { return }
                 await player.seekFromNavigation(to: destination)
             }
+        }
+
+        let position = player.navigationPosition
+        #if os(tvOS)
+        let chapter = direction == .previous
+            ? player.navigation.previousChapter(at: position)
+            : player.navigation.nextChapter(after: position)
+        if let chapter {
+            seek(to: chapter.start)
+            return
+        }
+        #endif
+
+        let mode = albumRepeatMode
+        switch queue.albumManualStep(direction, mode: mode, elapsed: position) {
+        case .restart, .finish:
+            seek(to: direction == .previous ? 0 : duration)
         case .occurrence(let occurrence):
             guard player.canConfirmJellyfinStopForQueueSelection else { return }
             confirmQueueSelection(playbackID: playbackID, stop: { await player.confirmJellyfinStopForQueueSelection() },

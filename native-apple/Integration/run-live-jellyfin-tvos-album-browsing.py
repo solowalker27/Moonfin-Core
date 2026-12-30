@@ -20,6 +20,7 @@ ACCESSORY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-al
 SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVReturnsToTheSamePlayingAlbumFromNowPlaying"
 REPEAT_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVRepeatsTheExactOrdinaryAlbumOccurrences"
 MANUAL_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVManuallyStepsTheExactOrdinaryAlbumOccurrences"
+CHAPTER_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVAlbumTransportStepsExactEmbeddedChaptersBeforeOccurrences"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 VIEWER = "sync-guest"
 
@@ -60,9 +61,12 @@ class BrowsingRelay(ACCESSORY["AlbumRelay"]):
             payload = json.loads(body or b"{}")
             if payload.get("ItemId") == self.server.repeat_stop_item:
                 with self.server.lock:
-                    assert not self.server.receipt["heldRepeatStop"]
-                    self.server.receipt["heldRepeatStop"] = True
-                if not self.server.release_repeat_stop.wait(timeout=20):
+                    already_released = self.server.release_repeat_stop.is_set()
+                    if not already_released:
+                        self.server.receipt["heldRepeatStop"] = True
+                        if "heldChapterStopAttempts" in self.server.receipt:
+                            self.server.receipt["heldChapterStopAttempts"] += 1
+                if not already_released and not self.server.release_repeat_stop.wait(timeout=20):
                     self.record(path, payload, 504)
                     return 504
         return None
@@ -87,6 +91,29 @@ def exact_stock_tone(viewer, item):
     return tone
 
 
+def stock_album_chapters(viewer, viewer_id, track):
+    item = viewer.request(f"/Users/{viewer_id}/Items/{track}?Fields=Chapters,MediaSources")
+    assert item["Id"] == track and item["Type"] == "Audio"
+    source, = item["MediaSources"]
+    assert source["Id"] == track and source["Container"] == "m4a"
+    assert item["Chapters"] == []
+    ancestors = viewer.request(f"/Items/{track}/Ancestors?userId={viewer_id}")
+    assert {row["CollectionType"] for row in ancestors if row.get("CollectionType")} == {"music"}
+    request = Request(viewer.address + f"/Audio/{track}/stream?Static=true",
+                      headers={"Authorization": viewer.authorization})
+    with urlopen(request, timeout=12) as response:
+        assert response.status == 200
+        media = response.read(4 * 1024 * 1024 + 1)
+        assert 0 < len(media) <= 4 * 1024 * 1024
+    probe = subprocess.run(["ffprobe", "-v", "error", "-show_chapters", "-of", "json", "-i", "pipe:0"],
+                           input=media, stdout=subprocess.PIPE, check=True)
+    chapters = [{"title": row.get("tags", {}).get("title"), "start": float(row["start_time"])}
+                for row in json.loads(probe.stdout)["chapters"]]
+    assert chapters == [{"title": "Opening Signal", "start": 0}, {"title": "Middle Signal", "start": 17},
+                        {"title": "Final Signal", "start": 39}]
+    return chapters
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
@@ -96,13 +123,14 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--repeat", action="store_true")
     scenario.add_argument("--manual", action="store_true")
+    scenario.add_argument("--chapters", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
         album_fixture = ACCESSORY["ALBUM"]
         durations = dict(first_track_duration=60, remaining_track_duration=7) if args.repeat else {}
         admin, address, viewer, viewer_id, _, _, _, library, album, tracks = album_fixture["stock"](
-            cleanup, VIEWER, **durations)
+            cleanup, VIEWER, chaptered_first_track=args.chapters, **durations)
         tone = exact_stock_tone(viewer, tracks[0]["Id"])
         token = re.search(r'\bToken="([^"]+)"', viewer.authorization)[1]
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), BrowsingRelay))
@@ -111,7 +139,7 @@ def main():
         relay.fixture_key = secrets.token_urlsafe(24)
         relay.tokens = {token}
         relay.lock = Lock()
-        relay.repeat_stop_item = tracks[-1]["Id"] if args.repeat else None
+        relay.repeat_stop_item = tracks[0]["Id"] if args.chapters else tracks[-1]["Id"] if args.repeat else None
         relay.release_repeat_stop = Event()
         relay.manual_stop_item = tracks[0]["Id"] if args.manual else None
         relay.refuse_manual_stop = Event()
@@ -119,11 +147,14 @@ def main():
                              albumTitle=album_fixture["ALBUM"], library=library, stockToneHz=tone,
                              tracks=[dict(id=row["Id"], title=row["Name"]) for row in tracks],
                              signedIn=[], events=[], unexpectedWrites=[])
-        if args.repeat:
+        if args.repeat or args.chapters:
             relay.receipt["heldRepeatStop"] = False
+        if args.chapters:
+            relay.receipt["stockChapters"] = stock_album_chapters(viewer, viewer_id, tracks[0]["Id"])
+            relay.receipt["heldChapterStopAttempts"] = 0
         if args.manual:
             relay.receipt["manualStopAttempts"] = 0
-        suite = MANUAL_SUITE if args.manual else REPEAT_SUITE if args.repeat else SUITE
+        suite = CHAPTER_TEST if args.chapters else MANUAL_SUITE if args.manual else REPEAT_SUITE if args.repeat else SUITE
 
         def snapshot():
             with relay.lock:

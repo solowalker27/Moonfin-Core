@@ -139,6 +139,7 @@ final class NativePlayerSession {
     private(set) var navigation = PlaybackNavigationMetadata()
     #if os(tvOS)
     private var tvAlternateEditionChapters: [TitleChapter] = []
+    private var verifiedTVAlbumChapterRead = false
     #endif
     private var navigationLoaded = false
     private(set) var currentAudioChapter: PlaybackChapter?
@@ -298,16 +299,30 @@ final class NativePlayerSession {
 
     #if os(iOS) || os(tvOS)
     var offersChapterlessAlbumTransport: Bool {
-        isExactJellyfinMusicDirectPlay && navigationLoaded && navigation.chapters.isEmpty
+        offersCanonicalAlbumTransport && navigation.chapters.isEmpty
+    }
+
+    private var offersCanonicalAlbumTransport: Bool {
+        isExactJellyfinMusicDirectPlay && navigationLoaded
             && navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
             && navigationDuration != nil && !isLoading && !isFinished && prompt == nil
     }
 
+    #if os(tvOS)
+    var offersTVAlbumTransport: Bool {
+        offersCanonicalAlbumTransport && verifiedTVAlbumChapterRead
+    }
+    #endif
+
     var isExactJellyfinMusicDirectPlay: Bool {
+        guard player.currentItem?.status == .readyToPlay, let stream else { return false }
+        return isExactJellyfinMusicDirectStream(stream)
+    }
+
+    private func isExactJellyfinMusicDirectStream(_ stream: PlaybackServer.Stream) -> Bool {
         guard request.isAudio, !request.isAudiobook, !request.isLive, !startsPaused,
               request.serverKind == .jellyfin, request.localURL == nil, !request.authorization.isEmpty,
-              player.currentItem?.status == .readyToPlay, let origin = request.serverURL, let stream,
-              stream.method == "DirectPlay", !stream.usesServerEncoder, stream.liveStreamID == nil,
+              let origin = request.serverURL, stream.method == "DirectPlay", !stream.usesServerEncoder, stream.liveStreamID == nil,
               let sourceID = stream.sourceID, !sourceID.isEmpty, stream.sessionID?.isEmpty == false,
               PlaybackHTTP.sameOrigin(origin, stream.url) else { return false }
         return sourceID.caseInsensitiveCompare(request.mediaSourceID ?? request.itemID) == .orderedSame
@@ -437,6 +452,7 @@ final class NativePlayerSession {
     private let onCreditsSkipped: (() -> Void)?
     private let secondarySubtitleDefaults: UserDefaults?
     private let authorizesJellyfinSecondaryChoice: () -> Bool
+    private let authorizesTVAlbumChapterRead: () -> Bool
 
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var server: PlaybackServer?
@@ -657,7 +673,8 @@ final class NativePlayerSession {
         liveRecoveryTiming: LiveTVRecoveryTiming = LiveTVRecoveryTiming(),
         episodeTrackSelection: PlaybackEpisodeTrackSelection? = nil,
         secondarySubtitleDefaults: UserDefaults? = nil,
-        authorizesJellyfinSecondaryChoice: @escaping () -> Bool = { false }
+        authorizesJellyfinSecondaryChoice: @escaping () -> Bool = { false },
+        authorizesTVAlbumChapterRead: @escaping () -> Bool = { false }
     ) {
         self.request = request
         self.streamingQuality = request.isLive ? .automatic
@@ -667,6 +684,7 @@ final class NativePlayerSession {
         self.onCreditsSkipped = onCreditsSkipped
         self.secondarySubtitleDefaults = secondarySubtitleDefaults
         self.authorizesJellyfinSecondaryChoice = authorizesJellyfinSecondaryChoice
+        self.authorizesTVAlbumChapterRead = authorizesTVAlbumChapterRead
         self.startsPaused = startsPaused
         self.observesNextUp = observesNextUp
         self.canCarryJellyfinNextUpTracks = canCarryJellyfinNextUpTracks
@@ -4973,6 +4991,7 @@ final class NativePlayerSession {
         navigationLoaded = false
         #if os(tvOS)
         tvAlternateEditionChapters = []
+        verifiedTVAlbumChapterRead = false
         #endif
         if request.localURL != nil, !request.offlineChapters.isEmpty {
             let saved = PlaybackNavigationMetadata(chapters: request.offlineChapters, runtime: navigationDuration)
@@ -5005,10 +5024,16 @@ final class NativePlayerSession {
         let includeChapterArtwork = false
         #endif
         navigationTask = Task {
-            let metadata = await client?.load(runtime: stream.runtime, includePreviews: !request.isAudio,
-                                              includeMarkers: includeMarkers, includeChapterArtwork: includeChapterArtwork)
+            let loaded = await client?.load(runtime: stream.runtime, includePreviews: !request.isAudio,
+                                            includeMarkers: includeMarkers, includeChapterArtwork: includeChapterArtwork)
                 ?? PlaybackNavigationMetadata()
             guard generation == attempt, !Task.isCancelled else { return }
+            #if os(tvOS)
+            let metadata = await tvAlbumChapterNavigation(loaded, for: asset, stream: stream, client: client, attempt: attempt)
+            guard generation == attempt, !Task.isCancelled else { return }
+            #else
+            let metadata = loaded
+            #endif
             #if os(iOS)
             if request.isAudio, request.localURL == nil, !request.isAudiobook, !metadata.chapters.isEmpty, let client {
                 // Classify before exposing chapters so a Music track never inherits the saved audiobook speed.
@@ -5039,6 +5064,43 @@ final class NativePlayerSession {
                                                      runtime: navigationDuration))
         }
     }
+
+    #if os(tvOS)
+    private func tvAlbumChapterNavigation(_ metadata: PlaybackNavigationMetadata, for asset: AVAsset,
+                                          stream: PlaybackServer.Stream, client: PlaybackNavigationClient?,
+                                          attempt: Int) async -> PlaybackNavigationMetadata {
+        func authorizesInstalledAsset() -> Bool {
+            guard generation == attempt, !Task.isCancelled, player.currentItem?.asset === asset,
+                  let activeStream = self.stream, activeStream.sessionID == stream.sessionID,
+                  activeStream.url == stream.url, isExactJellyfinMusicDirectStream(activeStream) else { return false }
+            return authorizesTVAlbumChapterRead()
+        }
+
+        guard authorizesInstalledAsset(), let sourceID = metadata.canonicalChapterSourceID,
+              sourceID.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              stream.sourceID?.caseInsensitiveCompare(sourceID) == .orderedSame else { return metadata }
+        let chapters: [PlaybackChapter]
+        if metadata.chapters.isEmpty {
+            // Stock Jellyfin may omit Audio chapters even though the exact served asset contains them.
+            guard let embedded = try? await PlaybackNavigationImages.embeddedChapters(for: asset),
+                  authorizesInstalledAsset() else { return metadata }
+            chapters = embedded
+        } else {
+            guard metadata.verifiedChapterSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame else { return metadata }
+            chapters = metadata.chapters
+        }
+        if !chapters.isEmpty {
+            guard let client, await client.isInMusicLibrary(), authorizesInstalledAsset() else { return metadata }
+            confirmedMusicLibrary = true
+        }
+        verifiedTVAlbumChapterRead = true
+        guard metadata.chapters.isEmpty, !chapters.isEmpty else { return metadata }
+        return PlaybackNavigationMetadata(chapters: chapters, previewManifest: metadata.previewManifest,
+                                          runtime: navigationDuration, embyMarkers: metadata.embyMarkers,
+                                          verifiedChapterSourceID: sourceID, chapterArtwork: metadata.chapterArtwork,
+                                          canonicalChapterSourceID: sourceID)
+    }
+    #endif
 
     private func setNavigation(_ metadata: PlaybackNavigationMetadata) {
         navigation = metadata

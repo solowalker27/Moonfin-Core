@@ -51,16 +51,25 @@ def group_rows(client):
             for row in client.request("/SyncPlay/List")}
 
 
-def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_track_duration=150):
+def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_track_duration=150,
+          chaptered_first_track=False):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-syncplay-album-")))
     album_folder = root / "media" / ARTIST / ALBUM
     album_folder.mkdir(parents=True)
     (root / "config").mkdir()
     (root / "cache").mkdir()
+    chapters = root / "first-track.ffmetadata"
+    if chaptered_first_track:
+        first_track_end = first_track_duration * 1000
+        chapters.write_text(
+            ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=17000\ntitle=Opening Signal\n"
+            "[CHAPTER]\nTIMEBASE=1/1000\nSTART=17000\nEND=39000\ntitle=Middle Signal\n"
+            f"[CHAPTER]\nTIMEBASE=1/1000\nSTART=39000\nEND={first_track_end}\ntitle=Final Signal\n")
     for number, (title, frequency) in enumerate(zip(TRACKS, (433, 509, 613)), start=1):
         duration = first_track_duration if number == 1 else remaining_track_duration
+        chapter_map = ["-f", "ffmetadata", "-i", str(chapters), "-map_chapters", "1"] if chaptered_first_track and number == 1 else []
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-                        f"sine=frequency={frequency}:duration={duration}", "-metadata", f"title={title}",
+                        f"sine=frequency={frequency}:duration={duration}", *chapter_map, "-metadata", f"title={title}",
                         "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
                         "-metadata", f"album={ALBUM}", "-metadata", f"track={number}/3",
                         "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",

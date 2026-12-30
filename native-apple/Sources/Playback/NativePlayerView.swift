@@ -242,12 +242,14 @@ struct NativePlayerView: View {
     }
 
     private var canShowTVAlbumTransport: Bool {
-        albumTransport != nil && showsJellyfinMusicNowPlaying && session.offersChapterlessAlbumTransport
+        albumTransport != nil && showsJellyfinMusicNowPlaying && session.offersTVAlbumTransport
     }
 
     private func tvAlbumTransportButton(_ direction: PlaybackQueue.AdjacentDirection, _ transport: AlbumTransport) -> some View {
         let previous = direction == .previous
-        let label: LocalizedStringKey = previous ? "Previous Track" : "Next Track"
+        let label: LocalizedStringKey = session.navigation.chapters.isEmpty
+            ? (previous ? "Previous Track" : "Next Track")
+            : (previous ? "Previous" : "Next")
         return Button(label, systemImage: previous ? "backward.end.fill" : "forward.end.fill") {
             transport.step(direction, session)
         }
@@ -488,7 +490,16 @@ struct NativePlayerView: View {
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
             canCarryJellyfinNextUpTracks: canCarryJellyfinNextUpTracks,
             episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults,
-            authorizesJellyfinSecondaryChoice: authorizesJellyfinSecondaryChoice
+            authorizesJellyfinSecondaryChoice: authorizesJellyfinSecondaryChoice,
+            authorizesTVAlbumChapterRead: {
+                #if os(tvOS)
+                guard let albumBrowsing else { return false }
+                return request.matchesServerSession(albumBrowsing.scope.owner)
+                    && albumBrowsing.authorizes() && albumBrowsing.allowsAlbumTransport()
+                #else
+                false
+                #endif
+            }
         ))
         self.onFinish = onFinish
         self.onNextUpPreview = onNextUpPreview
