@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**30 of 59 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**31 of 60 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 5 | 0 | 3 | 2 |
-| iPhone and shared catalog | 7 | 0 | 4 | 1 |
+| iPhone and shared catalog | 7 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 8 | 1 | 4 | 1 |
+| Apple TV | 9 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **30** | **1** | **21** | **7** |
+| **Total** | **31** | **2** | **20** | **7** |
 
-**Active work** covers Apple TV playback from a selected music playlist entry.
+**Active work** covers iPhone Calendar Agenda and Apple TV picture subtitles across manual episode changes.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -56,7 +56,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover, Requests and Calendar foundations** | Authorized Seerr account, core browsing, requests, watchlists and issues, and Calendar artwork, filters and reminders. |
 | Planned | **Home companion layout synchronization** | Finish mixed built-in and custom layouts, omitted local rows, merged activity pairs and conflict handling where the protocol supports it. |
 | Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish available People, review, filters and provider-specific discovery actions. |
-| Planned | **Discover and Calendar expansion** | Cover remaining server slider types, calendar options, issue notification actions and supported deep links. |
+| In progress | **Calendar Agenda** | Separate Upcoming from Recently Aired on iPhone using the configured companion’s authorized date range. |
+| Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
 
@@ -84,10 +85,10 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **On-demand transport and episode controls** | Native playback, chapters, EDL and chapter-first episode controls, eligible AAC, embedded text and SubRip carry, and track and quality controls. |
 | Complete | **Guide, DVR and audiobook playback** | Siri browsing and actions for covered guide and recordings routes, with verified audiobook chapter and next-file controls. |
 | Complete | **Album and private playlist browsing** | Menu back to browsing, continued audio, and Now Playing reopening for eligible album and Play All routes. |
-| In progress | **Playback from a private playlist row** | Retain the exact selected music occurrence and its surrounding queue through Siri Menu and Now Playing. |
+| Complete | **Playback from a private playlist row** | Exact selected music occurrence and surrounding queue, with stale-order protection and Siri Menu or Now Playing. |
 | Complete | **Jellyfin Watch Together on Siri Remote** | Group directory, Ignore Wait, exact group queue, room transport and album Create and Join on covered routes. |
 | Complete | **Top Shelf foundation** | Simulator-verified extension, viewer-scoped Latest Media and exact warm and cold title links. |
-| Planned | **Picture subtitle carry between episodes** | Port and verify the eligible iPhone PGS handoff through native Apple TV Previous and Next. |
+| In progress | **Picture subtitle carry between episodes** | Verify the eligible iPhone PGS handoff through native Apple TV Previous and Next. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Player focus after overlays** | Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -181,7 +182,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Expanded and inline iPhone artwork, Play/Pause, Next and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
-- iPhone long-press Play starts from the exact private playlist occurrence and rejects stale ordering.
+- iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - Jellyfin Watch Together rosters and refresh, Join or Leave, queue editing and playback modes on iPhone and Apple TV.
 - Stock SyncPlay reconnect, album Create and Join, authorized Apple TV Siri Play/Pause, and exact Group Queue focus.
 
