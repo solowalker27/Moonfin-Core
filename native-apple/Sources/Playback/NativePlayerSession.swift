@@ -512,6 +512,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var subtitleObserver: Any?
     private var subtitleCues: PlaybackSubtitleCues?
     @ObservationIgnored private var verifiedJellyfinHLSPrimarySubRip: PlaybackSubtitleTrack?
+    @ObservationIgnored private var verifiedJellyfinDirectEpisodeWebVTT: PlaybackSubtitleTrack?
     @ObservationIgnored private var holdsJellyfinHLSReplacementSubtitle = false
     private var bitmapSubtitleCues: PGSSubtitleTimeline?
     @ObservationIgnored private let bitmapRenderer = PGSSubtitleRenderer()
@@ -1254,7 +1255,17 @@ final class NativePlayerSession {
                 }
             }
         }
-        return .direct(directJellyfinEpisodeStepTrackSelection())
+        let direct = directJellyfinEpisodeStepTrackSelection()
+        #if os(iOS)
+        if direct.subtitle == nil, startedReporting, let stream, hasExactJellyfinEpisodeChapters,
+           let track = verifiedJellyfinDirectEpisodeWebVTT, selectedExternalSubtitle == track.id,
+           selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil,
+           let cues = subtitleCues, !cues.isEmpty,
+           let identity = track.episodeIdentity, jellyfinDirectEpisodeWebVTTScope(for: track, in: stream) != nil {
+            return .direct(direct, externalWebVTT: identity)
+        }
+        #endif
+        return .direct(direct)
     }
 
     func directJellyfinEpisodeStepTrackSelection() -> PlaybackEpisodeTrackSelection {
@@ -1581,6 +1592,9 @@ final class NativePlayerSession {
         }
         let keepsNativeSubtitlesOff = plexEpisodeIdentity != nil && permitsCappedPlexSubtitleSelection(for: stream)
         let exactSubRipScope = jellyfinHLSPrimarySubRipScope(for: track)
+        let exactDirectWebVTTScope: JellyfinSecondarySubtitleChoices.Scope? = if case .explicit = mode, let stream {
+            jellyfinDirectEpisodeWebVTTScope(for: track, in: stream)
+        } else { nil }
         if selectedSecondaryExternalSubtitle == trackID { selectSecondaryExternalSubtitle(nil) }
         selectedExternalSubtitle = trackID
         let attempt = generation
@@ -1597,15 +1611,15 @@ final class NativePlayerSession {
                         throw PlaybackFailure("The selected subtitle is unavailable.")
                     }
                     content = .bitmap(try await client.loadPGS(trackID: track.id))
-                } else if let exactSubRipScope {
-                    let client = PlaybackSubtitleClient(baseURL: exactSubRipScope.serverURL, authorization: request.authorization,
-                                                        itemID: exactSubRipScope.itemID, mediaSourceID: exactSubRipScope.sourceID)
+                } else if let exactTextScope = exactSubRipScope ?? exactDirectWebVTTScope {
+                    let client = PlaybackSubtitleClient(baseURL: exactTextScope.serverURL, authorization: request.authorization,
+                                                        itemID: exactTextScope.itemID, mediaSourceID: exactTextScope.sourceID)
                     content = .text(try await client.loadExactText(trackID: track.id))
                 } else {
                     content = .text(try await loadExternalSubtitle(track, verifiedPlexSidecar: isCarriedPlexSRT || keepsNativeSubtitlesOff))
                 }
                 let group: AVMediaSelectionGroup?
-                if keepsNativeSubtitlesOff {
+                if keepsNativeSubtitlesOff || exactDirectWebVTTScope != nil {
                     group = try await playerItem.asset.loadMediaSelectionGroup(for: .legible)
                 } else {
                     group = try? await playerItem.asset.loadMediaSelectionGroup(for: .legible)
@@ -1614,6 +1628,15 @@ final class NativePlayerSession {
                 if let exactSubRipScope, jellyfinHLSPrimarySubRipScope(for: track) != exactSubRipScope {
                     selectedExternalSubtitle = nil
                     return
+                }
+                if let exactDirectWebVTTScope {
+                    guard let stream, jellyfinDirectEpisodeWebVTTScope(for: track, in: stream) == exactDirectWebVTTScope else {
+                        selectedExternalSubtitle = nil
+                        return
+                    }
+                    guard group?.allowsEmptySelection != false else {
+                        throw PlaybackFailure("The selected subtitle is unavailable.")
+                    }
                 }
                 if keepsNativeSubtitlesOff, let plexEpisodeIdentity {
                     guard group?.allowsEmptySelection != false else {
@@ -1628,6 +1651,10 @@ final class NativePlayerSession {
                 }
                 applyExternalSubtitle(content)
                 if exactSubRipScope != nil { verifiedJellyfinHLSPrimarySubRip = track }
+                if exactDirectWebVTTScope != nil,
+                   group.map({ playerItem.currentMediaSelection.selectedMediaOption(in: $0) == nil }) != false {
+                    verifiedJellyfinDirectEpisodeWebVTT = track
+                }
                 if let plexEpisodeIdentity, !keepsNativeSubtitlesOff {
                     recordedEpisodeTracks.subtitle = .track(plexEpisodeIdentity)
                 }
@@ -1655,6 +1682,21 @@ final class NativePlayerSession {
                 }
             }
         }
+    }
+
+    private func jellyfinDirectEpisodeWebVTTScope(for track: PlaybackSubtitleTrack, in stream: PlaybackServer.Stream)
+        -> JellyfinSecondarySubtitleChoices.Scope? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin, permitsEpisodeTracks,
+              request.localURL == nil, stream.sessionID?.isEmpty == false, let identity = track.episodeIdentity,
+              PlaybackEpisodeTrackSelection.matchesCanonicalJellyfinDirectOffer(stream, itemID: request.itemID),
+              JellyfinEpisodeStepStartup.exactDirectWebVTT(
+                identity, in: stream.externalSubtitles, provider: stream.information?.subtitles ?? []
+              ) == track else { return nil }
+        return authorizedSecondaryChoiceScope(for: stream)
+        #else
+        return nil
+        #endif
     }
 
     func selectSecondaryExternalSubtitle(_ trackID: Int?, explicitly: Bool = false,
@@ -2179,6 +2221,7 @@ final class NativePlayerSession {
 
     func setExternalSubtitle(_ cues: PlaybackSubtitleCues?, bitmap: PGSSubtitleTimeline? = nil) {
         verifiedJellyfinHLSPrimarySubRip = nil
+        verifiedJellyfinDirectEpisodeWebVTT = nil
         subtitleCues = cues
         bitmapSubtitleCues = bitmap
         bitmapRenderer.reset { self.subtitleBitmap = $0 }
@@ -3204,6 +3247,12 @@ final class NativePlayerSession {
         }
         let carriesEpisodeStepOff = resolvedSeriesSubtitle?.selection == .off
             && request.jellyfinSeriesPrimarySubtitleStartup?.isVerifiedEpisodeStep == true
+        let directEpisodeWebVTTCues: PlaybackSubtitleCues? = if carriesEpisodeStepOff, seriesSubtitle != nil,
+            let track = resolvedSeriesSubtitle?.directEpisodeWebVTT,
+            let scope = jellyfinDirectEpisodeWebVTTScope(for: track, in: stream) {
+            try? await PlaybackSubtitleClient(baseURL: scope.serverURL, authorization: request.authorization,
+                                               itemID: scope.itemID, mediaSourceID: scope.sourceID).loadExactText(trackID: track.id)
+        } else { nil }
         let seriesAudio: NativeMediaTracks.EpisodeTrackMatch?
         let verifiesEpisodeStepAudio = request.jellyfinSeriesAudioStartup?.isVerifiedEpisodeStep == true
         if restoresSeriesPrimarySubtitle, let identity = request.jellyfinSeriesAudioStartup?.resolve(for: request, in: stream) {
@@ -3360,7 +3409,14 @@ final class NativePlayerSession {
                     player.appliesMediaSelectionCriteriaAutomatically = false
                 }
                 if off.apply(to: item) {
-                    if carriesChoice { rememberEpisodeSubtitle(.off) }
+                    if let track = resolvedSeriesSubtitle?.directEpisodeWebVTT, let cues = directEpisodeWebVTTCues,
+                       !cues.isEmpty, jellyfinDirectEpisodeWebVTTScope(for: track, in: stream) != nil {
+                        selectedExternalSubtitle = track.id
+                        setExternalSubtitle(cues)
+                        verifiedJellyfinDirectEpisodeWebVTT = track
+                    } else if carriesChoice {
+                        rememberEpisodeSubtitle(.off)
+                    }
                     mediaTracks.synchronizeSelection(for: item)
                 }
             case .embedded(let track):

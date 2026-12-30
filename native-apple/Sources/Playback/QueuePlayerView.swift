@@ -1439,8 +1439,10 @@ struct QueuePlayerView: View {
                         !Task.isCancelled && stillEligible() && queue.playAdjacentOccurrence(direction, matching: target.id)
                     }
                     switch intent {
-                    case .direct(let selection):
-                        let startup = await JellyfinEpisodeStepStartup.approve(selection, from: request, to: target.request, viewer: viewer)
+                    case .direct(let selection, let externalWebVTT):
+                        let startup = await JellyfinEpisodeStepStartup.approve(
+                            selection, from: request, to: target.request, viewer: viewer, externalWebVTT: externalWebVTT
+                        )
                         guard advance() else { return false }
                         if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
                     case .hls(let audio, let primarySubtitle):
