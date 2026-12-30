@@ -1,6 +1,8 @@
 import XCTest
 
 #if os(iOS)
+import UIKit
+
 final class ReleaseCalendarPreferencesUITests: XCTestCase {
     @MainActor
     func testSignedProfileCalendarVisibilityWeekStartFormatsAndEpisodeBadges() throws {
@@ -177,6 +179,150 @@ final class ReleaseCalendarPreferencesUITests: XCTestCase {
         tap(app.buttons["All Libraries"])
         chooseLayout("Agenda", in: app)
         verifyAllReleases()
+    }
+
+    @MainActor
+    func testIPadAppColdLaunchRendersNativeSignInOnIOS27() throws {
+        guard #available(iOS 27.0, *), UIDevice.current.userInterfaceIdiom == .pad else {
+            throw XCTSkip("Run the iOS 27 scene startup regression on a dedicated iPad.")
+        }
+        let app = XCUIApplication()
+        app.launchArguments = ["--fresh", "-finishedWelcome", "YES",
+                               "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        XCTAssertTrue(app.textFields["login.address"].waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertEqual(app.state, .runningForeground)
+    }
+
+    @MainActor
+    func testIPadCalendarMonthKeepsItsExactDayFiltersAndDetailsAcrossWidths() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_IPAD_LAYOUT_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run the signed month-width workflow on an iPad with its loopback Calendar fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable, Equatable { let source: String; let start: String; let end: String }
+            let calendarReads: [Read]
+            let unauthorizedCalendarReads: Int
+            let mutations: [String]
+        }
+
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarSpoilerSafe", "NO"]
+        device.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 10), .completed, app.debugDescription, file: file, line: line)
+        }
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/month-layout"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func measure(_ label: String, grid: XCUIElement, release: XCUIElement) {
+            let text = "\(label) app: \(app.frame), grid: \(grid.frame), selected release: \(release.frame)"
+            print(text)
+            let item = XCTAttachment(string: text)
+            item.name = label
+            item.lifetime = .keepAlways
+            add(item)
+        }
+
+        until { app.frame.width < app.frame.height }
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "viewer")] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        let home = app.navigationBars["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        let homeCalendar = app.buttons["home.release-calendar"].firstMatch
+        if homeCalendar.waitForExistence(timeout: 4) {
+            tap(homeCalendar)
+        } else {
+            tap(home.buttons["OverflowBarButtonItem"])
+            tap(app.buttons["Release Calendar"].firstMatch)
+        }
+        chooseLayout("Month Grid", in: app)
+
+        let grid = app.descendants(matching: .any).matching(identifier: "calendar.month.grid").firstMatch
+        let calendar = app.navigationBars["Release Calendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 8))
+        let day = app.buttons["calendar.month.day.15"]
+        let otherDay = app.buttons["calendar.month.day.20"]
+        let release = app.buttons["calendar.release.sonarr:303"]
+        let other = app.buttons["calendar.release.sonarr:304"]
+        let cinema = app.buttons["calendar.release.radarr:401:cinema"]
+        let digital = app.buttons["calendar.release.radarr:402:digital"]
+        tap(day)
+        XCTAssertTrue(cinema.waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.buttons["calendar.options"])
+        tap(app.buttons["calendar.options.libraries"])
+        tap(app.buttons["Shows"])
+        XCTAssertTrue(cinema.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(release.waitForExistence(timeout: 8))
+        XCTAssertTrue(day.isSelected)
+        XCTAssertFalse(other.exists)
+        until { grid.exists && grid.frame.maxX < release.frame.minX && release.frame.midY < grid.frame.maxY }
+        measure("IPad calendar landscape", grid: grid, release: release)
+        let before = try await receipt()
+        XCTAssertFalse(before.calendarReads.isEmpty)
+
+        device.orientation = .portrait
+        until { app.frame.width < app.frame.height && grid.exists && release.exists && grid.frame.maxY < release.frame.minY }
+        XCTAssertTrue(day.isSelected)
+        XCTAssertFalse(cinema.exists || digital.exists || other.exists)
+        measure("IPad calendar portrait", grid: grid, release: release)
+        let rotated = try await receipt()
+        XCTAssertEqual(rotated.calendarReads, before.calendarReads)
+
+        tap(release)
+        let details = app.navigationBars["Tablet Calendar Series"]
+        let overview = app.staticTexts["Exact overview for the selected tablet day."]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(overview.exists)
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height && details.exists && overview.exists }
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(calendar.waitForExistence(timeout: 8))
+        until { grid.exists && release.exists && grid.frame.maxX < release.frame.minX }
+        XCTAssertTrue(day.isSelected)
+        XCTAssertFalse(cinema.exists || digital.exists || other.exists)
+        measure("IPad calendar landscape after Details Back", grid: grid, release: release)
+
+        tap(otherDay)
+        XCTAssertTrue(other.waitForExistence(timeout: 8))
+        XCTAssertTrue(release.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(otherDay.isSelected)
+        XCTAssertFalse(digital.exists)
+        let final = try await receipt()
+        XCTAssertEqual(final.unauthorizedCalendarReads, 0)
+        XCTAssertTrue(final.mutations.isEmpty)
+        XCTAssertTrue(final.calendarReads.allSatisfy { read in
+            before.calendarReads.contains(read)
+        })
     }
 
     @MainActor

@@ -129,10 +129,14 @@ extension BackgroundDownloadSession: BackgroundDownloadTransport {
 final class MoonfinDownloadAppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let idiom = UIDevice.current.userInterfaceIdiom
         guard #available(iOS 27.0, *), session.role == .windowApplication,
-              UIDevice.current.userInterfaceIdiom == .phone else { return session.configuration }
+              idiom == .phone || idiom == .pad else { return session.configuration }
+        // A fresh configuration lets SwiftUI install its scene delegate once on iPad.
         let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
-        configuration.delegateClass = PlaybackOrientationSceneDelegate.self
+        if idiom == .phone {
+            configuration.delegateClass = PlaybackOrientationSceneDelegate.self
+        }
         return configuration
     }
 

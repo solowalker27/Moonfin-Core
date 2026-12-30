@@ -14,6 +14,12 @@ struct ReleaseCalendarView: View {
     @State private var agendaReminderRead: UUID?
     @State private var agendaReminderPending = false
     @State private var showsAgendaReminderError = false
+    @State private var tabletMonthRelease: TabletMonthRelease?
+
+    private struct TabletMonthRelease {
+        let entry: ReleaseCalendarEntry
+        let presentation: ReleaseCalendarPresentation
+    }
     #endif
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -142,7 +148,7 @@ struct ReleaseCalendarView: View {
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: display == .countdown ? 20 : 60)) { context in
-            releaseList(now: context.date)
+            calendarContent(now: context.date)
                 .onChange(of: showsAgendaPeriods ? calendar.startOfDay(for: context.date) : nil) { _, day in
                     if let day { agendaDay = day }
                 }
@@ -243,6 +249,13 @@ struct ReleaseCalendarView: View {
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
+        .navigationDestination(isPresented: Binding(get: { tabletMonthRelease != nil }, set: { presented in
+            if !presented { tabletMonthRelease = nil }
+        })) {
+            if let tabletMonthRelease {
+                releaseDetails(tabletMonthRelease.entry, presentation: tabletMonthRelease.presentation)
+            }
+        }
         .task(id: agendaReminderOwner) { await loadAgendaReminders() }
         .refreshable {
             await load(force: true)
@@ -256,6 +269,61 @@ struct ReleaseCalendarView: View {
         #endif
     }
 
+    @ViewBuilder
+    private func calendarContent(now: Date) -> some View {
+        #if os(iOS)
+        if usesTabletMonthLayout {
+            tabletMonth(now: now)
+        } else {
+            releaseList(now: now)
+        }
+        #else
+        releaseList(now: now)
+        #endif
+    }
+
+    #if os(iOS)
+    private var usesTabletMonthLayout: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && client.server.session.kind == .jellyfin && showingMonth
+    }
+
+    private func tabletMonth(now: Date) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let paneSpacing: CGFloat = 24
+            let minimumReleaseWidth: CGFloat = 272
+            let minimumGridWidth: CGFloat = 7 * 64 + 6 * 4
+            let minimumLayoutWidth = minimumGridWidth + paneSpacing + minimumReleaseWidth + 2 * CatalogLayout.inset
+            if width >= minimumLayoutWidth, width >= geometry.size.height {
+                let days = byDay
+                HStack(alignment: .top, spacing: paneSpacing) {
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            monthControls
+                            monthGridWithAccessibility(byDay: days, now: now)
+                        }
+                        .padding(.vertical, 12)
+                    }
+                    List {
+                        releaseRows(byDay: days, now: now)
+                    }
+                    .listStyle(.insetGrouped)
+                    .frame(width: min(388, max(minimumReleaseWidth, width * 0.31)))
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+            } else {
+                releaseList(now: now)
+            }
+        }
+    }
+
+    private func monthGridWithAccessibility(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
+        monthGrid(byDay: byDay, now: now)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("calendar.month.grid")
+    }
+    #endif
+
     private func releaseList(now: Date) -> some View {
         let byDay = byDay
         return List {
@@ -264,23 +332,28 @@ struct ReleaseCalendarView: View {
             } else if display != .countdown {
                 monthNavigation(byDay: byDay, now: now)
             }
-            if loading {
-                ProgressView("Loading Releases")
-            } else if let error {
-                ContentUnavailableView {
-                    Label("Calendar Unavailable", systemImage: "calendar.badge.exclamationmark")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Try Again") { retry += 1 }
-                }
-            } else if waitingForProgress {
-                ProgressView("Loading Watch Progress")
-            } else if display == .countdown {
-                countdownSections(now: now)
-            } else {
-                agendaSections(byDay: byDay, now: now)
+            releaseRows(byDay: byDay, now: now)
+        }
+    }
+
+    @ViewBuilder
+    private func releaseRows(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
+        if loading {
+            ProgressView("Loading Releases")
+        } else if let error {
+            ContentUnavailableView {
+                Label("Calendar Unavailable", systemImage: "calendar.badge.exclamationmark")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("Try Again") { retry += 1 }
             }
+        } else if waitingForProgress {
+            ProgressView("Loading Watch Progress")
+        } else if display == .countdown {
+            countdownSections(now: now)
+        } else {
+            agendaSections(byDay: byDay, now: now)
         }
     }
 
@@ -375,22 +448,35 @@ struct ReleaseCalendarView: View {
         .accessibilityIdentifier("calendar.agenda.period")
     }
 
+    private var monthControls: some View {
+        HStack {
+            Button("Previous Month", systemImage: "chevron.left") { changeMonth(by: -1) }
+                .labelStyle(.iconOnly)
+            Spacer()
+            Text(month, format: .dateTime.month(.wide).year())
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button("Next Month", systemImage: "chevron.right") { changeMonth(by: 1) }
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.borderless)
+    }
+
     private func monthNavigation(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
         Section {
-            HStack {
-                Button("Previous Month", systemImage: "chevron.left") { changeMonth(by: -1) }
-                    .labelStyle(.iconOnly)
-                Spacer()
-                Text(month, format: .dateTime.month(.wide).year())
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Next Month", systemImage: "chevron.right") { changeMonth(by: 1) }
-                    .labelStyle(.iconOnly)
+            monthControls
+            if showingMonth {
+                #if os(iOS)
+                if usesTabletMonthLayout {
+                    monthGridWithAccessibility(byDay: byDay, now: now)
+                } else {
+                    monthGrid(byDay: byDay, now: now)
+                }
+                #else
+                monthGrid(byDay: byDay, now: now)
+                #endif
             }
-            .buttonStyle(.borderless)
-
-            if showingMonth { monthGrid(byDay: byDay, now: now) }
         }
     }
 
@@ -501,7 +587,14 @@ struct ReleaseCalendarView: View {
             ordinaryReleaseLink(entry, presentation: presentation, now: now)
         }
         #elseif os(iOS)
-        if let owner = agendaReminderOwner, let snapshot = agendaReminderSnapshot, snapshot.owner == owner,
+        if usesTabletMonthLayout {
+            Button {
+                tabletMonthRelease = TabletMonthRelease(entry: entry, presentation: presentation)
+            } label: {
+                releaseRow(entry, presentation: presentation, now: now)
+            }
+            .accessibilityIdentifier("calendar.release.\(entry.id)")
+        } else if let owner = agendaReminderOwner, let snapshot = agendaReminderSnapshot, snapshot.owner == owner,
            entry.playableID == nil, let key = entry.reminderKey {
             HStack(spacing: 8) {
                 ordinaryReleaseLink(entry, presentation: presentation, now: now)
@@ -720,6 +813,9 @@ struct ReleaseCalendarView: View {
                 .accessibilityLabel(Text(date, format: .dateTime.weekday().month().day()))
                 .accessibilityValue(hasPremiere ? Text("\(count) releases, new premiere") : Text("\(count) releases"))
                 .accessibilityAddTraits(date == selected ? .isSelected : [])
+                #if os(iOS)
+                .accessibilityIdentifier("calendar.month.day.\(day)")
+                #endif
             }
         }
     }
