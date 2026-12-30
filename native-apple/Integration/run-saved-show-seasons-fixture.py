@@ -23,6 +23,7 @@ SEED = "MoonfinNativeTests/LiveSmartDownloadsTests/testSeedStockSavedShowsWithPl
 SCREEN = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowSelectsOneSeasonAndKeepsItAfterOfflineResume"
 DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeDetailsAndResumeStayLocal"
 IPAD_DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockJellyfinIPadSavedEpisodeDetailsReturnsToTheSameSeason"
+IPAD_ACTIONS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockJellyfinIPadSavedShowActionsPlayAndRemoveOnlyTheOwnedSeason"
 DELETE_SEASON = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockDeletesOnlyTheConfirmedOwnedSavedSeason"
 EPISODE_QUEUE = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeQueuesOnlyTheOwnedDownloadedSeason"
 NEXT_UNWATCHED = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowPlaysNextUnwatchedThenFallsBackToFirstBookmark"
@@ -201,7 +202,8 @@ def snapshot_deletion(device, endpoint, owner_id, foreign_id, episode_ids):
     return {identity: local_files(folder, record) for identity, record in indexed.items()}
 
 
-def verify_deletion(device, endpoint, owner_id, episode_ids, before):
+def verify_deletion(device, endpoint, owner_id, episode_ids, before,
+                    retained_positions=range(240_000_001, 600_000_000)):
     folder, records = downloaded_catalog(device)
     owner = f"jellyfin|{endpoint}|{owner_id}"
     targets = {(owner, episode_ids[key]) for key in ("secondStart", "secondResume")}
@@ -215,8 +217,8 @@ def verify_deletion(device, endpoint, owner_id, episode_ids, before):
         if local_files(folder, record) != before[identity]:
             raise RuntimeError("An unselected viewer or season's Original or caption changed")
     resumed = after[(owner, episode_ids["first"])]
-    if not 240_000_000 < resumed.get("positionTicks", 0) < 600_000_000 or resumed.get("bookmarkCompleted"):
-        raise RuntimeError("The retained Season 1 file must advance from its existing offline bookmark")
+    if resumed.get("positionTicks", 0) not in retained_positions or resumed.get("bookmarkCompleted"):
+        raise RuntimeError("The retained Season 1 file must have its expected offline bookmark")
     print("Removed two owned selected-season Originals and two sidecars. Preserved four other Originals, captions, and offline Resume.",
           flush=True)
 
@@ -255,15 +257,17 @@ def main():
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--details", action="store_true", help="Verify local episode Details with the stock backend gated")
     variants.add_argument("--ipad-details", action="store_true", help="Verify iPad local episode Details and exact Season return")
+    variants.add_argument("--ipad-actions", action="store_true", help="Verify iPad local Play Next and exact Season deletion")
     variants.add_argument("--delete-season", action="store_true", help="Verify deletion of the exact owned local season")
     variants.add_argument("--episode-queue", action="store_true", help="Verify playback and continuation from the exact owned local season")
     variants.add_argument("--next-unwatched", action="store_true", help="Verify the exact saved show shortcut and bookmark fallback")
     options = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="moonfin-saved-show-stock-") as work:
         root = Path(work)
-        compare_playback = options.episode_queue or options.next_unwatched
+        compare_playback = options.episode_queue or options.next_unwatched or options.ipad_actions
         local_details = options.details or options.ipad_details
-        make_media(root, details=local_details or compare_playback, delete_season=options.delete_season)
+        deletes_season = options.delete_season or options.ipad_actions
+        make_media(root, details=local_details or compare_playback, delete_season=deletes_season)
         for name in ("config", "cache"):
             (root / name).mkdir()
         run = STOCK["run"]
@@ -305,13 +309,19 @@ def main():
                 unchanged = after == before
                 if unchanged:
                     print("Cancel preserved all six owned/retained fixture records and their 12 files byte-for-byte.", flush=True)
+                    if options.ipad_actions:
+                        positions = {"special": (180_000_000,), "first": (320_000_000,),
+                                     "secondStart": range(1, 240_000_000)}
+                        verify_played_originals(options.device, endpoint, owner_id, foreign_id, episode_ids,
+                                                root / "media", positions)
+                        print("Only the exact first unstarted stock Original advanced its local bookmark.", flush=True)
                 else:
                     mismatches = sum(files != before.get(identity) for identity, files in after.items())
                     print(f"The cancellation receipt found {mismatches} differing file sets.", flush=True)
                 return unchanged
 
-            offline = local_details or options.delete_season or compare_playback
-            cancel_check = check_cancel if options.delete_season else None
+            offline = local_details or deletes_season or compare_playback
+            cancel_check = check_cancel if deletes_season else None
             watched_items = ([*series.values(), *episode_ids.values()]
                              if compare_playback or options.ipad_details else [episode_ids["secondResume"]])
             provider = (blocked_details_provider(address, owner_id, watched_items, cancel_check=cancel_check)
@@ -324,22 +334,31 @@ def main():
                     shared["MOONFIN_SAVED_SHOW_IPAD_DETAILS_KEY"] = fixture_key
                     print(f"Owned iPad Details fixture container {container}, stock port {urlsplit(address).port}, "
                           f"relay port {urlsplit(endpoint).port}.", flush=True)
+                if deletes_season:
+                    seed["MOONFIN_SAVED_SHOW_DELETION_KEY"] = fixture_key
                 if options.delete_season:
-                    shared["MOONFIN_SAVED_SHOW_DELETION_KEY"] = seed["MOONFIN_SAVED_SHOW_DELETION_KEY"] = fixture_key
+                    shared["MOONFIN_SAVED_SHOW_DELETION_KEY"] = fixture_key
+                if options.ipad_actions:
+                    shared["MOONFIN_SAVED_SHOW_IPAD_ACTIONS_KEY"] = seed["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] = fixture_key
+                    print(f"Owned iPad actions fixture container {container}, stock port {urlsplit(address).port}, "
+                          f"relay port {urlsplit(endpoint).port}.", flush=True)
                 if options.episode_queue:
                     shared["MOONFIN_SAVED_SHOW_QUEUE_KEY"] = seed["MOONFIN_SAVED_SHOW_QUEUE_KEY"] = fixture_key
                 if options.next_unwatched:
                     shared["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] = seed["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] = fixture_key
                 STOCK["run_hosted_test"](options.device, options.xctestrun.resolve(), options.seed_result.resolve(), seed, SEED)
-                before = snapshot_deletion(options.device, endpoint, owner_id, foreign_id, episode_ids) if options.delete_season else None
+                before = snapshot_deletion(options.device, endpoint, owner_id, foreign_id, episode_ids) if deletes_season else None
                 environment = os.environ | {"TEST_RUNNER_" + key: value for key, value in shared.items()}
                 test = (NEXT_UNWATCHED if options.next_unwatched else EPISODE_QUEUE if options.episode_queue
                         else DELETE_SEASON if options.delete_season
-                        else IPAD_DETAILS if options.ipad_details else DETAILS if options.details else SCREEN)
+                        else IPAD_ACTIONS if options.ipad_actions else IPAD_DETAILS if options.ipad_details
+                        else DETAILS if options.details else SCREEN)
                 run("xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve()),
                     "-destination", f"id={options.device}", "-parallel-testing-enabled", "NO",
                     f"-only-testing:{test}", "-resultBundlePath", str(options.result.resolve()), environment=environment)
-                if before is not None:
+                if options.ipad_actions:
+                    verify_deletion(options.device, endpoint, owner_id, episode_ids, before, retained_positions=(320_000_000,))
+                elif options.delete_season:
                     verify_deletion(options.device, endpoint, owner_id, episode_ids, before)
                 if options.episode_queue:
                     positions = {"secondStart": range(240_000_001, 600_000_000), "secondResume": range(1, 240_000_000)}

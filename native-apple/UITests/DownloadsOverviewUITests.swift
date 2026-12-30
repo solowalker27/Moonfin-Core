@@ -538,6 +538,163 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertTrue(show.waitForExistence(timeout: 8))
     }
 
+    // DownloadsHome._openRowMenu and SavedShowScreen._openSeasonMenu offer these actions on touch tablets.
+    @MainActor
+    func testStockJellyfinIPadSavedShowActionsPlayAndRemoveOnlyTheOwnedSeason() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let address = environment["MOONFIN_SAVED_SHOW_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let fixtureKey = environment["MOONFIN_SAVED_SHOW_IPAD_ACTIONS_KEY"] else {
+            throw XCTSkip("Run the stock Saved Shows iPad actions fixture.")
+        }
+        continueAfterFailure = false
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let groupID = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let otherGroupID = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_SOLO"])
+        let successor = try XCTUnwrap(episodes["secondResume"])
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        let app = try openStockSavedShows(at: address)
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+        let passwordAlert = app.alerts["Save Password?"]
+        if passwordAlert.exists {
+            tap(passwordAlert.buttons["Not Now"].firstMatch, in: app)
+            XCTAssertTrue(passwordAlert.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        func rotate(_ orientation: UIDeviceOrientation, landscape: Bool) {
+            device.orientation = orientation
+            let expected = NSPredicate { _, _ in
+                let frame = app.frame
+                return !frame.isEmpty && (frame.width > frame.height) == landscape
+            }
+            let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expected, object: nil)], timeout: 10)
+            XCTAssertEqual(result, .completed, app.debugDescription)
+        }
+        func row(_ key: String) throws -> XCUIElement {
+            app.buttons["downloads.item." + (try XCTUnwrap(episodes[key]))].firstMatch
+        }
+        func openPlayerControl(_ control: XCUIElement, showing destination: XCUIElement) {
+            for _ in 0..<3 {
+                if destination.isHittable { return }
+                if !control.isHittable {
+                    app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60)).tap()
+                }
+                if destination.isHittable { return }
+                if control.isHittable {
+                    control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                    if destination.waitForExistence(timeout: 2), destination.isHittable { return }
+                }
+            }
+            XCTFail("The native player control did not show \(destination): \(app.debugDescription)")
+        }
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let episodeReads: Int
+            let bookmarkReads: Int
+            let videoReads: Int
+            let deletionRequests: Int
+            let unchanged: Bool?
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        rotate(.landscapeLeft, landscape: true)
+        tap(app.cells["arrow.down.circle"].firstMatch, in: app)
+        let group = app.buttons["downloads.series." + groupID].firstMatch
+        let otherGroup = app.buttons["downloads.series." + otherGroupID].firstMatch
+        let downloads = app.navigationBars["Downloads"]
+        let show = app.navigationBars["Offline Atlas"]
+        let chosen = try row("secondStart")
+        let next = try row("secondResume")
+        let sibling = try row("first")
+        let special = try row("special")
+        let foreign = try row("foreign")
+        XCTAssertTrue(downloads.waitForExistence(timeout: 8) && otherGroup.exists, app.debugDescription)
+        tap(group, in: app)
+        XCTAssertTrue(show.waitForExistence(timeout: 8) && special.exists, app.debugDescription)
+        XCTAssertFalse(app.playerCloseControl.exists)
+        tap(show.buttons["BackButton"].firstMatch, in: app)
+        let blocked = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(blocked.offline)
+
+        group.press(forDuration: 1)
+        tap(app.buttons["Play next unwatched"].firstMatch, in: app)
+        let queue = app.buttons["playback.queue"].firstMatch
+        let queueBar = app.navigationBars["Playback Queue"]
+        let done = queueBar.buttons["Done"].firstMatch
+        openPlayerControl(queue, showing: done)
+        let following = app.buttons["playback.queue.item." + successor].firstMatch
+        XCTAssertTrue(following.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Second Survey"].firstMatch.exists, app.debugDescription)
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "playback.queue.item."))
+        XCTAssertEqual(rows.allElementsBoundByIndex.map(\.identifier), [following.identifier])
+        XCTAssertEqual(following.label, "Return Point")
+        tap(done, in: app)
+        XCTAssertTrue(queueBar.waitForNonExistence(timeout: 8), app.debugDescription)
+        openPlayerControl(app.playerCloseControl, showing: group)
+        XCTAssertTrue(downloads.waitForExistence(timeout: 8) && group.exists && otherGroup.exists, app.debugDescription)
+        print("IPad local Play next selected Second Survey and queued only Return Point in landscape width \(app.frame.width).")
+
+        tap(group, in: app)
+        let picker = app.descendants(matching: .any)["downloads.series.season"].firstMatch
+        tap(picker, in: app)
+        tap(app.buttons["Season 2"].firstMatch, in: app)
+        XCTAssertTrue(chosen.waitForExistence(timeout: 8) && next.exists, app.debugDescription)
+        XCTAssertFalse(sibling.exists || foreign.exists)
+        rotate(.portrait, landscape: false)
+        XCTAssertTrue(chosen.waitForExistence(timeout: 8) && next.exists, app.debugDescription)
+        print("IPad saved Season 2 width after rotation \(app.frame.width).")
+
+        let actions = app.buttons["downloads.series.actions"].firstMatch
+        let title = "Delete Season 2"
+        let confirmation = app.alerts[title]
+        func askToDeleteSeason() {
+            tap(actions, in: app)
+            tap(app.buttons[title].firstMatch, in: app)
+            XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+            let message = confirmation.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "2 episodes")).firstMatch
+            XCTAssertTrue(message.exists && message.label.contains(" • "), app.debugDescription)
+        }
+        askToDeleteSeason()
+        tap(confirmation.buttons["Cancel"], in: app)
+        XCTAssertTrue(chosen.waitForExistence(timeout: 8) && next.exists, app.debugDescription)
+        XCTAssertEqual(app.staticTexts["downloads.series.episode-count"].label, "4 episodes")
+        let cancellation = try await receipt("season-cancel-receipt")
+        XCTAssertEqual(cancellation.unchanged, true)
+        XCTAssertEqual(cancellation.deletionRequests, 0)
+
+        rotate(.landscapeLeft, landscape: true)
+        XCTAssertTrue(chosen.waitForExistence(timeout: 8) && next.exists, app.debugDescription)
+        askToDeleteSeason()
+        tap(confirmation.buttons["Delete"], in: app)
+        XCTAssertTrue(sibling.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(chosen.exists || next.exists || foreign.exists)
+        XCTAssertEqual(app.staticTexts["downloads.series.episode-count"].label, "2 episodes")
+        tap(picker, in: app)
+        tap(app.buttons["Specials"].firstMatch, in: app)
+        XCTAssertTrue(special.waitForExistence(timeout: 8), app.debugDescription)
+        tap(show.buttons["BackButton"].firstMatch, in: app)
+        XCTAssertTrue(group.waitForExistence(timeout: 8) && otherGroup.exists, app.debugDescription)
+        let local = try await receipt("details-receipt")
+        XCTAssertTrue(local.offline)
+        XCTAssertEqual(local.episodeReads, local.bookmarkReads)
+        XCTAssertEqual(local.videoReads, 0)
+        XCTAssertEqual(local.deletionRequests, 0)
+        print("IPad saved show receipt: unrelated title reads \(local.episodeReads - local.bookmarkReads), video reads \(local.videoReads), server deletes \(local.deletionRequests).")
+    }
+
     // SavedShowScreen._openSeasonMenu confirms deletion for the currently selected saved season.
     @MainActor
     func testStockDeletesOnlyTheConfirmedOwnedSavedSeason() async throws {

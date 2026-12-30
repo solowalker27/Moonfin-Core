@@ -1925,6 +1925,7 @@ struct DownloadsView: View {
     let accountID: String
     var session: ServerSession? = nil
     let play: (DownloadedMedia) -> Void
+    let playSavedShowEpisode: (DownloadedMedia) -> Void
     @State private var reading: DownloadedMedia?
     @State private var selectedFilter = DownloadCatalog.Filter.all
     @State private var sort = DownloadCatalog.Sort.size
@@ -1936,11 +1937,8 @@ struct DownloadsView: View {
     @Environment(\.authorizesAutoDownload) private var authorizesAutoDownload
 
     private var showsSavedShowActions: Bool {
-        session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .phone
-    }
-
-    private var showsSavedEpisodeDetails: Bool {
-        showsSavedShowActions || (session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .pad)
+        let idiom = UIDevice.current.userInterfaceIdiom
+        return session?.kind == .jellyfin && (idiom == .phone || idiom == .pad)
     }
 
     private var smartSubscriptions: [SmartDownloadSubscription] {
@@ -2121,8 +2119,7 @@ struct DownloadsView: View {
             case .series(let series):
                 let link = NavigationLink {
                     DownloadSeriesView(library: library, accountID: accountID, series: series,
-                                       showsSavedShowActions: showsSavedShowActions,
-                                       showsSavedEpisodeDetails: showsSavedEpisodeDetails, play: play)
+                                       showsSavedShowActions: showsSavedShowActions, play: play)
                 } label: {
                     LabeledContent {
                         DownloadFileSize(bytes: row.totalBytes(sizesByID: sizesByID))
@@ -2155,7 +2152,7 @@ struct DownloadsView: View {
         let files = library.items(for: accountID).filter { $0.seriesID == seriesID }
         let available = DownloadedMedia.available(files, in: library.folder)
         let series = DownloadCatalog(items: available).series.first { $0.id == seriesID }
-        if let episode = series?.nextUnwatchedEpisode { play(episode) }
+        if let episode = series?.nextUnwatchedEpisode { playSavedShowEpisode(episode) }
     }
 
     private func selectionRow(_ row: DownloadCatalog.Row) -> some View {
@@ -2188,11 +2185,11 @@ struct DownloadsView: View {
 
 private struct DownloadSeriesView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(Accounts.self) private var accounts: Accounts?
     let library: DownloadLibrary
     let accountID: String
     let series: DownloadCatalog.Series
     let showsSavedShowActions: Bool
-    let showsSavedEpisodeDetails: Bool
     let play: (DownloadedMedia) -> Void
     @State private var selectedSeason: Season?
     @State private var detailsEpisodeID: String?
@@ -2271,7 +2268,7 @@ private struct DownloadSeriesView: View {
                     ForEach(visibleEpisodes) { episode in
                         let row = DownloadMediaRow(library: library, item: episode, showSeriesName: false,
                                                    bytes: episode.localFileSize(in: library.folder)) { play(episode) }
-                        if showsSavedEpisodeDetails {
+                        if showsSavedShowActions {
                             row.contextMenu {
                                 Button("Go to details", systemImage: "info.circle") { detailsEpisodeID = episode.id }
                             }
@@ -2315,7 +2312,7 @@ private struct DownloadSeriesView: View {
     }
 
     private func requestSeasonRemoval(_ season: Season, files: [DownloadedMedia], seasons: [Season]) {
-        guard let index = seasons.firstIndex(of: season) else { return }
+        guard accounts?.active?.accountID == accountID, let index = seasons.firstIndex(of: season) else { return }
         let fallback = seasons.dropFirst(index + 1).first ?? seasons.prefix(index).last
         let bytes = files.compactMap { $0.localFileSize(in: library.folder) }.reduce(0, +)
         seasonRemoval = SeasonRemoval(accountID: accountID, season: season, files: files, bytes: bytes, fallback: fallback)
@@ -2324,7 +2321,8 @@ private struct DownloadSeriesView: View {
 
     private func removeSeason(_ removal: SeasonRemoval) {
         seasonRemoval = nil
-        guard removal.accountID == accountID, let current = currentSeries else { return }
+        guard removal.accountID == accountID, accounts?.active?.accountID == accountID,
+              let current = currentSeries else { return }
         let stillInSeason = Set(current.episodes.filter { Season($0.episodeMetadata?.season) == removal.season }.map(\.id))
         library.removeCompleted(removal.files.filter { stillInSeason.contains($0.id) }, for: accountID)
         guard let remaining = currentSeries else {

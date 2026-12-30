@@ -1172,7 +1172,8 @@ struct MoonfinLibraryShell: View {
             if kidsModePolicy.allows(.downloads), showDownloads {
                 Tab("Downloads", systemImage: "arrow.down.circle", value: DestinationTab.downloads) {
                     NavigationStack {
-                        DownloadsView(library: downloads, accountID: accountID, session: session, play: playDownload)
+                        DownloadsView(library: downloads, accountID: accountID, session: session, play: playDownload,
+                                      playSavedShowEpisode: playSavedShowEpisode)
                     }
                 }
             }
@@ -2108,6 +2109,20 @@ struct MoonfinLibraryShell: View {
             presentPlayback(makeDownloadRequest(item))
             return
         }
+        playOwnedDownloadedEpisode(item, session: session)
+    }
+
+    private func playSavedShowEpisode(_ item: DownloadedMedia) {
+        guard UIDevice.current.userInterfaceIdiom == .pad else {
+            playDownload(item)
+            return
+        }
+        guard selectedTab == .downloads, playback == nil, kidsModePolicy.allows(.downloads),
+              let session, session.kind == .jellyfin, item.mediaType == "Episode" else { return }
+        playOwnedDownloadedEpisode(item, session: session)
+    }
+
+    private func playOwnedDownloadedEpisode(_ item: DownloadedMedia, session: ServerSession) {
         guard accounts.active == session, item.accountID == session.accountID else { return }
         let available = DownloadedMedia.available(downloads.items(for: session.accountID), in: downloads.folder)
         guard let current = available.first(where: { $0.id == item.id && $0.fileName == item.fileName }) else { return }
