@@ -118,6 +118,8 @@ struct ReleaseCalendarLibrarySelection: View {
     static func supports(_ kind: ServerKind) -> Bool {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone && kind == .jellyfin
+        #elseif os(tvOS)
+        kind == .jellyfin
         #else
         false
         #endif

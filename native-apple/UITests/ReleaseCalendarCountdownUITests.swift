@@ -466,6 +466,146 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         XCTAssertFalse(older.exists)
     }
 
+    // The pinned Calendar Settings retains the viewer’s selected libraries across every layout.
+    @MainActor
+    func testSiriRemoteCalendarLibrariesPersistAcrossLayoutsAndReopening() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_CALENDAR_LIBRARIES"] == "1",
+              let address = environment["MOONFIN_CALENDAR_AGENDA_FIXTURE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1" else { throw XCTSkip("Run with the signed TV Calendar library fixture and seed.") }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        let arguments = ["-calendarScope", "everything", "-calendarSpoilerSafe", "NO", "-calendarIncludeUnmonitored", "NO"]
+        app.launchArguments = arguments
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.frame.intersects(app.frame) else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 6), .completed, app.debugDescription, file: file, line: line)
+        }
+        func move(_ direction: XCUIRemote.Button, toward element: XCUIElement, limit: Int = 12) {
+            for _ in 0..<limit where !focused(element) { remote.press(direction) }
+            expectFocus(element)
+        }
+        let tabs = app.tabBars.buttons
+        func selectTab(_ name: String, direction: XCUIRemote.Button, opened: XCUIElement) {
+            let tab = tabs[name].firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout: 12), app.debugDescription)
+            for _ in 0..<12 where !tabs.allElementsBoundByIndex.contains(where: focused) { remote.press(.up) }
+            move(direction, toward: tab)
+            if !opened.waitForExistence(timeout: 2) { remote.press(.select) }
+            XCTAssertTrue(opened.waitForExistence(timeout: 12), app.debugDescription)
+        }
+        func element(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        func release(_ id: String) -> XCUIElement { app.buttons["calendar.release.\(id)"].firstMatch }
+        let route = app.buttons["catalog.release-calendar"].firstMatch
+        let settingsRoute = element("settings.release-calendar")
+        let settingsPicker = element("calendar.preferences.libraries")
+        let shows = element("calendar.preferences.library.shows")
+        let all = app.buttons["All Libraries"].firstMatch
+        let episode = release("sonarr:603")
+        let film = release("radarr:601:digital")
+        let unassigned = release("radarr:602:digital")
+        let fullCalendar = app.buttons["calendar.agenda.full"].firstMatch
+        let weekday = app.staticTexts["calendar.weekday.0"].firstMatch
+        let timer = app.staticTexts["calendar.countdown.timer"].firstMatch
+
+        func reopenHome(countdown: Bool = false) {
+            app.terminate()
+            app.launchArguments = arguments + (countdown ? ["-calendarDisplay", "countdown"] : [])
+            app.launch()
+        }
+        func openCalendar() {
+            selectTab("Libraries", direction: .right, opened: route)
+            move(.down, toward: app.cells["Release Calendar"].firstMatch)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars["Release Calendar"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openLibrarySettings() {
+            selectTab("Settings", direction: .right, opened: settingsRoute)
+            move(.down, toward: settingsRoute)
+            remote.press(.select)
+            XCTAssertTrue(settingsPicker.waitForExistence(timeout: 8), app.debugDescription)
+            move(.down, toward: settingsPicker)
+            remote.press(.select)
+            XCTAssertTrue(shows.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func expectShowsOnly() {
+            XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(film.exists || unassigned.exists, app.debugDescription)
+        }
+        func expectAll() {
+            XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(film.exists && unassigned.exists, app.debugDescription)
+        }
+
+        if environment["MOONFIN_TV_CALENDAR_LIBRARIES_RESUME"] != "1" {
+            openCalendar()
+            expectAll()
+            remote.press(.menu)
+            XCTAssertTrue(route.waitForExistence(timeout: 8), app.debugDescription)
+            openLibrarySettings()
+            XCTAssertTrue(all.exists && element("calendar.preferences.library.films").exists
+                          && element("calendar.preferences.library.mixed").exists
+                          && element("calendar.preferences.library.archive").exists)
+            XCTAssertFalse(element("calendar.preferences.library.music").exists)
+            XCTAssertFalse(element("calendar.preferences.library.denied").exists)
+            move(.down, toward: shows)
+            remote.press(.select)
+            remote.press(.menu)
+            XCTAssertTrue(settingsPicker.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(settingsRoute.waitForExistence(timeout: 8), app.debugDescription)
+
+            reopenHome()
+            openCalendar()
+            expectShowsOnly()
+            move(.down, toward: episode)
+            remote.press(.select)
+            XCTAssertTrue(app.navigationBars["Authorized Calendar Series"].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts["Exact Series Episode"].exists)
+            remote.press(.menu)
+            expectFocus(episode)
+            move(.up, toward: app.buttons["Upcoming"].firstMatch)
+            move(.right, toward: fullCalendar, limit: 2)
+            remote.press(.select)
+            XCTAssertTrue(weekday.waitForExistence(timeout: 8), app.debugDescription)
+            expectShowsOnly()
+            remote.press(.menu)
+            expectFocus(fullCalendar)
+        }
+
+        reopenHome(countdown: true)
+        openCalendar()
+        XCTAssertTrue(timer.waitForExistence(timeout: 8), app.debugDescription)
+        expectShowsOnly()
+        remote.press(.menu)
+        XCTAssertTrue(route.waitForExistence(timeout: 8), app.debugDescription)
+
+        reopenHome()
+        openLibrarySettings()
+        move(.down, toward: app.cells["All Libraries"].firstMatch)
+        remote.press(.select)
+        remote.press(.menu)
+        XCTAssertTrue(settingsPicker.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        reopenHome(countdown: true)
+        openCalendar()
+        XCTAssertTrue(timer.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(film.waitForExistence(timeout: 8) && unassigned.exists, app.debugDescription)
+    }
+
     @MainActor
     func testSiriRemoteAgendaGoToSeriesUsesOnlyTheAuthorizedParentAndRestoresItsRelease() async throws {
         struct ParentRead: Decodable {
