@@ -1668,7 +1668,7 @@ struct MoonfinLibraryShell: View {
 
         do {
             let item: MediaItem
-            if let verified = syncPlay.albumJoinItem(for: selection) {
+            if let verified = syncPlay.verifiedItem(for: selection) {
                 guard accounts.active == session else { return }
                 item = verified
             } else {

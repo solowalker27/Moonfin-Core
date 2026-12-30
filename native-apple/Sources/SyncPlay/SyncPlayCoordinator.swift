@@ -21,6 +21,7 @@ final class SyncPlayCoordinator {
     private(set) var loading = false
     private(set) var changingMembership = false
     private(set) var isReconnecting = false
+    private(set) var pausedVideoHandoffBlocked = false
     private(set) var ignoreWait = false
     private(set) var changingIgnoreWait = false
     private(set) var editingUpcomingOccurrence = false
@@ -63,13 +64,14 @@ final class SyncPlayCoordinator {
         var joined = false
         var snapshot: SyncPlayQueue?
         var command: SyncPlayCommand?
+        var invalidatedByStop = false
     }
     @ObservationIgnored private var pausedVideoRejoin: PausedVideoRejoin?
     @ObservationIgnored private var albumHandoffID: UUID?
     #if os(tvOS)
     @ObservationIgnored private var compensatingAlbumJoinGroupID: String?
     #endif
-    @ObservationIgnored private var verifiedAlbumJoin: (selectionID: String, item: MediaItem)?
+    @ObservationIgnored private var verifiedSelectionItem: (selectionID: String, item: MediaItem)?
     #if os(tvOS)
     @ObservationIgnored private var tvMusicTransportAttempt: UUID?
     var hasPendingTVMusicTransport: Bool { tvMusicTransportAttempt != nil }
@@ -178,9 +180,10 @@ final class SyncPlayCoordinator {
         membershipAttempt += 1
         let attempt = membershipAttempt
         let pausedVideo = pausedVideoRejoinCandidate()
+        pausedVideoHandoffBlocked = false
         defer {
             if membershipAttempt == attempt {
-                pausedVideoRejoin = nil
+                if !pausedVideoHandoffBlocked { pausedVideoRejoin = nil }
                 isReconnecting = false
             }
         }
@@ -244,8 +247,14 @@ final class SyncPlayCoordinator {
     private func restorePausedVideoRejoin(attempt: Int) async -> Bool {
         guard let recovery = pausedVideoRejoin, let snapshot = recovery.snapshot,
               let player = activePlayer, activePlayerID == recovery.selection.id, player.isReadyForSyncPlay,
-              player.player.currentItem === recovery.item, player.resolvedPlaySessionID == recovery.playSessionID,
-              let duration = player.navigationDuration, snapshot.startPosition < duration else { return false }
+              player.player.currentItem === recovery.item, player.resolvedPlaySessionID == recovery.playSessionID else { return false }
+        #if os(iOS)
+        if let successor = snapshot.currentItem, successor.itemID != recovery.selection.item.itemID {
+            return await replacePausedVideoRejoin(recovery, snapshot: snapshot, successor: successor,
+                                                  player: player, attempt: attempt)
+        }
+        #endif
+        guard let duration = player.navigationDuration, snapshot.startPosition < duration else { return false }
         if abs(player.navigationPosition - snapshot.startPosition) > 0.05 {
             guard await player.seekFromNavigation(to: snapshot.startPosition, reportsActivity: false) else { return false }
         }
@@ -261,6 +270,64 @@ final class SyncPlayCoordinator {
         if let command = current.command { receive(command) }
         return true
     }
+
+    #if os(iOS)
+    private func replacePausedVideoRejoin(_ recovery: PausedVideoRejoin, snapshot: SyncPlayQueue,
+                                         successor: SyncPlayQueueItem, player: NativePlayerSession, attempt: Int) async -> Bool {
+        guard !snapshot.isPlaying, let groupID = group?.id else { return false }
+        let changed: LocalizedStringResource = "The SyncPlay queue changed. Reconnect to continue."
+        if recovery.invalidatedByStop { return blockPausedVideoHandoff(changed) }
+        func ownsRejoin() -> Bool {
+            !Task.isCancelled && membershipAttempt == attempt && group?.id == groupID && socket != nil
+                && selection?.id == recovery.selection.id && activePlayer === player
+        }
+        let verified: MediaItem
+        do {
+            verified = try await client.authorizedSuccessor(successor.itemID)
+        } catch {
+            guard ownsRejoin(), pausedVideoRejoin?.snapshot == snapshot else { return false }
+            return blockPausedVideoHandoff("Jellyfin couldn’t verify the next SyncPlay item.")
+        }
+        guard ownsRejoin(), pausedVideoRejoin?.snapshot == snapshot else { return false }
+        guard pausedVideoRejoin?.invalidatedByStop != true else { return blockPausedVideoHandoff(changed) }
+        switch SyncPlayPausedSuccessor(item: verified, expectedID: successor.itemID, sourcePosition: snapshot.startPosition) {
+        case .invalid:
+            return blockPausedVideoHandoff("Jellyfin couldn’t verify the next SyncPlay item.")
+        case .legacy:
+            publishPausedVideoSuccessor(verified, snapshot: snapshot, groupID: groupID)
+            return true
+        case .confirmPredecessor:
+            break
+        }
+
+        let stopped = await player.confirmJellyfinStopForSyncPlayRejoin(item: recovery.item, playSessionID: recovery.playSessionID)
+        guard ownsRejoin() else { return true }
+        guard pausedVideoRejoin?.snapshot == snapshot, pausedVideoRejoin?.invalidatedByStop != true else {
+            return blockPausedVideoHandoff(changed)
+        }
+        guard stopped else {
+            return blockPausedVideoHandoff("Jellyfin couldn’t confirm that the previous SyncPlay video closed.")
+        }
+        publishPausedVideoSuccessor(verified, snapshot: snapshot, groupID: groupID)
+        return true
+    }
+
+    private func publishPausedVideoSuccessor(_ item: MediaItem, snapshot: SyncPlayQueue, groupID: String) {
+        let command = pausedVideoRejoin?.command
+        pausedVideoRejoin = nil
+        state.receive(.queue(groupID: groupID, snapshot))
+        pruneQueueTitles(using: snapshot)
+        publishSelection(from: snapshot, groupID: groupID, verifiedItem: item)
+        startClockSync()
+        if let command { receive(command) }
+    }
+
+    private func blockPausedVideoHandoff(_ message: LocalizedStringResource) -> Bool {
+        pausedVideoHandoffBlocked = true
+        error = String(localized: message)
+        return true
+    }
+    #endif
 
     func closeConnection() {
         let shouldLeave = (group != nil || changingMembership) && playbackDeparture == nil
@@ -466,7 +533,7 @@ final class SyncPlayCoordinator {
             guard matchesConfirmedQueue() else {
                 throw PlaybackFailure("The SyncPlay group’s current track changed.")
             }
-            publishSelection(from: confirmed, groupID: target, albumJoinItem: item)
+            publishSelection(from: confirmed, groupID: target, verifiedItem: item)
         } catch {
             if ownsMembershipAttempt(), joined, group?.id == target {
                 #if os(tvOS)
@@ -494,9 +561,9 @@ final class SyncPlayCoordinator {
     }
     #endif
 
-    func albumJoinItem(for selection: SyncPlaySelection) -> MediaItem? {
-        guard verifiedAlbumJoin?.selectionID == selection.id else { return nil }
-        return verifiedAlbumJoin?.item
+    func verifiedItem(for selection: SyncPlaySelection) -> MediaItem? {
+        guard verifiedSelectionItem?.selectionID == selection.id else { return nil }
+        return verifiedSelectionItem?.item
     }
 
     #if os(tvOS)
@@ -554,7 +621,7 @@ final class SyncPlayCoordinator {
     #endif
 
     func perform(_ request: SyncPlayRequest) async {
-        guard group != nil, !isReconnecting, playbackDeparture == nil, albumHandoffID == nil else { return }
+        guard group != nil, !isReconnecting, !pausedVideoHandoffBlocked, playbackDeparture == nil, albumHandoffID == nil else { return }
         do {
             if case .ignoreWait(let enabled) = request {
                 try await setIgnoreWait(enabled)
@@ -568,7 +635,7 @@ final class SyncPlayCoordinator {
     }
 
     func setIgnoreWait(_ enabled: Bool) async throws {
-        guard let groupID = group?.id, !isReconnecting, !changingMembership,
+        guard let groupID = group?.id, !isReconnecting, !pausedVideoHandoffBlocked, !changingMembership,
               playbackDeparture == nil, !changingIgnoreWait, ignoreWait != enabled else {
             throw CancellationError()
         }
@@ -614,7 +681,7 @@ final class SyncPlayCoordinator {
 
     var queueModeScope: QueueModeScope? {
         guard let groupID = group?.id, queue != nil, !changingMembership, !isReconnecting,
-              playbackDeparture == nil else { return nil }
+              !pausedVideoHandoffBlocked, playbackDeparture == nil else { return nil }
         return QueueModeScope(groupID: groupID, membershipAttempt: membershipAttempt)
     }
 
@@ -661,7 +728,7 @@ final class SyncPlayCoordinator {
     func editUpcomingOccurrence(_ occurrence: String, edit: QueueEdit) async throws {
         guard let groupID = group?.id, let queue, let current = queue.currentItem,
               let active = selection, active.item == current, !changingMembership, !isReconnecting,
-              playbackDeparture == nil, !editingUpcomingOccurrence, !changingQueueMode,
+              !pausedVideoHandoffBlocked, playbackDeparture == nil, !editingUpcomingOccurrence, !changingQueueMode,
               Set(queue.items.map(\.id)).count == queue.items.count,
               let index = queue.items.firstIndex(where: { $0.id == occurrence }), index > queue.index else {
             throw CancellationError()
@@ -840,7 +907,7 @@ final class SyncPlayCoordinator {
     private func socketLost(_ connection: URLSessionWebSocketTask) {
         guard socket === connection else { return }
         disconnectSocket()
-        if group != nil {
+        if group != nil, !pausedVideoHandoffBlocked {
             Task { [weak self] in await self?.recoverConnection() }
         } else if changingMembership {
             error = "The connection to the SyncPlay group was interrupted."
@@ -851,8 +918,9 @@ final class SyncPlayCoordinator {
     private func resetGroup() {
         playbackDeparture = nil
         pausedVideoRejoin = nil
+        pausedVideoHandoffBlocked = false
         state = SyncPlayGroupState()
-        verifiedAlbumJoin = nil
+        verifiedSelectionItem = nil
         selection = nil
         changingMembership = false
         isReconnecting = false
@@ -909,7 +977,16 @@ final class SyncPlayCoordinator {
             resetGroup()
         case .queue(let groupID, let queue) where groupID == group?.id:
             if let recovery = pausedVideoRejoin {
-                guard recovery.joined, queue.reason == .newPlaylist, let current = queue.currentItem else { return }
+                guard recovery.joined, !pausedVideoHandoffBlocked else { return }
+                if let pending = recovery.snapshot?.currentItem, pending.itemID != recovery.selection.item.itemID {
+                    pausedVideoRejoin?.snapshot = queue
+                    return
+                }
+                guard queue.reason == .newPlaylist, let current = queue.currentItem else { return }
+                if current.id != recovery.selection.item.id, current.itemID != recovery.selection.item.itemID, !queue.isPlaying {
+                    pausedVideoRejoin?.snapshot = queue
+                    return
+                }
                 if current.id == recovery.selection.item.id {
                     guard current == recovery.selection.item else { return }
                     if !queue.isPlaying {
@@ -946,13 +1023,13 @@ final class SyncPlayCoordinator {
         queueTitles = queueTitles.filter { currentIDs.contains($0.key) }
     }
 
-    private func publishSelection(from queue: SyncPlayQueue, groupID: String, albumJoinItem: MediaItem? = nil) {
+    private func publishSelection(from queue: SyncPlayQueue, groupID: String, verifiedItem: MediaItem? = nil) {
         clearCommand()
         let next = queue.currentItem.map { SyncPlaySelection(item: $0, position: queue.startPosition) }
-        if let next, let albumJoinItem {
-            verifiedAlbumJoin = (next.id, albumJoinItem)
+        if let next, let verifiedItem {
+            verifiedSelectionItem = (next.id, verifiedItem)
         } else {
-            verifiedAlbumJoin = nil
+            verifiedSelectionItem = nil
         }
         selection = next
         // Selecting a new entry can take the server into Waiting without a StateUpdate.
@@ -962,8 +1039,13 @@ final class SyncPlayCoordinator {
 
     private func receive(_ command: SyncPlayCommand) {
         if let recovery = pausedVideoRejoin {
-            guard recovery.joined, state.accepts(command), command.playlistItemID == recovery.selection.item.id,
+            let occurrence = recovery.snapshot?.currentItem?.id ?? recovery.selection.item.id
+            guard recovery.joined, command.groupID == group?.id, command.playlistItemID == occurrence,
                   command.emittedAt >= (recovery.command?.emittedAt ?? .distantPast) else { return }
+            if command.kind == .stop, let target = recovery.snapshot?.currentItem,
+               target.itemID != recovery.selection.item.itemID {
+                pausedVideoRejoin?.invalidatedByStop = true
+            }
             pausedVideoRejoin?.command = command
             return
         }
@@ -1046,7 +1128,7 @@ final class SyncPlayCoordinator {
     }
 
     private func monitorBuffering(_ player: NativePlayerSession, selection: SyncPlaySelection) async {
-        guard !isReconnecting, playbackDeparture == nil, commandToApply == nil, commandApplication == nil,
+        guard !isReconnecting, !pausedVideoHandoffBlocked, playbackDeparture == nil, commandToApply == nil, commandApplication == nil,
               driftSeek == nil, driftAdjustment == nil else { return }
         let playlistItemID = selection.item.id
         let waiting = player.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
@@ -1073,7 +1155,7 @@ final class SyncPlayCoordinator {
 
     private func correctDrift(_ player: NativePlayerSession, selection: SyncPlaySelection) {
         guard let syncPoint, group?.state == .playing, self.selection?.id == selection.id,
-              !isReconnecting, playbackDeparture == nil, !bufferingReported, commandApplication == nil else { return }
+              !isReconnecting, !pausedVideoHandoffBlocked, playbackDeparture == nil, !bufferingReported, commandApplication == nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let position = player.navigationPosition
         let rendering = player.player.timeControlStatus == .playing && driftSeek == nil

@@ -665,6 +665,7 @@ struct SyncPlayControls: View {
                     #endif
                 }
             }
+            .disabled(coordinator.pausedVideoHandoffBlocked)
             HStack {
                 #if os(tvOS)
                 if focusesMusicQueue, let duration = player.navigationDuration {
@@ -672,16 +673,19 @@ struct SyncPlayControls: View {
                 }
                 #endif
                 Button("Previous Item", systemImage: "backward.end.fill") { send(.previous(itemID)) }
-                    .disabled(coordinator.queue.map { $0.index <= 0 && $0.repeatMode == .none } ?? true)
+                    .disabled(coordinator.pausedVideoHandoffBlocked
+                              || (coordinator.queue.map { $0.index <= 0 && $0.repeatMode == .none } ?? true))
                 Button(playing ? "Pause Group" : "Play Group", systemImage: playing ? "pause.fill" : "play.fill") {
                     #if os(tvOS)
                     if focusesMusicQueue && coordinator.hasPendingTVMusicTransport { return }
                     #endif
                     send(playing ? .pause : .play)
                 }
+                .disabled(coordinator.pausedVideoHandoffBlocked)
                 .accessibilityIdentifier("syncPlay.transport.toggle")
                 Button("Next Item", systemImage: "forward.end.fill") { send(.next(itemID)) }
-                    .disabled(coordinator.queue.map { $0.index + 1 >= $0.items.count && $0.repeatMode == .none } ?? true)
+                    .disabled(coordinator.pausedVideoHandoffBlocked
+                              || (coordinator.queue.map { $0.index + 1 >= $0.items.count && $0.repeatMode == .none } ?? true))
                 queueButton
                 #if os(tvOS)
                 groupButton.focused($groupButtonFocused)

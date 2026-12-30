@@ -2691,6 +2691,15 @@ final class NativePlayerSession {
         await retireJellyfinQueuePlayback() == .stopped
     }
 
+    #if os(iOS)
+    func confirmJellyfinStopForSyncPlayRejoin(item: AVPlayerItem, playSessionID: String) async -> Bool {
+        guard isExactJellyfinSyncPlayOriginal, player.currentItem === item, resolvedPlaySessionID == playSessionID else {
+            return false
+        }
+        return await retireJellyfinQueuePlayback(refusesStopRedirects: true) == .stopped
+    }
+    #endif
+
     #if os(tvOS)
     func retireTVAlbumEncoder() async -> JellyfinQueueRetirement {
         guard usesExactTVAlbumEncoder, !isRetiringTVAlbumEncoder else { return .stopRejected }
@@ -2706,7 +2715,8 @@ final class NativePlayerSession {
     }
 
     private func retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: Bool = false,
-                                             isTVAlbumEncoder: Bool = false) async -> JellyfinQueueRetirement {
+                                             isTVAlbumEncoder: Bool = false,
+                                             refusesStopRedirects: Bool = false) async -> JellyfinQueueRetirement {
         if let finishedReport { return await finishedReport.stop.value ? .stopped : .stopRejected }
         guard canConfirmJellyfinStopForQueueSelection, let server, let stream, let item = player.currentItem else {
             return .stopRejected
@@ -2717,7 +2727,8 @@ final class NativePlayerSession {
         let rate = player.rate > 0 ? player.rate : player.defaultRate
         seeking = true
         player.pause()
-        reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: true, releaseAfterStop: !requiresAcceptedEncoderRelease)
+        reportProgress(.stop, at: position, requiresAcceptedJellyfinStop: true,
+                       refusesJellyfinStopRedirects: refusesStopRedirects, releaseAfterStop: !requiresAcceptedEncoderRelease)
         startedReporting = false
         if requiresAcceptedEncoderRelease {
             // This handoff owns the encoder until Stop resolves, including a concurrent Close.

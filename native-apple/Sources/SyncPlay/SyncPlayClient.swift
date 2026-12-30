@@ -66,6 +66,42 @@ enum SyncPlayRequest: Equatable {
     }
 }
 
+enum SyncPlayPausedSuccessor: Equatable {
+    case confirmPredecessor, legacy, invalid
+
+    init(item: MediaItem, expectedID: String, sourcePosition: TimeInterval) {
+        guard !expectedID.isEmpty, item.id == expectedID, sourcePosition.isFinite, sourcePosition >= 0 else {
+            self = .invalid
+            return
+        }
+        let mediaType: String
+        switch item.type {
+        case "Movie", "Episode", "Video", "MusicVideo", "Trailer": mediaType = "Video"
+        case "Audio", "AudioBook", "Audiobook": mediaType = "Audio"
+        default:
+            self = .invalid
+            return
+        }
+        let sources = item.mediaSources ?? []
+        guard item.mediaType == nil || item.mediaType == mediaType,
+              sources.allSatisfy({ !$0.id.isEmpty }), Set(sources.map(\.id)).count == sources.count else {
+            self = .invalid
+            return
+        }
+        guard item.type == "Movie", item.locationType == "FileSystem",
+              sources.count == 1, let source = sources.first, source.id == item.id,
+              source.container?.lowercased() == "mp4" else {
+            self = .legacy
+            return
+        }
+        if let runtime = source.runtimeTicks ?? item.runtimeTicks, SyncPlayTime.ticks(sourcePosition) < runtime {
+            self = .confirmPredecessor
+        } else {
+            self = .invalid
+        }
+    }
+}
+
 struct SyncPlayClient {
     let server: MediaServer
 
@@ -81,6 +117,27 @@ struct SyncPlayClient {
     func groups() async throws -> [SyncPlayGroup] {
         let data = try await server.send(server.request(path: ["SyncPlay", "List"]))
         return try JSONDecoder().decode([SyncPlayGroup].self, from: data)
+    }
+
+    func authorizedSuccessor(_ id: String) async throws -> MediaItem {
+        guard server.session.kind == .jellyfin, !server.session.userID.isEmpty, !server.session.token.isEmpty else {
+            throw MediaServerError.http(403)
+        }
+        var request = try server.request(for: .detail(id))
+        guard let url = request.url, PlaybackHTTP.sameOrigin(server.session.baseURL, url) else {
+            throw MediaServerError.invalidURL
+        }
+        request.httpShouldHandleCookies = false
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                        limit: 4 * 1_024 * 1_024, oversizedError: MediaServerError.invalidResponse)
+        let item = try JSONDecoder().decode(MediaItem.self, from: data)
+        guard item.id == id else { throw MediaServerError.invalidResponse }
+        return item
     }
 
     func timeSample() async throws -> SyncPlayTimeSample {

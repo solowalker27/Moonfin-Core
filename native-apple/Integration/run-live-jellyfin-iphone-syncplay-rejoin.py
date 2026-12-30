@@ -26,27 +26,28 @@ EDL = "0 4 0\n12 14 3\n"
 SELECTOR = "MoonfinNativeTests/LiveSyncPlayTests/testPausedIPhoneRejoinWaitsForTheExactOriginalOccurrenceAndSourceClock"
 
 
-def stock(cleanup, edl_plugin):
+def stock(cleanup, edl_plugin, titles=(TITLE,), fixture_label="iphone-syncplay-rejoin"):
     root = Path(cleanup.enter_context(TemporaryDirectory(prefix="stock-syncplay-rejoin-")))
-    media = root / "media" / "movies" / (TITLE + " (2025)")
-    media.mkdir(parents=True)
     (root / "cache").mkdir()
     shutil.copytree(edl_plugin, root / "config" / "plugins" / "Edl")
-    clip = media / (media.name + ".mp4")
-    LEAVE["LIVE"]["run"](
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "testsrc2=duration=56:size=320x180:rate=24",
-        "-f", "lavfi", "-i", "sine=frequency=470:duration=56",
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
-        "-c:a", "aac", "-movflags", "+faststart", str(clip),
-    )
-    clip.with_suffix(".nfo").write_text(f"<movie><title>{TITLE}</title><year>2025</year></movie>\n")
-    clip.with_suffix(".edl").write_text(EDL)
-    sidecars = media / "edl"
-    sidecars.mkdir()
-    (sidecars / (clip.stem + ".edl")).write_text(EDL)
+    for index, title in enumerate(titles):
+        media = root / "media" / "movies" / (title + " (2025)")
+        media.mkdir(parents=True)
+        clip = media / (media.name + ".mp4")
+        LEAVE["LIVE"]["run"](
+            "ffmpeg", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "testsrc2=duration=56:size=320x180:rate=24",
+            "-f", "lavfi", "-i", f"sine=frequency={470 + 220 * index}:duration=56",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "ultrafast",
+            "-c:a", "aac", "-movflags", "+faststart", str(clip),
+        )
+        clip.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+        clip.with_suffix(".edl").write_text(EDL)
+        sidecars = media / "edl"
+        sidecars.mkdir()
+        (sidecars / (clip.stem + ".edl")).write_text(EDL)
     docker = LEAVE["docker"]
-    container = docker("run", "--detach", "--rm", "--label", "org.moonfin.fixture=iphone-syncplay-rejoin",
+    container = docker("run", "--detach", "--rm", "--label", f"org.moonfin.fixture={fixture_label}",
                        "--publish", "127.0.0.1::8096",
                        "--mount", f"type=bind,source={root / 'config'},target=/config",
                        "--mount", f"type=bind,source={root / 'cache'},target=/cache",
@@ -61,25 +62,30 @@ def stock(cleanup, edl_plugin):
     admin.request("/Library/Refresh", "POST")
     host, host_id, host_password = LEAVE["viewer"](admin, address, LEAVE["OWNER"], "CreateAndJoinGroups")
     guest, guest_id, guest_password = LEAVE["viewer"](admin, address, LEAVE["GUEST"], "JoinGroups")
-    query = urlencode(dict(Recursive="true", IncludeItemTypes="Movie", SearchTerm=TITLE, Fields="MediaSources"))
+    originals = []
+    for title in titles:
+        query = urlencode(dict(Recursive="true", IncludeItemTypes="Movie", SearchTerm=title, Fields="MediaSources"))
 
-    def matching_movie():
-        response = host.request(f"/Users/{host_id}/Items?{query}")
-        return next((item for item in response["Items"]
-                     if item["Name"] in (TITLE, TITLE + " (2025)") and item.get("MediaSources")), None)
+        def matching_movie():
+            response = host.request(f"/Users/{host_id}/Items?{query}")
+            return next((item for item in response["Items"]
+                         if item["Name"] in (title, title + " (2025)") and item.get("MediaSources")), None)
 
-    item = QUEUE["wait_for"](matching_movie, "Stock Jellyfin did not index the exact Original.", 40)
-    source, = item["MediaSources"]
-    assert source["Id"] == item["Id"] and source["Container"] == "mp4"
-    edl_query = urlencode({"mediaSourceId": source["Id"]})
-    for viewer, identity in ((host, host_id), (guest, guest_id)):
-        verified = viewer.request(f"/Users/{identity}/Items/{item['Id']}?Fields=MediaSources")
-        assert verified["Id"] == item["Id"] and verified["MediaSources"][0]["Id"] == source["Id"]
-        value = viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?{edl_query}")
-        assert value.decode().splitlines() == EDL.splitlines()
+        item = QUEUE["wait_for"](matching_movie, "Stock Jellyfin did not index the exact Original.", 40)
+        source, = item["MediaSources"]
+        assert source["Id"] == item["Id"] and source["Container"] == "mp4"
+        edl_query = urlencode({"mediaSourceId": source["Id"]})
+        for viewer, identity in ((host, host_id), (guest, guest_id)):
+            verified = viewer.request(f"/Users/{identity}/Items/{item['Id']}?Fields=MediaSources")
+            assert verified["Id"] == item["Id"] and verified["MediaSources"][0]["Id"] == source["Id"]
+            value = viewer.request(f"/Plugins/Edl/ByItem/{item['Id']}?{edl_query}")
+            assert value.decode().splitlines() == EDL.splitlines()
+        originals.append(item["Id"])
     credentials = dict(MOONFIN_LIVE_JELLYFIN_USER=LEAVE["OWNER"], MOONFIN_LIVE_JELLYFIN_PASSWORD=host_password,
                        MOONFIN_LIVE_SYNCPLAY_GUEST=LEAVE["GUEST"], MOONFIN_LIVE_SYNCPLAY_GUEST_PASSWORD=guest_password,
-                       MOONFIN_SYNCPLAY_REJOIN_ITEM=item["Id"])
+                       MOONFIN_SYNCPLAY_REJOIN_ITEM=originals[0])
+    if len(originals) == 2:
+        credentials["MOONFIN_SYNCPLAY_REJOIN_SUCCESSOR"] = originals[1]
     return address, {"host": host_id, "guest": guest_id}, credentials, admin.request("/System/Info/Public")["Version"]
 
 
@@ -193,7 +199,7 @@ class RejoinRelay(LEAVE["DVR_RELAY"]):
         fixture = self.server
         endpoint = fixture.upstream
         with socket.create_connection((endpoint.hostname, endpoint.port), timeout=10) as upstream:
-            if viewer == "guest" and not rejoining:
+            if viewer == "guest":
                 with fixture.lock:
                     fixture.guest_socket = self.connection
             headers = [(name, value) for name, value in self.headers.items() if name.lower() != "host"]
@@ -239,6 +245,7 @@ class RejoinRelay(LEAVE["DVR_RELAY"]):
                                 break
                             frame = bytes(buffered[:end])
                             del buffered[:end]
+                            self.observe_rejoin_frame(frame, start)
                             pending_release = not fixture.release_queue.is_set()
                             hold_this = pending_release and self.is_authoritative_queue(frame, start)
                             if pending_release and (held or hold_this):
@@ -248,6 +255,9 @@ class RejoinRelay(LEAVE["DVR_RELAY"]):
                                 self.connection.sendall(b"".join(held))
                                 held.clear()
                             self.connection.sendall(frame)
+
+    def observe_rejoin_frame(self, frame, start):
+        pass
 
     def is_authoritative_queue(self, frame, start):
         if frame[0] != 0x81 or frame[1] & 128:
