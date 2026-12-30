@@ -8,6 +8,12 @@ struct AudioNowPlayingView: View {
     var canAdvanceCurrentFile = false
     var canEndCurrentFile = false
     var audiobookFileStopRejected = false
+    var albumTrackControls: AlbumTrackControls?
+
+    struct AlbumTrackControls {
+        let isPending: Bool
+        let step: (PlaybackQueue.AdjacentDirection) -> Void
+    }
 
     @Environment(\.locale) private var locale
     @AppStorage(MusicPlaybackTimePreferences.storageKey) private var musicTimeData = Data()
@@ -279,7 +285,9 @@ struct AudioNowPlayingView: View {
     }
 
     private var transport: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: albumTrackControls == nil ? 22 : 8) {
+            if let albumTrackControls { trackButton(.previous, controls: albumTrackControls) }
+
             Button(playbackSkips.backward.title(for: .backward), systemImage: playbackSkips.backward.symbol(for: .backward)) {
                 Task { await session.seekRelative(by: playbackSkips.offset(for: .backward)) }
             }
@@ -303,9 +311,22 @@ struct AudioNowPlayingView: View {
             }
             .buttonStyle(.glass)
             .accessibilityIdentifier("playback.audio.transport.forward")
+
+            if let albumTrackControls { trackButton(.next, controls: albumTrackControls) }
         }
         .labelStyle(.iconOnly)
         .controlSize(.large)
+    }
+
+    private func trackButton(_ direction: PlaybackQueue.AdjacentDirection, controls: AlbumTrackControls) -> some View {
+        let previous = direction == .previous
+        let title: LocalizedStringKey = previous ? "Previous Track" : "Next Track"
+        return Button(title, systemImage: previous ? "backward.end.fill" : "forward.end.fill") {
+            controls.step(direction)
+        }
+        .buttonStyle(.glass)
+        .disabled(controls.isPending)
+        .accessibilityIdentifier(previous ? "playback.music.previous" : "playback.music.next")
     }
 
     private var additionalControls: some View {

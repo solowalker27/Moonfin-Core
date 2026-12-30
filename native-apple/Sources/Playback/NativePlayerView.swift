@@ -170,6 +170,16 @@ struct NativePlayerView: View {
         return canUseAudiobookControls
         #endif
     }
+    private var iPhoneAlbumTrackControls: AudioNowPlayingView.AlbumTrackControls? {
+        #if os(iOS)
+        guard let albumTransport, UIDevice.current.userInterfaceIdiom == .phone, !synchronized,
+              session.offersChapterlessAlbumTransport, castReceiver == nil, !session.player.isExternalPlaybackActive else { return nil }
+        return .init(isPending: albumTransport.isPending) { direction in albumTransport.step(direction, session) }
+        #else
+        nil
+        #endif
+    }
+
     private var usesNativeAudiobookChapterList: Bool {
         #if os(tvOS)
         let request = session.request
@@ -243,10 +253,10 @@ struct NativePlayerView: View {
     }
 
     private var canShowTVAlbumTransport: Bool {
-        tvAlbumTransport != nil && showsJellyfinMusicNowPlaying && session.offersChapterlessTVAlbumTransport
+        albumTransport != nil && showsJellyfinMusicNowPlaying && session.offersChapterlessAlbumTransport
     }
 
-    private func tvAlbumTransportButton(_ direction: PlaybackQueue.AdjacentDirection, _ transport: TVAlbumTransport) -> some View {
+    private func tvAlbumTransportButton(_ direction: PlaybackQueue.AdjacentDirection, _ transport: AlbumTransport) -> some View {
         let previous = direction == .previous
         let label: LocalizedStringKey = previous ? "Previous Track" : "Next Track"
         return Button(label, systemImage: previous ? "backward.end.fill" : "forward.end.fill") {
@@ -411,9 +421,9 @@ struct NativePlayerView: View {
     let albumBrowsingPlaybackID: UUID?
     let onOpenMusicLyrics: (() -> Void)?
     let albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
-    let tvAlbumTransport: TVAlbumTransport?
+    let albumTransport: AlbumTransport?
 
-    struct TVAlbumTransport {
+    struct AlbumTransport {
         struct FocusRequest {
             let id = UUID()
             let playbackID: UUID
@@ -421,6 +431,7 @@ struct NativePlayerView: View {
         }
 
         let focus: FocusRequest?
+        let isPending: Bool
         let step: (PlaybackQueue.AdjacentDirection, NativePlayerSession) -> Void
     }
 
@@ -471,7 +482,7 @@ struct NativePlayerView: View {
         albumBrowsingPlaybackID: UUID? = nil,
         onOpenMusicLyrics: (() -> Void)? = nil,
         albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil,
-        tvAlbumTransport: TVAlbumTransport? = nil
+        albumTransport: AlbumTransport? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -530,7 +541,7 @@ struct NativePlayerView: View {
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
         self.onOpenMusicLyrics = onOpenMusicLyrics
         self.albumRepeat = albumRepeat
-        self.tvAlbumTransport = tvAlbumTransport
+        self.albumTransport = albumTransport
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -962,7 +973,8 @@ struct NativePlayerView: View {
                                     canAdvanceCurrentFile: canAdvanceAudiobookFile && !session.isLoading
                                         && !hasCompatibilityPlayback,
                                     canEndCurrentFile: audiobookEndPosition != nil,
-                                    audiobookFileStopRejected: audiobookFileStopRejected)
+                                    audiobookFileStopRejected: audiobookFileStopRejected,
+                                    albumTrackControls: iPhoneAlbumTrackControls)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("playback-screen")
             }
@@ -1165,13 +1177,13 @@ struct NativePlayerView: View {
 
             let trailingActions = HStack {
                 #if os(tvOS)
-                if let tvAlbumTransport, canShowTVAlbumTransport {
+                if let albumTransport, canShowTVAlbumTransport {
                     HStack {
-                        tvAlbumTransportButton(.previous, tvAlbumTransport)
-                        tvAlbumTransportButton(.next, tvAlbumTransport)
+                        tvAlbumTransportButton(.previous, albumTransport)
+                        tvAlbumTransportButton(.next, albumTransport)
                     }
-                    .task(id: tvAlbumTransport.focus?.id) {
-                        guard let focus = tvAlbumTransport.focus,
+                    .task(id: albumTransport.focus?.id) {
+                        guard let focus = albumTransport.focus,
                               focus.id != restoredTVAlbumTransportFocus else { return }
                         await Task.yield()
                         guard !Task.isCancelled else { return }

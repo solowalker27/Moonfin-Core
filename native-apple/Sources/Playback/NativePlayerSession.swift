@@ -295,8 +295,8 @@ final class NativePlayerSession {
         return player.currentItem?.presentationSize ?? .zero
     }
 
-    #if os(tvOS)
-    var offersChapterlessTVAlbumTransport: Bool {
+    #if os(iOS) || os(tvOS)
+    var offersChapterlessAlbumTransport: Bool {
         isExactJellyfinMusicDirectPlay && navigationLoaded && navigation.chapters.isEmpty
             && navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
             && navigationDuration != nil && !isLoading && !isFinished && prompt == nil

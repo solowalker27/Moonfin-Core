@@ -427,7 +427,7 @@ struct PlaybackQueue {
         return true
     }
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     enum AlbumManualStep {
         case restart, finish, occurrence(UUID)
     }
@@ -453,6 +453,9 @@ struct PlaybackQueue {
         return true
     }
 
+    #endif
+
+    #if os(tvOS)
     func albumRepeatOccurrence(_ mode: AlbumRepeatMode) -> UUID? {
         albumRepeatIndex(mode).map { items[$0].id }
     }

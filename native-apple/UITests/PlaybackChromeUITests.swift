@@ -3050,6 +3050,238 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         XCTAssertTrue(finished.unexpectedWrites.isEmpty)
     }
 
+    func testStockIPhoneManuallyStepsTheExactOrdinaryAlbumOccurrences() async throws {
+        struct Receipt: Decodable {
+            struct Track: Decodable {
+                let id: String
+                let title: String
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let muted: Bool?
+                let volume: Int?
+                let method: String?
+            }
+
+            struct StopAttempt: Decodable {
+                let phase: String
+                let item: String
+                let session: String
+                let authorized: Bool
+            }
+
+            let viewer: String
+            let album: String
+            let tracks: [Track]
+            let events: [Event]
+            let stopAttempts: [StopAttempt]
+            let unexpectedWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var acceptedStops: [Event] { stops.filter { $0.status == 204 } }
+
+            func audibleProgress(_ session: String) -> [Event] {
+                events.filter { $0.path == "/Sessions/Playing/Progress" && $0.session == session
+                    && $0.status == 204 && $0.authorized && $0.paused == false && $0.muted == false && ($0.volume ?? 0) > 0
+                }
+            }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_ALBUM_CONTROLS_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_ALBUM_CONTROLS_PASSWORD"], let key = env["MOONFIN_ALBUM_CONTROLS_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin album controls fixture in manual mode.")
+        }
+        continueAfterFailure = false
+
+        func state(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observe(_ description: String, _ ready: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(20)
+            var receipt = try await state()
+            while !ready(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(150))
+                receipt = try await state()
+            }
+            XCTAssertTrue(ready(receipt), description)
+            return receipt
+        }
+
+        let initial = try await state()
+        XCTAssertEqual(initial.tracks.count, 3)
+        let tracks = initial.tracks
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], initial.viewer),
+                               (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        app.buttons["login.signIn"].tap()
+        let passwordSheet = app.sheets["Save Password?"]
+        let postponePassword = passwordSheet.buttons["Not Now"].firstMatch
+        if postponePassword.waitForExistence(timeout: 3) {
+            postponePassword.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), postponePassword.exists {
+                let frame = postponePassword.frame
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+            }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+
+        func tapCenter(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            let frame = element.frame
+            XCTAssertTrue(frame.intersects(app.frame) && !frame.isEmpty, app.debugDescription, file: file, line: line)
+            let center = CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)
+            app.coordinate(withNormalizedOffset: .zero).withOffset(center).tap()
+        }
+
+        let album = app.buttons["catalog.item." + initial.album].firstMatch
+        XCTAssertTrue(album.waitForExistence(timeout: 8), app.debugDescription)
+        tapCenter(album.staticTexts[album.label].firstMatch)
+        tapCenter(app.buttons["detail.play-container"].firstMatch)
+
+        let previous = app.buttons["playback.music.previous"].firstMatch
+        let next = app.buttons["playback.music.next"].firstMatch
+        let title = app.staticTexts["playback.audio.title"].firstMatch
+        let minimize = app.buttons["playback.album.minimize"].firstMatch
+        let reopen = app.buttons["playback.album.accessory.open"].firstMatch
+        let close = app.buttons["playback-close"].firstMatch
+
+        func waitForTrack(_ index: Int, starts: Int, file: StaticString = #filePath, line: UInt = #line) async throws -> String {
+            let receipt = try await observe("The next exact playback belongs to album track \(index + 1).") {
+                $0.starts.count >= starts
+            }
+            XCTAssertEqual(receipt.starts.count, starts, file: file, line: line)
+            XCTAssertEqual(receipt.starts.last?.item, tracks[index].id, file: file, line: line)
+            return try XCTUnwrap(receipt.starts.last?.session, file: file, line: line)
+        }
+
+        let original = try await waitForTrack(0, starts: 1)
+        XCTAssertTrue(previous.waitForExistence(timeout: 8) && next.exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.audio.transport.back"].exists && app.buttons["playback.audio.transport.forward"].exists)
+        XCTAssertEqual(title.label, tracks[0].title)
+        let established = try await observe("The authorized opening track is audible above four elapsed seconds.") {
+            $0.audibleProgress(original).contains { ($0.ticks ?? 0) > 45_000_000 }
+        }
+        let progressCount = established.audibleProgress(original).count
+        tapCenter(previous)
+        let rewound = try await observe("Late Previous seeks to zero without replacing the opening playback.") {
+            $0.audibleProgress(original).dropFirst(progressCount).contains { ($0.ticks ?? 10_000_000) < 10_000_000 }
+        }
+        XCTAssertEqual(rewound.starts.compactMap(\.session), [original])
+        XCTAssertTrue(rewound.stops.isEmpty)
+
+        _ = try await state("hold")
+        tapCenter(next)
+        let held = try await observe("One exact first-track Stop arrives while the new title is withheld.") {
+            $0.stopAttempts.count == 1
+        }
+        let attempt = try XCTUnwrap(held.stopAttempts.first)
+        XCTAssertEqual(attempt.phase, "hold")
+        XCTAssertEqual(attempt.item, tracks[0].id)
+        XCTAssertEqual(attempt.session, original)
+        XCTAssertTrue(attempt.authorized)
+        XCTAssertTrue(held.stops.isEmpty)
+        XCTAssertFalse(next.isEnabled || previous.isEnabled, app.debugDescription)
+        tapCenter(next)
+        let duplicate = try await state()
+        XCTAssertEqual(duplicate.stopAttempts.count, 1)
+        XCTAssertEqual(duplicate.starts.compactMap(\.session), [original])
+
+        _ = try await state("release-denied")
+        let refusal = app.alerts["Playback Unavailable"].firstMatch
+        XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+        tapCenter(refusal.buttons["OK"].firstMatch)
+        XCTAssertTrue(refusal.waitForNonExistence(timeout: 8), app.debugDescription)
+        let refused = try await observe("Refusal resumes audible progress for the exact original playback.") { snapshot in
+            guard let stop = snapshot.stops.first, stop.status == 403 else { return false }
+            return snapshot.audibleProgress(original).dropFirst(rewound.audibleProgress(original).count)
+                .contains { ($0.ticks ?? 0) > (stop.ticks ?? 0) }
+        }
+        XCTAssertEqual(refused.stops.map(\.status), [403])
+        XCTAssertEqual(refused.stops.compactMap(\.session), [original])
+        XCTAssertEqual(refused.starts.compactMap(\.session), [original])
+        XCTAssertEqual(title.label, tracks[0].title)
+        XCTAssertTrue(next.isEnabled, app.debugDescription)
+        tapCenter(next)
+
+        let beta = try await waitForTrack(1, starts: 2)
+        tapCenter(previous)
+        let returned = try await waitForTrack(0, starts: 3)
+        let early = try await state()
+        XCTAssertLessThan(try XCTUnwrap(early.acceptedStops.first(where: { $0.session == beta })?.ticks), 40_000_000)
+
+        tapCenter(minimize)
+        XCTAssertTrue(reopen.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(reopen.label, tracks[0].title)
+        XCTAssertFalse(previous.exists || next.exists, app.debugDescription)
+        tapCenter(reopen)
+        XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(title.label, tracks[0].title)
+        let retained = try await state()
+        XCTAssertEqual(retained.starts.last?.session, returned)
+        XCTAssertEqual(retained.starts.count, 3)
+        XCTAssertEqual(retained.acceptedStops.count, 2)
+
+        tapCenter(next)
+        _ = try await waitForTrack(1, starts: 4)
+        tapCenter(next)
+        let last = try await waitForTrack(2, starts: 5)
+        tapCenter(next)
+        let finished = try await observe("Terminal Next finishes at album duration without replacing the last song.") {
+            $0.acceptedStops.count >= 5
+        }
+        XCTAssertGreaterThan(try XCTUnwrap(finished.acceptedStops.last?.ticks), 1_400_000_000)
+        XCTAssertEqual(finished.acceptedStops.last?.session, last)
+        XCTAssertTrue(app.buttons["Play Again"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        tapCenter(close)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(reopen.exists, app.debugDescription)
+
+        let closed = try await state()
+        let sessions = closed.starts.compactMap(\.session)
+        XCTAssertEqual(closed.starts.compactMap(\.item), [0, 1, 0, 1, 2].map { tracks[$0].id })
+        XCTAssertEqual(Set(sessions).count, 5)
+        XCTAssertEqual(closed.acceptedStops.compactMap(\.session), sessions)
+        XCTAssertEqual(closed.stopAttempts.count, 6)
+        XCTAssertEqual(closed.stops.count, 6)
+        XCTAssertTrue((closed.starts + closed.stops).allSatisfy { $0.authorized && $0.method == "DirectPlay" })
+        let paired = closed.events.filter {
+            $0.status == 204 && ($0.path == "/Sessions/Playing" || $0.path.hasSuffix("/Stopped"))
+        }
+        XCTAssertEqual(paired.count, 10)
+        for (index, session) in sessions.enumerated() {
+            XCTAssertEqual(paired[index * 2].path, "/Sessions/Playing")
+            XCTAssertEqual(paired[index * 2 + 1].path, "/Sessions/Playing/Stopped")
+            XCTAssertEqual(paired[index * 2].session, session)
+            XCTAssertEqual(paired[index * 2 + 1].session, session)
+        }
+        XCTAssertTrue(closed.unexpectedWrites.isEmpty)
+    }
+
     func testStockAlbumAccessoryShowsExactArtworkAndConfirmsNextAndStop() async throws {
         struct Receipt: Decodable {
             struct Track: Decodable {

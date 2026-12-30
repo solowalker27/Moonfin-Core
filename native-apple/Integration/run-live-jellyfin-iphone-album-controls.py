@@ -22,6 +22,7 @@ ACCESSORY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-al
 STOP = ACCESSORY["PLAYING"] + "/Stopped"
 VIEWER = "album-controls-viewer"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockAlbumAccessoryShowsExactArtworkAndConfirmsNextAndStop"
+MANUAL_TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneManuallyStepsTheExactOrdinaryAlbumOccurrences"
 
 
 def paint_stock_cover(admin, viewer, viewer_id, album, tracks):
@@ -52,13 +53,15 @@ class ControlsRelay(ACCESSORY["AlbumRelay"]):
             if path == "/fixture/state" and self.command == "GET":
                 return self.reply(200, json.dumps(self.server.snapshot()).encode())
             phase = path.rsplit("/", 1)[-1]
-            if self.command == "POST" and phase in {"deny", "hold", "allow", "release"}:
+            if self.command == "POST" and phase in {"deny", "hold", "allow", "release", "release-denied"}:
                 with self.server.lock:
                     if phase == "hold":
+                        self.server.refuse_held_stop = False
                         self.server.release_stop.clear()
-                    if phase == "release":
+                    if phase in {"release", "release-denied"}:
+                        self.server.refuse_held_stop = phase == "release-denied"
                         self.server.release_stop.set()
-                    self.server.phase = "allow" if phase == "release" else phase
+                    self.server.phase = "allow" if phase.startswith("release") else phase
                 return self.reply(200, json.dumps(self.server.snapshot()).encode())
             return self.reply(404)
         return super().exchange()
@@ -73,10 +76,21 @@ class ControlsRelay(ACCESSORY["AlbumRelay"]):
             if phase == "deny":
                 self.record(path, stop, 403)
                 return 403
-            if phase == "hold" and not self.server.release_stop.wait(20):
-                self.record(path, stop, 503)
-                return 503
+            if phase == "hold":
+                if not self.server.release_stop.wait(20):
+                    self.record(path, stop, 503)
+                    return 503
+                if self.server.refuse_held_stop:
+                    self.record(path, stop, 403)
+                    return 403
         return super().request_rejection(path, query, payload)
+
+    def record(self, path, payload, status):
+        with self.server.lock:
+            self.server.receipt["events"].append(dict(path=path, status=status, authorized=self.authorized(),
+                item=payload.get("ItemId"), session=payload.get("PlaySessionId"), ticks=payload.get("PositionTicks"),
+                paused=payload.get("IsPaused"), muted=payload.get("IsMuted"), volume=payload.get("VolumeLevel"),
+                method=payload.get("PlayMethod")))
 
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
@@ -96,6 +110,7 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--manual", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
@@ -109,6 +124,7 @@ def main():
         relay.lock = Lock()
         relay.phase = "allow"
         relay.release_stop = Event()
+        relay.refuse_held_stop = False
         relay.receipt = dict(version=admin.request("/System/Info/Public")["Version"], viewer=VIEWER, album=album,
                              coverTag=cover_tag, tracks=[dict(id=row["Id"], title=row["Name"]) for row in tracks],
                              signedIn=[], events=[], artwork=[], stopAttempts=[], unexpectedWrites=[])
@@ -133,7 +149,7 @@ def main():
                 "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()),
                 "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + (MANUAL_TEST if args.manual else TEST),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")

@@ -464,7 +464,7 @@ struct MoonfinLibraryShell: View {
                 .accessibilityHidden(blocksBrowsing)
             if let playback, let album {
                 queuePlayer(for: playback, onClose: dismissTVPlayback, albumBrowsing: .init(
-                    scope: album, authorizes: { authorizesTVAlbumBrowsing(album) }, allowsRepeat: {
+                    scope: album, authorizes: { authorizesTVAlbumBrowsing(album) }, allowsAlbumTransport: {
                         playback.containerKind == .album && playback.syncPlay == nil && playback.watchParty == nil
                             && syncPlay?.group == nil
                     }
@@ -507,7 +507,10 @@ struct MoonfinLibraryShell: View {
                 .accessibilityHidden(showingAlbum)
             if let album, let playback {
                 queuePlayer(for: playback, onClose: { closeAlbumBrowsing(album) }, albumBrowsing: .init(
-                    scope: album, authorizes: { authorizesAlbumBrowsing(album) }
+                    scope: album, authorizes: { authorizesAlbumBrowsing(album) }, allowsAlbumTransport: {
+                        playback.containerKind == .album && playback.syncPlay == nil && playback.watchParty == nil
+                            && syncPlay?.group == nil
+                    }
                 ))
                 .id(album.presentationID)
                 .environment(\.colorScheme, .dark)
