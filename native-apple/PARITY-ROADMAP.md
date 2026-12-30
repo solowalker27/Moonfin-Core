@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**50 of 79 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**50 of 80 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 8 | 0 | 3 | 2 |
+| iPhone and shared playback | 8 | 1 | 3 | 2 |
 | iPhone and shared catalog | 15 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 17 | 2 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **50** | **2** | **20** | **7** |
+| **Total** | **50** | **3** | **20** | **7** |
 
-**Active work** covers Apple TV standalone songs while browsing and Discover shelf continuation. iPhone playback recovery is being audited.
+**Active work** covers iPhone playback recovery, Apple TV standalone songs while browsing, and Apple TV Discover shelf continuation.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -33,6 +33,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Status | Feature | Scope or next checkpoint |
 | --- | --- | --- |
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
+| In progress | **Playback recovery** | Reopen an eligible iPhone Jellyfin HLS movie at the original edited position after a confirmed terminal connection loss. |
 | Complete | **Active tracks in Playback Info** | Eligible iPhone HLS movies mark the exact playing audio and loaded primary SubRip separately from delivered output facts. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
 | Complete | **Hold to fast-forward** | Hold the iPhone picture during eligible playback for temporary 2× speed, then release to restore the selected speed. |
