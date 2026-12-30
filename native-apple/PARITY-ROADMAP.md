@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**39 of 69 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**40 of 69 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 6 | 1 | 3 | 2 |
 | iPhone and shared catalog | 11 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 12 | 2 | 3 | 1 |
+| Apple TV | 13 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **39** | **3** | **20** | **7** |
+| **Total** | **40** | **2** | **20** | **7** |
 
-**Active work** covers iPhone brightness swipe, Apple TV Artist Play, and Apple TV Calendar Go to Series.
+**Active work** covers iPhone brightness swipe and Apple TV Artist Play. The next iPhone Discover gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -95,7 +95,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Top Shelf foundation** | Simulator-verified extension, viewer-scoped Latest Media and exact warm and cold title links. |
 | Complete | **Picture subtitle carry between episodes** | Exact embedded PGS and independent AAC through eligible Apple TV HLS Previous and Next, with safe ambiguity fallback. |
 | Complete | **Calendar Agenda** | Native Siri Upcoming and Recently Aired, exact return from release Info, and separate Month Grid. |
-| In progress | **Calendar Go to Series** | Verify the exact authorized Series action, refusal, and Siri return from a release. |
+| Complete | **Calendar Go to Series** | Native Siri action opens the exact authorized Series, with same-release focus on Menu and inline refusal. |
 | In progress | **Artist Play** | Play the exact credited tracks from Apple TV Artist Details and keep the session in native Now Playing. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
@@ -187,6 +187,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
 - iPhone Agenda adds and removes reminders directly on eligible release rows.
+- Apple TV Agenda offers Go to Series with exact authorization and Siri return focus.
 
 ### Music and shared playback
 
