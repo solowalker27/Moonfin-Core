@@ -4473,10 +4473,12 @@ final class NativePlayerSession {
         externalSubtitleTracks.first { $0.title == track.title && $0.plexSource?.format == track.plexSource?.format }
     }
 
-    #if os(iOS)
-    func activeIPhoneJellyfinHLSInfoTracks(_ information: PlaybackInformation) -> (audio: Int?, subtitle: Int?) {
-        guard UIDevice.current.userInterfaceIdiom == .phone, request.isMovie, !startsPaused,
-              startedReporting, !isLoading, !isFinished, prompt == nil,
+    #if os(iOS) || os(tvOS)
+    func activeJellyfinHLSInfoTracks(_ information: PlaybackInformation) -> (audio: Int?, subtitle: Int?) {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return (nil, nil) }
+        #endif
+        guard request.isMovie, !startsPaused, startedReporting, !isLoading, !isFinished, prompt == nil,
               !isChangingStreamingQuality, !isSwitchingBurnedSubtitle,
               let item = player.currentItem, item.status == .readyToPlay, mediaTracks.hasLoadedTracks,
               audioTracks.count <= 1, let server, let stream, let source = stream.sourceID,
@@ -4484,9 +4486,18 @@ final class NativePlayerSession {
               let audio = server.jellyfinCleanHLSAudioTrack(in: stream),
               information.negotiatedJellyfinAudio == audio else { return (nil, nil) }
 
+        #if os(iOS)
         guard let target = iPhonePrimaryTextCaptionTarget, target.item == ObjectIdentifier(item),
               target.sourceID == source, target.track.isJellyfinExternalSubRip else { return (audio.id, nil) }
-        let subtitles = information.subtitles.filter { $0.id == target.track.id }
+        let track = target.track
+        #else
+        guard selectedBurnedSubtitleID == nil, selectedEmbeddedSubtitle == nil,
+              let origin = request.serverURL, PlaybackHTTP.sameOrigin(origin, server.baseURL),
+              case let .externalSubRip(track) = activeJellyfinHLSAudioSubtitle(in: stream),
+              stream.externalSubtitles.filter({ $0.id == track.id }) == [track],
+              primarySubtitleTrack(track.id) == track else { return (audio.id, nil) }
+        #endif
+        let subtitles = information.subtitles.filter { $0.id == track.id }
         guard subtitles.count == 1, let subtitle = subtitles.first,
               subtitle.isExternal == true, subtitle.codec == "SubRip",
               stream.information?.subtitles.filter({ $0.id == subtitle.id }) == [subtitle]

@@ -18000,6 +18000,7 @@ final class PlaybackInformationUITests: XCTestCase {
             throw XCTSkip("Run against the disposable stock Jellyfin Apple TV HLS audio fixture.")
         }
         continueAfterFailure = false
+        let verifiesInfo = environment["MOONFIN_TV_HLS_INFO_ACTIVE_TRACKS"] == "1"
         let usesEpisode = mode.hasPrefix("hls-audio-episode-")
         let activeSRT = ["hls-audio-srt-", "hls-audio-episode-srt-", "hls-audio-episode-next-srt-",
                          "hls-audio-episode-picker-srt-"].contains { mode.hasPrefix($0) }
@@ -18032,6 +18033,7 @@ final class PlaybackInformationUITests: XCTestCase {
             struct Caption: Decodable {
                 let index: Int
                 let text: String
+                let name: String
             }
             struct Bitmap: Decodable {
                 let index: Int
@@ -18201,8 +18203,74 @@ final class PlaybackInformationUITests: XCTestCase {
                 try await assertSubtitleBitmap(.yellow, in: app, stage: stage)
             }
         }
+        // Pinned Playback Info reports the selected source tracks within the ordinary native content tab.
+        var originalInfoMethod: String?
+        func checkActiveInfo(audio language: String, subtitle: Receipt.Caption?, session: String, at stage: String) async throws {
+            let unchangedTraffic = Set(["negotiate", "edl", "start", "stop", "encoderRelease", "subtitle"])
+            let before = try await receipt()
+            let previousPause = before.events.last { progress($0, in: session) && $0.paused == true }?.ticks
+            let method = element("playback.information.method")
+            let selectedAudio = element("playback.information.activeAudio")
+            let selectedSubtitle = element("playback.information.activeSubtitle")
+            openNativeTVContentTab("Playback Info", showing: method, in: app, remote: remote, restoredRow: selectedAudio)
+            if method.exists {
+                let value = try XCTUnwrap(method.value as? String)
+                XCTAssertTrue(["Server Stream", "Transcoding Requested"].contains(value))
+                if let originalInfoMethod { XCTAssertEqual(value, originalInfoMethod) }
+                else { originalInfoMethod = value }
+            }
+            func focusIntoInfo(_ row: XCUIElement) {
+                for _ in 0..<22 where !focused(row) { remote.press(.down) }
+                XCTAssertTrue(focused(row), app.debugDescription)
+                XCTAssertGreaterThan(row.frame.midY, app.frame.midY, "The source row must be visible inside the native Info panel.")
+                XCTAssertLessThan(row.frame.maxY, app.frame.maxY, "The native Info panel should scroll the source row onto the TV.")
+            }
+            func captureInfo(_ track: String) {
+                let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+                attachment.name = "Stock Apple TV Playback Info \(stage) \(track)"
+                attachment.lifetime = .keepAlways
+                add(attachment)
+            }
+            focusIntoInfo(selectedAudio)
+            XCTAssertTrue(selectedAudio.label.hasPrefix("\(language) Signal"))
+            XCTAssertEqual(selectedAudio.value as? String, "Selected")
+            captureInfo("audio")
+            let other = language == "English" ? "Japanese" : "English"
+            let availableAudio = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS[c] %@", "\(other) Signal")).firstMatch
+            for _ in 0..<3 where !availableAudio.exists { remote.press(language == "English" ? .down : .up) }
+            XCTAssertTrue(availableAudio.exists, app.debugDescription)
+
+            if let subtitle {
+                focusIntoInfo(selectedSubtitle)
+                XCTAssertTrue(selectedSubtitle.label.hasPrefix(subtitle.name))
+                XCTAssertEqual(selectedSubtitle.value as? String, "Selected")
+                captureInfo("subtitle")
+            } else {
+                let availableSubtitle = app.descendants(matching: .any).matching(NSPredicate(
+                    format: "label CONTAINS[c] %@", "SubRip")).firstMatch
+                for _ in 0..<9 where !availableSubtitle.exists { remote.press(.down) }
+                XCTAssertTrue(availableSubtitle.exists, app.debugDescription)
+                XCTAssertFalse(selectedSubtitle.exists, "Subtitles Off leaves the source subtitle unselected.")
+            }
+            XCTAssertFalse(element("playback.information.observedAudioCodec").exists, "A source selection does not establish an observed HLS output codec.")
+            remote.press(.menu)
+            XCTAssertTrue(selectedAudio.waitForNonExistence(timeout: 8) && close.exists, app.debugDescription)
+            let after = try await receipt()
+            XCTAssertEqual(after.events.filter { unchangedTraffic.contains($0.event) }.map { $0.event },
+                           before.events.filter { unchangedTraffic.contains($0.event) }.map { $0.event })
+            let reports = after.events.dropFirst(before.events.count).filter { $0.event == "progress" }
+            XCTAssertTrue(reports.allSatisfy {
+                progress($0, in: session) && $0.paused == true && $0.ticks == previousPause
+            }, "The native Info tab retains the same paused item, source and clock.")
+        }
+        if verifiesInfo { try await checkActiveInfo(audio: "English", subtitle: nil, session: original, at: "original Off") }
         if let captionIndex {
-            app.openTVExternalSubtitles(with: remote)
+            if verifiesInfo {
+                openNativeTVContentTab("External Subtitles", showing: element("playback.captions.primary"), in: app, remote: remote)
+            } else {
+                app.openTVExternalSubtitles(with: remote)
+            }
             let primary = activePGS
                 ? app.buttons.matching(NSPredicate(format: "identifier == %@ AND label BEGINSWITH %@",
                                                     "playback.captions.primary", "Primary Subtitle")).firstMatch
@@ -18239,6 +18307,10 @@ final class PlaybackInformationUITests: XCTestCase {
             }
             XCTAssertEqual(selected.events.filter { $0.event == "start" }.count, 1)
             XCTAssertEqual(selected.events.last { progress($0, in: original) }?.ticks, anchor)
+        }
+
+        if verifiesInfo {
+            try await checkActiveInfo(audio: "English", subtitle: try XCTUnwrap(caption), session: original, at: "original SubRip")
         }
 
         let speed = app.cells["Playback Speed"].firstMatch
@@ -18361,9 +18433,13 @@ final class PlaybackInformationUITests: XCTestCase {
             try await checkActiveCaption(stage: "new paused rendition")
             XCTAssertTrue(delivered.playlists.filter { $0.session == surviving }.allSatisfy { $0.subtitleIndex == "-1" })
             XCTAssertTrue(japanese.waitForNonExistence(timeout: 8), "The native Audio Track popup must close after a deliberate selection.")
+            if verifiesInfo {
+                try await checkActiveInfo(audio: "Japanese", subtitle: try XCTUnwrap(caption), session: surviving, at: "replacement SubRip")
+            }
+            let beforePlay = verifiesInfo ? try await receipt().events.count : delivered.events.count
             remote.press(.playPause)
-            let resumed = try await wait("Native Play/Pause resumes the actual Japanese rendition on the same source clock.") {
-                $0.events.dropFirst(delivered.events.count).contains { progress($0, in: surviving) && $0.paused == false }
+            let resumed = try await wait("The first bare Play/Pause resumes the actual Japanese rendition at its original source clock.") {
+                $0.events.dropFirst(beforePlay).contains { progress($0, in: surviving) && $0.paused == false }
             }
             let moving = try XCTUnwrap(resumed.events.last { progress($0, in: surviving) && $0.paused == false })
             XCTAssertGreaterThanOrEqual(try XCTUnwrap(moving.ticks), anchor - 1_000_000)
@@ -18648,7 +18724,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         XCTAssertEqual(finished.events.filter { $0.event == "stop" && $0.session == surviving && $0.status == 204 }.count, 1)
-        if activePGS || (usesEpisode && activeSRT) {
+        if verifiesInfo || activePGS || (usesEpisode && activeSRT) {
             let closed = try await wait("Release exactly the active encoder after the retained subtitle and final Stop.") {
                 $0.events.contains { $0.event == "encoderRelease" && $0.session == surviving && $0.status == 204 }
             }

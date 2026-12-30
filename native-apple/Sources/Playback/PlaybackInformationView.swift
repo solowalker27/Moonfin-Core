@@ -60,7 +60,9 @@ struct PlaybackInformationView: View {
     @ViewBuilder
     private func informationSections(_ information: PlaybackInformation) -> some View {
         #if os(iOS)
-        let active = session.activeIPhoneJellyfinHLSInfoTracks(information)
+        let active = session.activeJellyfinHLSInfoTracks(information)
+        #elseif os(tvOS)
+        let active: (audio: Int?, subtitle: Int?) = isTVContentTab ? session.activeJellyfinHLSInfoTracks(information) : (nil, nil)
         #else
         let active: (audio: Int?, subtitle: Int?) = (nil, nil)
         #endif
@@ -249,6 +251,9 @@ struct PlaybackInformationView: View {
             .accessibilityLabel(Text(verbatim: ([title] + details).joined(separator: ", ")))
             .accessibilityValue(Text("Selected"))
             .accessibilityIdentifier(track.kind == .audio ? "playback.information.activeAudio" : "playback.information.activeSubtitle")
+            #if os(tvOS)
+            .focusable(isTVContentTab)
+            #endif
         } else {
             content
             #if os(tvOS)

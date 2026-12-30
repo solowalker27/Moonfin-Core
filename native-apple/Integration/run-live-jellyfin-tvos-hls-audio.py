@@ -615,13 +615,14 @@ def main():
     parser.add_argument("--mode", choices=("held", "refused", "mismatched-caption", "release-refused", "ambiguous",
                                            "ambiguous-bitmap", "missing-srt", "close-held"), default="held")
     parser.add_argument("--caption-srt", action="store_true", help="Select and retain the exact stock external SRT.")
-    parser.add_argument("--info-active-tracks", action="store_true", help="Verify selected tracks in iPhone Playback Info.")
+    parser.add_argument("--info-active-tracks", action="store_true", help="Verify selected tracks in native Playback Info.")
     parser.add_argument("--tv-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on Apple TV.")
     parser.add_argument("--iphone-caption-pgs", action="store_true", help="Select and retain the exact embedded PGS on iPhone.")
     args = parser.parse_args()
-    if args.info_active_tracks and (args.platform != "iphone" or not args.caption_srt or args.iphone_episode
-                                    or args.iphone_next_episode or args.iphone_episodes_picker or args.mode != "held"):
-        parser.error("--info-active-tracks requires the held iPhone Movie with external SubRip.")
+    if args.info_active_tracks and (not args.caption_srt or args.mode != "held"
+                                    or args.iphone_episode or args.iphone_next_episode or args.iphone_episodes_picker
+                                    or args.tv_episode or args.tv_next_episode or args.tv_episodes_picker):
+        parser.error("--info-active-tracks requires the held Movie with external SubRip.")
     if args.tv_caption_pgs and (args.platform != "tvos" or args.caption_srt):
         parser.error("--tv-caption-pgs requires the Apple TV HLS fixture")
     if args.iphone_caption_pgs and (args.platform != "iphone" or args.caption_srt):
@@ -757,6 +758,8 @@ def main():
                         env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] = "1"
                     if args.iphone_caption_pgs:
                         env["TEST_RUNNER_MOONFIN_IPHONE_JELLYFIN_HLS_PGS"] = "1"
+                if not iphone and args.info_active_tracks:
+                    env["TEST_RUNNER_MOONFIN_TV_HLS_INFO_ACTIVE_TRACKS"] = "1"
                 if args.iphone_episodes_picker:
                     env["TEST_RUNNER_MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] = "1"
                 if args.iphone_terminal_autoplay:
