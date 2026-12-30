@@ -10,6 +10,20 @@ struct ReleaseCalendarView: View {
     @Environment(\.releaseCalendarAgendaAccounts) private var agendaAccounts
     @Environment(\.kidsModePolicy) private var agendaKidsMode
     #if os(iOS)
+    @Environment(\.catalogDetailDestination) private var countdownSeriesDetails
+    @State private var countdownSeriesRequest: CountdownSeriesScope?
+    @State private var countdownSeriesFailure: CountdownSeriesScope?
+    @State private var countdownSeriesDestination: (scope: CountdownSeriesScope, series: MediaItem)?
+
+    private struct CountdownSeriesScope: Equatable {
+        let session: ServerSession
+        let profile: UUID
+        let query: Query
+        let entriesRevision: Int
+        let releaseID: String
+        let parentID: String
+    }
+
     @State private var agendaReminderSnapshot: (owner: ServerSession, keys: Set<String>)?
     @State private var agendaReminderRead: UUID?
     @State private var agendaReminderPending = false
@@ -252,6 +266,19 @@ struct ReleaseCalendarView: View {
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
+        .navigationDestination(isPresented: Binding(get: { countdownSeriesDestination != nil }, set: { presented in
+            if !presented { countdownSeriesDestination = nil }
+        })) {
+            if let destination = countdownSeriesDestination,
+               agendaAccounts?.active == destination.scope.session,
+               agendaAccounts?.activeProfileRevision == destination.scope.profile,
+               agendaKidsMode.allows(.calendar), agendaKidsMode.allows(destination.series) {
+                countdownSeriesDetails?(destination.series)
+            }
+        }
+        .task(id: countdownSeriesRequest) { [scope = countdownSeriesRequest] in
+            if let scope { await openCountdownSeries(scope) }
+        }
         .navigationDestination(isPresented: Binding(get: { tabletRelease != nil }, set: { presented in
             if !presented { tabletRelease = nil }
         })) {
@@ -622,6 +649,9 @@ struct ReleaseCalendarView: View {
                         .accessibilityIdentifier("calendar.countdown.timer")
                 }
                 countdownLink(featured, slot: .featured, now: now)
+                #if os(iOS)
+                countdownSeriesAction(for: featured)
+                #endif
             }
             if !countdown.thisWeek.isEmpty {
                 Section("Coming Up This Week") {
@@ -637,6 +667,60 @@ struct ReleaseCalendarView: View {
             ContentUnavailableView("Nothing Upcoming", systemImage: "calendar")
         }
     }
+
+    #if os(iOS)
+    private func countdownSeriesScope(for entry: ReleaseCalendarEntry) -> CountdownSeriesScope? {
+        let session = client.server.session
+        guard UIDevice.current.userInterfaceIdiom == .phone, display == .countdown, session.kind == .jellyfin,
+              countdownSeriesDetails != nil, agendaAccounts?.active == session,
+              let profile = agendaAccounts?.activeProfileRevision, agendaKidsMode.allows(.calendar),
+              !waitingForReleases, !waitingForProgress, error == nil, entry.isEpisode,
+              let parentID = entry.itemID, !parentID.isEmpty, parentID != entry.playableID,
+              parentID == parentID.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        return .init(session: session, profile: profile, query: query, entriesRevision: entriesRevision,
+                     releaseID: entry.id, parentID: parentID)
+    }
+
+    @ViewBuilder
+    private func countdownSeriesAction(for entry: ReleaseCalendarEntry) -> some View {
+        if let scope = countdownSeriesScope(for: entry) {
+            Button("Go to Series", systemImage: "tv") {
+                countdownSeriesFailure = nil
+                countdownSeriesRequest = scope
+            }
+            .disabled(countdownSeriesRequest == scope)
+            .accessibilityIdentifier("calendar.countdown.go-to-series")
+
+            if countdownSeriesFailure == scope {
+                Text("Series not found")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("calendar.countdown.series.unavailable")
+            }
+        }
+    }
+
+    private func openCountdownSeries(_ scope: CountdownSeriesScope) async {
+        func currentRelease() -> ReleaseCalendarEntry? {
+            guard !Task.isCancelled, countdownSeriesRequest == scope, countdownSeriesDestination == nil,
+                  let featured = ReleaseCalendarCountdown(entries: visibleEntries, now: .now, calendar: calendar).featured,
+                  countdownSeriesScope(for: featured) == scope else { return nil }
+            return featured
+        }
+
+        defer { if countdownSeriesRequest == scope { countdownSeriesRequest = nil } }
+        guard currentRelease() != nil else { return }
+        do {
+            let parent = try await client.server.item(scope.parentID)
+            guard let featured = currentRelease() else { return }
+            guard parent.type == "Series", ReleaseCalendarActionPolicy(entry: featured).matchesLibraryItem(parent, id: scope.parentID),
+                  agendaKidsMode.allows(parent) else { throw MediaServerError.invalidResponse }
+            countdownSeriesDestination = (scope, parent)
+        } catch {
+            if currentRelease() != nil { countdownSeriesFailure = scope }
+        }
+    }
+    #endif
 
     private func countdownLabel(until target: Date, now: Date) -> String {
         let remaining = target.timeIntervalSince(now)

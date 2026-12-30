@@ -2,6 +2,147 @@ import XCTest
 
 #if os(iOS)
 final class ReleaseCalendarCountdownUITests: XCTestCase {
+    // Pinned mobile Countdown offers Go to Series from the featured Episode separately from its release Details.
+    @MainActor
+    func testCountdownFeaturedEpisodeOpensOnlyTheExactAuthorizedSeries() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let origin = env["MOONFIN_CALENDAR_COUNTDOWN_SERIES_FIXTURE_URL"].flatMap(URL.init(string:)),
+              origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run the signed iPhone Jellyfin Countdown Series fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let id: String
+                let status: Int
+                let authorized: Bool
+            }
+
+            let parents: [Read]
+            let windows: [String: Int]
+            let bounds: [String: [String]]
+            let unmonitored: [String: Int]
+            let unscopedReads: Int
+            let writes: Int
+            let playback: Int
+        }
+        func fixture(_ phase: String? = nil) async throws -> Receipt {
+            let url = phase.map { origin.appending(path: "fixture/countdown-series/" + $0) }
+                ?? origin.appending(path: "fixture/countdown-series/state")
+            var request = URLRequest(url: url)
+            request.setValue("countdown-series-contract", forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if phase != nil { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarDisplay", "countdown", "-calendarScope", "everything",
+                               "-calendarSpoilerSafe", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func release(_ id: String) -> XCUIElement { app.buttons["calendar.release." + id].firstMatch }
+
+        for (field, value) in [(app.textFields["login.address"], origin.absoluteString),
+                               (app.textFields["login.username"], "viewer")] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        let libraries = app.tabBars.buttons["Libraries"]
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        let savePassword = app.sheets["Save Password?"].buttons["Not Now"]
+        if savePassword.waitForExistence(timeout: 3) { savePassword.tap() }
+        libraries.tap()
+        let calendar = app.buttons["Release Calendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 12), app.debugDescription)
+        calendar.tap()
+
+        let countdown = app.navigationBars["Release Calendar"].firstMatch
+        let hero = release("sonarr:81")
+        let action = app.buttons["calendar.countdown.go-to-series"].firstMatch
+        let refusal = app.staticTexts["calendar.countdown.series.unavailable"].firstMatch
+        let series = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(hero.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(action.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["calendar.countdown.timer"].exists, app.debugDescription)
+        XCTAssertTrue(release("sonarr:84").exists, app.debugDescription)
+        let initial = try await fixture()
+        XCTAssertTrue(initial.parents.isEmpty)
+        XCTAssertEqual(initial.windows, ["sonarr": 1, "radarr": 1])
+        XCTAssertEqual(initial.bounds["sonarr"]?.count, 1)
+        XCTAssertEqual(initial.bounds["sonarr"], initial.bounds["radarr"])
+
+        tap(action)
+        XCTAssertTrue(series.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Exact authorized Countdown Series synopsis"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.navigationBars["Upcoming Countdown Episode"].exists)
+        let opened = try await fixture()
+        XCTAssertFalse(opened.parents.isEmpty)
+        XCTAssertTrue(opened.parents.allSatisfy { $0.id == "countdown-series" && $0.status == 200 && $0.authorized })
+        tap(series.buttons.firstMatch)
+        XCTAssertTrue(hero.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(action.exists)
+        XCTAssertFalse(refusal.exists)
+        let returned = try await fixture()
+        XCTAssertEqual(returned.bounds, initial.bounds)
+
+        tap(hero)
+        let releaseDetails = app.navigationBars["Upcoming Countdown Episode"]
+        XCTAssertTrue(releaseDetails.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Calendar release synopsis for the exact upcoming episode"].exists)
+        tap(releaseDetails.buttons.firstMatch)
+        XCTAssertTrue(hero.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(action.exists)
+
+        func changeFeed(_ phase: String, expecting entry: XCUIElement) async throws {
+            _ = try await fixture(phase)
+            tap(app.buttons["calendar.options"])
+            tap(app.buttons["Include Unmonitored"])
+            XCTAssertTrue(entry.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        for (phase, entry, parent, response) in [
+            ("denied", "sonarr:82", "countdown-denied", 403),
+            ("wrong-kind", "sonarr:83", "countdown-wrong-kind", 200),
+        ] {
+            try await changeFeed(phase, expecting: release(entry))
+            XCTAssertTrue(action.waitForExistence(timeout: 8), app.debugDescription)
+            tap(action)
+            XCTAssertTrue(refusal.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(countdown.exists)
+            XCTAssertFalse(series.exists)
+            XCTAssertTrue(release(entry).exists)
+            XCTAssertFalse(app.staticTexts["Wrong Countdown parent decoy"].exists)
+            let refused = try await fixture()
+            XCTAssertEqual(refused.parents.filter { $0.id == parent }.map(\.status), [response])
+            XCTAssertTrue(refused.parents.last?.authorized == true)
+        }
+
+        try await changeFeed("movie", expecting: release("radarr:85:digital"))
+        XCTAssertFalse(action.exists)
+        XCTAssertFalse(refusal.exists)
+        XCTAssertTrue(countdown.exists)
+        let final = try await fixture()
+        XCTAssertEqual(final.parents.suffix(2).map(\.id), ["countdown-denied", "countdown-wrong-kind"])
+        XCTAssertEqual(final.bounds, initial.bounds)
+        XCTAssertGreaterThanOrEqual(final.windows["sonarr"] ?? 0, 4)
+        XCTAssertEqual(final.windows["sonarr"], final.windows["radarr"])
+        XCTAssertEqual(final.unmonitored, ["sonarr": 2, "radarr": 2])
+        XCTAssertEqual(final.unscopedReads, 0)
+        XCTAssertEqual(final.writes, 0)
+        XCTAssertEqual(final.playback, 0)
+    }
+
     @MainActor
     func testCountdownShowsTheNextReleaseThisWeekAndReadyToWatch() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL"],
