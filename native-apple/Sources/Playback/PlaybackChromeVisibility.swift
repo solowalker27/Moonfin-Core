@@ -1,5 +1,6 @@
 #if os(iOS)
 import SwiftUI
+import UIKit
 
 struct PlaybackChromeVisibility {
     static let idleDelay: Duration = .seconds(5)
@@ -73,6 +74,119 @@ struct PlaybackControlsLockPreferences {
     }
 
     var data: Data { (try? JSONEncoder().encode(choices)) ?? Data() }
+}
+
+struct IPhonePlaybackBrightnessPreferences {
+    static let storageKey = "playback.brightnessSwipeDisabledByAccount"
+    private var disabledViewers: Set<String>
+
+    init(data: Data) {
+        disabledViewers = Set((try? JSONDecoder().decode([String].self, from: data)) ?? [])
+    }
+
+    func isEnabled(for accountID: String?) -> Bool {
+        guard let accountID, !accountID.isEmpty else { return false }
+        return !disabledViewers.contains(accountID)
+    }
+
+    mutating func set(_ enabled: Bool, for accountID: String) {
+        if enabled { disabledViewers.remove(accountID) }
+        else if !accountID.isEmpty { disabledViewers.insert(accountID) }
+    }
+
+    var data: Data { (try? JSONEncoder().encode(disabledViewers.sorted())) ?? Data() }
+}
+
+enum IPhoneBrightnessIndicatorSide: String {
+    case swipeSide, oppositeSide
+
+    static let storageKey = "playback.brightnessIndicatorSide"
+}
+
+struct PlaybackBrightnessOwnership {
+    private var original: CGFloat?
+    private var dragOrigin: CGFloat?
+    private var lastReadback: CGFloat?
+
+    mutating func begin(at current: CGFloat) {
+        discardIfOverridden(current: current)
+        if lastReadback == nil { original = current }
+        dragOrigin = current
+    }
+
+    mutating func proposedValue(current: CGFloat, heightFraction: CGFloat) -> CGFloat? {
+        discardIfOverridden(current: current)
+        guard let dragOrigin else { return nil }
+        return min(max(dragOrigin + heightFraction / 0.7, 0), 1)
+    }
+
+    mutating func recordReadback(_ brightness: CGFloat) {
+        lastReadback = brightness
+    }
+
+    mutating func endDrag() { dragOrigin = nil }
+
+    mutating func discardIfOverridden(current: CGFloat) {
+        if let expected = lastReadback ?? dragOrigin, expected != current { self = Self() }
+    }
+
+    mutating func takeRestoration(current: CGFloat) -> CGFloat? {
+        defer { self = Self() }
+        guard lastReadback == current, original != current else { return nil }
+        return original
+    }
+}
+
+@MainActor
+@Observable
+final class IPhonePlaybackBrightness {
+    @ObservationIgnored private var ownership = PlaybackBrightnessOwnership()
+    @ObservationIgnored private weak var screen: UIScreen?
+    private(set) var readback: CGFloat?
+    private(set) var dismissIndicatorID: UUID?
+
+    func begin(on screen: UIScreen) {
+        if self.screen !== screen {
+            restore()
+            self.screen = screen
+        }
+        ownership.begin(at: screen.brightness)
+        dismissIndicatorID = nil
+    }
+
+    func move(heightFraction: CGFloat) {
+        guard let screen,
+              let value = ownership.proposedValue(current: screen.brightness, heightFraction: heightFraction) else { return }
+        screen.brightness = value
+        let actual = screen.brightness
+        ownership.recordReadback(actual)
+        readback = actual
+    }
+
+    func end() {
+        ownership.endDrag()
+        if readback != nil { dismissIndicatorID = UUID() }
+    }
+
+    func hideIndicator() {
+        readback = nil
+        dismissIndicatorID = nil
+    }
+
+    func displayChanged(_ display: UIScreen) {
+        guard display === screen else { return }
+        ownership.discardIfOverridden(current: display.brightness)
+        if readback != nil && readback != display.brightness { hideIndicator() }
+    }
+
+    func restore() {
+        if let screen, let original = ownership.takeRestoration(current: screen.brightness) {
+            screen.brightness = original
+        }
+        ownership = PlaybackBrightnessOwnership()
+        screen = nil
+        hideIndicator()
+    }
 }
 
 struct PlaybackControlsLockOverlay: View {

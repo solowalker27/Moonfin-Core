@@ -42,6 +42,45 @@ final class PlaybackResumeRewindTests: XCTestCase {
         XCTAssertFalse(PlaybackControlsLockPreferences(data: preferences.data).isEnabled(for: "viewer"))
     }
 
+    #if os(iOS)
+    func testBrightnessSwipeRetainsOnlyItsOwnDisplayChangeAndViewerPreference() throws {
+        var preferences = IPhonePlaybackBrightnessPreferences(data: Data([0xff]))
+        XCTAssertTrue(preferences.isEnabled(for: "viewer"))
+        XCTAssertFalse(preferences.isEnabled(for: nil))
+        preferences.set(false, for: "viewer")
+        let saved = IPhonePlaybackBrightnessPreferences(data: preferences.data)
+        XCTAssertFalse(saved.isEnabled(for: "viewer"))
+        XCTAssertTrue(saved.isEnabled(for: "other viewer"))
+
+        var state = PlaybackBrightnessOwnership()
+        state.begin(at: 0.4)
+        XCTAssertEqual(try XCTUnwrap(state.proposedValue(current: 0.4, heightFraction: 0.14)), 0.6, accuracy: 0.000_01)
+        state.recordReadback(0.6)
+        state.endDrag()
+        XCTAssertNil(state.proposedValue(current: 0.6, heightFraction: 0.2))
+        state.begin(at: 0.6)
+        XCTAssertEqual(state.proposedValue(current: 0.6, heightFraction: 0.5), 1)
+        state.recordReadback(1)
+        XCTAssertEqual(state.takeRestoration(current: 1), 0.4)
+        XCTAssertNil(state.takeRestoration(current: 1))
+
+        state.begin(at: 0.4)
+        XCTAssertEqual(state.proposedValue(current: 0.4, heightFraction: -0.5), 0)
+        state.recordReadback(0.1)
+        state.discardIfOverridden(current: 0.71)
+        XCTAssertNil(state.proposedValue(current: 0.71, heightFraction: 0.5))
+        XCTAssertNil(state.takeRestoration(current: 0.1), "A user or system change relinquishes the earlier write.")
+        state.begin(at: 0.71)
+        XCTAssertNil(state.proposedValue(current: 0.5, heightFraction: 0.12), "An override before the first write also wins.")
+        XCTAssertNil(state.takeRestoration(current: 0.5))
+
+        state.begin(at: 0.5)
+        XCTAssertGreaterThan(try XCTUnwrap(state.proposedValue(current: 0.5, heightFraction: 0.3)), 0.5)
+        state.recordReadback(0.5)
+        XCTAssertNil(state.takeRestoration(current: 0.5), "An unsupported setter leaves the measured screen value alone.")
+    }
+    #endif
+
     func testPausedDescriptionIsOffByDefaultAndScopedToTheCurrentProfile() {
         var preferences = PlaybackPauseDescriptionPreferences(data: Data([0xff]))
         XCTAssertFalse(preferences.showsDescription(for: "other profile"))

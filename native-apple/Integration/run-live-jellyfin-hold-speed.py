@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check temporary iPhone playback speed with stock Jellyfin and optical source time."""
+"""Check iPhone picture gestures with stock Jellyfin and optical source time."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -25,6 +25,10 @@ EDL = "0 4 0"
 PHASES = ("visible", "held", "released", "paused")
 TEST = ("MoonfinNativeUITests/PlaybackResumeRewindUITests/"
         "testStockJellyfinIPhonePictureHoldTemporarilyDoublesSpeed")
+BRIGHTNESS_TESTS = (
+    "MoonfinNativeTests/PlaybackResumeRewindTests/testBrightnessSwipeRetainsOnlyItsOwnDisplayChangeAndViewerPreference",
+    "MoonfinNativeUITests/PlaybackResumeRewindUITests/testStockJellyfinIPhoneBrightnessSwipePreservesNativePlayerGestures",
+)
 
 
 def write_media(media):
@@ -181,6 +185,43 @@ def verify(server, evidence_image):
     assert 39_500_000 <= start["position"] <= 41_000_000 and stop["paused"], rows
 
 
+def verify_brightness_swipe(server, evidence_image):
+    held = server.samples["held"]
+    start = held[0].stat().st_mtime_ns
+    samples = []
+    for shot in held:
+        frame, bright = sample_image(shot)
+        samples.append(dict(elapsed=(shot.stat().st_mtime_ns - start) / 1e9, frame=frame, bright=bright))
+    trace = server.receipt
+    trace["heldSamples"] = samples
+    valid = [sample for sample in samples if sample["frame"] is not None and sample["bright"] > 16]
+    assert len(valid) >= 3, samples
+    first, last = valid[0], valid[-1]
+    actual = (last["frame"] - first["frame"]) / (24 * (last["elapsed"] - first["elapsed"]))
+    trace["heldRate"] = round(actual, 3)
+    assert 1.75 < actual < 2.25, trace
+    if evidence_image:
+        shutil.copyfile(held[1], evidence_image)
+
+    rows = trace["transport"]
+    sessions = [row for row in rows if row["event"] in {"start", "stop"}]
+    assert [row["event"] for row in sessions] == ["start", "stop"] * 3, sessions
+    edls = [row for row in rows if row["event"] == "edl"]
+    assert edls
+    for record in (*sessions, *edls):
+        assert record["authorized"] and 200 <= record["status"] < 300, record
+        assert record["item"] == trace["stock"]["item"] == record["source"], record
+    for index, (start, stop) in enumerate(zip(sessions[::2], sessions[1::2])):
+        assert start["method"] == stop["method"] == "DirectPlay", (start, stop)
+        assert start["session"] and start["session"] == stop["session"], (start, stop)
+        assert 39_500_000 <= start["position"] <= 41_000_000, (start, stop)
+        if index < 2:
+            assert stop["paused"], stop
+        else:
+            assert stop["position"] > start["position"] + 5_000_000, (start, stop)
+    assert len({row["session"] for row in sessions[::2]}) == 3
+
+
 def run_test(args, address, stock, password, authorization, folder):
     with ThreadingHTTPServer(("127.0.0.1", 0), HoldSpeedRelay) as server:
         server.upstream, server.viewer_id = urlsplit(address), stock["viewer"]
@@ -191,21 +232,26 @@ def run_test(args, address, stock, password, authorization, folder):
         thread.start()
         variables = dict(URL=f"http://127.0.0.1:{server.server_port}", USER=USER, VIEWER=stock["viewer"],
                          PASSWORD=password, KEY=server.fixture_key, AUTHORIZATION=authorization, ITEM=stock["item"])
-        environment = dict(os.environ, **{"TEST_RUNNER_MOONFIN_HOLD_SPEED_" + name: value for name, value in variables.items()})
+        prefix = "BRIGHTNESS_SWIPE" if args.brightness_swipe else "HOLD_SPEED"
+        if args.brightness_readback is not None:
+            variables["READBACK"] = str(args.brightness_readback)
+        environment = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_{prefix}_{name}": value for name, value in variables.items()})
+        selectors = BRIGHTNESS_TESTS if args.brightness_swipe else (TEST,)
         try:
             subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                 "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data), "-jobs", "3",
                 "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST, "-resultBundlePath", str(args.result_bundle),
+                *("-only-testing:" + test for test in selectors), "-resultBundlePath", str(args.result_bundle),
             ], env=environment, check=True)
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle),
             ]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0), summary
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(selectors), 0, 0), summary
             for capture_thread in server.capture_threads:
                 capture_thread.join()
-            verify(server, args.evidence_image)
+            verification = verify_brightness_swipe if args.brightness_swipe else verify
+            verification(server, args.evidence_image)
         finally:
             server.shutdown()
             thread.join()
@@ -220,7 +266,11 @@ def main():
     for name in ("plugin-build", "derived-data", "result-bundle", "receipt"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--evidence-image", type=Path)
+    parser.add_argument("--brightness-swipe", action="store_true", help="Run the signed brightness swipe workflow.")
+    parser.add_argument("--brightness-readback", type=int, help="Expected independent display readback on this simulator.")
     args = parser.parse_args()
+    if args.brightness_readback is not None and (not args.brightness_swipe or not 0 <= args.brightness_readback <= 100):
+        parser.error("--brightness-readback requires the brightness workflow and a percentage from 0 to 100.")
     if any(path.exists() for path in (args.result_bundle, args.receipt, args.evidence_image) if path):
         parser.error("Use fresh paths for the result bundle, receipt and evidence screenshot.")
     with TemporaryDirectory(prefix="moonfin-stock-iphone-hold-speed-") as temporary:

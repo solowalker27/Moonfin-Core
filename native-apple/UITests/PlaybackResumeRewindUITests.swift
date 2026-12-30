@@ -239,6 +239,192 @@ final class PlaybackResumeRewindUITests: XCTestCase {
         XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8))
     }
 
+    // Pinned player_swipe_gestures_test.dart and video_player_screen.dart left-side vertical drag.
+    @MainActor
+    func testStockJellyfinIPhoneBrightnessSwipePreservesNativePlayerGestures() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        guard let address = fixture["MOONFIN_BRIGHTNESS_SWIPE_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let user = fixture["MOONFIN_BRIGHTNESS_SWIPE_USER"], let viewer = fixture["MOONFIN_BRIGHTNESS_SWIPE_VIEWER"],
+              let password = fixture["MOONFIN_BRIGHTNESS_SWIPE_PASSWORD"], let key = fixture["MOONFIN_BRIGHTNESS_SWIPE_KEY"],
+              let authorization = fixture["MOONFIN_BRIGHTNESS_SWIPE_AUTHORIZATION"],
+              let item = fixture["MOONFIN_BRIGHTNESS_SWIPE_ITEM"] else {
+            throw XCTSkip("Run the stock iPhone brightness swipe integration.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "NO", "-applyEDL", "YES", "-maximumBitrate", "0",
+                               "-playback.skipForwardSeconds", "30", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        for (field, value) in [(app.textFields["login.address"], address.absoluteString),
+                               (app.textFields["login.username"], user), (app.secureTextFields["login.password"], password)] {
+            reveal(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        let skipPasswordSave = app.buttons["Not Now"]
+        if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
+
+        let title = "Moonfin Hold Speed Fixture"
+        let search = app.searchFields.firstMatch
+        let detail = app.buttons["detail.play"]
+        let info = app.buttons["playback.information.open"]
+        let pause = app.buttons["Pause"].firstMatch
+        let play = app.buttons.matching(NSPredicate(format: "identifier == %@ AND label == %@", "Play/Pause", "Play")).firstMatch
+        let indicator = app.descendants(matching: .any)["playback.brightnessIndicator"].firstMatch
+        let brightness = app.switches["settings.playback.brightnessSwipe"]
+        let lockSetting = app.switches["settings.playback.controlsLock"]
+        let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.43))
+        let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: 0.43))
+        let unlock = app.buttons["playback.controlsLock.unlock"]
+
+        func openTitle() {
+            selectTab("Search", in: app, destination: search)
+            let row = app.buttons["catalog.item." + item]
+            if !row.exists {
+                tap(search)
+                search.typeText(title)
+            }
+            tap(row)
+            tap(detail)
+        }
+        func closeTitle() {
+            tap(app.revealPlayerCloseControl())
+            XCTAssertTrue(detail.waitForExistence(timeout: 8))
+        }
+        func pausedTicks(expected: Int64? = nil) async throws -> Int64 {
+            try await reportedPosition(at: address, authorization: authorization, titleName: title,
+                                        sourceID: item, userID: viewer, paused: true, expected: expected)
+        }
+        func swipe(fromX startX: CGFloat, toX endX: CGFloat, fromY startY: CGFloat, toY endY: CGFloat) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: startX, dy: startY))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: endX, dy: endY))
+            start.press(forDuration: 0.04, thenDragTo: end)
+        }
+        func leftSwipe() { swipe(fromX: 0.17, toX: 0.17, fromY: 0.57, toY: 0.31) }
+        func checkReadback(onRight: Bool) throws {
+            XCTAssertTrue(indicator.exists, "A bare-picture brightness swipe must show the effective readback.")
+            let reading = try XCTUnwrap(indicator.value as? String)
+            let percent = try XCTUnwrap(Int(reading.trimmingCharacters(in: CharacterSet(charactersIn: "%"))))
+            XCTAssertTrue((0...100).contains(percent))
+            if let expected = fixture["MOONFIN_BRIGHTNESS_SWIPE_READBACK"].flatMap(Int.init) {
+                XCTAssertEqual(percent, expected, "Report the real public display readback even if the simulator ignores a setter.")
+            }
+            XCTAssertEqual(indicator.frame.midX > app.frame.midX, onRight)
+            let attachment = XCTAttachment(screenshot: app.screenshot())
+            attachment.name = onRight ? "Brightness readback on opposite side" : "Brightness readback on swipe side"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            XCTAssertTrue(indicator.waitForNonExistence(timeout: 4))
+        }
+        func switchValue(_ setting: XCUIElement, to enabled: Bool) {
+            reveal(setting, in: app)
+            XCTAssertTrue(setting.isHittable)
+            let nested = setting.switches.firstMatch
+            if nested.exists { nested.tap() }
+            else { setting.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap() }
+            XCTAssertEqual(setting.value as? String, enabled ? "1" : "0")
+        }
+
+        selectTab("Settings", in: app, destination: app.navigationBars["Settings"])
+        reveal(brightness, in: app)
+        XCTAssertEqual(brightness.value as? String, "1", "New viewers inherit the pinned enabled default.")
+        openTitle()
+        if !pause.waitForExistence(timeout: 4) { left.tap() }
+        tap(pause)
+        let anchor = try await pausedTicks()
+        XCTAssertGreaterThanOrEqual(anchor, 39_500_000)
+
+        leftSwipe()
+        try checkReadback(onRight: false)
+        swipe(fromX: 0.84, toX: 0.84, fromY: 0.6, toY: 0.30)
+        XCTAssertFalse(indicator.exists, "The right edge remains an ordinary native player gesture.")
+        swipe(fromX: 0.18, toX: 0.57, fromY: 0.46, toY: 0.46)
+        XCTAssertFalse(indicator.exists, "A horizontal drag must not change brightness.")
+        let unchanged = try await pausedTicks()
+        XCTAssertLessThanOrEqual(abs(unchanged - anchor), 500_000)
+        right.doubleTap()
+        let advanced = try await pausedTicks(expected: anchor + 300_000_000)
+        XCTAssertEqual(Double(advanced - anchor) / 10_000_000, 30, accuracy: 0.2)
+
+        if !play.isHittable { right.tap() }
+        tap(play)
+        let hidden = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !info.isHittable && !pause.exists
+        }, object: nil)
+        await fulfillment(of: [hidden], timeout: 10)
+        var sample = URLRequest(url: address.appending(path: "fixture/sample/held"))
+        sample.httpMethod = "POST"
+        sample.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+        let (_, response) = try await URLSession.shared.data(for: sample)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 202)
+        right.press(forDuration: 7)
+        XCTAssertFalse(indicator.exists)
+        XCTAssertFalse(info.isHittable)
+        right.tap()
+        XCTAssertTrue(info.waitForExistence(timeout: 4), "A picture tap still reveals ordinary controls.")
+        if !pause.isHittable { right.tap() }
+        tap(pause)
+        _ = try await pausedTicks()
+        closeTitle()
+
+        selectTab("Settings", in: app, destination: app.navigationBars["Settings"])
+        linkBrightnessIndicatorToOppositeSide(in: app)
+        switchValue(lockSetting, to: true)
+        openTitle()
+        _ = try await reportedPosition(at: address, authorization: authorization, titleName: title,
+                                       sourceID: item, userID: viewer, paused: false)
+        let idleLock = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !info.isHittable && !pause.exists }, object: nil)
+        await fulfillment(of: [idleLock], timeout: 10)
+        left.doubleTap()
+        XCTAssertTrue(unlock.waitForExistence(timeout: 4), "The enabled lock takes ownership when the controls hide.")
+        leftSwipe()
+        XCTAssertFalse(indicator.exists, "Controls Lock blocks brightness even when the viewer enabled it.")
+        unlock.press(forDuration: 0.9)
+        let supplementalPause = app.buttons["playback.controlsLock.transport"]
+        XCTAssertTrue(supplementalPause.waitForExistence(timeout: 4))
+        XCTAssertEqual(supplementalPause.label, "Pause")
+        tap(supplementalPause)
+        let lockedAnchor = try await pausedTicks()
+        leftSwipe()
+        try checkReadback(onRight: true)
+        let afterUnlock = try await pausedTicks()
+        XCTAssertLessThanOrEqual(abs(afterUnlock - lockedAnchor), 500_000)
+        closeTitle()
+
+        selectTab("Settings", in: app, destination: app.navigationBars["Settings"])
+        switchValue(lockSetting, to: false)
+        switchValue(brightness, to: false)
+        openTitle()
+        let disabledAnchor = try await reportedPosition(at: address, authorization: authorization, titleName: title,
+                                                        sourceID: item, userID: viewer, paused: false)
+        leftSwipe()
+        XCTAssertFalse(indicator.exists, "The viewer can disable brightness swipes during playback.")
+        XCTAssertTrue(info.waitForExistence(timeout: 4), "This swipe reaches the unlocked native player.")
+        let afterDisabledSwipe = try await reportedPosition(at: address, authorization: authorization, titleName: title,
+                                                            sourceID: item, userID: viewer, paused: false,
+                                                            startsAfter: disabledAnchor + 5_000_000, timeout: .seconds(16))
+        XCTAssertLessThan(afterDisabledSwipe - disabledAnchor, 180_000_000, "A disabled swipe must leave continuous playback.")
+        closeTitle()
+
+        let trace = XCTAttachment(string: "First paused source \(anchor), unchanged \(unchanged), double tap \(advanced). Locked \(lockedAnchor); disabled playback \(disabledAnchor) → \(afterDisabledSwipe).")
+        trace.name = "Brightness swipes and authorized source clock"
+        trace.lifetime = .keepAlways
+        add(trace)
+    }
+
+    @MainActor
+    private func linkBrightnessIndicatorToOppositeSide(in app: XCUIApplication) {
+        let picker = app.descendants(matching: .any)["settings.playback.brightnessIndicator"].firstMatch
+        reveal(picker, in: app)
+        tap(picker)
+        tap(app.buttons["Opposite Side"].firstMatch)
+    }
+
     @MainActor
     func testStockJellyfinSwitchesExactPGSOnTheEDLSourceClock() async throws {
         let environment = ProcessInfo.processInfo.environment

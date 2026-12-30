@@ -105,6 +105,8 @@ struct NativePlayerView: View {
     #if os(iOS)
     @AppStorage(PlaybackPauseDescriptionPreferences.storageKey) private var pauseDescriptionData = Data()
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
+    @AppStorage(IPhonePlaybackBrightnessPreferences.storageKey) private var brightnessSwipeData = Data()
+    @AppStorage(IPhoneBrightnessIndicatorSide.storageKey) private var brightnessIndicatorSide = IPhoneBrightnessIndicatorSide.swipeSide
     @AppStorage(VideoPlaybackTimePreferences.storageKey) private var videoTimelineData = Data()
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @FocusState private var playerKeyboardFocused: Bool
@@ -122,6 +124,7 @@ struct NativePlayerView: View {
     @State private var nativeVideoReady = false
     @State private var pictureSkipFeedback: PictureSkipFeedback?
     @State private var pictureSpeedItem: AVPlayerItem?
+    @State private var pictureBrightness = IPhonePlaybackBrightness()
     @State private var isSeekingFromPicture = false
     @State private var googleCastSelection: GoogleCastCoordinator.Selection?
     @State private var castingSelection: GoogleCastCoordinator.Selection?
@@ -916,6 +919,7 @@ struct NativePlayerView: View {
             #endif
         }
         #if os(iOS)
+        .overlay { brightnessSwipeIndicator }
         .overlay(alignment: .top) {
             if pictureSpeedItem != nil {
                 Label {
@@ -1401,8 +1405,22 @@ struct NativePlayerView: View {
             .onChange(of: pictureSpeedTarget.map(ObjectIdentifier.init)) {
                 if pictureSpeedItem !== pictureSpeedTarget { endPictureSpeedHold() }
             }
+            .onChange(of: pictureBrightnessScope) { pictureBrightness.restore() }
+            .onChange(of: allowsVideoBrightnessSwipe) { _, allowed in
+                if !allowed {
+                    pictureBrightness.end()
+                    pictureBrightness.hideIndicator()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIScreen.brightnessDidChangeNotification)
+                .receive(on: RunLoop.main)) { notification in
+                if let screen = notification.object as? UIScreen { pictureBrightness.displayChanged(screen) }
+            }
             .onReceive(session.player.publisher(for: \.isExternalPlaybackActive).receive(on: RunLoop.main)) { external in
-                if external { endPictureSpeedHold() }
+                if external {
+                    endPictureSpeedHold()
+                    pictureBrightness.restore()
+                }
             }
             .onChange(of: dismissedNextUpPreview) { _, dismissed in
                 guard dismissed, earlyCreditsPlayerItem != nil else { return }
@@ -2000,6 +2018,7 @@ struct NativePlayerView: View {
                                           allowsAutomaticPictureInPicture: allowsAutomaticPictureInPicture,
                                           allowsVideoDoubleTap: allowsVideoDoubleTap,
                                           allowsVideoSpeedHold: pictureSpeedTarget != nil,
+                                          allowsVideoBrightnessSwipe: allowsVideoBrightnessSwipe,
                                           onInteraction: playerSurfaceInteracted, onDisplayReadiness: { nativeVideoReady = $0 })
                 .overlay { videoDoubleTapFeedback }
         } else {
@@ -2918,6 +2937,62 @@ struct NativePlayerView: View {
         return session.player.currentItem
     }
 
+    private struct PictureBrightnessScope: Equatable {
+        let item: ObjectIdentifier
+        let viewerRevision: UUID
+    }
+
+    private var pictureBrightnessScope: PictureBrightnessScope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, playbackScenePhase == .active,
+              usesPictureInPictureSurface, !hasCompatibilityPlayback, nativeVideoReady,
+              session.request.serverKind == .jellyfin, session.request.serverURL != nil, session.request.localURL == nil,
+              session.request.isMovie || session.request.isEpisode, !session.request.isLive,
+              session.request.cinemaPreroll == nil, session.request.activeRecording == nil,
+              castReceiver == nil, !session.player.isExternalPlaybackActive, !kidsModePolicy.enabled,
+              let accounts, let viewer = accounts.active, viewer.kind == .jellyfin,
+              viewer.accountID == session.request.accountID,
+              IPhonePlaybackBrightnessPreferences(data: brightnessSwipeData).isEnabled(for: viewer.accountID),
+              let item = session.player.currentItem else { return nil }
+        return PictureBrightnessScope(item: ObjectIdentifier(item), viewerRevision: accounts.activeProfileRevision)
+    }
+
+    private var allowsVideoBrightnessSwipe: Bool {
+        pictureBrightnessScope != nil && allowsVideoDoubleTap && pictureSpeedItem == nil && !isSeekingFromPicture
+    }
+
+    private var brightnessSwipeIndicator: some View {
+        HStack {
+            if let readback = pictureBrightness.readback {
+                if brightnessIndicatorSide == .oppositeSide { Spacer(minLength: 0) }
+                let percent = FloatingPointFormatStyle<Double>.Percent().precision(.fractionLength(0)).format(Double(readback))
+                Label {
+                    Text(verbatim: percent)
+                } icon: {
+                    Image(systemName: "sun.max.fill")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .glassEffect(.regular, in: .capsule)
+                .padding(.horizontal, 24)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Brightness")
+                .accessibilityValue(Text(verbatim: percent))
+                .accessibilityIdentifier("playback.brightnessIndicator")
+                if brightnessIndicatorSide == .swipeSide { Spacer(minLength: 0) }
+            }
+        }
+        .frame(maxHeight: .infinity)
+        .environment(\.layoutDirection, .leftToRight)
+        .allowsHitTesting(false)
+        .task(id: pictureBrightness.dismissIndicatorID) {
+            guard pictureBrightness.dismissIndicatorID != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
+            pictureBrightness.hideIndicator()
+        }
+    }
+
     private func endPictureSpeedHold() {
         guard let item = pictureSpeedItem else { return }
         pictureSpeedItem = nil
@@ -2986,6 +3061,17 @@ struct NativePlayerView: View {
             } else {
                 endPictureSpeedHold()
             }
+        case .brightnessSwipeBegan(let screen):
+            guard allowsVideoBrightnessSwipe else { return }
+            pictureBrightness.begin(on: screen)
+        case .brightnessSwipeMoved(let heightFraction):
+            guard allowsVideoBrightnessSwipe else { return }
+            pictureBrightness.move(heightFraction: heightFraction)
+        case .brightnessSwipeEnded:
+            pictureBrightness.end()
+        case .leavingPicture:
+            endPictureSpeedHold()
+            pictureBrightness.restore()
         case .controls:
             actionChrome.reveal()
         case .drag(let active):
@@ -3557,6 +3643,7 @@ struct NativePlayerView: View {
     private func stopPlayerSession() {
         #if os(iOS)
         endPictureSpeedHold()
+        pictureBrightness.restore()
         #endif
         #if os(tvOS)
         // The cast handoff owns the exact source's in-flight Stop and release.

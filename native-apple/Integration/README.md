@@ -1576,6 +1576,12 @@ python3 native-apple/Integration/run-live-jellyfin-hold-speed.py SIMULATOR_ID \
   --result-bundle /private/tmp/MoonfinHoldSpeed.xcresult --receipt /private/tmp/MoonfinHoldSpeed.json
 ```
 
+## iPhone brightness swipes
+
+Add `--brightness-swipe` to the temporary video speed runner with fresh result and receipt paths. The signed stock workflow checks the left-side swipe, visible screen-brightness readback, indicator placement, Controls Lock, the viewer switch, native player gestures, and exact Jellyfin EDL and Stop. The focused hosted test checks clamping and restoration while the player owns the last confirmed brightness, and relinquishes restoration when the screen reports an intervening user or system change.
+
+The iPhone 17 Pro simulator on iOS 27.0 reported 50% before and after public brightness writes. Pass `--brightness-readback 50` to verify that this configuration reports the measured value. Confirm actual brightness and its restoration on a physical iPhone.
+
 ## Apple TV Jellyfin playlist Next
 
 Run `run-live-jellyfin-library-browse-search.py` on a dedicated Apple TV simulator with `--tv-playlist-next held` and `--tv-playlist-next rejected`, using a separate result bundle for each run. The stock fixture puts a real 64-second chapter in a movie that appears twice in the same saved playlist. The signed Siri Remote opens the second occurrence, verifies that the original video keeps playing while it inspects Queue, and selects Next in Playback Options. The first Next seeks to the exact chapter on the current source. The second waits for the same session's Stop before opening the actual final playlist member. The rejected command resumes the current video. The fixture reads back both repeated entries and their exact stored order.

@@ -6,6 +6,10 @@ enum PlaybackSurfaceInteraction {
     case videoTap
     case videoDoubleTap(PlaybackSkipDirection)
     case videoSpeedHold(Bool)
+    case brightnessSwipeBegan(UIScreen)
+    case brightnessSwipeMoved(CGFloat)
+    case brightnessSwipeEnded
+    case leavingPicture
     case controls
     case drag(Bool)
 }
@@ -50,6 +54,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
     var allowsAutomaticPictureInPicture = false
     var allowsVideoDoubleTap = false
     var allowsVideoSpeedHold = false
+    var allowsVideoBrightnessSwipe = false
     var onInteraction: ((PlaybackSurfaceInteraction) -> Void)?
     var onDisplayReadiness: ((Bool) -> Void)?
 
@@ -67,6 +72,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         coordinator?.onInteraction = onInteraction
         coordinator?.allowsVideoDoubleTap = allowsVideoDoubleTap
         coordinator?.allowsVideoSpeedHold = allowsVideoSpeedHold
+        coordinator?.allowsVideoBrightnessSwipe = allowsVideoBrightnessSwipe
         if onInteraction != nil { coordinator?.observeInteraction(in: controller.view) }
         controller.delegate = coordinator
         return controller
@@ -81,6 +87,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         context.coordinator.onInteraction = onInteraction
         context.coordinator.allowsVideoDoubleTap = allowsVideoDoubleTap
         context.coordinator.allowsVideoSpeedHold = allowsVideoSpeedHold
+        context.coordinator.allowsVideoBrightnessSwipe = allowsVideoBrightnessSwipe
         context.coordinator.onDisplayReadiness = onDisplayReadiness
         updateController(controller)
         context.coordinator.updateScrubPreview(scrubPreview, onVisible: onScrubPreviewVisible, in: controller)
@@ -120,6 +127,10 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
             didSet { pictureDoubleTap?.isEnabled = allowsVideoDoubleTap }
         }
         var allowsVideoSpeedHold = false
+        var allowsVideoBrightnessSwipe = false
+        private weak var transportPan: UIPanGestureRecognizer?
+        private var brightnessTouch = false
+        private var brightnessDrag = false
         private weak var pictureSpeedHold: UILongPressGestureRecognizer?
         private weak var pictureDoubleTap: UITapGestureRecognizer?
         private var tapStartedOnControl = false
@@ -173,6 +184,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
             pictureDoubleTap = doubleTap
             tap.require(toFail: doubleTap)
             let pan = UIPanGestureRecognizer(target: self, action: #selector(transportDrag))
+            transportPan = pan
             var recognizers: [UIGestureRecognizer] = [tap, doubleTap, pan]
             if UIDevice.current.userInterfaceIdiom == .phone {
                 let speedHold = UILongPressGestureRecognizer(target: self, action: #selector(transportSpeedHold))
@@ -194,7 +206,8 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard gestureRecognizer is UITapGestureRecognizer || gestureRecognizer === pictureSpeedHold else { return true }
+            guard gestureRecognizer is UITapGestureRecognizer || gestureRecognizer === pictureSpeedHold
+                    || gestureRecognizer === transportPan else { return true }
             // A tap on AVKit's public UIKit controls renews the idle window.
             // A tap on the picture can toggle the action rows with the transport.
             var candidate = touch.view
@@ -205,6 +218,17 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
                     break
                 }
                 candidate = view.superview
+            }
+            if gestureRecognizer === transportPan {
+                brightnessTouch = false
+                if allowsVideoBrightnessSwipe, !startsOnControl, !UIAccessibility.isVoiceOverRunning,
+                   let view = transportPan?.view {
+                    let origin = touch.location(in: view)
+                    let insets = view.window?.safeAreaInsets ?? .zero
+                    brightnessTouch = origin.x < view.bounds.midX && origin.y >= max(insets.top, 48)
+                        && origin.y <= view.bounds.height - max(insets.bottom, 48)
+                }
+                return true
             }
             if gestureRecognizer === pictureSpeedHold {
                 return allowsVideoSpeedHold && !startsOnControl && !UIAccessibility.isVoiceOverRunning
@@ -238,8 +262,33 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         }
 
         @objc private func transportDrag(_ pan: UIPanGestureRecognizer) {
-            if pan.state == .began { onInteraction?(.drag(true)) }
-            if pan.state == .ended || pan.state == .cancelled { onInteraction?(.drag(false)) }
+            guard let view = pan.view else { return }
+            let movement = pan.translation(in: view)
+            switch pan.state {
+            case .began:
+                let direction = movement == .zero ? pan.velocity(in: view) : movement
+                if brightnessTouch, allowsVideoBrightnessSwipe, pan.numberOfTouches == 1,
+                   abs(direction.y) > abs(direction.x), let window = view.window, window.isKeyWindow,
+                   let scene = window.windowScene, scene.session.role == .windowApplication,
+                   scene.activationState == .foregroundActive {
+                    brightnessDrag = true
+                    onInteraction?(.brightnessSwipeBegan(scene.screen))
+                } else {
+                    onInteraction?(.drag(true))
+                }
+            case .ended, .cancelled:
+                if brightnessDrag {
+                    brightnessDrag = false
+                    onInteraction?(.brightnessSwipeEnded)
+                } else {
+                    onInteraction?(.drag(false))
+                }
+            default:
+                break
+            }
+            if brightnessDrag, allowsVideoBrightnessSwipe, view.bounds.height > 0 {
+                onInteraction?(.brightnessSwipeMoved(-movement.y / view.bounds.height))
+            }
         }
 
         func observeDisplayReadiness(of controller: AVPlayerViewController, fit: PlaybackVideoFit) {
@@ -265,7 +314,7 @@ struct NativePictureInPictureSurface: UIViewControllerRepresentable {
         }
 
         func playerViewControllerWillStartPictureInPicture(_ controller: AVPlayerViewController) {
-            onInteraction?(.videoSpeedHold(false))
+            onInteraction?(.leavingPicture)
         }
 
         func playerViewControllerDidStopPictureInPicture(_ controller: AVPlayerViewController) {

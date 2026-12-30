@@ -33,6 +33,8 @@ struct MoonfinSettingsView: View {
     @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
     #if os(iOS)
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
+    @AppStorage(IPhonePlaybackBrightnessPreferences.storageKey) private var brightnessSwipeData = Data()
+    @AppStorage(IPhoneBrightnessIndicatorSide.storageKey) private var brightnessIndicatorSide = IPhoneBrightnessIndicatorSide.swipeSide
     @AppStorage(IPhonePlayerButtonPreferences.storageKey) private var iPhonePlayerButtonsData = Data()
     #endif
     @AppStorage(CinemaModePreferences.storageKey) private var cinemaModeData = Data()
@@ -933,6 +935,19 @@ struct MoonfinSettingsView: View {
         }
     }
 
+    private func brightnessSwipePreference(for accountID: String) -> Binding<Bool> {
+        let revision = accounts.activeProfileRevision
+        return Binding {
+            IPhonePlaybackBrightnessPreferences(data: brightnessSwipeData).isEnabled(for: accountID)
+        } set: { enabled in
+            guard accounts.activeProfileRevision == revision, accounts.active?.kind == .jellyfin,
+                  accounts.active?.accountID == accountID, !kidsModePolicy.enabled else { return }
+            var preferences = IPhonePlaybackBrightnessPreferences(data: brightnessSwipeData)
+            preferences.set(enabled, for: accountID)
+            brightnessSwipeData = preferences.data
+        }
+    }
+
     private func videoTimelineSettings(for accountID: String) -> VideoPlaybackTimeSettingsView {
         let revision = accounts.activeProfileRevision
         let context = kidsModePolicy.enabled ? nil : accounts.featureMoonbaseContext(for: accounts.active)
@@ -1012,6 +1027,17 @@ struct MoonfinSettingsView: View {
                     Toggle("OSD Lock Button", isOn: controlsLockPreference(for: profile.accountID))
                         .accessibilityHint("Show a lock button that blocks touch input until long-pressed")
                         .accessibilityIdentifier("settings.playback.controlsLock")
+                    let brightnessSwipe = brightnessSwipePreference(for: profile.accountID)
+                    Toggle("Brightness Swipes", isOn: brightnessSwipe)
+                        .accessibilityHint("Swipe up or down on the left side of the video to adjust screen brightness.")
+                        .accessibilityIdentifier("settings.playback.brightnessSwipe")
+                    if brightnessSwipe.wrappedValue {
+                        Picker("Brightness Indicator", selection: $brightnessIndicatorSide) {
+                            Text("Swipe Side").tag(IPhoneBrightnessIndicatorSide.swipeSide)
+                            Text("Opposite Side").tag(IPhoneBrightnessIndicatorSide.oppositeSide)
+                        }
+                        .accessibilityIdentifier("settings.playback.brightnessIndicator")
+                    }
                 }
                 let choice = pauseDescriptionPreference(for: profile.accountID)
                 Toggle("Show Description on Pause", isOn: choice)
