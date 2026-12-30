@@ -4473,6 +4473,28 @@ final class NativePlayerSession {
         externalSubtitleTracks.first { $0.title == track.title && $0.plexSource?.format == track.plexSource?.format }
     }
 
+    #if os(iOS)
+    func activeIPhoneJellyfinHLSInfoTracks(_ information: PlaybackInformation) -> (audio: Int?, subtitle: Int?) {
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.isMovie, !startsPaused,
+              startedReporting, !isLoading, !isFinished, prompt == nil,
+              !isChangingStreamingQuality, !isSwitchingBurnedSubtitle,
+              let item = player.currentItem, item.status == .readyToPlay, mediaTracks.hasLoadedTracks,
+              audioTracks.count <= 1, let server, let stream, let source = stream.sourceID,
+              source.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              let audio = server.jellyfinCleanHLSAudioTrack(in: stream),
+              information.negotiatedJellyfinAudio == audio else { return (nil, nil) }
+
+        guard let target = iPhonePrimaryTextCaptionTarget, target.item == ObjectIdentifier(item),
+              target.sourceID == source, target.track.isJellyfinExternalSubRip else { return (audio.id, nil) }
+        let subtitles = information.subtitles.filter { $0.id == target.track.id }
+        guard subtitles.count == 1, let subtitle = subtitles.first,
+              subtitle.isExternal == true, subtitle.codec == "SubRip",
+              stream.information?.subtitles.filter({ $0.id == subtitle.id }) == [subtitle]
+        else { return (audio.id, nil) }
+        return (audio.id, subtitle.id)
+    }
+    #endif
+
     private func loadPlaybackInformation(from item: AVPlayerItem, stream: PlaybackServer.Stream, attempt: Int) {
         playbackInformationTask?.cancel()
         let basic = stream.information ?? PlaybackInformation(method: stream.method, streamURL: stream.url, localURL: request.localURL)

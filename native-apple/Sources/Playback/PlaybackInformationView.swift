@@ -59,6 +59,11 @@ struct PlaybackInformationView: View {
 
     @ViewBuilder
     private func informationSections(_ information: PlaybackInformation) -> some View {
+        #if os(iOS)
+        let active = session.activeIPhoneJellyfinHLSInfoTracks(information)
+        #else
+        let active: (audio: Int?, subtitle: Int?) = (nil, nil)
+        #endif
         Section("Playback") {
             let live = currentLiveDetails
             row("Channel", live?.channel, id: "channel")
@@ -84,7 +89,7 @@ struct PlaybackInformationView: View {
         if !information.sourceAudio.isEmpty {
             Section("Audio") {
                 ForEach(information.sourceAudio) { track in
-                    trackRow(track)
+                    trackRow(track, selected: track.id == active.audio)
                 }
             }
         }
@@ -92,7 +97,7 @@ struct PlaybackInformationView: View {
         if !information.subtitles.isEmpty {
             Section("Subtitles") {
                 ForEach(information.subtitles) { track in
-                    trackRow(track)
+                    trackRow(track, selected: track.id == active.subtitle)
                 }
             }
         }
@@ -215,22 +220,41 @@ struct PlaybackInformationView: View {
         }
     }
 
-    private func trackRow(_ track: PlaybackInformation.Track) -> some View {
+    @ViewBuilder
+    private func trackRow(_ track: PlaybackInformation.Track, selected: Bool) -> some View {
         let language = track.language.map { Locale.current.localizedString(forLanguageCode: $0) ?? $0 }
         let channels = track.channels.map { String(localized: "\($0) channels") }
         let forced = track.isForced ? String(localized: "Forced") : nil
-        let subtitle = [track.title == nil ? nil : track.codec, language, channels, forced].compactMap { $0 }
-        return VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: track.title ?? track.codec ?? String(localized: "Track \(track.id)"))
-            if !subtitle.isEmpty {
-                Text(verbatim: subtitle.joined(separator: " · "))
+        let selectedSubtitleTitle = selected && track.kind == .subtitle ? track.displayTitle : nil
+        let title = selectedSubtitleTitle ?? track.title ?? track.codec ?? String(localized: "Track \(track.id)")
+        let details = selectedSubtitleTitle == nil
+            ? [track.title == nil ? nil : track.codec, language, channels, forced].compactMap { $0 } : []
+        let content = VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: title)
+            if !details.isEmpty {
+                Text(verbatim: details.joined(separator: " · "))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
         }
-        #if os(tvOS)
-        .focusable(isTVContentTab || (isJellyfin && session.request.isLive))
-        #endif
+        if selected {
+            HStack(spacing: 12) {
+                content
+                Spacer(minLength: 0)
+                Label("Selected", systemImage: "checkmark")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.tint)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: ([title] + details).joined(separator: ", ")))
+            .accessibilityValue(Text("Selected"))
+            .accessibilityIdentifier(track.kind == .audio ? "playback.information.activeAudio" : "playback.information.activeSubtitle")
+        } else {
+            content
+            #if os(tvOS)
+                .focusable(isTVContentTab || (isJellyfin && session.request.isLive))
+            #endif
+        }
     }
 
     private func bitrate(_ value: Int?) -> String? {

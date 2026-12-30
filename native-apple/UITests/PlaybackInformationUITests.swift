@@ -8942,6 +8942,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         continueAfterFailure = false
         let activeSRT = environment["MOONFIN_IPHONE_JELLYFIN_HLS_SRT"] == "1"
+        let verifiesInfo = environment["MOONFIN_IPHONE_HLS_INFO_ACTIVE_TRACKS"] == "1"
         let activePGS = environment["MOONFIN_IPHONE_JELLYFIN_HLS_PGS"] == "1"
         let manualPick = environment["MOONFIN_IPHONE_HLS_MANUAL_EPISODE"] == "1"
         let autoplay = environment["MOONFIN_IPHONE_HLS_TERMINAL_AUTOPLAY"] == "1"
@@ -9141,6 +9142,55 @@ final class PlaybackInformationUITests: XCTestCase {
         let pausedTicks = try XCTUnwrap(paused.events.last {
             $0.event == "progress" && $0.paused == true && exact($0, in: original)
         }?.ticks)
+        // Pinned playback_info_sections_test.dart associates the rows with the selected source indices.
+        func checkInfo(audio language: String, subtitle: Receipt.Caption?, stage: String) async throws {
+            let relevant = Set(["negotiate", "edl", "subtitle", "start", "stop", "encoderRelease"])
+            let before = try await receipt().events.filter { relevant.contains($0.event) }.map { $0.event }
+            let info = app.buttons["playback.information.open"].firstMatch
+            reveal(info, message: "Open Info from the same native player at \(stage).")
+            tap(info.frame, in: app)
+            let sheet = app.navigationBars["Playback Info"]
+            XCTAssertTrue(sheet.waitForExistence(timeout: 8))
+
+            let selectedAudio = app.descendants(matching: .any)["playback.information.activeAudio"].firstMatch
+            for _ in 0..<4 where !selectedAudio.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(selectedAudio.isHittable, "Info must identify the authorized current source audio: \(stage).")
+            XCTAssertTrue(selectedAudio.label.hasPrefix("\(language) Signal"))
+            XCTAssertEqual(selectedAudio.value as? String, "Selected")
+            let other = language == "English" ? "Japanese" : "English"
+            let otherTrack = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label CONTAINS[c] %@", "\(other) Signal")).firstMatch
+            let lower = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            let upper = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.57))
+            for _ in 0..<3 where !otherTrack.exists {
+                if language == "English" { lower.press(forDuration: 0.04, thenDragTo: upper) }
+                else { upper.press(forDuration: 0.04, thenDragTo: lower) }
+            }
+            XCTAssertTrue(otherTrack.exists, "Available audio remains listed. \(app.debugDescription)")
+
+            let selectedSubtitle = app.descendants(matching: .any)["playback.information.activeSubtitle"].firstMatch
+            if let subtitle {
+                for _ in 0..<4 where !selectedSubtitle.isHittable { app.swipeUp(velocity: .slow) }
+                XCTAssertTrue(selectedSubtitle.isHittable, "Info must identify the currently loaded authorized sidecar.")
+                XCTAssertTrue(selectedSubtitle.label.hasPrefix(subtitle.name))
+                XCTAssertEqual(selectedSubtitle.value as? String, "Selected")
+            } else {
+                let available = app.descendants(matching: .any).matching(NSPredicate(
+                    format: "label CONTAINS[c] %@", "SubRip")).firstMatch
+                for _ in 0..<4 where !available.isHittable { lower.press(forDuration: 0.04, thenDragTo: upper) }
+                XCTAssertTrue(available.exists, "Off leaves the catalogued subtitle in the source list. \(app.debugDescription)")
+                XCTAssertFalse(selectedSubtitle.exists, "Off leaves no selected subtitle badge.")
+            }
+            attach(app.screenshot(), named: "iPhone Jellyfin Playback Info \(stage)")
+            let done = app.buttons["Done"].firstMatch
+            XCTAssertTrue(done.exists && done.isHittable)
+            done.tap()
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 7))
+            let after = try await receipt().events.filter { relevant.contains($0.event) }.map { $0.event }
+            XCTAssertEqual(after, before, "Opening Info must not fetch or change playback material.")
+        }
+        if verifiesInfo { try await checkInfo(audio: "English", subtitle: nil, stage: "original Off") }
+
         let captions = app.buttons["playback.externalSubtitles"].firstMatch
         let caption = activeSRT ? try XCTUnwrap(playing.caption) : nil
         let bitmap = activePGS ? try XCTUnwrap(playing.bitmap) : nil
@@ -9187,6 +9237,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(captions.value as? String, "Off")
         }
 
+        if verifiesInfo { try await checkInfo(audio: "English", subtitle: try XCTUnwrap(caption), stage: "original SubRip") }
         let audio = app.buttons["playback.audioTracks"].firstMatch
         if activePGS {
             reveal(audio, message: "The native Audio menu must expose the indexed HLS audio while the exact embedded PGS is active.")
@@ -9269,6 +9320,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(replacementPlaylists.isEmpty)
             XCTAssertTrue(replacementPlaylists.allSatisfy { $0.subtitleIndex == "-1" && $0.audioGroups <= 1 })
             try await checkActiveCue(at: "Japanese replacement pause")
+            if verifiesInfo {
+                try await checkInfo(audio: "Japanese", subtitle: try XCTUnwrap(caption), stage: "replacement SubRip")
+            }
         }
 
         reveal(audio, message: "The native Audio menu remains available on the retained stream.")
@@ -9610,6 +9664,14 @@ final class PlaybackInformationUITests: XCTestCase {
         toggleTransport(from: pause, to: resume)
         let heldAgain = try await wait("The exact continued stream pauses before Close.") {
             $0.events.dropFirst(beforeResume).contains { $0.event == "progress" && $0.paused == true && exact($0, in: active) }
+        }
+        if verifiesInfo {
+            reveal(captions, message: "Toggle Off on the retained Japanese session.")
+            tap(captions.frame, in: app)
+            let off = app.buttons["Off"].firstMatch
+            XCTAssertTrue(off.waitForExistence(timeout: 7) && off.isHittable)
+            off.tap()
+            try await checkInfo(audio: "Japanese", subtitle: nil, stage: "replacement Off")
         }
         let beforeClose = heldAgain.events.count
         await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true, scrollsToReturnedTitle: true)
