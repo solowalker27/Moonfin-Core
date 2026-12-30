@@ -51,14 +51,14 @@ def group_rows(client):
             for row in client.request("/SyncPlay/List")}
 
 
-def stock(cleanup, viewer_name=VIEWER, first_track_duration=150):
+def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_track_duration=150):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-syncplay-album-")))
     album_folder = root / "media" / ARTIST / ALBUM
     album_folder.mkdir(parents=True)
     (root / "config").mkdir()
     (root / "cache").mkdir()
     for number, (title, frequency) in enumerate(zip(TRACKS, (433, 509, 613)), start=1):
-        duration = first_track_duration if number == 1 else 150
+        duration = first_track_duration if number == 1 else remaining_track_duration
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                         f"sine=frequency={frequency}:duration={duration}", "-metadata", f"title={title}",
                         "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",

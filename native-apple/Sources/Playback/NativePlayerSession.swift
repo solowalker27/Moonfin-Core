@@ -129,7 +129,8 @@ final class NativePlayerSession {
                                     jellyfinPrimarySubtitle: finishedJellyfinPrimarySubtitle,
                                     jellyfinEmbeddedTracks: finishedJellyfinEmbeddedTracks,
                                     jellyfinHLSAudio: finishedJellyfinHLSAudio,
-                                    jellyfinHLSExternalSubRip: finishedJellyfinHLSExternalSubRip)
+                                    jellyfinHLSExternalSubRip: finishedJellyfinHLSExternalSubRip,
+                                    finishedExactJellyfinMusicDirectPlay: finishedExactJellyfinMusicDirectPlay)
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -293,6 +294,18 @@ final class NativePlayerSession {
         #endif
         return player.currentItem?.presentationSize ?? .zero
     }
+
+    #if os(tvOS)
+    var isExactJellyfinMusicDirectPlay: Bool {
+        guard request.isAudio, !request.isAudiobook, !request.isLive, !startsPaused,
+              request.serverKind == .jellyfin, request.localURL == nil, !request.authorization.isEmpty,
+              player.currentItem?.status == .readyToPlay, let origin = request.serverURL, let stream,
+              stream.method == "DirectPlay", !stream.usesServerEncoder, stream.liveStreamID == nil,
+              let sourceID = stream.sourceID, !sourceID.isEmpty, stream.sessionID?.isEmpty == false,
+              PlaybackHTTP.sameOrigin(origin, stream.url) else { return false }
+        return sourceID.caseInsensitiveCompare(request.mediaSourceID ?? request.itemID) == .orderedSame
+    }
+    #endif
 
     var offersStreamingQuality: Bool {
         guard request.serverKind == .jellyfin || request.serverKind == .emby,
@@ -512,6 +525,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var finishedJellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var finishedJellyfinHLSAudio: PlaybackEpisodeTrackIdentity?
     @ObservationIgnored private var finishedJellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity?
+    @ObservationIgnored private(set) var finishedExactJellyfinMusicDirectPlay = false
     #if os(iOS) || os(tvOS)
     @ObservationIgnored private var chosenJellyfinHLSAudio: (session: String, track: PlaybackEpisodeTrackIdentity, captionsOff: Bool)?
     #endif
@@ -2452,6 +2466,7 @@ final class NativePlayerSession {
         finishedJellyfinEmbeddedTracks = nil
         finishedJellyfinHLSAudio = nil
         finishedJellyfinHLSExternalSubRip = nil
+        finishedExactJellyfinMusicDirectPlay = false
         #if os(iOS) || os(tvOS)
         chosenJellyfinHLSAudio = nil
         #endif
@@ -5421,6 +5436,9 @@ final class NativePlayerSession {
                 finishedPlexNextUpTracks = tracks.isEmpty ? nil : tracks
             }
         }
+        #if os(tvOS)
+        finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting && isExactJellyfinMusicDirectPlay
+        #endif
         isFinished = true
         nextUpWindow = .outside
         liveTVTimeShift = nil

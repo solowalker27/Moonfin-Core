@@ -112,6 +112,7 @@ struct PlaybackFinishReport {
     var jellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection? = nil
     var jellyfinHLSAudio: PlaybackEpisodeTrackIdentity? = nil
     var jellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity? = nil
+    var finishedExactJellyfinMusicDirectPlay = false
 
     func tracks(matching file: PlexDirectEpisodeFile?) -> PlaybackEpisodeTrackSelection? {
         guard let file, file == plexFile else { return nil }
@@ -163,6 +164,18 @@ struct PlaybackQueue {
             self.playbackID = playbackID
             self.itemID = itemID
             self.occurrenceID = occurrenceID
+        }
+    }
+
+    enum AlbumRepeatMode {
+        case off, all, one
+
+        var next: Self {
+            switch self {
+            case .off: .all
+            case .all: .one
+            case .one: .off
+            }
         }
     }
 
@@ -413,6 +426,26 @@ struct PlaybackQueue {
         isFinished = true
         return true
     }
+
+    #if os(tvOS)
+    func albumRepeatOccurrence(_ mode: AlbumRepeatMode) -> UUID? {
+        albumRepeatIndex(mode).map { items[$0].id }
+    }
+
+    mutating func playAlbumRepeat(_ mode: AlbumRepeatMode, matching id: UUID) {
+        guard isFinished, let index = albumRepeatIndex(mode), items[index].id == id else { return }
+        position = index
+        restartCurrent()
+    }
+
+    private func albumRepeatIndex(_ mode: AlbumRepeatMode) -> Int? {
+        switch mode {
+        case .off: nil
+        case .all: items.indices.contains(position + 1) ? position + 1 : items.startIndex
+        case .one: position
+        }
+    }
+    #endif
 
     @discardableResult
     mutating func advanceCinemaPreroll(playbackID: UUID) -> Bool {

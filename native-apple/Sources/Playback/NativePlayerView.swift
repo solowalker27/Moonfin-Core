@@ -221,6 +221,25 @@ struct NativePlayerView: View {
         .allowsHitTesting(false)
     }
 
+    private var allowsReplayAfterCompletion: Bool {
+        !session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off
+    }
+
+    private func tvAlbumRepeatButton(_ mode: Binding<PlaybackQueue.AlbumRepeatMode>) -> some View {
+        let value: LocalizedStringKey
+        let image: String
+        switch mode.wrappedValue {
+        case .off: (value, image) = ("Off", "repeat")
+        case .all: (value, image) = ("All", "repeat.circle.fill")
+        case .one: (value, image) = ("One", "repeat.1")
+        }
+        return Button("Repeat", systemImage: image) { mode.wrappedValue = mode.wrappedValue.next }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .accessibilityValue(Text(value))
+            .accessibilityIdentifier("playback.music.repeat")
+    }
+
     private var canOpenTVAlbumGroup: Bool {
         syncPlayAlbumActions?.isQueueLoaded == true && showsJellyfinMusicNowPlaying && session.isReadyForSyncPlay
     }
@@ -373,6 +392,7 @@ struct NativePlayerView: View {
     let albumBrowsing: AlbumBrowsingPlaybackActions?
     let albumBrowsingPlaybackID: UUID?
     let onOpenMusicLyrics: (() -> Void)?
+    let albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
 
     init(
         request: PlaybackRequest,
@@ -419,7 +439,8 @@ struct NativePlayerView: View {
         syncPlayAlbumActions: SyncPlayAlbumActions? = nil,
         albumBrowsing: AlbumBrowsingPlaybackActions? = nil,
         albumBrowsingPlaybackID: UUID? = nil,
-        onOpenMusicLyrics: (() -> Void)? = nil
+        onOpenMusicLyrics: (() -> Void)? = nil,
+        albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -477,6 +498,7 @@ struct NativePlayerView: View {
         self.albumBrowsing = albumBrowsing
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
         self.onOpenMusicLyrics = onOpenMusicLyrics
+        self.albumRepeat = albumRepeat
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -892,14 +914,11 @@ struct NativePlayerView: View {
                 } else {
                     VStack(spacing: 16) {
                         Text(session.request.title).font(.headline)
-                        Button("Play Again", systemImage: "arrow.counterclockwise") {
-                            if let onReplay {
-                                onReplay()
-                            } else {
-                                Task { await session.replay() }
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
+                        #if os(tvOS)
+                        if allowsReplayAfterCompletion { replayButton }
+                        #else
+                        replayButton
+                        #endif
                     }
                     .padding()
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
@@ -1113,6 +1132,11 @@ struct NativePlayerView: View {
             #endif
 
             let trailingActions = HStack {
+                #if os(tvOS)
+                if let albumRepeat, showsJellyfinMusicNowPlaying, session.isExactJellyfinMusicDirectPlay {
+                    tvAlbumRepeatButton(albumRepeat)
+                }
+                #endif
                 if onShowQueue != nil, !usesTVPlaylistQueue {
                     Button("Playback Queue", systemImage: "list.bullet.rectangle") {
                         openPlaybackQueue(confirmingJellyfinStop: requiresCollectionAudioQueueStop && usesNativeMusicLyrics)
@@ -2293,6 +2317,20 @@ struct NativePlayerView: View {
         #else
         false
         #endif
+    }
+
+    private var replayButton: some View {
+        Button("Play Again", systemImage: "arrow.counterclockwise") {
+            #if os(tvOS)
+            guard allowsReplayAfterCompletion else { return }
+            #endif
+            if let onReplay {
+                onReplay()
+            } else {
+                Task { await session.replay() }
+            }
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     private func openPlaybackQueue(confirmingJellyfinStop: Bool) {

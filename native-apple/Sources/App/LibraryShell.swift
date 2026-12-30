@@ -464,7 +464,10 @@ struct MoonfinLibraryShell: View {
                 .accessibilityHidden(blocksBrowsing)
             if let playback, let album {
                 queuePlayer(for: playback, onClose: dismissTVPlayback, albumBrowsing: .init(
-                    scope: album, authorizes: { authorizesTVAlbumBrowsing(album) }
+                    scope: album, authorizes: { authorizesTVAlbumBrowsing(album) }, allowsRepeat: {
+                        playback.containerKind == .album && playback.syncPlay == nil && playback.watchParty == nil
+                            && syncPlay?.group == nil
+                    }
                 ))
                 .id(album.presentationID)
                 .environment(\.colorScheme, .dark)
