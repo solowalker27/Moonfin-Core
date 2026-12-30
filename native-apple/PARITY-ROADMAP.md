@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**46 of 75 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**47 of 76 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 8 | 0 | 3 | 2 |
-| iPhone and shared catalog | 13 | 0 | 4 | 1 |
+| iPhone and shared catalog | 13 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 15 | 2 | 3 | 1 |
+| Apple TV | 16 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **46** | **2** | **20** | **7** |
+| **Total** | **47** | **2** | **20** | **7** |
 
-**Active work** covers Apple TV Playback Info and Discover Browse filters. The next iPhone Music gap is being audited.
+**Active work** covers Apple TV Playback Info and iPhone standalone song playback while browsing. The next iPhone Discover gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -65,6 +65,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Artist Play** | iPhone plays only the artist’s exact authorized track credits and keeps that queue available while browsing. |
 | Complete | **Discover Browse filters** | iPhone Seerr Movie and TV Show shortcuts offer status and alphabet filters while preserving the server filters. |
 | Complete | **Artist Shuffle** | iPhone shuffles the exact authorized credited tracks and keeps the chosen order while browsing. |
+| In progress | **Standalone songs while browsing** | Verify the exact authorized Music-library song, retained iPhone session, and native mini-player Stop. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -102,7 +103,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Calendar Go to Series** | Native Siri action opens the exact authorized Series, with same-release focus on Menu and inline refusal. |
 | Complete | **Artist Play** | Exact credited tracks from Apple TV Artist Details, with the same session in native Now Playing and exact Siri return. |
 | Complete | **Artist Shuffle** | Native Siri Shuffle preserves the exact credited tracks, the same queue while browsing, and return focus. |
-| In progress | **Discover Browse filters** | Verify status and alphabet choices, filtered pagination, and exact Siri return for Seerr’s Movie and TV Show shortcuts. |
+| Complete | **Discover Browse filters** | Native Siri status and alphabet filters, bounded pagination, and exact return for Seerr Movie and TV Show shortcuts. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Player focus after overlays** | Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -193,7 +194,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
-- Jellyfin-connected iPhone Seerr Movie and TV Show shortcuts include availability and alphabet filtering.
+- Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
 - iPhone Agenda adds and removes reminders directly on eligible release rows.
 - Apple TV Agenda offers Go to Series with exact authorization and Siri return focus.
