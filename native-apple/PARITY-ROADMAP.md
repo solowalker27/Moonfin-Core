@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**79 of 108 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**81 of 108 work packages complete. 27 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 19 | 1 | 3 | 2 |
-| iPhone and shared catalog | 25 | 2 | 3 | 1 |
+| iPhone and shared catalog | 27 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 25 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **79** | **3** | **19** | **7** |
+| **Total** | **81** | **1** | **19** | **7** |
 
-**Active work** covers iPhone Recap, Preview and Commercial, iPhone private playlist moves, and People sort persistence.
+**Active work** covers iPhone Recap, Preview and Commercial. Playlist filtering and the next Apple TV user-facing workflow are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -78,9 +78,9 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Home activity pair order** | iPhone Jellyfin syncs owned Continue Watching and Next Up ranks with Moonbase, preserving a merged block or separate shelves. |
 | Complete | **Home companion layout synchronization** | Owned iPhone Jellyfin Moonbase layouts support mixed and built-in order, split or merged activity, visibility, and deliberate order conflict resolution. |
 | Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
-| In progress | **Private playlist moves in Details** | Offer exact adjacent Move Up and Move Down for eligible iPhone Jellyfin owned playlists, sharing the safe Edit path. |
-| In progress | **People sort across visits** | Retain the chosen sort across native Jellyfin People pages on iPhone and Apple TV. |
-| Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining entry points and finish reviews, filters and provider-specific discovery actions. |
+| Complete | **Private playlist moves in Details** | Eligible iPhone Jellyfin owned playlists support exact Move Up and Move Down in Details and Edit with visibility and stale-order checks. |
+| Complete | **People sort across visits** | iPhone and Apple TV retain local Jellyfin People sorting per server and viewer, with Alphabetical as the default. |
+| Planned | **Remaining catalog and title actions** | Finish playlist drag and filters, cross-device People sort, reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
@@ -225,9 +225,9 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
 - Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing on eligible roots. Apple TV supports exact folder ancestor jumps.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
-- Private playlist creation and edits, exact duplicate entries, ordered Series additions and collection actions where authorized.
+- Private playlist edits include exact adjacent iPhone moves in Details and Edit, ordered Series additions and authorized collection actions.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
-- iPhone and Apple TV Jellyfin People filmography shows typed credits, exact roles and release sorting, with native return focus.
+- iPhone and Apple TV Jellyfin People filmography shows typed credits, exact roles and per-viewer local sorting with native return focus.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
