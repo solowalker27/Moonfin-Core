@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**107 of 136 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**108 of 137 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 25 | 1 | 3 | 2 |
 | iPhone and shared catalog | 35 | 0 | 3 | 1 |
-| iPhone and shared personal features | 4 | 0 | 2 | 1 |
+| iPhone and shared personal features | 4 | 1 | 2 | 1 |
 | Apple TV | 29 | 0 | 3 | 1 |
-| iPad | 10 | 1 | 3 | 2 |
+| iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **107** | **2** | **19** | **8** |
+| **Total** | **108** | **2** | **19** | **8** |
 
-**Active work** covers iPhone Credits Next Up track continuity and iPad saved show playback and season management. The Jellyfin Books series contract is being audited.
+**Active work** covers iPhone Credits Next Up track continuity and Jellyfin Books series browsing. The next Apple TV navigation or playback feature is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -116,6 +116,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Reading and audiobooks foundations** | Local and supported server reader formats, bookmarks and reading progress, and audiobook chapters, bookmarks and playback controls. |
 | Complete | **Games and personal activity foundations** | Authenticated Games and RomM catalogs, supported cores and saves, and Jellyfin achievement, recap and personal statistics views. |
 | Complete | **Appearance and family settings** | Theme and artwork controls, Kids Mode and profile-aware screensavers, and bundled language support. |
+| In progress | **Jellyfin Books series browsing** | Group authorized issues by series and offer viewer-scoped folder grouping on iPhone. |
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
@@ -176,7 +177,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Wide Guide programme preview** | The wide iPad Jellyfin Guide shows the exact airing and keeps its selection, filter and window through rotation and Details Back. |
 | Complete | **Inline Agenda reminders** | Schedule or remove the exact owned Jellyfin release reminder in both iPad Agenda layouts, retaining the selected release and period. |
 | Complete | **Saved Episode Details on iPad** | iPad Jellyfin opens the exact saved episode’s Details offline and returns to the same season across rotation. |
-| In progress | **Saved show playback and season management** | Start the exact next unwatched episode from a saved season and remove only the selected season after confirmation on iPad. |
+| Complete | **Saved show playback and season management** | iPad plays the exact next unwatched local episode from a saved season and removes only the selected season and captions after confirmation. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish additional Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -285,7 +286,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
-- iPad launches on iOS 27. Calendar, Movie Quick Look, Appearance, Guide and saved Episode Details retain their state across rotation.
+- iPad launches on iOS 27. Calendar, Movie Quick Look, Appearance, Guide and saved episodes retain their state across rotation. Downloads supports local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links.
 - Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
