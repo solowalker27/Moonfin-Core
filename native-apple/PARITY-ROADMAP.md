@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**69 of 99 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**70 of 99 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 16 | 1 | 3 | 2 |
-| iPhone and shared catalog | 21 | 1 | 4 | 1 |
+| iPhone and shared catalog | 22 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 22 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **69** | **3** | **20** | **7** |
+| **Total** | **70** | **2** | **20** | **7** |
 
-**Active work** covers iPhone WebVTT with explicit AAC, Apple TV transport for encoded Jellyfin albums, and iPhone Home shelf visibility import.
+**Active work** covers iPhone WebVTT with explicit AAC and Apple TV transport for encoded Jellyfin albums. Home visibility publishing is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -70,8 +70,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover, Requests and Calendar foundations** | Authorized Seerr account, core browsing, requests, watchlists and issues, and Calendar artwork, filters and reminders. |
 | Complete | **Favorite Home shelves in companion layouts** | Jellyfin iPhone profiles import and publish the order of Favorite Movies, Favorite Shows and a linked custom row through Moonbase. |
 | Complete | **Built-in-only Home layouts** | Jellyfin iPhone imports and publishes the exact order of supported built-in shelves in an owned Moonbase mobile profile with independent rows. |
-| In progress | **Import Home shelf visibility** | Apply the visibility of supported shelves in an owned Moonbase mobile layout while preserving local values for omitted rows. |
-| Planned | **Home companion layout synchronization** | Finish omitted local rows, merged activity pairs and remaining conflict cases. |
+| Complete | **Import Home shelf visibility** | iPhone Jellyfin imports present visibility values for supported shelves from an owned Moonbase profile, preserving the local order and omitted rows. |
+| Planned | **Home companion layout synchronization** | Finish shelf visibility publishing, merged activity pairs and remaining conflict cases. |
 | Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
 | Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish persistent People sort preferences, reviews, filters and provider-specific discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
@@ -210,7 +210,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Classic, Modern and Carousel Home, Media Bar, row visibility, customization, and authorized activity shelves.
 - iPhone Jellyfin profiles can independently hide Home descriptions, watch progress and Favorite Shows unwatched counts.
-- iPhone Jellyfin syncs Moonbase order for supported built-in shelves and for favorites alongside a linked custom row.
+- iPhone Jellyfin syncs supported Moonbase Home order and imports shelf visibility from owned profiles.
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
