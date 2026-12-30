@@ -7,6 +7,20 @@ enum SeerrRequestFilter: String, CaseIterable, Identifiable {
     var title: String { rawValue.capitalized }
 }
 
+enum SeerrRequestSort: String, CaseIterable, Identifiable {
+    case newest = "added"
+    case lastModified = "modified"
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .newest: LocalizedStringResource("Newest")
+        case .lastModified: LocalizedStringResource("Last Modified")
+        }
+    }
+}
+
 enum SeerrRequestAction: String, Identifiable {
     case approve, decline, retry, cancel
 

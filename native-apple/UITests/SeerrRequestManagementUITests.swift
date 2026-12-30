@@ -2,6 +2,127 @@ import XCTest
 
 #if os(iOS)
 final class SeerrRequestManagementUITests: XCTestCase {
+    // Pinned Seerr Requests offers Newest and Last Modified within the same requester and status scope.
+    @MainActor
+    func testOwnedRequestsSortAndIgnoreLatePaginationFromThePreviousOrder() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_SORT_FIXTURE"] == "1",
+              let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"],
+              let origin = URL(string: address), origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run the signed iPhone request sort companion-contract fixture.")
+        }
+
+        struct Receipt: Decodable {
+            struct Query: Decodable, Equatable { let sort: String; let filter: String; let skip: Int; let requester: Int }
+            let queries: [Query]
+            let held: Bool
+            let settled: Bool
+            let unauthorized: Int
+            let peerTitleReads: Int
+            let writes: Int
+            let playback: Int
+        }
+
+        func fixture(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/request-sort/" + action))
+            request.setValue("MediaBrowser Token=\"fixture-viewer\"", forHTTPHeaderField: "Authorization")
+            if action == "release" { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func until(_ complete: (Receipt) -> Bool) async throws -> Receipt {
+            var receipt = try await fixture()
+            for _ in 0..<28 where !complete(receipt) {
+                try await Task.sleep(for: .milliseconds(250))
+                receipt = try await fixture()
+            }
+            XCTAssertTrue(complete(receipt))
+            return receipt
+        }
+
+        let app = try openRequests(username: "viewer")
+        defer { app.terminate() }
+        let sort = app.buttons["seerr.requests.sort"]
+        let status = app.buttons["seerr.requests.filter"]
+        let more = app.buttons["seerr.requests.more"]
+
+        func row(_ id: Int) -> XCUIElement { app.buttons["seerr.requests.row.\(id)"] }
+        func ordered(_ ids: [Int], file: StaticString = #filePath, line: UInt = #line) {
+            let rows = ids.map(row)
+            for item in rows {
+                XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            }
+            XCTAssertTrue(zip(rows, rows.dropFirst()).allSatisfy { $0.frame.minY < $1.frame.minY },
+                          app.debugDescription, file: file, line: line)
+        }
+        func selectSort(_ title: String) {
+            XCTAssertTrue(sort.waitForExistence(timeout: 8), app.debugDescription)
+            sort.tap()
+            let option = app.buttons[title].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 8), app.debugDescription)
+            option.tap()
+        }
+
+        XCTAssertTrue(sort.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(sort.label.contains("Newest"), sort.label)
+        ordered([601, 606])
+        selectFilter("Pending", in: app)
+        ordered([601, 602])
+        XCTAssertFalse(row(606).exists)
+        XCTAssertTrue(more.waitForExistence(timeout: 8), app.debugDescription)
+        more.tap()
+        _ = try await until { $0.held }
+
+        selectSort("Last Modified")
+        ordered([605, 604])
+        XCTAssertTrue(status.label.contains("Pending"))
+        XCTAssertTrue(sort.label.contains("Last Modified"))
+        XCTAssertFalse(row(603).exists)
+        _ = try await fixture("release")
+        _ = try await until { $0.settled }
+        ordered([605, 604])
+        XCTAssertFalse(row(603).exists)
+        XCTAssertTrue(more.waitForExistence(timeout: 8), app.debugDescription)
+        more.tap()
+        ordered([605, 604, 603, 602])
+        XCTAssertFalse(row(601).exists)
+        XCTAssertFalse(row(699).exists)
+
+        row(603).tap()
+        XCTAssertTrue(app.navigationBars["Request Details"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Crossed Request Three"].exists)
+        backToRequests(in: app)
+        ordered([605, 604, 603, 602])
+        XCTAssertTrue(status.label.contains("Pending"))
+        XCTAssertTrue(sort.label.contains("Last Modified"))
+
+        var peer = URLRequest(url: origin.appending(path: "Moonfin/Seerr/Api/request").appending(queryItems: [
+            .init(name: "skip", value: "0"), .init(name: "take", value: "25"), .init(name: "sort", value: "modified"),
+            .init(name: "filter", value: "pending"), .init(name: "requestedBy", value: "88"),
+        ]))
+        peer.setValue("MediaBrowser Token=\"fixture-viewer\"", forHTTPHeaderField: "Authorization")
+        let (_, denied) = try await URLSession.shared.data(for: peer)
+        XCTAssertEqual((denied as? HTTPURLResponse)?.statusCode, 403)
+
+        selectSort("Newest")
+        ordered([601, 602])
+        XCTAssertTrue(status.label.contains("Pending"))
+        let final = try await fixture()
+        XCTAssertEqual(final.queries, [
+            .init(sort: "added", filter: "all", skip: 0, requester: 42),
+            .init(sort: "added", filter: "pending", skip: 0, requester: 42),
+            .init(sort: "added", filter: "pending", skip: 2, requester: 42),
+            .init(sort: "modified", filter: "pending", skip: 0, requester: 42),
+            .init(sort: "modified", filter: "pending", skip: 2, requester: 42),
+            .init(sort: "added", filter: "pending", skip: 0, requester: 42),
+        ])
+        XCTAssertEqual(final.unauthorized, 1)
+        XCTAssertEqual(final.peerTitleReads, 0)
+        XCTAssertEqual(final.writes, 0)
+        XCTAssertEqual(final.playback, 0)
+    }
+
     @MainActor
     func testManagerPagesFiltersAndSafelyApprovesDeclinesAndRetries() throws {
         let app = try openRequests(username: "manager")

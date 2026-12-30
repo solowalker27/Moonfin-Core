@@ -84,7 +84,8 @@ struct SeerrDiscoverShortcutsView: View {
                                        navigation: .init(client: access.client, user: access.user, watchlist: watchlist),
                                        isCurrent: { isCurrent })
             case .requests:
-                SeerrRequestsView(client: access.client, initialUser: access.user, watchlist: watchlist)
+                SeerrRequestsView(client: access.client, initialUser: access.user, watchlist: watchlist,
+                                  isCurrent: { isCurrent })
             case .issues:
                 if access.user.canAccessIssues { SeerrIssuesView(client: access.client, user: access.user) }
             }

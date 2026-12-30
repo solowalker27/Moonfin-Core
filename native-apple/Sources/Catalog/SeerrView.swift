@@ -45,7 +45,8 @@ struct SeerrView: View {
                         }
                         ToolbarItem {
                             NavigationLink {
-                                SeerrRequestsView(client: client, initialUser: issueUser, watchlist: watchlist)
+                                SeerrRequestsView(client: client, initialUser: issueUser, watchlist: watchlist,
+                                                  isCurrent: { accountIsCurrent() && canAccessSeerr })
                             } label: {
                                 Label("Requests", systemImage: "list.bullet")
                             }

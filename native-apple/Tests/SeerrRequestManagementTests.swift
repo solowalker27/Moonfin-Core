@@ -33,6 +33,20 @@ final class SeerrRequestManagementTests: XCTestCase {
         XCTAssertEqual(query(unscoped)["skip"], "0")
     }
 
+    // Flutter SeerrRequestsViewModel uses the same server sort on the first page and every continuation.
+    func testOwnedLastModifiedRequestsKeepTheSelectedStatusAndRawOffset() throws {
+        let member = try user(id: 42, permissions: 32)
+        for offset in [0, 2, 5] {
+            let request = try client.request(.managedRequests(offset: offset, filter: .pending,
+                                                              requestedBy: member.requestOwnerScope, sort: .lastModified))
+            XCTAssertEqual(request.url?.path, "/moonbox/Moonfin/Seerr/Api/request")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertEqual(query(request), ["skip": String(offset), "take": "25", "sort": "modified",
+                                            "requestedBy": "42", "filter": "pending"])
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("server-token") == true)
+        }
+    }
+
     // Flutter request-list actions and title-detail cancellation use the account's actual permissions.
     func testPendingCancellationIsOwnerScopedAndAdministrationRequiresEntitlement() throws {
         let owner = try user(id: 42, permissions: 32)

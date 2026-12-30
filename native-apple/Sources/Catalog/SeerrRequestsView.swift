@@ -4,9 +4,11 @@ struct SeerrRequestsView: View {
     let client: SeerrClient
     let initialUser: SeerrIssueUser?
     let watchlist: SeerrWatchlistState
+    var isCurrent: @MainActor () -> Bool = { true }
 
     @State private var user: SeerrIssueUser?
     @State private var filter = SeerrRequestFilter.all
+    @State private var sort = SeerrRequestSort.newest
     @State private var results = SeerrRequestResults()
     @State private var titles: [String: SeerrTitle] = [:]
     @State private var requestID: UUID?
@@ -28,19 +30,46 @@ struct SeerrRequestsView: View {
         #endif
     }
 
-    private struct Selection: Equatable {
+    private var supportsSort: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
+
+    private var canLoad: Bool { !supportsSort || isCurrent() }
+
+    private struct Query: Equatable {
         let userID: Int
+        let requester: Int?
         let filter: SeerrRequestFilter
+        let sort: SeerrRequestSort
+    }
+
+    private struct Selection: Equatable {
+        let query: Query
         let revision: Int
     }
 
     private var selection: Selection? {
-        user.map { Selection(userID: $0.id, filter: filter, revision: revision) }
+        guard canLoad, let user else { return nil }
+        return .init(query: .init(userID: user.id, requester: user.requestOwnerScope, filter: filter, sort: sort),
+                     revision: revision)
     }
 
     var body: some View {
+        if canLoad {
+            requests
+        } else {
+            ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
+                .navigationTitle("Requests")
+        }
+    }
+
+    private var requests: some View {
         List {
-            if let user {
+            if let user, let selection {
                 Section {
                     Menu {
                         Picker("Request Status", selection: $filter) {
@@ -50,10 +79,21 @@ struct SeerrRequestsView: View {
                         LabeledContent("Status", value: filter.title)
                     }
                     .accessibilityIdentifier("seerr.requests.filter")
+
+                    if supportsSort {
+                        Menu {
+                            Picker("Sort By", selection: $sort) {
+                                ForEach(SeerrRequestSort.allCases) { choice in Text(choice.title).tag(choice) }
+                            }
+                        } label: {
+                            LabeledContent("Sort By") { Text(sort.title) }
+                        }
+                        .accessibilityIdentifier("seerr.requests.sort")
+                    }
                 }
 
                 Section {
-                    ForEach(results.entries) { entry in
+                    ForEach(loadedSelection?.query == selection.query ? results.entries : []) { entry in
                         NavigationLink {
                             SeerrRequestDetailView(client: client, user: user, initial: entry,
                                                    title: title(for: entry), watchlist: watchlist) {
@@ -66,9 +106,9 @@ struct SeerrRequestsView: View {
                         .task(id: entry.titleKey) { await loadTitle(for: entry) }
                         .task(id: arrAvailable ? entry.arrQueueTarget : nil) { await loadArrQueue(for: entry) }
                     }
-                    if let nextOffset = results.nextOffset, requestID == nil, loadError == nil {
+                    if loadedSelection == selection, let nextOffset = results.nextOffset, requestID == nil, loadError == nil {
                         Button("Load More Requests") {
-                            Task { await load(filter, offset: nextOffset) }
+                            Task { await load(selection, offset: nextOffset) }
                         }
                         .accessibilityIdentifier("seerr.requests.more")
                     }
@@ -82,7 +122,7 @@ struct SeerrRequestsView: View {
                 Button("Try Again") {
                     Task {
                         if user == nil { await loadUser() }
-                        else { await load(filter, offset: failedOffset) }
+                        else if let selection { await load(selection, offset: failedOffset) }
                     }
                 }
             } else if loadedSelection != nil && results.entries.isEmpty {
@@ -99,18 +139,20 @@ struct SeerrRequestsView: View {
         }
         .task(id: selection) {
             guard let selection, loadedSelection != selection else { return }
-            if loadedSelection?.filter != selection.filter {
+            if loadedSelection?.query != selection.query {
                 loadedSelection = nil
                 results = SeerrRequestResults()
             }
-            await load(selection.filter, offset: 0)
+            await load(selection, offset: 0)
         }
         .onAppear {
             guard needsRefresh else { return }
             needsRefresh = false
             revision += 1
         }
-        .refreshable { await load(filter, offset: 0) }
+        .refreshable {
+            if let selection { await load(selection, offset: 0) }
+        }
     }
 
     private func requestRow(_ entry: SeerrRequestEntry) -> some View {
@@ -193,6 +235,7 @@ struct SeerrRequestsView: View {
 
     private func loadUser() async {
         loadError = nil
+        guard canLoad else { return }
         do {
             let identity: SeerrIssueUser
             if let initialUser {
@@ -200,32 +243,32 @@ struct SeerrRequestsView: View {
             } else {
                 identity = try await client.send(.issueUser, as: SeerrIssueUser.self)
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, canLoad else { return }
             filter = identity.initialRequestFilter
             user = identity
-        } catch where !Task.isCancelled {
+        } catch where !Task.isCancelled && canLoad {
             loadError = error.localizedDescription
         } catch {}
     }
 
-    private func load(_ requestedFilter: SeerrRequestFilter, offset: Int) async {
-        guard let user else { return }
+    private func load(_ requested: Selection, offset: Int) async {
+        guard selection == requested, offset == 0 || loadedSelection == requested else { return }
         let id = UUID()
         requestID = id
         loadError = nil
         defer { if requestID == id { requestID = nil } }
         do {
-            let endpoint = SeerrClient.Endpoint.managedRequests(offset: offset, filter: requestedFilter,
-                                                                requestedBy: user.requestOwnerScope)
+            let endpoint = SeerrClient.Endpoint.managedRequests(offset: offset, filter: requested.query.filter,
+                                                                requestedBy: requested.query.requester, sort: requested.query.sort)
             let page = try await client.send(endpoint, as: SeerrRequestPage.self)
-            guard !Task.isCancelled, requestID == id, filter == requestedFilter else { return }
+            guard !Task.isCancelled, requestID == id, selection == requested else { return }
             if offset == 0 {
                 results.replace(with: page)
-                loadedSelection = selection
+                loadedSelection = requested
             } else {
                 results.append(page, offset: offset)
             }
-        } catch where !Task.isCancelled && requestID == id && filter == requestedFilter {
+        } catch where !Task.isCancelled && requestID == id && selection == requested {
             loadError = error.localizedDescription
             failedOffset = offset
         } catch {}

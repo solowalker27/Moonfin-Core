@@ -335,7 +335,7 @@ struct SeerrClient: Sendable {
         case search(String, page: Int)
         case detail(kind: SeerrKind, id: Int)
         case collection(id: Int)
-        case managedRequests(offset: Int, filter: SeerrRequestFilter, requestedBy: Int?)
+        case managedRequests(offset: Int, filter: SeerrRequestFilter, requestedBy: Int?, sort: SeerrRequestSort = .newest)
         case requestDetails(id: Int)
         case requestAction(id: Int, action: SeerrRequestAction)
         case create(kind: SeerrKind, id: Int, seasons: [Int]?, ultraHD: Bool)
@@ -462,11 +462,11 @@ struct SeerrClient: Sendable {
         case .collection(let id):
             guard id > 0 else { throw MediaServerError.invalidURL }
             return try read(api + ["collection", String(id)])
-        case .managedRequests(let offset, let filter, let requester):
+        case .managedRequests(let offset, let filter, let requester, let sort):
             var query = [
                 URLQueryItem(name: "skip", value: String(max(0, offset))),
                 URLQueryItem(name: "take", value: String(SeerrRequestPage.pageSize)),
-                URLQueryItem(name: "sort", value: "added")
+                URLQueryItem(name: "sort", value: sort.rawValue)
             ]
             if filter != .all { query.append(URLQueryItem(name: "filter", value: filter.rawValue)) }
             if let requester { query.append(URLQueryItem(name: "requestedBy", value: String(requester))) }
