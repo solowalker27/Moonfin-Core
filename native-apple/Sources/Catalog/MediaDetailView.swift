@@ -45,6 +45,9 @@ struct MediaDetailView: View {
     @State private var personCreditType = JellyfinPersonFilmography.Category.movies
     @AppStorage(PersonFilmographySortPreferences.storageKey) private var personCreditSortData = Data()
     #endif
+    #if os(iOS)
+    @State private var personSortSyncPresentation: PersonSortSyncPresentation?
+    #endif
     #if os(tvOS)
     @State private var tvPersonOpenedScope: PersonFilmographyScope?
     @State private var tvReturningPersonCredit: TVPersonCreditReturn?
@@ -583,6 +586,13 @@ struct MediaDetailView: View {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: kind, item: current)
             }
         }
+        #if os(iOS)
+        .sheet(item: $personSortSyncPresentation) { presentation in
+            MoonbasePeopleSortView(session: presentation.scope.session) {
+                personFilmographyScope == presentation.scope
+            }
+        }
+        #endif
         #if os(iOS)
         .onAppear {
             if item.type == "Playlist", UIDevice.current.userInterfaceIdiom == .phone { visiblePlaylistVisit = UUID() }
@@ -2339,6 +2349,13 @@ struct MediaDetailView: View {
         let personID: String
     }
 
+    #if os(iOS)
+    private struct PersonSortSyncPresentation: Identifiable {
+        let id = UUID()
+        let scope: PersonFilmographyScope
+    }
+    #endif
+
     private struct PersonFilmographyLoad: Equatable {
         let itemID: String
         let scope: PersonFilmographyScope?
@@ -2455,6 +2472,12 @@ struct MediaDetailView: View {
                                 Text(order.title).tag(order)
                             }
                         }
+                        Divider()
+                        Button("People Sort Sync", systemImage: "arrow.triangle.2.circlepath") {
+                            guard personFilmographyScope == scope else { return }
+                            personSortSyncPresentation = PersonSortSyncPresentation(scope: scope)
+                        }
+                        .accessibilityIdentifier("detail.person.sortSync")
                     }
                     .labelStyle(.iconOnly)
                     .accessibilityIdentifier("detail.person.creditSort")

@@ -2611,6 +2611,161 @@ final class FederatedSearchUITests: XCTestCase {
         let changedStock: Bool
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneImportsAndPublishesOnlyTheOwnedGlobalPeopleSort() async throws {
+        struct Stock: Decodable {
+            struct Credit: Decodable { let id: String; let name: String }
+            let person: String
+            let origin: String
+            let library: String
+            let authorized: [Credit]
+        }
+        struct Receipt: Decodable {
+            let attempts: Int
+            let published: Int
+            let raced: Bool
+            let lostReceipt: Bool
+            let globalOrder: String?
+            let localConsumer: String?
+            let desktopConsumer: String?
+            let tvOverride: String?
+            let peerUnchanged: Bool
+            let unrelatedPreserved: Bool
+            let wrongScope: Int
+            let unexpectedWrites: Int
+            let writes: [String]
+            let playback: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_PEOPLE_SORT_SYNC_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USERNAME"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let configuration = env[prefix + "STOCK"] else {
+            throw XCTSkip("Run with the installed Moonbase iPhone People sort fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(configuration.utf8))
+        let byTitle = Dictionary(uniqueKeysWithValues: stock.authorized.map { ($0.name, $0.id) })
+        continueAfterFailure = false
+        let app = openStockBrowseLibraries(origin: address, username: username, password: password)
+        defer { app.terminate() }
+
+        func activate(_ element: XCUIElement) {
+            scrollTo(element, in: app)
+            tap(element)
+        }
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func assertOrder(_ names: [String]) throws {
+            let cards = try names.map { name in
+                app.buttons["detail.person.credit." + (try XCTUnwrap(byTitle[name]))].firstMatch
+            }
+            for card in cards { XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription) }
+            XCTAssertTrue(zip(cards, cards.dropFirst()).allSatisfy { left, right in left.frame.midX < right.frame.midX },
+                          app.debugDescription)
+        }
+        let sortMenu = app.buttons["detail.person.creditSort"].firstMatch
+        let syncMenu = app.buttons["detail.person.sortSync"].firstMatch
+        let syncSheet = app.navigationBars["People Sort Sync"].firstMatch
+        let importChoice = app.buttons["person-sort-sync.import"].firstMatch
+        let publish = app.buttons["person-sort-sync.publish"].firstMatch
+        let verify = app.buttons["person-sort-sync.verify"].firstMatch
+        let publishAlert = app.alerts["Publish People Sort?"].firstMatch
+        let error = app.alerts["Couldn’t Sync People Sort"].firstMatch
+        func openSync() {
+            activate(sortMenu)
+            tap(syncMenu)
+            XCTAssertTrue(syncSheet.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(importChoice.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func closeSync() {
+            tap(syncSheet.buttons["Done"].firstMatch)
+            XCTAssertTrue(syncSheet.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func reviewPublish() {
+            tap(publish)
+            XCTAssertTrue(publishAlert.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func dismissError() {
+            XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+            tap(error.buttons["OK"].firstMatch)
+        }
+
+        activate(app.buttons["catalog.library." + stock.library].firstMatch)
+        activate(app.buttons["catalog.item." + stock.origin].firstMatch)
+        activate(app.buttons["catalog.item." + stock.person].firstMatch)
+        XCTAssertTrue(app.staticTexts["Morgan Reference"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        scrollTo(sortMenu, in: app)
+        try assertOrder(["Amber Credits", "Brisk Credits", "Cinder Credits"])
+        openSync()
+        tap(importChoice)
+        XCTAssertTrue(app.staticTexts["Moonbase has no shared People sort."].waitForExistence(timeout: 8), app.debugDescription)
+        let missing = try await control()
+        XCTAssertNil(missing.globalOrder)
+        XCTAssertEqual(missing.attempts, 0)
+
+        let incoming = try await control("incoming")
+        XCTAssertEqual(incoming.globalOrder, "releaseDateDesc")
+        XCTAssertEqual(incoming.localConsumer, "releaseDateDesc")
+        XCTAssertEqual(incoming.tvOverride, "alphabetical")
+        tap(importChoice)
+        XCTAssertTrue(app.staticTexts["People sort imported from Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        closeSync()
+        try assertOrder(["Brisk Credits", "Cinder Credits", "Amber Credits"])
+        activate(sortMenu)
+        tap(app.buttons["Release Order (Ascending)"].firstMatch)
+        try assertOrder(["Amber Credits", "Cinder Credits", "Brisk Credits"])
+
+        openSync()
+        reviewPublish()
+        tap(publishAlert.buttons["Cancel"].firstMatch)
+        let cancelled = try await control()
+        XCTAssertEqual(cancelled.attempts, 0)
+        reviewPublish()
+        let changed = try await control("race")
+        XCTAssertTrue(changed.raced)
+        tap(publishAlert.buttons["Publish"].firstMatch)
+        dismissError()
+        XCTAssertFalse(verify.exists)
+        let refused = try await control()
+        XCTAssertEqual(refused.attempts, 0)
+        XCTAssertEqual(refused.globalOrder, "releaseDateDesc")
+
+        reviewPublish()
+        tap(publishAlert.buttons["Publish"].firstMatch)
+        dismissError()
+        XCTAssertTrue(verify.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(publish.exists)
+        let accepted = try await control()
+        XCTAssertTrue(accepted.lostReceipt)
+        XCTAssertEqual(accepted.attempts, 1)
+        XCTAssertEqual(accepted.published, 1)
+        tap(verify)
+        XCTAssertTrue(app.staticTexts["People sort verified on Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(verify.exists)
+        tap(publish)
+        XCTAssertTrue(app.staticTexts["Moonbase People sort is already up to date."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(publishAlert.exists)
+        let final = try await control()
+        XCTAssertEqual(final.attempts, 1)
+        XCTAssertEqual(final.published, 1)
+        XCTAssertEqual(final.globalOrder, "releaseDateAsc")
+        XCTAssertEqual(final.localConsumer, "releaseDateAsc")
+        XCTAssertEqual(final.desktopConsumer, "releaseDateAsc")
+        XCTAssertEqual(final.tvOverride, "alphabetical")
+        XCTAssertTrue(final.peerUnchanged && final.unrelatedPreserved)
+        XCTAssertEqual(final.wrongScope, 0)
+        XCTAssertEqual(final.unexpectedWrites, 0)
+        XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
+        closeSync()
+        try assertOrder(["Amber Credits", "Cinder Credits", "Brisk Credits"])
+    }
+
     // The pinned Person filmography uses the exact locally credited Person and separate media sections.
     @MainActor
     func testStockJellyfinPersonFilmographyGroupsAndSortsExactAuthorizedCredits() async throws {

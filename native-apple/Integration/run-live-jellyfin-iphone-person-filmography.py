@@ -15,6 +15,7 @@ import tempfile
 import time
 from threading import Event, Lock, Thread
 from urllib.parse import urlencode, urlsplit
+from zipfile import ZipFile
 
 NATIVE = Path(__file__).resolve().parents[1]
 DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-dvr.py"))
@@ -99,9 +100,14 @@ def credited_rows(items, person):
     } for row in items]
 
 
-def prepare(address, *, checks_sort_preference=False):
+def prepare(address, *, checks_sort_preference=False, enables_moonbase=False):
     administrator = DVR["Jellyfin"](address)
     admin_id = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
+    if enables_moonbase:
+        plugin = "/Plugins/8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b/Configuration"
+        config = administrator.request(plugin)
+        key = next((key for key in config if key.casefold() == "enablesettingssync"), "EnableSettingsSync")
+        administrator.request(plugin, "POST", config | {key: True})
     viewer_password = secrets.token_urlsafe(18)
     administrator.request("/Users/New", "POST", {"Name": USERNAME, "Password": viewer_password})
     viewer_client = DVR["Jellyfin"](address)
@@ -167,16 +173,24 @@ def prepare(address, *, checks_sort_preference=False):
         "version": administrator.request("/System/Info/Public")["Version"], "viewer": viewer,
         "password": viewer_password, "person": person, "other": other, "origin": origin["Id"],
         "library": movie_library, "authorized": found, "denied": True,
+        **({"peer": BROWSE["ordinary_peer"](address, administrator, viewer)[0]} if enables_moonbase else {}),
     }
 
 
 @contextmanager
-def stock_server():
+def stock_server(moonbase_archive=None):
     with tempfile.TemporaryDirectory(prefix="moonfin-stock-person-filmography-") as folder:
         root = Path(folder)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
         make_media(root)
+        if moonbase_archive:
+            plugin = root / "config" / "plugins" / "Moonfin_3.2.0.0"
+            plugin.mkdir(parents=True)
+            with ZipFile(moonbase_archive) as package:
+                if "Moonfin.Server.dll" not in package.namelist():
+                    raise RuntimeError("An official Jellyfin Moonbase archive is required.")
+                package.extractall(plugin)
         docker = ["docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096"]
         for name in ("media", "config", "cache"):
             mount = f"type=bind,source={root / name},target=/{name}"
