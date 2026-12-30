@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**40 of 69 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**41 of 70 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 6 | 1 | 3 | 2 |
-| iPhone and shared catalog | 11 | 0 | 4 | 1 |
+| iPhone and shared playback | 7 | 0 | 3 | 2 |
+| iPhone and shared catalog | 11 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 13 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **40** | **2** | **20** | **7** |
+| **Total** | **41** | **2** | **20** | **7** |
 
-**Active work** covers iPhone brightness swipe and Apple TV Artist Play. The next iPhone Discover gap is being audited.
+**Active work** covers iPhone Discover Browse filters and Apple TV Artist Play. The next iPhone playback gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -35,7 +35,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
 | Complete | **Hold to fast-forward** | Hold the iPhone picture during eligible playback for temporary 2× speed, then release to restore the selected speed. |
-| In progress | **Brightness swipe** | Add the optional left-side iPhone gesture with a scoped indicator and brightness ownership. Physical brightness and restoration need device verification. |
+| Complete | **Brightness swipe** | Optional left-side iPhone gesture and readback indicator with verified ownership logic. Physical brightness remains in the hardware package. |
 | Complete | **Eligible episode and quality handoffs** | Exact audio and caption choices across covered Direct Play and HLS paths, including eligible manual PGS carry and safe fallback for ambiguous tracks. |
 | Complete | **Guide and recording workflows** | Channel favorites, Guide preview and Watch Live, one-time and series scheduling, and exact saved recording Details and playback. |
 | Complete | **Download and offline foundations** | Original and preset transfers, Smart Downloads, followed series, saved-file management, text and eligible PGS playback, and offline progress sync. |
@@ -43,7 +43,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence gaps, complete supported Timeline routes, and cover user reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
-| Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
+| Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
 
 ### 2. Home, catalog, Discover and sharing
 
@@ -62,6 +62,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
 | Complete | **Artist Play** | iPhone plays only the artist’s exact authorized track credits and keeps that queue available while browsing. |
+| In progress | **Discover Browse filters** | Add status and alphabet filters to the iPhone Movie and TV Show shortcuts for authorized Jellyfin-connected Seerr. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -166,6 +167,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
+- Optional iPhone left-side brightness swipe with an indicator and scoped restoration logic. Physical brightness verification remains open.
 - Next Up timing, Still Watching, Cinema Mode, playback speed, marker actions and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, future or current recordings, series modes and exact recording actions.
 - Growing-recording playback and completion on covered routes, including native Apple TV continuation.
