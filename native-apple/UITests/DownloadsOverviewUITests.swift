@@ -242,6 +242,121 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertTrue(details.waitForExistence(timeout: 8))
     }
 
+    // SavedShowScreen._openEpisodeMenu exposes local Details on iPad without autoplay.
+    @MainActor
+    func testStockJellyfinIPadSavedEpisodeDetailsReturnsToTheSameSeason() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let address = environment["MOONFIN_SAVED_SHOW_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let fixtureKey = environment["MOONFIN_SAVED_SHOW_IPAD_DETAILS_KEY"] else {
+            throw XCTSkip("Run the stock Saved Shows iPad Details fixture.")
+        }
+        continueAfterFailure = false
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let exact = try XCTUnwrap(episodes["secondResume"])
+        let neighbor = try XCTUnwrap(episodes["secondStart"])
+        let earlier = try XCTUnwrap(episodes["first"])
+        let otherViewer = try XCTUnwrap(episodes["foreign"])
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        let app = try openStockSavedShows(at: address)
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+        let passwordAlert = app.alerts["Save Password?"]
+        if passwordAlert.exists {
+            tap(passwordAlert.buttons["Not Now"].firstMatch, in: app)
+            XCTAssertTrue(passwordAlert.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        func waitForWidth(landscape: Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let expected = NSPredicate { _, _ in
+                let frame = app.frame
+                return !frame.isEmpty && (frame.width > frame.height) == landscape
+            }
+            let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: expected, object: nil)], timeout: 10)
+            XCTAssertEqual(result, .completed, app.debugDescription, file: file, line: line)
+        }
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let episodeReads: Int
+            let videoReads: Int
+            let artworkReads: Int
+            let deletionRequests: Int
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        device.orientation = .landscapeLeft
+        waitForWidth(landscape: true)
+        tap(app.cells["arrow.down.circle"].firstMatch, in: app)
+        tap(app.buttons["downloads.series." + group].firstMatch, in: app)
+        let show = app.navigationBars["Offline Atlas"]
+        let picker = app.descendants(matching: .any)["downloads.series.season"].firstMatch
+        let row = app.buttons["downloads.item." + exact].firstMatch
+        let neighboringRow = app.buttons["downloads.item." + neighbor].firstMatch
+        let earlierRow = app.buttons["downloads.item." + earlier].firstMatch
+        let foreignRow = app.buttons["downloads.item." + otherViewer].firstMatch
+        let details = app.navigationBars["Return Point"]
+        let preview = app.images["downloads.episode-details.artwork"].firstMatch
+        let resume = app.buttons["downloads.episode-details.play"].firstMatch
+        let overview = app.staticTexts["A saved route home from the second survey."].firstMatch
+
+        XCTAssertTrue(show.waitForExistence(timeout: 10))
+        tap(picker, in: app)
+        tap(app.buttons["Season 2"].firstMatch, in: app)
+        func verifySeason(file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(show.waitForExistence(timeout: 10), app.debugDescription, file: file, line: line)
+            XCTAssertTrue(row.waitForExistence(timeout: 8) && neighboringRow.exists, app.debugDescription, file: file, line: line)
+            XCTAssertFalse(earlierRow.exists || foreignRow.exists, app.debugDescription, file: file, line: line)
+            XCTAssertTrue(picker.exists, app.debugDescription, file: file, line: line)
+        }
+        func verifyDetails(_ layout: String) {
+            XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertTrue(overview.waitForExistence(timeout: 8) && app.staticTexts["S2 E2"].exists, app.debugDescription)
+            XCTAssertTrue(preview.waitForExistence(timeout: 10), app.debugDescription)
+            XCTAssertEqual(resume.label, "Resume")
+            XCTAssertFalse(app.playerCloseControl.exists || app.buttons["playback.timeline.open"].exists)
+            print("IPad saved Episode Details \(layout) app=\(app.frame), local preview=\(preview.frame).")
+        }
+        func openDetails(_ layout: String) {
+            row.press(forDuration: 1)
+            tap(app.buttons["Go to details"].firstMatch, in: app)
+            verifyDetails(layout)
+        }
+
+        verifySeason()
+        let blocked = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(blocked.offline)
+        openDetails("landscape")
+        device.orientation = .portrait
+        waitForWidth(landscape: false)
+        verifyDetails("portrait after rotation")
+        tap(details.buttons["BackButton"].firstMatch, in: app)
+        verifySeason()
+        openDetails("portrait re-open")
+        tap(details.buttons["BackButton"].firstMatch, in: app)
+        verifySeason()
+
+        let local = try await receipt("details-receipt")
+        XCTAssertTrue(local.offline)
+        XCTAssertEqual(local.episodeReads, 0)
+        XCTAssertEqual(local.videoReads, 0)
+        XCTAssertEqual(local.artworkReads, 0)
+        XCTAssertEqual(local.deletionRequests, 0)
+        print("IPad saved Episode offline receipt: title \(local.episodeReads), video \(local.videoReads), artwork \(local.artworkReads), deletion \(local.deletionRequests).")
+    }
+
     // test/offline/offline_items_api_test.dart scopes the local episode list to one season in playback order.
     @MainActor
     func testStockSavedEpisodeQueuesOnlyTheOwnedDownloadedSeason() async throws {

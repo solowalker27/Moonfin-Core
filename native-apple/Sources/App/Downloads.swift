@@ -1939,6 +1939,10 @@ struct DownloadsView: View {
         session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .phone
     }
 
+    private var showsSavedEpisodeDetails: Bool {
+        showsSavedShowActions || (session?.kind == .jellyfin && UIDevice.current.userInterfaceIdiom == .pad)
+    }
+
     private var smartSubscriptions: [SmartDownloadSubscription] {
         library.smartSubscriptions(for: accountID)
     }
@@ -2118,7 +2122,7 @@ struct DownloadsView: View {
                 let link = NavigationLink {
                     DownloadSeriesView(library: library, accountID: accountID, series: series,
                                        showsSavedShowActions: showsSavedShowActions,
-                                       play: play)
+                                       showsSavedEpisodeDetails: showsSavedEpisodeDetails, play: play)
                 } label: {
                     LabeledContent {
                         DownloadFileSize(bytes: row.totalBytes(sizesByID: sizesByID))
@@ -2188,6 +2192,7 @@ private struct DownloadSeriesView: View {
     let accountID: String
     let series: DownloadCatalog.Series
     let showsSavedShowActions: Bool
+    let showsSavedEpisodeDetails: Bool
     let play: (DownloadedMedia) -> Void
     @State private var selectedSeason: Season?
     @State private var detailsEpisodeID: String?
@@ -2266,7 +2271,7 @@ private struct DownloadSeriesView: View {
                     ForEach(visibleEpisodes) { episode in
                         let row = DownloadMediaRow(library: library, item: episode, showSeriesName: false,
                                                    bytes: episode.localFileSize(in: library.folder)) { play(episode) }
-                        if showsSavedShowActions {
+                        if showsSavedEpisodeDetails {
                             row.contextMenu {
                                 Button("Go to details", systemImage: "info.circle") { detailsEpisodeID = episode.id }
                             }

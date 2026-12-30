@@ -22,6 +22,7 @@ BROWSE = run_path(NATIVE / "Integration/run-live-jellyfin-library-browse-search.
 SEED = "MoonfinNativeTests/LiveSmartDownloadsTests/testSeedStockSavedShowsWithPlayableOriginals"
 SCREEN = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowSelectsOneSeasonAndKeepsItAfterOfflineResume"
 DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeDetailsAndResumeStayLocal"
+IPAD_DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockJellyfinIPadSavedEpisodeDetailsReturnsToTheSameSeason"
 DELETE_SEASON = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockDeletesOnlyTheConfirmedOwnedSavedSeason"
 EPISODE_QUEUE = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeQueuesOnlyTheOwnedDownloadedSeason"
 NEXT_UNWATCHED = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowPlaysNextUnwatchedThenFallsBackToFirstBookmark"
@@ -253,6 +254,7 @@ def main():
     parser.add_argument("--result", required=True, type=Path)
     variants = parser.add_mutually_exclusive_group()
     variants.add_argument("--details", action="store_true", help="Verify local episode Details with the stock backend gated")
+    variants.add_argument("--ipad-details", action="store_true", help="Verify iPad local episode Details and exact Season return")
     variants.add_argument("--delete-season", action="store_true", help="Verify deletion of the exact owned local season")
     variants.add_argument("--episode-queue", action="store_true", help="Verify playback and continuation from the exact owned local season")
     variants.add_argument("--next-unwatched", action="store_true", help="Verify the exact saved show shortcut and bookmark fallback")
@@ -260,7 +262,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="moonfin-saved-show-stock-") as work:
         root = Path(work)
         compare_playback = options.episode_queue or options.next_unwatched
-        make_media(root, details=options.details or compare_playback, delete_season=options.delete_season)
+        local_details = options.details or options.ipad_details
+        make_media(root, details=local_details or compare_playback, delete_season=options.delete_season)
         for name in ("config", "cache"):
             (root / name).mkdir()
         run = STOCK["run"]
@@ -307,15 +310,20 @@ def main():
                     print(f"The cancellation receipt found {mismatches} differing file sets.", flush=True)
                 return unchanged
 
-            offline = options.details or options.delete_season or compare_playback
+            offline = local_details or options.delete_season or compare_playback
             cancel_check = check_cancel if options.delete_season else None
-            watched_items = [*series.values(), *episode_ids.values()] if compare_playback else [episode_ids["secondResume"]]
+            watched_items = ([*series.values(), *episode_ids.values()]
+                             if compare_playback or options.ipad_details else [episode_ids["secondResume"]])
             provider = (blocked_details_provider(address, owner_id, watched_items, cancel_check=cancel_check)
                         if offline else nullcontext((address, "")))
             with provider as (endpoint, fixture_key):
                 shared["MOONFIN_SAVED_SHOW_URL"] = seed["MOONFIN_SAVED_SHOW_URL"] = endpoint
                 if options.details:
                     shared["MOONFIN_SAVED_SHOW_DETAILS_KEY"] = fixture_key
+                if options.ipad_details:
+                    shared["MOONFIN_SAVED_SHOW_IPAD_DETAILS_KEY"] = fixture_key
+                    print(f"Owned iPad Details fixture container {container}, stock port {urlsplit(address).port}, "
+                          f"relay port {urlsplit(endpoint).port}.", flush=True)
                 if options.delete_season:
                     shared["MOONFIN_SAVED_SHOW_DELETION_KEY"] = seed["MOONFIN_SAVED_SHOW_DELETION_KEY"] = fixture_key
                 if options.episode_queue:
@@ -327,7 +335,7 @@ def main():
                 environment = os.environ | {"TEST_RUNNER_" + key: value for key, value in shared.items()}
                 test = (NEXT_UNWATCHED if options.next_unwatched else EPISODE_QUEUE if options.episode_queue
                         else DELETE_SEASON if options.delete_season
-                        else DETAILS if options.details else SCREEN)
+                        else IPAD_DETAILS if options.ipad_details else DETAILS if options.details else SCREEN)
                 run("xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve()),
                     "-destination", f"id={options.device}", "-parallel-testing-enabled", "NO",
                     f"-only-testing:{test}", "-resultBundlePath", str(options.result.resolve()), environment=environment)
