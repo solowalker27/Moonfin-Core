@@ -1933,6 +1933,23 @@ struct QueuePlayerView: View {
                 return
             }
             if (afterPreviewCountdown || requiresJellyfinEpisodeStop), holdsNextUpForStillWatching(prompt) { return }
+            #if os(iOS)
+            if managesIPhoneJellyfinEpisodeNextUp, let webVTT = stopReport.report.jellyfinDirectWebVTT,
+               let target = queue.adjacentOccurrence(.next), let viewer = episodeBrowserProfile,
+               let scope = jellyfinNextUpTrackScope(for: target.request) {
+                let startup = await JellyfinEpisodeStepStartup.approve(
+                    webVTT.selection, from: queue.current, to: target.request, viewer: viewer, externalWebVTT: webVTT.subtitle
+                )
+                guard !Task.isCancelled, !isClosing, queue.nextUp == prompt,
+                      queue.adjacentOccurrence(.next)?.id == target.id,
+                      jellyfinNextUpTrackScope(for: target.request) == scope else { return }
+                if let startup {
+                    guard queue.advance(prompt) else { return }
+                    episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio)
+                    return
+                }
+            }
+            #endif
             if let embedded = stopReport.report.jellyfinEmbeddedTracks {
                 let selection = await restoredNextUpEmbeddedPGS(embedded)
                 guard !Task.isCancelled, !isClosing, authorizesAutomation(), queue.nextUp == prompt else { return }

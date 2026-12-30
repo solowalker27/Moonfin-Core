@@ -7445,15 +7445,21 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockIPhoneJellyfinTerminalAutoplayCarriesExactWebVTT() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, directWebVTT: true, terminalAutoplay: true)
+    }
+
+    @MainActor
     private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool, nativeText: Bool = false, hlsSubRip: Bool = false,
                                                          hlsPGS: Bool = false, directWebVTT: Bool = false,
-                                                         useEpisodesSheet: Bool = false) async throws {
+                                                         useEpisodesSheet: Bool = false, terminalAutoplay: Bool = false) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 let item: String
                 let source: String
                 let title: String
                 let opening: Int64
+                let runtime: Int64?
                 struct Audio: Decodable { let index: Int; let language: String }
                 let subRipIndices: [Int]?
                 let bitmapIndices: [Int]?
@@ -7487,7 +7493,8 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let fixture = ProcessInfo.processInfo.environment
         let carriesAppCaption = hlsSubRip || hlsPGS || directWebVTT
-        let fixtureKey = useEpisodesSheet ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_BROWSER"
+        let fixtureKey = terminalAutoplay ? "MOONFIN_IPHONE_DIRECT_WEBVTT_TERMINAL_AUTOPLAY"
+            : useEpisodesSheet ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_BROWSER"
             : directWebVTT ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_STEP_CARRY"
             : hlsPGS ? "MOONFIN_IPHONE_HLS_PGS_EPISODE_STEP_CARRY"
             : hlsSubRip ? "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
@@ -7641,12 +7648,17 @@ final class PlaybackInformationUITests: XCTestCase {
 
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO",
-                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", "NO"]
+                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", terminalAutoplay ? "YES" : "NO"]
+        if terminalAutoplay {
+            app.launchArguments += ["-playback.nextUpTimeout", "13000", "-playback.nextUpDisplay", "extended",
+                                    "-playback.mediaSegmentCountdown", "both", "-replace_skip_outro_with_next_up", "NO"]
+        }
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: user, password: password)
-        let originTitle = hls ? first.title : stock.title
-        openStockResultFromSearch(originTitle, item: hls ? first.item : stock.series, in: app)
+        let opensExactEpisode = hls || terminalAutoplay
+        let originTitle = opensExactEpisode ? first.title : stock.title
+        openStockResultFromSearch(originTitle, item: opensExactEpisode ? first.item : stock.series, in: app)
         if hls {
             let subtitles = app.buttons["detail.subtitles"].firstMatch
             for _ in 0..<4 where !subtitles.isHittable { app.swipeUp() }
@@ -7657,7 +7669,7 @@ final class PlaybackInformationUITests: XCTestCase {
             off.tap()
             XCTAssertEqual(subtitles.value as? String, "Off")
         }
-        let playIdentifier = hls ? "detail.play" : "detail.play-container"
+        let playIdentifier = opensExactEpisode ? "detail.play" : "detail.play-container"
         let play = app.buttons[playIdentifier].firstMatch
         for _ in 0..<4 where !play.isHittable { app.swipeDown() }
         XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
@@ -7716,6 +7728,107 @@ final class PlaybackInformationUITests: XCTestCase {
         if hlsSubRip { try appTextCue("AUTHORIZED RIP FIRST", stage: "selected source") }
         if directWebVTT { try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "selected source") }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS selected source chapter") }
+
+        if terminalAutoplay {
+            let runtime = try XCTUnwrap(first.runtime)
+            func holdThroughCountdown(_ session: String, after count: Int) async throws {
+                step("Next")
+                _ = try await wait("The last chapter parks the exact authorized original at source second 88.") {
+                    $0.dropFirst(count).contains {
+                        $0.event == "progress" && $0.position == 880_000_000 && $0.paused == true && exact($0, first, session)
+                    }
+                }
+                tapIPhonePGSNativeTransport(in: app)
+                let held = try await wait("The original finishes and offers Next Up while its exact Stop is held.") {
+                    $0.dropFirst(count).contains { $0.event == "stopPending" && exact($0, first, session) }
+                }
+                let stop = try XCTUnwrap(held.last { $0.event == "stopPending" && exact($0, first, session) })
+                XCTAssertEqual(stop.position, runtime)
+                let offer = app.buttons["playback.next-up.play"].firstMatch
+                XCTAssertTrue(offer.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(offer.label.contains(second.title), app.debugDescription)
+                let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+                XCTAssertTrue(countdown.waitForExistence(timeout: 5), app.debugDescription)
+                let remaining = try XCTUnwrap(countdown.label.split(separator: ":").last.flatMap { Int($0) })
+                XCTAssertTrue((1...13).contains(remaining), countdown.label)
+                try await Task.sleep(for: .seconds(remaining) + .milliseconds(800))
+                let elapsed = try await receipt()
+                XCTAssertFalse(elapsed.contains { $0.item == second.item || $0.item == ambiguous.item })
+                XCTAssertFalse(elapsed.contains { $0.event == "stop" && exact($0, first, session) })
+            }
+
+            try await holdThroughCountdown(original, after: chapter.count)
+            _ = try await receipt("release")
+            let refused = try await wait("Refused terminal Stop must prevent automatic playback.") {
+                $0.contains { $0.event == "stop" && $0.status == 409 && exact($0, first, original) }
+            }
+            XCTAssertEqual(refused.filter { $0.event == "start" }.compactMap(\.session), [original])
+            let alert = app.alerts["Playback Unavailable"].firstMatch
+            XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
+            alert.buttons["Close Player"].tap()
+            // Start a fresh unmodified original before deliberately reselecting the in-player tracks.
+            for identifier in ["detail.audio", "detail.subtitles"] {
+                let picker = app.buttons[identifier].firstMatch
+                for _ in 0..<5 where !picker.isHittable { app.swipeUp() }
+                XCTAssertTrue(picker.isHittable, app.debugDescription)
+                picker.tap()
+                let automatic = app.buttons["Automatic"].firstMatch
+                XCTAssertTrue(automatic.waitForExistence(timeout: 6), app.debugDescription)
+                automatic.tap()
+                XCTAssertTrue(automatic.waitForNonExistence(timeout: 6), app.debugDescription)
+                XCTAssertEqual(picker.value as? String, "Automatic")
+            }
+            for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+            XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+            play.tap()
+
+            let (retry, retryStarted) = try await start(first, ordinal: 2)
+            XCTAssertNotEqual(retry, original)
+            _ = try await pause(first, retry, after: retryStarted.count)
+            choose("playback.audioTracks", label: "Japanese")
+            choose("playback.externalSubtitles", label: try XCTUnwrap(first.webVTTTitle))
+            try verifyTracks("Japanese", primaryOff: false)
+            try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "selected after terminal refusal")
+            let retryState = try await receipt()
+            let retryChapter = try await moveToFinalChapter(retry, after: retryState.count)
+            try await holdThroughCountdown(retry, after: retryChapter.count)
+            _ = try await receipt("release")
+
+            let (successor, started) = try await start(second, ordinal: 3)
+            _ = try await pause(second, successor, after: started.count)
+            try verifyTracks("Japanese", primaryOff: false)
+            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: "terminal countdown successor")
+            await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
+            let final = try await wait("Native Close retires the new exact source once.") {
+                $0.contains { $0.event == "stop" && $0.status == 204 && exact($0, second, successor) }
+            }
+            XCTAssertFalse(final.contains { $0.event == "encoderRelease" || $0.item == ambiguous.item })
+            let stops = final.enumerated().filter { $0.element.event == "stop" }
+            XCTAssertEqual(stops.map(\.element.session), [original, retry, successor])
+            XCTAssertEqual(stops.map(\.element.status), [409, 204, 204])
+            let approvals = final.enumerated().filter { $0.element.event == "approval" }
+            XCTAssertEqual(approvals.count, 1)
+            let approval = try XCTUnwrap(approvals.first)
+            XCTAssertEqual(approval.element.item, second.item)
+            XCTAssertTrue(approval.element.authorized)
+            XCTAssertEqual(approval.element.status, 200)
+            let reads = final.enumerated().filter { $0.element.event == "subtitleRead" }
+            let firstIndex = try XCTUnwrap(first.webVTTIndices?.first)
+            let secondIndex = try XCTUnwrap(second.webVTTIndices?.first)
+            XCTAssertNotEqual(firstIndex, secondIndex)
+            XCTAssertEqual(reads.map(\.element.item), [first.item, first.item, second.item])
+            XCTAssertEqual(reads.map(\.element.subtitleIndex), [firstIndex, firstIndex, secondIndex])
+            XCTAssertTrue(reads.allSatisfy {
+                $0.element.source == $0.element.item && $0.element.subtitleRoute == "Stream.js"
+                    && $0.element.authorized && $0.element.status == 200
+            })
+            XCTAssertLessThan(stops[1].offset, approval.offset)
+            XCTAssertLessThan(approval.offset, reads[2].offset)
+            let successorStart = try XCTUnwrap(final.lastIndex { $0.event == "start" && exact($0, second, successor) })
+            XCTAssertLessThan(reads[2].offset, successorStart)
+            XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), [first.item, first.item, second.item])
+            return
+        }
 
         changeEpisode("Next", to: second)
         let refused = try await wait("Refusal leaves the explicit tracks and exact original active.") {

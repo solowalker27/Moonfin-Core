@@ -130,6 +130,7 @@ final class NativePlayerSession {
                                     jellyfinEmbeddedTracks: finishedJellyfinEmbeddedTracks,
                                     jellyfinHLSAudio: finishedJellyfinHLSAudio,
                                     jellyfinHLSExternalSubRip: finishedJellyfinHLSExternalSubRip,
+                                    jellyfinDirectWebVTT: finishedJellyfinDirectWebVTT,
                                     finishedExactJellyfinMusicDirectPlay: finishedExactJellyfinMusicDirectPlay)
     }
     private(set) var isCinemaPrerollPlaying = false
@@ -532,6 +533,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var finishedJellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection?
     @ObservationIgnored private var finishedJellyfinHLSAudio: PlaybackEpisodeTrackIdentity?
     @ObservationIgnored private var finishedJellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity?
+    @ObservationIgnored private var finishedJellyfinDirectWebVTT: (PlaybackEpisodeTrackSelection, PlaybackEpisodeTrackIdentity)?
     @ObservationIgnored private(set) var finishedExactJellyfinMusicDirectPlay = false
     #if os(iOS) || os(tvOS)
     @ObservationIgnored private var chosenJellyfinHLSAudio: (session: String, track: PlaybackEpisodeTrackIdentity, captionsOff: Bool)?
@@ -2515,6 +2517,7 @@ final class NativePlayerSession {
         finishedJellyfinEmbeddedTracks = nil
         finishedJellyfinHLSAudio = nil
         finishedJellyfinHLSExternalSubRip = nil
+        finishedJellyfinDirectWebVTT = nil
         finishedExactJellyfinMusicDirectPlay = false
         #if os(iOS) || os(tvOS)
         chosenJellyfinHLSAudio = nil
@@ -5477,6 +5480,12 @@ final class NativePlayerSession {
         finishedJellyfinPrimarySubtitle = observesNextUp
             ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesEligibleIPhonePGS) : nil
         let carriesJellyfinNextUpTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinNextUpTracks()
+        #if os(iOS)
+        if trigger == .playbackEnd, carriesJellyfinNextUpTracks,
+           case .direct(let selection, .some(let subtitle)) = jellyfinEpisodeStepIntent() {
+            finishedJellyfinDirectWebVTT = (selection, subtitle)
+        }
+        #endif
         finishedJellyfinEmbeddedTracks = carriesJellyfinNextUpTracks ? activeJellyfinEmbeddedPGSTracks() : nil
         #if os(iOS) || os(tvOS)
         if let audio = activeJellyfinHLSAudioForEmbeddedPGSHandoff(finishedJellyfinEmbeddedTracks) {
