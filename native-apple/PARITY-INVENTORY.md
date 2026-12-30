@@ -8,7 +8,7 @@ Use the [Parity Roadmap](PARITY-ROADMAP.md) for the progress totals, current wor
 | --- | --- | --- |
 | **iPhone** | Native tabs, setup and Settings Search, Home, Library, Search, Details, Jellyfin playback and EDL, music mini-player, downloads, guide and DVR. | Physical system actions, additional media and tuner routes, remaining accessibility and external service checks. |
 | **Apple TV** | Native Siri Remote navigation, merged Search, Home and Library options, player menus, guide and DVR, music Now Playing, SyncPlay, Top Shelf in the simulator. | First-press focus after some player overlays, remaining device and keyboard routes, and physical Top Shelf, HDR, cadence, audio and sleep checks. |
-| **iPad** | Top tabs and sidebar, compact and regular shared views, native playback, Picture in Picture, AirPlay entry and offline controls. iOS 27 cold launch and adaptive Jellyfin Month and Agenda are simulator-verified. | Dedicated layouts and input at both size classes, multitasking, and physical playback and transfer acceptance. |
+| **iPad** | Top tabs and sidebar, compact and regular shared views, native playback, Picture in Picture, AirPlay entry and offline controls. iOS 27 cold launch and adaptive Jellyfin Month, Agenda and Movie Search Quick Look are simulator-verified. | Dedicated layouts and input at both size classes, multitasking, and physical playback and transfer acceptance. |
 
 ## Jellyfin and shared user features
 

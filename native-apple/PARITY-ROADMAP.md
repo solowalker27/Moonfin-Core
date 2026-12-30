@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**91 of 120 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**92 of 120 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 30 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 1 | 3 | 1 |
-| iPad | 5 | 1 | 3 | 1 |
+| iPad | 6 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **91** | **3** | **19** | **7** |
+| **Total** | **92** | **2** | **19** | **7** |
 
-**Active work** covers local-first iPhone Next Up, adaptive iPad Search Quick Look, and native Apple TV People sort import.
+**Active work** covers local-first iPhone Next Up and native Apple TV People sort import. The next iPad layout is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -161,7 +161,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **iPad cold launch on iOS 27** | A fresh iPad window scene opens native sign-in on iOS 27. |
 | Complete | **Adaptive Calendar Month** | iPad Jellyfin Month Calendar stacks or splits by available space and retains the selected day, filters and release Details across rotation. |
 | Complete | **Adaptive Calendar Agenda** | iPad Jellyfin Agenda shows Upcoming and Recently Aired with an exact wide preview and a narrow list, retaining selection on rotation. |
-| In progress | **Adaptive Search Quick Look** | Keep the exact Jellyfin Movie preview, query and actions during native sheet and drawer changes on iPad. |
+| Complete | **Adaptive Search Quick Look** | iPad Jellyfin Movie Search keeps its exact preview and query when Quick Look changes between native sheet and drawer. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar reminder actions, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
@@ -269,7 +269,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
-- iPad native sign-in launches on iOS 27. Calendar Month and Agenda adapt across rotation while retaining the exact release and filter.
+- iPad launches on iOS 27. Calendar Month, Agenda and Jellyfin Movie Search Quick Look retain exact selection across rotation.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links.
 - Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
