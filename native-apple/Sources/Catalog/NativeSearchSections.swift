@@ -172,3 +172,75 @@ actor SearchChannelLineups {
         return items
     }
 }
+
+struct JellyfinSearchCopySummary: Equatable, Sendable {
+    enum Activity: Equatable, Sendable {
+        case watched
+        case progress(Int)
+    }
+
+    let video: String?
+    let audio: String?
+    let size: Int64?
+    let activity: Activity?
+
+    private struct Details: Decodable {
+        struct UserData: Decodable {
+            let played: Bool?
+            let playedPercentage: Double?
+
+            enum CodingKeys: String, CodingKey {
+                case played = "Played", playedPercentage = "PlayedPercentage"
+            }
+        }
+
+        let id: String
+        let type: String
+        let mediaSources: [PlaybackInformation.Source]?
+        let userData: UserData?
+
+        enum CodingKeys: String, CodingKey {
+            case id = "Id", type = "Type", mediaSources = "MediaSources", userData = "UserData"
+        }
+    }
+
+    static func request(for match: NativeSearchSections.Match) throws -> URLRequest {
+        guard let session = match.session, session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty,
+              !match.item.id.isEmpty, match.item.type == "Movie" || match.item.type == "Series" else {
+            throw MediaServerError.invalidURL
+        }
+        var request = try MediaServer(session: session).request(path: ["Users", session.userID, "Items", match.item.id],
+                                                               query: [URLQueryItem(name: "Fields", value: "MediaSources")])
+        request.timeoutInterval = 4
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        return request
+    }
+
+    static func load(for match: NativeSearchSections.Match) async throws -> JellyfinSearchCopySummary {
+        let request = try request(for: match)
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        guard (200..<300).contains(response.statusCode) else { throw MediaServerError.http(response.statusCode) }
+        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                        limit: 1024 * 1024, oversizedError: MediaServerError.invalidResponse)
+        try Task.checkCancellation()
+        return try decode(data, for: match)
+    }
+
+    static func decode(_ data: Data, for match: NativeSearchSections.Match) throws -> JellyfinSearchCopySummary {
+        let details = try JSONDecoder().decode(Details.self, from: data)
+        guard details.id == match.item.id, details.type == match.item.type,
+              details.type == "Movie" || details.type == "Series" else { throw MediaServerError.invalidResponse }
+        let source = details.mediaSources?.first
+        let activity: Activity?
+        if details.userData?.played == true {
+            activity = .watched
+        } else if let percentage = details.userData?.playedPercentage, percentage > 0, percentage <= 100 {
+            activity = .progress(Int(percentage.rounded()))
+        } else {
+            activity = nil
+        }
+        return .init(video: source?.tracks.first(where: { $0.kind == .video })?.displayTitle,
+                     audio: source?.tracks.first(where: { $0.kind == .audio })?.displayTitle,
+                     size: source?.size, activity: activity)
+    }
+}

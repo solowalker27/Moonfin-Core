@@ -3,6 +3,50 @@ import XCTest
 @testable import MoonfinNative
 
 final class NativeSearchSectionsTests: XCTestCase {
+    // lib/ui/widgets/merged_copy_picker.dart uses the exact viewer's first media source.
+    func testJellyfinSearchCopyMetadataUsesTheExactAuthorizedViewerAndFirstSource() throws {
+        let source = ServerSession(baseURL: URL(string: "https://titles.example.test/jellyfin")!, serverName: "Search",
+                                   kind: .jellyfin, userID: "exact-viewer", userName: "Viewer", token: "fixture", deviceID: "native")
+        let movie = NativeSearchSections.Match(item: MediaItem(id: "movie", name: "Movie", type: "Movie"), session: source)
+        let series = NativeSearchSections.Match(item: MediaItem(id: "series", name: "Series", type: "Series"), session: source)
+        let request = try JellyfinSearchCopySummary.request(for: movie)
+        let url = try XCTUnwrap(request.url)
+        let query = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+        XCTAssertEqual(url.path, "/jellyfin/Users/exact-viewer/Items/movie")
+        XCTAssertEqual(query, [URLQueryItem(name: "Fields", value: "MediaSources")])
+        XCTAssertEqual(request.httpMethod, "GET")
+        XCTAssertEqual(request.timeoutInterval, 4)
+        XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), source.authorization)
+
+        let stockMovie = Data(#"""
+            {"Id":"movie","Type":"Movie","ProductionYear":2024,"UserData":{"Played":false,"PlayedPercentage":24.5},
+             "MediaSources":[{"Size":9872,"MediaStreams":[
+                 {"Type":"Video","Index":0,"DisplayTitle":"240p H264 SDR"},
+                 {"Type":"Audio","Index":1,"DisplayTitle":"AAC - Mono - Default"},
+                 {"Type":"Audio","Index":2,"DisplayTitle":"secondary audio"}
+               ]},{"Size":999999,"MediaStreams":[{"Type":"Video","Index":0,"DisplayTitle":"different edition"}]}]}
+            """#.utf8)
+        let metadata = try JellyfinSearchCopySummary.decode(stockMovie, for: movie)
+        XCTAssertEqual(metadata.video, "240p H264 SDR")
+        XCTAssertEqual(metadata.audio, "AAC - Mono - Default")
+        XCTAssertEqual(metadata.size, 9872)
+        XCTAssertEqual(metadata.activity, .progress(25))
+        XCTAssertThrowsError(try JellyfinSearchCopySummary.decode(stockMovie, for: series))
+        let wrongType = Data(#"{"Id":"movie","Type":"Series","UserData":{"Played":true}}"#.utf8)
+        XCTAssertThrowsError(try JellyfinSearchCopySummary.decode(wrongType, for: movie))
+        let unsupported = NativeSearchSections.Match(item: MediaItem(id: "episode", name: "Episode", type: "Episode"), session: source)
+        XCTAssertThrowsError(try JellyfinSearchCopySummary.request(for: unsupported))
+
+        let watchedSeries = Data(#"{"Id":"series","Type":"Series","UserData":{"Played":true,"PlayedPercentage":100}}"#.utf8)
+        let status = try JellyfinSearchCopySummary.decode(watchedSeries, for: series)
+        XCTAssertNil(status.video)
+        XCTAssertNil(status.audio)
+        XCTAssertNil(status.size)
+        XCTAssertEqual(status.activity, .watched)
+        let unplayed = Data(#"{"Id":"series","Type":"Series","UserData":{"Played":false,"PlayedPercentage":0}}"#.utf8)
+        XCTAssertNil(try JellyfinSearchCopySummary.decode(unplayed, for: series).activity)
+    }
+
     // test/viewmodels/search_view_model_multi_server_test.dart
     func testJellyfinMergedSearchRequiresSameTypeProviderIdentityAndDistinctSources() {
         func session(_ name: String, kind: ServerKind = .jellyfin) -> ServerSession {

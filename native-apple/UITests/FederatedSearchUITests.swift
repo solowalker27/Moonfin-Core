@@ -2533,6 +2533,200 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Online Trailer"].exists)
     }
 
+    // lib/ui/widgets/merged_copy_picker.dart presents per-server media and activity before opening a copy.
+    @MainActor
+    func testStockIPhoneJellyfinSearchCopyPickerShowsExactAuthorizedMetadata() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_LINKED_SEARCH_"
+        guard let origin = environment[prefix + "ORIGIN_URL"].flatMap(URL.init(string:)), origin.host() == "127.0.0.1",
+              let owner = environment[prefix + "OWNER_URL"].flatMap(URL.init(string:)), owner.host() == "127.0.0.1",
+              origin.port != owner.port, let key = environment[prefix + "KEY"],
+              let originPassword = environment[prefix + "ORIGIN_PASSWORD"], let ownerPassword = environment[prefix + "OWNER_PASSWORD"],
+              let raw = environment[prefix + "COPY_FACTS"] else {
+            throw XCTSkip("Run the two ordinary stock Jellyfin Search copy-metadata fixtures.")
+        }
+        struct Fact: Decodable {
+            let item: String
+            let watched: Bool
+            let percentage: Int?
+            let video: String?
+            let audio: String?
+            let size: Int64?
+        }
+        struct Receipt: Decodable {
+            struct Preview: Decodable, Equatable {
+                let item: String
+                let fields: String
+                let status: Int
+            }
+            let previews: [Preview]
+            let details: [String]
+            let heldPreviews: Int
+            let wrongViewer: Int
+            let writes: Int
+            let playback: Int
+        }
+        let facts = try JSONDecoder().decode([String: [String: Fact]].self, from: Data(raw.utf8))
+        let originMovie = try XCTUnwrap(facts["origin"]?["Movie"])
+        let ownerMovie = try XCTUnwrap(facts["owner"]?["Movie"])
+        let originSeries = try XCTUnwrap(facts["origin"]?["Series"])
+        let ownerSeries = try XCTUnwrap(facts["owner"]?["Series"])
+
+        func request(_ server: URL, action: String = "state") async throws -> Data {
+            var request = URLRequest(url: server.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, action == "state" ? 200 : 204)
+            return data
+        }
+        func receipt(_ server: URL) async throws -> Receipt {
+            try await JSONDecoder().decode(Receipt.self, from: request(server))
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "YES", "-searchOtherOpenServers", "YES"]
+        app.launch()
+        defer { app.terminate() }
+
+        func openTab(_ name: String) {
+            let passwordPrompt = app.sheets["Save Password?"].buttons["Not Now"]
+            if passwordPrompt.waitForExistence(timeout: 5) {
+                passwordPrompt.tap()
+                XCTAssertTrue(passwordPrompt.waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+            let button = tab(name, in: app)
+            let bar = app.navigationBars[name]
+            for _ in 0..<4 where !button.isHittable { app.swipeDown() }
+            XCTAssertTrue(button.isHittable, app.debugDescription)
+            button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            if !bar.waitForExistence(timeout: 3) {
+                XCUIDevice.shared.press(.home)
+                app.activate()
+                tap(button)
+            }
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        signIn(on: owner, with: app, password: ownerPassword)
+        openTab("Settings")
+        let accounts = app.buttons["Switch or Add Account"]
+        scrollTo(accounts, in: app)
+        tap(accounts)
+        signIn(on: origin, with: app, password: originPassword)
+        openTab("Search")
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText("Orbit\n")
+        let movie = app.buttons["Orbit Movie Here"]
+        let series = app.buttons["Orbit Series Here"]
+        let chooser = app.navigationBars["Select Server"]
+        let originChoice = app.buttons["Open on Origin Search"]
+        let ownerChoice = app.buttons["Open on Owner Search"]
+        let details = app.navigationBars["Details"]
+        func show(_ card: XCUIElement) {
+            tap(card)
+            XCTAssertTrue(chooser.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func close() {
+            tap(chooser.buttons["Cancel"])
+            XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        func formattedSize(_ bytes: Int64) -> String {
+            ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        }
+        func expectInfo(_ row: XCUIElement, _ expected: [String], excluding exclusions: [String] = []) {
+            let loaded = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard row.exists, let value = row.value as? String else { return false }
+                return expected.allSatisfy(value.contains) && !exclusions.contains(where: value.contains)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 9), .completed, app.debugDescription)
+        }
+        let originVideo = try XCTUnwrap(originMovie.video)
+        let originAudio = try XCTUnwrap(originMovie.audio)
+        let originSize = try XCTUnwrap(originMovie.size)
+        let ownerVideo = try XCTUnwrap(ownerMovie.video)
+        let ownerAudio = try XCTUnwrap(ownerMovie.audio)
+        let ownerSize = try XCTUnwrap(ownerMovie.size)
+        let ownerProgress = try XCTUnwrap(ownerMovie.percentage)
+
+        tapSearchCategory("Movies", in: app)
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        let initialOrigin = try await receipt(origin)
+        let initialOwner = try await receipt(owner)
+        XCTAssertTrue(initialOrigin.previews.isEmpty && initialOwner.previews.isEmpty)
+        show(movie)
+        expectInfo(originChoice, [originVideo, originAudio, formattedSize(originSize), "Watched"], excluding: [ownerAudio])
+        expectInfo(ownerChoice, [ownerVideo, ownerAudio, formattedSize(ownerSize), "\(ownerProgress)%", "Completed"], excluding: [originAudio])
+        let firstOrigin = try await receipt(origin)
+        let firstOwner = try await receipt(owner)
+        XCTAssertTrue(firstOrigin.details.isEmpty && firstOwner.details.isEmpty)
+        XCTAssertEqual(firstOrigin.previews, [.init(item: originMovie.item, fields: "MediaSources", status: 200)])
+        XCTAssertEqual(firstOwner.previews, [.init(item: ownerMovie.item, fields: "MediaSources", status: 200)])
+        close()
+
+        show(movie)
+        var held = try await receipt(owner)
+        let deadline = ContinuousClock.now + .seconds(7)
+        while held.heldPreviews == 0, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(125))
+            held = try await receipt(owner)
+        }
+        XCTAssertEqual(held.heldPreviews, 1)
+        close()
+        tapSearchCategory("TV Shows", in: app)
+        show(series)
+        _ = try await request(owner, action: "release-preview")
+        expectInfo(ownerChoice, ["Watched"], excluding: [ownerVideo, ownerAudio, "Completed"])
+        let seriesOrigin = try await receipt(origin)
+        let seriesOwner = try await receipt(owner)
+        XCTAssertTrue(seriesOrigin.previews.contains(.init(item: originSeries.item, fields: "MediaSources", status: 200)))
+        XCTAssertTrue(seriesOwner.previews.contains(.init(item: ownerSeries.item, fields: "MediaSources", status: 200)))
+        let originSeriesValue = originChoice.value as? String ?? ""
+        XCTAssertFalse(originSeriesValue.contains(originVideo) || originSeriesValue.contains(originAudio) || originSeriesValue.contains("Watched"))
+        XCTAssertTrue(seriesOrigin.details.isEmpty && seriesOwner.details.isEmpty)
+
+        tap(ownerChoice)
+        XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+        let gate = app.buttons["Open on Owner Search"]
+        XCTAssertTrue(gate.waitForExistence(timeout: 8), app.debugDescription)
+        let dismiss = app.otherElements["PopoverDismissRegion"]
+        XCTAssertTrue(dismiss.waitForExistence(timeout: 8), app.debugDescription)
+        dismiss.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.48)).tap()
+        XCTAssertTrue(gate.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(series.exists && !details.exists)
+        let declined = try await receipt(owner)
+        XCTAssertTrue(declined.details.isEmpty)
+
+        tapSearchCategory("Movies", in: app)
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await request(owner, action: "revoke-movies")
+        show(movie)
+        expectInfo(originChoice, [originVideo, originAudio, "Watched"])
+        expectInfo(ownerChoice, ["Unavailable"], excluding: [ownerVideo, ownerAudio, "Completed"])
+        let refused = try await receipt(owner)
+        XCTAssertTrue(refused.previews.contains(.init(item: ownerMovie.item, fields: "MediaSources", status: 404)))
+        XCTAssertTrue(refused.details.isEmpty)
+        tap(originChoice)
+        XCTAssertTrue(details.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Orbit Movie Here"].exists)
+        tap(details.buttons["BackButton"])
+        XCTAssertTrue(movie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(field.value as? String, "Orbit")
+        let endedOrigin = try await receipt(origin)
+        let endedOwner = try await receipt(owner)
+        XCTAssertEqual(Set(endedOrigin.details), [originMovie.item])
+        XCTAssertTrue(endedOwner.details.isEmpty)
+        for state in [endedOrigin, endedOwner] {
+            XCTAssertEqual(state.wrongViewer, 0)
+            XCTAssertEqual(state.playback, 0)
+            XCTAssertEqual(state.writes, 0)
+        }
+    }
+
     // The pinned global Search folds exact title copies only when its merged Library preference is active.
     @MainActor
     func testStockIPhoneJellyfinSearchChoosesOneExactMergedMovieOrSeriesCopy() async throws {

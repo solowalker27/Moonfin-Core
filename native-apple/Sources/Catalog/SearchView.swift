@@ -152,6 +152,9 @@ struct SearchView: View {
 
     private struct SearchCopies: Identifiable {
         let id: NativeSearchSections.Match.ID
+        #if os(iOS)
+        let presentationID = UUID()
+        #endif
         let matches: [NativeSearchSections.Match]
         let request: SearchQuery
         let category: ResultCategory?
@@ -721,10 +724,15 @@ struct SearchView: View {
         NavigationStack {
             List(selection.matches) { match in
                 if let server = match.session?.serverName {
+                    #if os(iOS)
+                    SearchCopyMetadataButton(match: match, server: server, presentationID: selection.presentationID, isCurrent: {
+                        searchCopies?.presentationID == selection.presentationID && canOpenSearchCopy(match, from: selection)
+                    }) {
+                        selectSearchCopy(match, from: selection)
+                    }
+                    #else
                     Button {
-                        guard searchCopies?.id == selection.id, canOpenSearchCopy(match, from: selection) else { return }
-                        chosenSearchCopy = (selection, match)
-                        searchCopies = nil
+                        selectSearchCopy(match, from: selection)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("Open on \(server)")
@@ -735,6 +743,7 @@ struct SearchView: View {
                     .accessibilityHint(Text(match.item.name))
                     #if os(tvOS)
                     .focused($focusedSearchCopy, equals: match.id)
+                    #endif
                     #endif
                 }
             }
@@ -753,6 +762,12 @@ struct SearchView: View {
         #if os(iOS)
         .presentationDetents([.medium, .large])
         #endif
+    }
+
+    private func selectSearchCopy(_ match: NativeSearchSections.Match, from selection: SearchCopies) {
+        guard searchCopies?.id == selection.id, canOpenSearchCopy(match, from: selection) else { return }
+        chosenSearchCopy = (selection, match)
+        searchCopies = nil
     }
 
     private func clearSearchCopies() {
@@ -1422,3 +1437,72 @@ struct SearchView: View {
         }
     }
 }
+
+#if os(iOS)
+private struct SearchCopyMetadataButton: View {
+    let match: NativeSearchSections.Match
+    let server: String
+    let presentationID: UUID
+    let isCurrent: @MainActor () -> Bool
+    let open: () -> Void
+    @State private var state = LoadState.loading
+
+    private enum LoadState: Equatable {
+        case loading
+        case available(JellyfinSearchCopySummary)
+        case unavailable
+
+        var media: String {
+            guard case .available(let summary) = self else { return "" }
+            return [summary.video, summary.audio, summary.size.map {
+                ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
+            }].compactMap { $0 }.joined(separator: " · ")
+        }
+
+        var status: String? {
+            switch self {
+            case .loading: return nil
+            case .unavailable: return String(localized: "Unavailable")
+            case .available(let summary):
+                switch summary.activity {
+                case .watched: return String(localized: "Watched")
+                case .progress(let wholePercent):
+                    let percentage = (Double(wholePercent) / 100).formatted(.percent.precision(.fractionLength(0)))
+                    return "\(percentage) \(String(localized: "Completed"))"
+                case nil: return nil
+                }
+            }
+        }
+    }
+
+    var body: some View {
+        Button {
+            if isCurrent() { open() }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Open on \(server)")
+                Text(match.item.name).font(.subheadline).foregroundStyle(.secondary)
+                if state == .loading {
+                    ProgressView().controlSize(.small)
+                }
+                if !state.media.isEmpty {
+                    Text(state.media).font(.caption).foregroundStyle(.secondary)
+                }
+                if let status = state.status {
+                    Text(status).font(.caption.weight(.semibold))
+                }
+            }
+        }
+        .accessibilityLabel(Text("Open on \(server)"))
+        .accessibilityHint(Text(match.item.name))
+        .accessibilityValue(Text([state.media, state.status ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")))
+        .task(id: presentationID) {
+            guard isCurrent() else { return }
+            state = .loading
+            let summary = try? await JellyfinSearchCopySummary.load(for: match)
+            guard !Task.isCancelled, isCurrent() else { return }
+            state = summary.map(LoadState.available) ?? .unavailable
+        }
+    }
+}
+#endif
