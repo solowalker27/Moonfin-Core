@@ -349,6 +349,7 @@ struct EditLibraryListView: View {
     let kind: LibraryListKind
     var playlistRemovalScope: PlaylistEntryRemoval.Scope?
     var isPlaylistRemovalCurrent: (PlaylistEntryRemoval.Scope) -> Bool = { _ in false }
+    var permitsPlaylistMoves = true
 
     @State private var entries: [MediaItem]?
     @State private var pendingRemoval: RemovalSelection?
@@ -513,14 +514,14 @@ struct EditLibraryListView: View {
 
     #if os(iOS) || os(tvOS)
     private var canMoveOwnedEntries: Bool {
-        guard let scope = verifiedMoveScope else { return false }
+        guard permitsPlaylistMoves, let scope = verifiedMoveScope else { return false }
         return playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
     }
 
     private func moveOwnedEntry(_ move: PlaylistEntryMove, visible: [MediaItem], from source: Int) {
         guard canMoveOwnedEntries, let scope = verifiedMoveScope else { return }
         func isCurrent() -> Bool {
-            playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
+            permitsPlaylistMoves && playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
         }
         update {
             verifiedMoveScope = nil
@@ -601,7 +602,8 @@ struct EditLibraryListView: View {
         do {
             let updated = try await client.entries(in: list, kind: kind)
             #if os(iOS) || os(tvOS)
-            if requiresExactPlaylistRemoval, let scope = playlistRemovalScope, isPlaylistRemovalCurrent(scope) {
+            if requiresExactPlaylistRemoval, permitsPlaylistMoves,
+               let scope = playlistRemovalScope, isPlaylistRemovalCurrent(scope) {
                 let complete = try? await client.isCompleteOwnedPlaylistOrder(in: list, visible: updated) {
                     playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
                 }

@@ -3,6 +3,65 @@ import XCTest
 @testable import MoonfinNative
 
 final class ContainerPlaybackTests: XCTestCase {
+    #if os(iOS)
+    func testJellyfinPlaylistProjectionMatchesPinnedSortsAndFilters() throws {
+        let input = """
+        [
+          {"Id":"m0","PlaylistItemId":"entry-0","Name":"Zulu","SortName":"Beta","Type":"Movie",
+           "DateCreated":"2025-03-01T10:00:00Z","PremiereDate":"2023-01-01T00:00:00Z","RunTimeTicks":400,
+           "CommunityRating":7,"CriticRating":80,"UserData":{"Played":true,"PlayCount":4,"LastPlayedDate":"2026-03-01T00:00:00Z"}},
+          {"Id":"m1","PlaylistItemId":"entry-1","Name":"Alpha","SortName":"Zulu","Type":"Movie",
+           "DateCreated":"2025-02-01T10:00:00Z","PremiereDate":"2022-01-01T00:00:00Z","RunTimeTicks":300,
+           "CommunityRating":8,"CriticRating":75,"UserData":{"IsFavorite":true,"Played":false,"PlaybackPositionTicks":10,"PlayCount":1}},
+          {"Id":"a1","PlaylistItemId":"entry-2","Name":"Track","Type":"Audio",
+           "DateCreated":"2025-01-01T10:00:00Z","PremiereDate":"2021-01-01T00:00:00Z","RunTimeTicks":200,
+           "CommunityRating":6,"UserData":{"IsFavorite":true,"Played":false,"PlayCount":0,"LastPlayedDate":"2026-01-01T00:00:00Z"}}
+        ]
+        """
+        let seed = try JSONDecoder().decode([MediaItem].self, from: Data(input.utf8))
+        let entries = seed + [seed[0]]
+        var options = JellyfinPlaylistBrowseOptions()
+        XCTAssertTrue(options.isOriginalOrder)
+        XCTAssertEqual(options.displayedOrdinals(in: entries), [0, 1, 2, 3])
+        options.descending = true
+        XCTAssertEqual(options.displayedOrdinals(in: entries), [3, 2, 1, 0])
+        options.descending = false
+
+        let sorts: [(JellyfinPlaylistBrowseOptions.Order, [Int])] = [
+            (.name, [0, 3, 2, 1]), (.dateAdded, [2, 1, 0, 3]), (.releaseDate, [2, 1, 0, 3]),
+            (.communityRating, [2, 0, 3, 1]), (.criticRating, [2, 1, 0, 3]), (.runtime, [2, 1, 0, 3]),
+            (.lastPlayed, [1, 2, 0, 3]), (.playCount, [2, 1, 0, 3]),
+        ]
+        for (sort, order) in sorts {
+            options.sort = sort
+            XCTAssertEqual(options.displayedOrdinals(in: entries), order, sort.rawValue)
+        }
+        options.descending = true
+        XCTAssertEqual(options.displayedOrdinals(in: entries), [0, 3, 1, 2])
+        options = .init()
+        let statuses: [(LibraryBrowseFilters.PlayedStatus, [Int])] = [
+            (.played, [0, 3]), (.unplayed, [2]), (.inProgress, [1]),
+        ]
+        for (played, order) in statuses {
+            options.playedStatus = played
+            XCTAssertEqual(options.displayedOrdinals(in: entries), order)
+        }
+        options.favoritesOnly = true
+        options.mediaType = "Audio"
+        XCTAssertEqual(options.displayedOrdinals(in: entries), [])
+        options.playedStatus = .all
+        XCTAssertEqual(options.displayedOrdinals(in: entries), [2])
+        options = .init()
+        options.sort = .random
+        options.randomSeed = 729
+        let randomized = options.displayedOrdinals(in: entries)
+        XCTAssertEqual(randomized.sorted(), [0, 1, 2, 3])
+        XCTAssertEqual(options.displayedOrdinals(in: entries), randomized)
+        XCTAssertFalse(options.isOriginalOrder)
+        XCTAssertEqual(entries.map(\.id), ["m0", "m1", "a1", "m0"])
+    }
+    #endif
+
     func testScopedMovieCollectionPlaybackRequiresCompleteExactMoviesAndPreservesBookmark() throws {
         let viewer = ServerSession(baseURL: try XCTUnwrap(URL(string: "https://jellyfin.example")), serverName: "Fixture",
                                    kind: .jellyfin, userID: "viewer", userName: "Viewer", token: "fixture", deviceID: "queue")

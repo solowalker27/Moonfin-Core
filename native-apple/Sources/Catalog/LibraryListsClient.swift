@@ -803,6 +803,21 @@ struct LibraryListsClient {
     }
     #endif
 
+    #if os(iOS)
+    @MainActor
+    func ownedPrivatePlaylistBrowseEntries(in list: MediaItem, includesPlaybackSources: Bool = false,
+                                           whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem]? {
+        try checkPlaylistScope(whileCurrent)
+        guard let stored = try await storedPrivatePlaylistOrder(in: list, whileCurrent: whileCurrent), !stored.isEmpty else { return nil }
+        var fields = "Overview,Genres,SortName,DateCreated,UserData"
+        if includesPlaybackSources { fields += ",MediaSources" }
+        let entries = try await orderedPlaylistPageItems(path: ["Playlists", list.id, "Items"], fields: fields, whileCurrent: whileCurrent)
+        guard entries.map({ $0.id.lowercased() }) == stored,
+              entries.allSatisfy({ !$0.id.isEmpty && $0.playlistEntryID?.isEmpty == false }) else { return nil }
+        return entries
+    }
+    #endif
+
     #if os(iOS) || os(tvOS)
     @MainActor
     func ownedPrivateMusicPlaylistEntries(in list: MediaItem, whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem]? {

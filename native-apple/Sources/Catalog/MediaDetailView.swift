@@ -57,6 +57,10 @@ struct MediaDetailView: View {
     #if os(iOS)
     @State private var visiblePlaylistVisit: UUID?
     @State private var approvedPlaylistMove: PlaylistMovePreview?
+    @State private var verifiedPlaylistBrowse: PlaylistBrowseSnapshot?
+    @State private var checkedPlaylistBrowse: PlaylistMovePreview?
+    @State private var playlistBrowseOptions = JellyfinPlaylistBrowseOptions()
+    @State private var playlistBrowsePanel: JellyfinPlaylistViewSettings.Panel?
     #endif
     @State private var editingMetadata = false
     @State private var editingArtwork: ArtworkSelection?
@@ -193,6 +197,14 @@ struct MediaDetailView: View {
         #endif
     }
 
+    private var permitsUnfilteredPlaylistMoves: Bool {
+        #if os(iOS)
+        !usesPlaylistProjection
+        #else
+        true
+        #endif
+    }
+
     #if os(iOS)
     private struct PlaylistMovePreview: Equatable {
         let scope: PlaylistEntryRemoval.Scope
@@ -200,10 +212,32 @@ struct MediaDetailView: View {
         let order: [LibraryListsClient.PlaylistMembership]
     }
 
+    private struct PlaylistBrowseSnapshot {
+        let preview: PlaylistMovePreview
+        let entries: [MediaItem]
+    }
+
     private var playlistMovePreview: PlaylistMovePreview? {
         guard let visit = visiblePlaylistVisit, let scope = playlistRenameScope,
-              accounts?.kidsMode.isEnabled == false, children.count > 1 else { return nil }
+              accounts?.kidsMode.isEnabled == false, !children.isEmpty else { return nil }
         return .init(scope: scope, visit: visit, order: children.map(LibraryListsClient.PlaylistMembership.init))
+    }
+
+    private var currentPlaylistBrowse: PlaylistBrowseSnapshot? {
+        guard let snapshot = verifiedPlaylistBrowse, snapshot.preview == playlistMovePreview else { return nil }
+        return snapshot
+    }
+
+    private var usesPlaylistProjection: Bool { current.type == "Playlist" && !playlistBrowseOptions.isOriginalOrder }
+
+    private var projectedPlaylistOrdinals: [Int] {
+        guard let entries = currentPlaylistBrowse?.entries else { return [] }
+        return playlistBrowseOptions.displayedOrdinals(in: entries)
+    }
+
+    private var playableProjectedCount: Int {
+        guard let entries = currentPlaylistBrowse?.entries else { return 0 }
+        return projectedPlaylistOrdinals.lazy.filter { self.isPlayableProjectedEntry(entries[$0]) }.count
     }
     #endif
 
@@ -536,12 +570,26 @@ struct MediaDetailView: View {
             if item.type == "Playlist", UIDevice.current.userInterfaceIdiom == .phone { visiblePlaylistVisit = UUID() }
         }
         .onDisappear { visiblePlaylistVisit = nil }
-        .task(id: playlistMovePreview) { await refreshPlaylistMoveAvailability() }
+        .task(id: playlistMovePreview) { await refreshPlaylistBrowse() }
+        .sheet(item: $playlistBrowsePanel) { panel in
+            if let snapshot = currentPlaylistBrowse {
+                JellyfinPlaylistViewSettings(panel: panel, mediaTypes: Set(snapshot.entries.map(\.type)).sorted(),
+                                             options: playlistBrowseOptions) { options in
+                    guard currentPlaylistBrowse?.preview == snapshot.preview else { return false }
+                    playlistBrowseOptions = options
+                    return true
+                }
+            }
+        }
         #endif
         #if os(iOS) || os(tvOS)
         .task(id: playlistRenameScope) { await refreshPlaylistRenameAvailability() }
         .onChange(of: playlistRenameScope) {
             if renamingPlaylist?.scope != playlistRenameScope { renamingPlaylist = nil }
+            #if os(iOS)
+            playlistBrowseOptions = .init()
+            playlistBrowsePanel = nil
+            #endif
         }
         .sheet(item: $renamingPlaylist, onDismiss: playlistRenameDismissed, content: playlistRenameSheet)
         #endif
@@ -556,7 +604,8 @@ struct MediaDetailView: View {
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server, let kind = LibraryListKind(item: current) {
                 EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind,
                                     playlistRemovalScope: editPlaylistRemovalScope,
-                                    isPlaylistRemovalCurrent: { editPlaylistRemovalScope == $0 })
+                                    isPlaylistRemovalCurrent: { editPlaylistRemovalScope == $0 },
+                                    permitsPlaylistMoves: permitsUnfilteredPlaylistMoves)
             }
         }
         .sheet(isPresented: $editingMetadata) {
@@ -1645,7 +1694,12 @@ struct MediaDetailView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            #if os(iOS)
+            .disabled(playbackPreparation != nil || (usesPlaylistProjection
+                && (playableProjectedCount == 0 || syncPlay?.group != nil)))
+            #else
             .disabled(playbackPreparation != nil)
+            #endif
             .accessibilityIdentifier("detail.play-container")
             #if os(tvOS)
             .focused($tvPlaybackActionFocus, equals: .primary)
@@ -1759,6 +1813,12 @@ struct MediaDetailView: View {
     private func startPrimaryPlayback() {
         homePlaybackIntent?.cancel(for: item.id)
         guard kidsModePolicy.allows(current), kidsModePolicy.allows(.play) else { return }
+        #if os(iOS)
+        if usesPlaylistProjection {
+            playProjectedPlaylist(.all, options: playlistBrowseOptions)
+            return
+        }
+        #endif
         #if os(iOS) || os(tvOS)
         if let scope = standaloneSongScope {
             prepareStandaloneSong(in: scope, selected: itemForPlayback)
@@ -2091,7 +2151,14 @@ struct MediaDetailView: View {
                 #endif
         }
         #if os(iOS)
-        if kidsModePolicy.allows(.shuffle), let scope = privateMusicPlaylistPlaybackScope, children.count > 1 {
+        if usesPlaylistProjection {
+            if kidsModePolicy.allows(.shuffle), playContainer != nil, playableProjectedCount > 1, syncPlay?.group == nil {
+                Button("Shuffle", systemImage: "shuffle") { playProjectedPlaylist(.shuffle, options: playlistBrowseOptions) }
+                    .buttonStyle(.bordered)
+                    .disabled(playbackPreparation != nil)
+                    .accessibilityIdentifier("detail.playlist.shuffle")
+            }
+        } else if kidsModePolicy.allows(.shuffle), let scope = privateMusicPlaylistPlaybackScope, children.count > 1 {
             let displayed = children
             Button("Shuffle", systemImage: "shuffle") { playMusicPlaylist(.shuffle, displayed: displayed, scope: scope) }
                 .buttonStyle(.bordered)
@@ -2527,13 +2594,31 @@ struct MediaDetailView: View {
         } else if current.type == "Playlist" {
             let scope = playlistRemovalScope
             let uniqueEntryIDs = scope == nil ? [] : PlaylistEntryRemoval.uniqueEntryIDs(in: children)
+            #if os(iOS)
+            let ordinals = usesPlaylistProjection ? projectedPlaylistOrdinals : Array(children.indices)
+            #else
+            let ordinals = Array(children.indices)
+            #endif
             LazyVStack(alignment: .leading, spacing: 10) {
                 Text(heading).font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                ForEach(Array(children.enumerated()), id: \.offset) { index, child in
+                #if os(iOS)
+                playlistBrowseControls(count: ordinals.count)
+                if usesPlaylistProjection && ordinals.isEmpty {
+                    if currentPlaylistBrowse != nil {
+                        ContentUnavailableView("No Matching Playlist Items", systemImage: "line.3.horizontal.decrease.circle")
+                    } else if checkedPlaylistBrowse == playlistMovePreview {
+                        ContentUnavailableView("Playlist View Unavailable", systemImage: "music.note.list")
+                    } else {
+                        ProgressView()
+                    }
+                }
+                #endif
+                ForEach(Array(ordinals.enumerated()), id: \.element) { index, ordinal in
+                    let child = children[ordinal]
                     if let scope, let removal = PlaylistEntryRemoval(scope: scope, playlist: current, entry: child),
                        uniqueEntryIDs.contains(removal.entryID) {
                         HStack {
-                            playlistRowButton(child, at: index)
+                            playlistRowButton(child, at: index, ordinal: ordinal)
                             Menu("Manage \(child.name)", systemImage: "ellipsis.circle") {
                                 #if os(iOS)
                                 playlistRowMoveActions(at: index)
@@ -2548,7 +2633,7 @@ struct MediaDetailView: View {
                             .accessibilityIdentifier("detail.playlist.entry.actions.\(removal.entryID)")
                         }
                     } else {
-                        playlistRowButton(child, at: index)
+                        playlistRowButton(child, at: index, ordinal: ordinal)
                     }
                 }
             }
@@ -2571,7 +2656,7 @@ struct MediaDetailView: View {
     }
 
     @ViewBuilder
-    private func playlistRowButton(_ child: MediaItem, at index: Int) -> some View {
+    private func playlistRowButton(_ child: MediaItem, at index: Int, ordinal: Int) -> some View {
         #if os(tvOS)
         if isJellyfinTVPlaylist, playContainer != nil, kidsModePolicy.allows(.play),
            ContainerPlaybackPlanner.isPlayablePlaylistEntry(child) {
@@ -2594,7 +2679,17 @@ struct MediaDetailView: View {
         }
         #elseif os(iOS)
         let title = playlistTitleButton(child).accessibilityIdentifier("detail.playlist.track.\(index)")
-        if let scope = privateMusicPlaylistPlaybackScope {
+        if usesPlaylistProjection, let preview = currentPlaylistBrowse?.preview, playContainer != nil, syncPlay?.group == nil,
+           kidsModePolicy.allows(.play), isPlayableProjectedEntry(child) {
+            let options = playlistBrowseOptions
+            title.contextMenu {
+                Button("Play", systemImage: "play.fill") {
+                    playProjectedPlaylist(.row(ordinal, preview), options: options)
+                }
+                .disabled(playbackPreparation != nil)
+                .accessibilityIdentifier("detail.playlist.track.play")
+            }
+        } else if !usesPlaylistProjection, let scope = privateMusicPlaylistPlaybackScope {
             let displayed = children
             title.contextMenu {
                 Button("Play", systemImage: "play.fill") {
@@ -2612,21 +2707,55 @@ struct MediaDetailView: View {
     }
 
     #if os(iOS)
-    private func refreshPlaylistMoveAvailability() async {
+    @ViewBuilder private func playlistBrowseControls(count: Int) -> some View {
+        if currentPlaylistBrowse != nil || usesPlaylistProjection {
+            HStack {
+                Button("Sort", systemImage: "arrow.up.arrow.down") { playlistBrowsePanel = .sort }
+                    .accessibilityValue(Text(playlistBrowseOptions.sort.title))
+                    .accessibilityIdentifier("detail.playlist.sort")
+                    .disabled(currentPlaylistBrowse == nil)
+                Button("Filter", systemImage: "line.3.horizontal.decrease") { playlistBrowsePanel = .filter }
+                    .accessibilityIdentifier("detail.playlist.filter")
+                    .disabled(currentPlaylistBrowse == nil)
+                if usesPlaylistProjection {
+                    Button("Reset", systemImage: "arrow.counterclockwise") { playlistBrowseOptions = .init() }
+                        .accessibilityIdentifier("detail.playlist.reset")
+                }
+            }
+            .buttonStyle(.bordered)
+            if playlistBrowseOptions.hasFilters, currentPlaylistBrowse != nil {
+                Text("\(count) of \(children.count)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("detail.playlist.count")
+            }
+        }
+    }
+
+    private func refreshPlaylistBrowse() async {
         guard let preview = playlistMovePreview else {
             approvedPlaylistMove = nil
+            verifiedPlaylistBrowse = nil
+            checkedPlaylistBrowse = nil
             return
         }
-        guard approvedPlaylistMove != preview, let server = catalog.server else { return }
-        let complete = try? await LibraryListsClient(server: server).isCompleteOwnedPlaylistOrder(in: current, visible: children) {
+        guard currentPlaylistBrowse == nil, let server = catalog.server else { return }
+        let entries = try? await LibraryListsClient(server: server).ownedPrivatePlaylistBrowseEntries(in: current) {
             playlistMovePreview == preview
         }
         guard !Task.isCancelled, playlistMovePreview == preview else { return }
-        approvedPlaylistMove = complete == true ? preview : nil
+        checkedPlaylistBrowse = preview
+        guard let entries, ContainerPlaybackPlanner.matchesPlaylistRows(entries, displayed: children) else {
+            approvedPlaylistMove = nil
+            verifiedPlaylistBrowse = nil
+            return
+        }
+        approvedPlaylistMove = preview
+        verifiedPlaylistBrowse = PlaylistBrowseSnapshot(preview: preview, entries: entries)
     }
 
     @ViewBuilder private func playlistRowMoveActions(at index: Int) -> some View {
-        if let preview = playlistMovePreview {
+        if permitsUnfilteredPlaylistMoves, let preview = playlistMovePreview {
             let displayed = children
             if let move = PlaylistEntryMove(entries: displayed, from: index, to: index - 1) {
                 Button("Move Up", systemImage: "arrow.up") {
@@ -2645,7 +2774,7 @@ struct MediaDetailView: View {
 
     private func movePlaylistRow(from source: Int, to destination: Int, displayed: [MediaItem], preview: PlaylistMovePreview) {
         mutate {
-            func isCurrent() -> Bool { playlistMovePreview == preview }
+            func isCurrent() -> Bool { permitsUnfilteredPlaylistMoves && playlistMovePreview == preview }
             guard approvedPlaylistMove == preview, isCurrent(), let server = catalog.server else { return }
             approvedPlaylistMove = nil
             let updated = try await LibraryListsClient(server: server).moveOwnedPlaylistEntry(
@@ -2654,6 +2783,78 @@ struct MediaDetailView: View {
             guard isCurrent() else { return }
             children = updated
             approvedPlaylistMove = playlistMovePreview
+        }
+    }
+
+    private enum ProjectedPlaylistAction {
+        case all, shuffle, row(Int, PlaylistMovePreview)
+    }
+
+    private func isPlayableProjectedEntry(_ entry: MediaItem) -> Bool {
+        ContainerPlaybackPlanner.isPlayablePlaylistEntry(entry) && !entry.hasChildren && EpisodeQueuePlanner.hasAvailableMedia(entry)
+    }
+
+    private func playProjectedPlaylist(_ action: ProjectedPlaylistAction, options: JellyfinPlaylistBrowseOptions) {
+        guard !options.isOriginalOrder, playbackPreparation == nil, let snapshot = currentPlaylistBrowse,
+              let playContainer, let server = catalog.server, server.session == snapshot.preview.scope.session else { return }
+        let sourceOrdinal: Int?
+        let shuffles: Bool
+        switch action {
+        case .all:
+            sourceOrdinal = nil
+            shuffles = false
+        case .shuffle:
+            sourceOrdinal = nil
+            shuffles = true
+        case .row(let ordinal, let preview):
+            guard snapshot.preview == preview else { return }
+            sourceOrdinal = ordinal
+            shuffles = false
+        }
+        let preview = snapshot.preview
+        let playlist = current
+        @MainActor func isCurrent() -> Bool {
+            visiblePlaylistVisit == preview.visit && playlistRenameScope == preview.scope && playlistBrowseOptions == options
+                && accounts?.kidsMode.isEnabled == false && syncPlay?.group == nil && kidsModePolicy.allows(.play)
+                && (!shuffles || kidsModePolicy.allows(.shuffle))
+        }
+        guard isCurrent(), playableProjectedCount > (shuffles ? 1 : 0) else { return }
+        let displayed = options.displayedOrdinals(in: snapshot.entries)
+        playbackPreparation = Task {
+            defer { playbackPreparation = nil }
+            do {
+                let fresh = try await LibraryListsClient(server: server).ownedPrivatePlaylistBrowseEntries(in: playlist,
+                                                                                                          includesPlaybackSources: true,
+                                                                                                          whileCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                guard let fresh, playlistMovePreview == preview,
+                      ContainerPlaybackPlanner.matchesPlaylistRows(fresh, displayed: snapshot.entries),
+                      options.displayedOrdinals(in: fresh) == displayed else {
+                    verifiedPlaylistBrowse = nil
+                    await load()
+                    if playlistMovePreview == preview { await refreshPlaylistBrowse() }
+                    throw MediaServerError.invalidResponse
+                }
+                var playable = displayed.filter { isPlayableProjectedEntry(fresh[$0]) && kidsModePolicy.allows(fresh[$0]) }
+                if shuffles {
+                    guard playable.count > 1 else { throw MediaServerError.invalidResponse }
+                    playable.shuffle()
+                }
+                let index = sourceOrdinal.flatMap { playable.firstIndex(of: $0) } ?? (sourceOrdinal == nil ? 0 : -1)
+                let entries = playable.map { fresh[$0] }
+                let music = entries.allSatisfy { $0.type == "Audio" && $0.mediaType == "Audio" && !$0.isAudiobook
+                    && $0.locationType == "FileSystem" && $0.mediaSources?.contains(where: { !$0.id.isEmpty }) == true }
+                let owner = music ? ContainerPlaybackPlan.MusicBrowsingScope(owner: preview.scope.session,
+                                                                            profileRevision: preview.scope.profileRevision) : nil
+                guard let plan = ContainerPlaybackPlanner.playlistRow(in: entries, at: index, musicBrowsingScope: owner) else {
+                    throw MediaServerError.invalidResponse
+                }
+                playContainer(plan)
+            } catch where Task.isCancelled || !isCurrent() {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
         }
     }
 

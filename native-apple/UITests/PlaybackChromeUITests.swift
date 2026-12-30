@@ -2220,6 +2220,298 @@ final class JellyfinAlbumAccessoryUITests: XCTestCase {
         XCTAssertTrue(home.exists, app.debugDescription)
     }
 
+    func testStockPrivatePlaylistUsesTheSameFilteredOccurrencesForPlayback() async throws {
+        struct Receipt: Decodable {
+            struct Occurrence: Decodable {
+                let id: String
+                let title: String
+                let entry: String
+            }
+            struct Event: Decodable {
+                let path: String
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let status: Int
+                let authorized: Bool
+            }
+            let viewer: String
+            let playlist: String
+            let playlistTitle: String
+            let playlistLibrary: String
+            let original: [Occurrence]
+            let updated: [Occurrence]
+            let events: [Event]
+            let unexpectedWrites: [String]
+            let postChangeReads: Int
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var negotiations: [Event] { events.filter { $0.path.hasSuffix("/PlaybackInfo") } }
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_PLAYLIST_PROJECTION_URL"], let url = URL(string: address), url.host == "127.0.0.1",
+              let password = env["MOONFIN_PLAYLIST_PROJECTION_PASSWORD"], let key = env["MOONFIN_PLAYLIST_PROJECTION_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin playlist view fixture.")
+        }
+        continueAfterFailure = false
+        func state(appendSuffix: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: appendSuffix ? "fixture/append-suffix" : "fixture/state"))
+            request.httpMethod = appendSuffix ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func observe(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(16)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(180))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let fixture = try await state()
+        let original = fixture.original
+        let staleOnly = env["MOONFIN_PLAYLIST_PROJECTION_STALE_ONLY"] == "1"
+        XCTAssertEqual(original.count, 5)
+        XCTAssertEqual(original[2].entry, original[4].entry)
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func reveal(_ element: XCUIElement, towardTop: Bool = false) {
+            let collection = app.collectionViews.firstMatch
+            let scroll = collection.exists ? collection : app.scrollViews.firstMatch
+            for _ in 0..<5 where !element.exists || !element.isHittable {
+                if towardTop { scroll.swipeDown(velocity: .slow) } else { scroll.swipeUp(velocity: .slow) }
+            }
+            XCTAssertTrue(element.waitForExistence(timeout: 8) && element.isHittable, app.debugDescription)
+        }
+        func tapCenter(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription)
+            let frame = element.frame
+            XCTAssertTrue(frame.intersects(app.frame) && !frame.isEmpty, app.debugDescription)
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        }
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], fixture.viewer),
+                               (app.secureTextFields["login.password"], password)] {
+            for _ in 0..<6 where !field.isHittable { app.swipeUp() }
+            XCTAssertTrue(field.waitForExistence(timeout: 8) && field.isHittable, app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<6 where !signIn.isHittable { app.swipeUp() }
+        signIn.tap()
+        let postpone = app.sheets["Save Password?"].buttons["Not Now"]
+        if postpone.waitForExistence(timeout: 3) { tapCenter(postpone) }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        if !staleOnly {
+            // Use the viewer's native timeline so the smoke test can close the Movie with visible SwiftUI chrome.
+            tapCenter(app.tabBars.buttons["Settings"].firstMatch)
+            let settingsSearch = app.searchFields.firstMatch
+            tapCenter(settingsSearch)
+            settingsSearch.typeText("video timeline")
+            tapCenter(app.buttons["settings.search.result.video-timeline"].firstMatch)
+            let videoTimeline = app.switches["settings.videoTimeline.enabled"].firstMatch
+            XCTAssertTrue(videoTimeline.waitForExistence(timeout: 8), app.debugDescription)
+            if videoTimeline.value as? String != "1" {
+                let nativeSwitch = videoTimeline.switches.firstMatch
+                (nativeSwitch.exists ? nativeSwitch : videoTimeline).tap()
+            }
+            XCTAssertEqual(videoTimeline.value as? String, "1")
+        }
+        let libraries = app.tabBars.buttons["Libraries"]
+        for _ in 0..<3 where !libraries.isSelected { libraries.tap() }
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+        app.buttons["catalog.library." + fixture.playlistLibrary].firstMatch.tap()
+        app.buttons["catalog.item." + fixture.playlist].firstMatch.staticTexts[fixture.playlistTitle].firstMatch.tap()
+
+        let details = app.navigationBars["Details"].firstMatch
+        let playAll = app.buttons["detail.play-container"].firstMatch
+        let shuffle = app.buttons["detail.playlist.shuffle"].firstMatch
+        let sort = app.buttons["detail.playlist.sort"].firstMatch
+        let filter = app.buttons["detail.playlist.filter"].firstMatch
+        let reset = app.buttons["detail.playlist.reset"].firstMatch
+        let count = app.staticTexts["detail.playlist.count"].firstMatch
+        let queue = app.buttons["playback.queue"].firstMatch
+        let queueBar = app.navigationBars["Playback Queue"].firstMatch
+        let minimize = app.buttons["playback.album.minimize"].firstMatch
+        let stop = app.buttons["playback.album.accessory.stop"].firstMatch
+        let rowPlay = app.buttons["detail.playlist.track.play"].firstMatch
+        func row(_ index: Int) -> XCUIElement { app.buttons["detail.playlist.track.\(index)"].firstMatch }
+        func choose(_ control: XCUIElement, _ selection: () -> Void) {
+            reveal(control)
+            tapCenter(control)
+            selection()
+            app.buttons["Apply"].firstMatch.tap()
+        }
+        func option(_ identifier: String) -> XCUIElement { app.buttons["playlist-view." + identifier].firstMatch }
+        func expectCount(_ expected: String) {
+            XCTAssertTrue(count.wait(for: \.label, toEqual: expected, timeout: 8), app.debugDescription)
+        }
+        func menuForSecond() {
+            reveal(row(1))
+            row(1).press(forDuration: 1)
+            XCTAssertTrue(rowPlay.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func applyAudioProjection() {
+            choose(filter) {
+                tapCenter(option("status.all"))
+                let favorites = app.switches["playlist-view.favorites"].firstMatch
+                XCTAssertTrue(favorites.waitForExistence(timeout: 8), app.debugDescription)
+                if favorites.value as? String != "1" {
+                    let nativeSwitch = favorites.switches.firstMatch
+                    if nativeSwitch.exists {
+                        nativeSwitch.tap()
+                    } else {
+                        favorites.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+                    }
+                }
+                XCTAssertEqual(favorites.value as? String, "1")
+                let songs = option("type.Audio")
+                reveal(songs)
+                tapCenter(songs)
+            }
+            expectCount("3 of 5")
+        }
+
+        func verifyStaleReset(expectedPlaybackCount: Int) async throws {
+            reveal(playAll, towardTop: true)
+            XCTAssertTrue(playAll.isEnabled, app.debugDescription)
+            let changed = try await state(appendSuffix: true)
+            XCTAssertEqual(changed.updated.count, 6)
+            tapCenter(playAll)
+            let error = app.alerts["Media Details"]
+            XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+            error.buttons["OK"].tap()
+            let final = try await observe("Refusal checks fresh playlist membership and reloads the visible rows.") {
+                $0.postChangeReads >= 2
+            }
+            XCTAssertEqual(final.starts.count, expectedPlaybackCount)
+            XCTAssertEqual(final.stops.count, expectedPlaybackCount)
+            XCTAssertEqual(final.negotiations.count, expectedPlaybackCount)
+            XCTAssertTrue(final.events.allSatisfy { $0.authorized && (200...299).contains($0.status) })
+            XCTAssertTrue(final.unexpectedWrites.isEmpty)
+            expectCount("4 of 6")
+            reveal(reset)
+            tapCenter(reset)
+            XCTAssertTrue(row(0).wait(for: \.label, toEqual: original[0].title, timeout: 8), app.debugDescription)
+            XCTAssertFalse(count.exists)
+        }
+
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        if staleOnly {
+            choose(sort) { tapCenter(option("sort.name")) }
+            applyAudioProjection()
+            try await verifyStaleReset(expectedPlaybackCount: 0)
+            return
+        }
+        choose(sort) {
+            let random = option("sort.random")
+            reveal(random)
+            tapCenter(random)
+        }
+        XCTAssertTrue(row(0).waitForExistence(timeout: 8) && row(1).exists, app.debugDescription)
+        let firstRandomTitles = [row(0).label, row(1).label]
+        reveal(row(0))
+        tapCenter(row(0))
+        XCTAssertTrue(app.buttons["detail.play"].waitForExistence(timeout: 8), app.debugDescription)
+        details.buttons["BackButton"].tap()
+        XCTAssertTrue(sort.wait(for: \.isEnabled, toEqual: true, timeout: 8), app.debugDescription)
+        XCTAssertEqual([row(0).label, row(1).label], firstRandomTitles)
+        choose(sort) { tapCenter(option("sort.name")) }
+
+        choose(filter) {
+            tapCenter(option("status.played"))
+            let movies = option("type.Movie")
+            reveal(movies)
+            tapCenter(movies)
+        }
+        XCTAssertTrue(app.staticTexts["No Matching Playlist Items"].waitForExistence(timeout: 8), app.debugDescription)
+        expectCount("0 of 5")
+        XCTAssertFalse(playAll.isEnabled)
+        let empty = try await state()
+        XCTAssertTrue(empty.events.isEmpty && empty.unexpectedWrites.isEmpty)
+        choose(filter) { tapCenter(option("status.inProgress")) }
+        expectCount("1 of 5")
+        XCTAssertTrue(row(0).wait(for: \.label, toEqual: original[1].title, timeout: 8), app.debugDescription)
+        reveal(playAll, towardTop: true)
+        tapCenter(playAll)
+        let movie = try await observe("The visible one-item Movie projection starts from its only occurrence.") {
+            $0.starts.count == 1 && $0.starts.first?.item == original[1].id
+        }
+        let movieSession = try XCTUnwrap(movie.starts.first?.session)
+        XCTAssertEqual(movie.starts.first?.ticks, 0)
+        tapCenter(app.revealPlayerCloseControl())
+        _ = try await observe("Closing the filtered Movie sends one Stop for that session.") {
+            $0.stops.map(\.session) == [movieSession]
+        }
+
+        applyAudioProjection()
+        XCTAssertTrue(row(1).wait(for: \.label, toEqual: original[2].title, timeout: 8), app.debugDescription)
+        XCTAssertEqual(row(2).label, original[3].title)
+        let more = app.buttons["detail.moreActions"].firstMatch
+        reveal(more, towardTop: true)
+        tapCenter(more)
+        tapCenter(app.buttons["Edit Playlist"].firstMatch)
+        let editor = app.navigationBars[fixture.playlistTitle]
+        XCTAssertTrue(editor.waitForExistence(timeout: 8), app.debugDescription)
+        tapCenter(app.buttons["library-list.edit.row.0." + original[0].entry].firstMatch)
+        let moveDown = app.buttons["Move Down"].firstMatch
+        XCTAssertTrue(moveDown.waitForExistence(timeout: 8) && !moveDown.isEnabled, app.debugDescription)
+        tapCenter(editor)
+        XCTAssertTrue(moveDown.waitForNonExistence(timeout: 8), app.debugDescription)
+        tapCenter(editor.buttons["Done"].firstMatch)
+
+        menuForSecond()
+        tapCenter(rowPlay)
+        let selected = try await observe("The second visible duplicate starts its exact Audio occurrence.") {
+            $0.starts.count == 2 && $0.starts.last?.item == original[2].id
+        }
+        let selectedSession = try XCTUnwrap(selected.starts.last?.session)
+        tapCenter(queue)
+        XCTAssertTrue(queueBar.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["Previous: " + original[2].title].exists, app.debugDescription)
+        XCTAssertTrue(app.buttons["playback.queue.item." + original[3].id].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["playback.queue.item." + original[2].id].exists, app.debugDescription)
+        XCTAssertFalse(app.buttons["playback.queue.item." + original[1].id].exists, app.debugDescription)
+        app.buttons["Done"].firstMatch.tap()
+        tapCenter(minimize)
+        tapCenter(stop)
+        _ = try await observe("Direct Stop retires the exact projected second occurrence once.") {
+            $0.stops.map(\.session) == [movieSession, selectedSession]
+        }
+
+        reveal(shuffle, towardTop: true)
+        tapCenter(shuffle)
+        let shuffled = try await observe("Shuffle starts within the same visible Audio projection.") { $0.starts.count == 3 }
+        let shuffledStart = try XCTUnwrap(shuffled.starts.last)
+        let shuffledSession = try XCTUnwrap(shuffledStart.session)
+        let shuffledItem = try XCTUnwrap(shuffledStart.item)
+        tapCenter(queue)
+        XCTAssertTrue(queueBar.waitForExistence(timeout: 8), app.debugDescription)
+        let prefix = "playback.queue.item."
+        let upcoming = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex
+            .map { String($0.identifier.dropFirst(prefix.count)) }
+        XCTAssertEqual(([shuffledItem] + upcoming).sorted(), [original[2].id, original[2].id, original[3].id].sorted())
+        app.buttons["Done"].firstMatch.tap()
+        tapCenter(minimize)
+        tapCenter(stop)
+        _ = try await observe("The shuffled projection stops exactly once.") {
+            $0.stops.map(\.session) == [movieSession, selectedSession, shuffledSession]
+        }
+
+        try await verifyStaleReset(expectedPlaybackCount: 3)
+    }
+
     func testStockPrivateMusicPlaylistShuffleRetainsEveryOccurrence() async throws {
         struct Receipt: Decodable {
             struct Track: Decodable, Equatable {
