@@ -16,6 +16,8 @@ DIGITAL = MONTH.replace(day=20).isoformat()
 APPEARANCE = "--appearance" in sys.argv
 LIBRARY_FILTER = "--library-filter" in sys.argv
 IPAD_MONTH_LAYOUT = "--ipad-month-layout" in sys.argv
+IPAD_AGENDA_LAYOUT = "--ipad-agenda-layout" in sys.argv
+IPAD_CALENDAR_LAYOUT = IPAD_MONTH_LAYOUT or IPAD_AGENDA_LAYOUT
 CALENDAR_LIBRARIES = [
     {"Id": identifier, "Name": name, "Type": "CollectionFolder", "CollectionType": collection, "IsFolder": True}
     for identifier, name, collection in (
@@ -38,8 +40,8 @@ class Fixture(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         if path != "/Users/AuthenticateByName":
-            if IPAD_MONTH_LAYOUT and (path.startswith(("/Sessions/Playing", "/Moonfin/Calendar/Reminders"))
-                                      or path.endswith("/PlaybackInfo")):
+            if IPAD_CALENDAR_LAYOUT and (path.startswith(("/Sessions/Playing", "/Moonfin/Calendar/Reminders"))
+                                         or path.endswith("/PlaybackInfo")):
                 with self.server.lock:
                     self.server.receipt["mutations"].append(path)
             self.respond({}, 404)
@@ -79,7 +81,8 @@ class Fixture(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(IMAGE)
             return
-        if IPAD_MONTH_LAYOUT and path == "/fixture/month-layout":
+        if (IPAD_MONTH_LAYOUT and path == "/fixture/month-layout"
+                or IPAD_AGENDA_LAYOUT and path == "/fixture/agenda-layout"):
             with self.server.lock:
                 self.respond(self.server.receipt)
             return
@@ -87,7 +90,7 @@ class Fixture(BaseHTTPRequestHandler):
             self.respond({"ServerName": "Calendar Preferences Fixture"})
             return
         if 'Token="fixture-calendar-token"' not in self.headers.get("Authorization", ""):
-            if IPAD_MONTH_LAYOUT and path.endswith("/Calendar"):
+            if IPAD_CALENDAR_LAYOUT and path.endswith("/Calendar"):
                 with self.server.lock:
                     self.server.receipt["unauthorizedCalendarReads"] += 1
             self.respond({}, 401)
@@ -98,8 +101,12 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/Moonfin/Seerr/Status":
             self.respond({"enabled": False, "authenticated": False})
         elif path == "/Moonfin/Seerr/Sonarr/Calendar":
-            if IPAD_MONTH_LAYOUT:
-                self.record_month("sonarr", parse_qs(url.query))
+            if IPAD_CALENDAR_LAYOUT:
+                query = parse_qs(url.query)
+                self.record_calendar("sonarr", query)
+                if IPAD_AGENDA_LAYOUT and self.is_agenda_range(query):
+                    self.respond(self.agenda_episodes())
+                    return
                 self.respond([
                     {"id": 303, "title": "Tablet Day One", "overview": "Exact overview for the selected tablet day.",
                      "seasonNumber": 2, "episodeNumber": 1, "airDate": PREMIERE,
@@ -118,8 +125,13 @@ class Fixture(BaseHTTPRequestHandler):
                 episode.update(airDate=MONTH.isoformat(), moonfinLibraryIds=["shows"])
             self.respond([episode])
         elif path == "/Moonfin/Seerr/Radarr/Calendar":
-            if IPAD_MONTH_LAYOUT:
-                self.record_month("radarr", parse_qs(url.query))
+            if IPAD_CALENDAR_LAYOUT:
+                query = parse_qs(url.query)
+                self.record_calendar("radarr", query)
+                if IPAD_AGENDA_LAYOUT and self.is_agenda_range(query):
+                    self.respond([{"id": 451, "title": "Today Tablet Film", "inCinemas": MONTH.isoformat(),
+                                   "moonfinLibraryIds": ["films"]}])
+                    return
                 self.respond([
                     {"id": 401, "title": "Excluded Tablet Cinema", "inCinemas": PREMIERE, "moonfinLibraryIds": ["films"]},
                     {"id": 402, "title": "Excluded Tablet Digital", "digitalRelease": DIGITAL, "moonfinLibraryIds": ["films"]},
@@ -137,7 +149,7 @@ class Fixture(BaseHTTPRequestHandler):
             else:
                 self.respond([{"id": 401, "title": "Cinema Fixture", "inCinemas": CINEMA},
                               {"id": 402, "title": "Digital Fixture", "digitalRelease": DIGITAL}])
-        elif (LIBRARY_FILTER or IPAD_MONTH_LAYOUT) and path == "/Users/viewer/Views":
+        elif (LIBRARY_FILTER or IPAD_CALENDAR_LAYOUT) and path == "/Users/viewer/Views":
             include_hidden = parse_qs(url.query).get("IncludeHidden") == ["true"]
             libraries = CALENDAR_LIBRARIES if include_hidden else CALENDAR_LIBRARIES[:-1]
             self.respond({"Items": libraries, "TotalRecordCount": len(libraries)})
@@ -148,7 +160,25 @@ class Fixture(BaseHTTPRequestHandler):
         else:
             self.respond({}, 404)
 
-    def record_month(self, source, query):
+    def is_agenda_range(self, query):
+        start = date.fromisoformat(query["start"][0])
+        end = date.fromisoformat(query["end"][0])
+        return (end - start).days > 45
+
+    def agenda_episodes(self):
+        return [
+            {"id": identifier, "title": title, "overview": overview, "seasonNumber": 2,
+             "episodeNumber": identifier - 500, "airDate": (MONTH + timedelta(days=offset)).isoformat(),
+             "series": {"title": series, "tvdbId": 810 + identifier // 10}, "moonfinLibraryIds": ["shows"]}
+            for identifier, offset, title, series, overview in (
+                (501, 1, "Next Tablet Episode", "Tablet Upcoming Series", "The first upcoming tablet episode."),
+                (502, 40, "Later Tablet Episode", "Tablet Upcoming Series", "A release beyond this month."),
+                (511, -1, "Newest Tablet Episode", "Tablet Recent Series", "The newest aired tablet episode."),
+                (512, -5, "Earlier Tablet Episode", "Tablet Recent Series", "The exact earlier tablet episode."),
+            )
+        ]
+
+    def record_calendar(self, source, query):
         with self.server.lock:
             self.server.receipt["calendarReads"].append({
                 "source": source, "start": query.get("start", [""])[0], "end": query.get("end", [""])[0],
@@ -157,10 +187,11 @@ class Fixture(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
-        if IPAD_MONTH_LAYOUT:
+        if IPAD_CALENDAR_LAYOUT:
             server.lock = Lock()
             server.receipt = {"calendarReads": [], "unauthorizedCalendarReads": 0, "mutations": []}
-            key = "MOONFIN_CALENDAR_IPAD_LAYOUT_URL"
+            key = ("MOONFIN_CALENDAR_IPAD_AGENDA_URL" if IPAD_AGENDA_LAYOUT
+                   else "MOONFIN_CALENDAR_IPAD_LAYOUT_URL")
         elif APPEARANCE:
             key = "MOONFIN_CALENDAR_APPEARANCE_URL"
         elif LIBRARY_FILTER:

@@ -14,9 +14,10 @@ struct ReleaseCalendarView: View {
     @State private var agendaReminderRead: UUID?
     @State private var agendaReminderPending = false
     @State private var showsAgendaReminderError = false
-    @State private var tabletMonthRelease: TabletMonthRelease?
+    @State private var tabletRelease: TabletRelease?
+    @State private var tabletAgendaSelection: String?
 
-    private struct TabletMonthRelease {
+    private struct TabletRelease {
         let entry: ReleaseCalendarEntry
         let presentation: ReleaseCalendarPresentation
     }
@@ -83,7 +84,8 @@ struct ReleaseCalendarView: View {
     private var showingMonth: Bool { display == .month }
     private var showsAgendaPeriods: Bool {
         #if os(iOS)
-        display == .agenda && UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin
+        display == .agenda && client.server.session.kind == .jellyfin
+            && (UIDevice.current.userInterfaceIdiom == .phone || usesTabletAgendaLayout)
         #elseif os(tvOS)
         display == .agenda && client.server.session.kind == .jellyfin
         #else
@@ -94,7 +96,8 @@ struct ReleaseCalendarView: View {
     #if os(iOS)
     private var agendaReminderOwner: ServerSession? {
         let owner = client.server.session
-        guard showsAgendaPeriods, availability.supportsReminders, preferences.offersReminders,
+        guard UIDevice.current.userInterfaceIdiom == .phone, showsAgendaPeriods,
+              availability.supportsReminders, preferences.offersReminders,
               agendaAccounts?.active == owner, agendaKidsMode.allows(.calendar),
               entries.contains(where: { $0.playableID == nil && $0.reminderKey != nil })
         else { return nil }
@@ -249,12 +252,15 @@ struct ReleaseCalendarView: View {
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
-        .navigationDestination(isPresented: Binding(get: { tabletMonthRelease != nil }, set: { presented in
-            if !presented { tabletMonthRelease = nil }
+        .navigationDestination(isPresented: Binding(get: { tabletRelease != nil }, set: { presented in
+            if !presented { tabletRelease = nil }
         })) {
-            if let tabletMonthRelease {
-                releaseDetails(tabletMonthRelease.entry, presentation: tabletMonthRelease.presentation)
+            if let tabletRelease {
+                releaseDetails(tabletRelease.entry, presentation: tabletRelease.presentation)
             }
+        }
+        .onChange(of: agendaPeriod) { _, _ in
+            if usesTabletAgendaLayout { tabletAgendaSelection = nil }
         }
         .task(id: agendaReminderOwner) { await loadAgendaReminders() }
         .refreshable {
@@ -274,6 +280,8 @@ struct ReleaseCalendarView: View {
         #if os(iOS)
         if usesTabletMonthLayout {
             tabletMonth(now: now)
+        } else if usesTabletAgendaLayout {
+            tabletAgenda(now: now)
         } else {
             releaseList(now: now)
         }
@@ -283,8 +291,85 @@ struct ReleaseCalendarView: View {
     }
 
     #if os(iOS)
-    private var usesTabletMonthLayout: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad && client.server.session.kind == .jellyfin && showingMonth
+    private var usesJellyfinTabletLayout: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && client.server.session.kind == .jellyfin
+    }
+
+    private var usesTabletMonthLayout: Bool { usesJellyfinTabletLayout && showingMonth }
+    private var usesTabletAgendaLayout: Bool { usesJellyfinTabletLayout && display == .agenda }
+
+    private func tabletAgenda(now: Date) -> some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let spacing: CGFloat = 24
+            let minimumPreviewWidth: CGFloat = 300
+            let minimumListWidth: CGFloat = 360
+            let availableWidth = width - 2 * CatalogLayout.inset - spacing
+            if availableWidth >= minimumListWidth + minimumPreviewWidth, width >= geometry.size.height {
+                let days = byDay
+                let entry = tabletAgendaEntry(byDay: days, now: now)
+                VStack(spacing: 12) {
+                    agendaPicker
+                        .padding(.horizontal, CatalogLayout.inset)
+                    HStack(alignment: .top, spacing: spacing) {
+                        List {
+                            releaseRows(byDay: days, now: now, tabletAgendaPreviewID: entry?.id)
+                        }
+                        .listStyle(.insetGrouped)
+                        if let entry {
+                            tabletAgendaPreview(entry, now: now)
+                                .frame(width: max(minimumPreviewWidth, availableWidth * 0.44))
+                        }
+                    }
+                    .padding(.trailing, CatalogLayout.inset)
+                }
+                .padding(.top, 12)
+            } else {
+                releaseList(now: now)
+            }
+        }
+    }
+
+    private func tabletAgendaEntry(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> ReleaseCalendarEntry? {
+        guard !waitingForReleases, !waitingForProgress, error == nil else { return nil }
+        let ordered = agendaDays(byDay: byDay, now: now).flatMap { day in
+            agendaPeriod.orderedEntries(byDay[day] ?? [])
+        }
+        return ordered.first(where: { $0.id == tabletAgendaSelection }) ?? ordered.first
+    }
+
+    private func tabletAgendaPreview(_ entry: ReleaseCalendarEntry, now: Date) -> some View {
+        let presentation = entry.presentation(hidingSpoilers: hidesSpoilers(entry))
+        let status = entry.availability(at: now, calendar: calendar)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let image = presentation.imageURL {
+                    ReleaseCalendarArtworkView(url: image, width: 96, height: 128)
+                }
+                Text(entry.title)
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if let subtitle = presentation.subtitle { Text(subtitle).font(.headline) }
+                LabeledContent(entry.release.title) {
+                    Text(entry.date, format: entry.hasTime ? .dateTime.month().day().hour().minute() : .dateTime.month().day())
+                }
+                LabeledContent("Status", value: status.title)
+                if let overview = presentation.overview { Text(overview).foregroundStyle(.secondary) }
+                Button("Details", systemImage: "info.circle") {
+                    presentTabletRelease(entry, presentation: presentation)
+                }
+                .buttonStyle(.bordered)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(20)
+        }
+        .background(.regularMaterial, in: .rect(cornerRadius: 20))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("calendar.agenda.preview")
+    }
+
+    private func presentTabletRelease(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation) {
+        tabletRelease = TabletRelease(entry: entry, presentation: presentation)
     }
 
     private func tabletMonth(now: Date) -> some View {
@@ -336,9 +421,17 @@ struct ReleaseCalendarView: View {
         }
     }
 
+    private var waitingForReleases: Bool {
+        #if os(iOS)
+        if usesTabletAgendaLayout && loadedAgendaQuery != query && error == nil { return true }
+        #endif
+        return loading
+    }
+
     @ViewBuilder
-    private func releaseRows(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
-        if loading {
+    private func releaseRows(byDay: [Date: [ReleaseCalendarEntry]], now: Date,
+                             tabletAgendaPreviewID: String? = nil) -> some View {
+        if waitingForReleases {
             ProgressView("Loading Releases")
         } else if let error {
             ContentUnavailableView {
@@ -353,7 +446,7 @@ struct ReleaseCalendarView: View {
         } else if display == .countdown {
             countdownSections(now: now)
         } else {
-            agendaSections(byDay: byDay, now: now)
+            agendaSections(byDay: byDay, now: now, tabletAgendaPreviewID: tabletAgendaPreviewID)
         }
     }
 
@@ -481,7 +574,8 @@ struct ReleaseCalendarView: View {
     }
 
     @ViewBuilder
-    private func agendaSections(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
+    private func agendaSections(byDay: [Date: [ReleaseCalendarEntry]], now: Date,
+                                 tabletAgendaPreviewID: String?) -> some View {
         let days = agendaDays(byDay: byDay, now: now)
         if days.isEmpty || days.allSatisfy({ byDay[$0]?.isEmpty ?? true }) {
             if showsAgendaPeriods {
@@ -497,7 +591,7 @@ struct ReleaseCalendarView: View {
                 let entries = byDay[day] ?? []
                 Section(day.formatted(.dateTime.weekday(.wide).month().day())) {
                     ForEach(showsAgendaPeriods ? agendaPeriod.orderedEntries(entries) : entries) {
-                        releaseLink($0, now: now)
+                        releaseLink($0, now: now, tabletAgendaPreviewID: tabletAgendaPreviewID)
                     }
                 }
             }
@@ -556,7 +650,7 @@ struct ReleaseCalendarView: View {
     }
 
     @ViewBuilder
-    private func releaseLink(_ entry: ReleaseCalendarEntry, now: Date) -> some View {
+    private func releaseLink(_ entry: ReleaseCalendarEntry, now: Date, tabletAgendaPreviewID: String?) -> some View {
         let presentation = entry.presentation(hidingSpoilers: hidesSpoilers(entry))
         #if os(tvOS)
         if showsAgendaPeriods {
@@ -587,13 +681,20 @@ struct ReleaseCalendarView: View {
             ordinaryReleaseLink(entry, presentation: presentation, now: now)
         }
         #elseif os(iOS)
-        if usesTabletMonthLayout {
+        if usesTabletMonthLayout || usesTabletAgendaLayout {
+            let isPreviewed = entry.id == tabletAgendaPreviewID
             Button {
-                tabletMonthRelease = TabletMonthRelease(entry: entry, presentation: presentation)
+                if usesTabletAgendaLayout {
+                    tabletAgendaSelection = entry.id
+                    if tabletAgendaPreviewID != nil && !isPreviewed { return }
+                }
+                presentTabletRelease(entry, presentation: presentation)
             } label: {
                 releaseRow(entry, presentation: presentation, now: now)
             }
             .accessibilityIdentifier("calendar.release.\(entry.id)")
+            .accessibilityAddTraits(isPreviewed ? .isSelected : [])
+            .listRowBackground(isPreviewed ? Color.accentColor.opacity(0.12) : nil)
         } else if let owner = agendaReminderOwner, let snapshot = agendaReminderSnapshot, snapshot.owner == owner,
            entry.playableID == nil, let key = entry.reminderKey {
             HStack(spacing: 8) {

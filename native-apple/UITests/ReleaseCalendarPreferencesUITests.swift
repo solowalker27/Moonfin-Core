@@ -326,6 +326,157 @@ final class ReleaseCalendarPreferencesUITests: XCTestCase {
     }
 
     @MainActor
+    func testIPadCalendarAgendaKeepsAuthorizedPeriodSelectionAcrossLayouts() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_IPAD_AGENDA_URL"],
+              let url = URL(string: address), url.host == "127.0.0.1" else {
+            throw XCTSkip("Run the signed Agenda workflow on an iPad with its loopback Calendar fixture.")
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable, Hashable { let source: String; let start: String; let end: String }
+            let calendarReads: [Read]
+            let unauthorizedCalendarReads: Int
+            let mutations: [String]
+        }
+
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarSpoilerSafe", "NO"]
+        device.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 10), .completed, app.debugDescription, file: file, line: line)
+        }
+        func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            XCTAssertTrue(element.isHittable, app.debugDescription, file: file, line: line)
+            element.tap()
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: url.appending(path: "fixture/agenda-layout"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func logGeometry(_ label: String, elements: [XCUIElement]) {
+            let message = "\(label) app: \(app.frame), elements: \(elements.map(\.frame))"
+            print(message)
+            let attachment = XCTAttachment(string: message)
+            attachment.name = label
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "viewer")] {
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        for _ in 0..<5 where !signIn.isHittable { app.swipeUp() }
+        tap(signIn)
+        let home = app.navigationBars["Home"]
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        let homeCalendar = app.buttons["home.release-calendar"].firstMatch
+        if homeCalendar.waitForExistence(timeout: 4) {
+            tap(homeCalendar)
+        } else {
+            tap(home.buttons["OverflowBarButtonItem"])
+            tap(app.buttons["Release Calendar"].firstMatch)
+        }
+        let calendar = app.navigationBars["Release Calendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 8))
+        let upcoming = app.buttons["Upcoming"].firstMatch
+        let recent = app.buttons["Recently aired"].firstMatch
+        let film = app.buttons["calendar.release.radarr:451:cinema"]
+        let next = app.buttons["calendar.release.sonarr:501"]
+        let later = app.buttons["calendar.release.sonarr:502"]
+        let newest = app.buttons["calendar.release.sonarr:511"]
+        let earlier = app.buttons["calendar.release.sonarr:512"]
+        let preview = app.descendants(matching: .any).matching(identifier: "calendar.agenda.preview").firstMatch
+        let overview = "The exact earlier tablet episode."
+        XCTAssertTrue(film.waitForExistence(timeout: 8), app.debugDescription)
+        until { film.isSelected && preview.exists && film.frame.maxX < preview.frame.minX }
+        XCTAssertTrue(upcoming.isSelected)
+        XCTAssertTrue(preview.staticTexts["Today Tablet Film"].exists)
+        XCTAssertFalse(newest.exists)
+        let initial = try await receipt()
+        XCTAssertEqual(Set(initial.calendarReads.map(\.source)), ["sonarr", "radarr"])
+        XCTAssertEqual(Set(initial.calendarReads.map { [$0.start, $0.end] }).count, 1)
+
+        tap(later)
+        until { later.isSelected && preview.staticTexts["A release beyond this month."].exists }
+        XCTAssertFalse(next.isSelected)
+        XCTAssertTrue(calendar.exists)
+        tap(film)
+        until { film.isSelected && preview.staticTexts["Today Tablet Film"].exists }
+        tap(app.buttons["calendar.options"])
+        tap(app.buttons["calendar.options.libraries"])
+        tap(app.buttons["Shows"])
+        until { !film.exists && next.isSelected && preview.staticTexts["The first upcoming tablet episode."].exists }
+
+        tap(recent)
+        until { recent.isSelected && newest.isSelected && preview.staticTexts["The newest aired tablet episode."].exists }
+        XCTAssertFalse(later.exists)
+        tap(earlier)
+        until { earlier.isSelected && preview.staticTexts[overview].exists }
+        XCTAssertFalse(newest.isSelected)
+        XCTAssertTrue(calendar.exists)
+        let afterSelection = try await receipt()
+        XCTAssertEqual(afterSelection.calendarReads, initial.calendarReads)
+        logGeometry("IPad Agenda landscape", elements: [earlier, preview])
+
+        tap(earlier)
+        let details = app.navigationBars["Tablet Recent Series"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[overview].exists)
+        device.orientation = .portrait
+        until { app.frame.width < app.frame.height && details.exists && app.staticTexts[overview].exists }
+        tap(details.buttons["BackButton"])
+        until { calendar.exists && recent.isSelected && earlier.exists && !preview.exists }
+        XCTAssertFalse(film.exists || later.exists)
+        logGeometry("IPad Agenda portrait", elements: [recent, earlier])
+
+        tap(earlier)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[overview].exists)
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height && details.exists && app.staticTexts[overview].exists }
+        tap(details.buttons["BackButton"])
+        until { calendar.exists && recent.isSelected && earlier.isSelected && preview.staticTexts[overview].exists }
+        logGeometry("IPad Agenda landscape after Details Back", elements: [earlier, preview])
+        let afterRotation = try await receipt()
+        XCTAssertEqual(afterRotation.calendarReads, initial.calendarReads)
+
+        chooseLayout("Month Grid", in: app)
+        let day = app.buttons["calendar.month.day.15"]
+        let monthEpisode = app.buttons["calendar.release.sonarr:303"]
+        let monthFilm = app.buttons["calendar.release.radarr:401:cinema"]
+        tap(day)
+        until { day.isSelected && monthEpisode.exists && !monthFilm.exists }
+        chooseLayout("Agenda", in: app)
+        until { recent.isSelected && earlier.isSelected && preview.staticTexts[overview].exists }
+        chooseLayout("Month Grid", in: app)
+        until { day.isSelected && monthEpisode.exists && !monthFilm.exists }
+        let final = try await receipt()
+        XCTAssertEqual(final.unauthorizedCalendarReads, 0)
+        XCTAssertTrue(final.mutations.isEmpty)
+        let newReads = Set(final.calendarReads).subtracting(initial.calendarReads)
+        XCTAssertEqual(Set(newReads.map(\.source)), ["sonarr", "radarr"])
+        XCTAssertEqual(Set(newReads.map { [$0.start, $0.end] }).count, 1)
+    }
+
+    @MainActor
     private func selectTab(_ tab: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<3 where !tab.exists { app.swipeDown() }
         XCTAssertTrue(tab.isHittable, app.debugDescription)
