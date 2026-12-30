@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**88 of 116 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**88 of 117 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 21 | 1 | 3 | 2 |
-| iPhone and shared catalog | 29 | 0 | 3 | 1 |
+| iPhone and shared catalog | 29 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 0 | 3 | 1 |
 | iPad | 4 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **88** | **2** | **19** | **7** |
+| **Total** | **88** | **3** | **19** | **7** |
 
-**Active work** covers local-first iPhone Episode Details and iPad Calendar Agenda. Cross-device People sort is being audited.
+**Active work** covers local-first iPhone Episode Details, Moonbase People sort import and publish, and iPad Calendar Agenda.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -84,7 +84,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **People sort across visits** | iPhone and Apple TV retain local Jellyfin People sorting per server and viewer, with Alphabetical as the default. |
 | Complete | **Playlist filters, sort and playback** | iPhone Jellyfin owned playlists sort and filter exact occurrences, which drive Play All, Shuffle and row Play. |
 | Complete | **Private playlist drag** | iPhone Jellyfin Details and Edit offer native drag for fully visible private playlists in original order, with exact single-move verification. |
-| Planned | **Remaining catalog and title actions** | Finish cross-device People sort, reviews and remaining title or discovery actions. |
+| In progress | **People sort with Moonbase** | Import or publish the verified owned Global People sort on iPhone while preserving device overrides. |
+| Planned | **Remaining catalog and title actions** | Finish native second-device People sort consumption, reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
