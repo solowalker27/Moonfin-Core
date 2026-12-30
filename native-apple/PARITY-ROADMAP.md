@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**83 of 111 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**83 of 112 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 27 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 0 | 3 | 1 |
-| iPad | 2 | 0 | 3 | 1 |
+| iPad | 2 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **83** | **2** | **19** | **7** |
+| **Total** | **83** | **3** | **19** | **7** |
 
-**Active work** covers iPhone playlist filtering and playback and matching Original downloads from Movie Details. The remaining Apple TV Siri and iPad layout work is being audited.
+**Active work** covers iPhone playlist filtering and playback, matching Original downloads from Movie Details, and an adaptive iPad Calendar layout.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -153,6 +153,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Native tablet shell** | Top tabs and sidebar with shared title, library and search flows. |
 | Complete | **Shared player compatibility** | Targeted signed tablet playback controls, source-time and Playback Info flows on covered paths. |
+| In progress | **Adaptive Calendar Month** | Give iPad a side-by-side month and selected-day view on wider layouts, preserving the same date and filters when stacked. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish wide Calendar and Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
