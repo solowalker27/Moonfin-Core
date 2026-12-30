@@ -33,12 +33,17 @@ struct MediaDetailView: View {
     @State private var trackSelection = PlaybackTrackSelection()
     @State private var message: String?
     @State private var loadingChildren = false
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     @State private var personFilmography: (scope: PersonFilmographyScope, person: MediaItem, snapshot: JellyfinPersonFilmography)?
     @State private var failedPersonFilmography: PersonFilmographyScope?
     @State private var retryPersonFilmography = 0
     @State private var personCreditType = JellyfinPersonFilmography.Category.movies
     @State private var personCreditSort = JellyfinPersonFilmography.Order.alphabetical
+    #endif
+    #if os(tvOS)
+    @State private var tvPersonOpenedScope: PersonFilmographyScope?
+    @State private var tvReturningPersonCredit: TVPersonCreditReturn?
+    @FocusState private var tvPersonFocus: TVPersonFocus?
     #endif
     @State private var updating = false
     @State private var choosingDownloadQuality = false
@@ -167,7 +172,7 @@ struct MediaDetailView: View {
     }
 
     private var current: MediaItem {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let scope = personFilmographyScope {
             let person = personFilmography.flatMap { $0.scope == scope ? $0.person : nil }
             return catalog.resolved(person ?? item)
@@ -346,11 +351,13 @@ struct MediaDetailView: View {
     }
 
     var body: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let personLoad = PersonFilmographyLoad(itemID: item.id, scope: personFilmographyScope, retry: retryPersonFilmography)
         #endif
         let content = Group {
-            if kidsModePolicy.allows(current) {
+            if tvPersonAccountChanged {
+                ContentUnavailableView("Library Unavailable", systemImage: "lock")
+            } else if kidsModePolicy.allows(current) {
                 detailScroll
             } else {
                 ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
@@ -419,15 +426,18 @@ struct MediaDetailView: View {
         #if os(iOS) || os(tvOS)
         .task(id: alternateJellyfinChapterScope) { await loadAlternateJellyfinChapters(alternateJellyfinChapterScope) }
         #endif
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         .task(id: personLoad) {
             guard !Task.isCancelled, personLoad.scope == personFilmographyScope else { return }
             if let scope = personLoad.scope {
+                #if os(tvOS)
+                tvPersonOpenedScope = scope
+                #endif
                 await loadPersonFilmography(scope)
             } else {
                 personFilmography = nil
                 failedPersonFilmography = nil
-                await load()
+                if !tvPersonAccountChanged { await load() }
             }
         }
         #else
@@ -2166,14 +2176,22 @@ struct MediaDetailView: View {
     }
 
     private var usesJellyfinPersonFilmography: Bool {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         personFilmographyScope != nil
         #else
         false
         #endif
     }
 
-    #if os(iOS)
+    private var tvPersonAccountChanged: Bool {
+        #if os(tvOS)
+        tvPersonOpenedScope != nil && personFilmographyScope == nil
+        #else
+        false
+        #endif
+    }
+
+    #if os(iOS) || os(tvOS)
     private struct PersonFilmographyScope: Equatable {
         let session: ServerSession
         let profileRevision: UUID
@@ -2187,10 +2205,17 @@ struct MediaDetailView: View {
     }
 
     private var personFilmographyScope: PersonFilmographyScope? {
-        guard UIDevice.current.userInterfaceIdiom == .phone, item.type == "Person", !item.id.isEmpty,
-              !kidsModePolicy.enabled, let owner = catalog.server?.session, owner.kind == .jellyfin,
-              !owner.token.isEmpty, let accounts, !accounts.kidsMode.isEnabled, accounts.active == owner else { return nil }
-        return .init(session: owner, profileRevision: accounts.activeProfileRevision, personID: item.id)
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard item.type == "Person", !item.id.isEmpty, !kidsModePolicy.enabled,
+              let owner = catalog.server?.session, owner.kind == .jellyfin, !owner.token.isEmpty,
+              let accounts, !accounts.kidsMode.isEnabled, accounts.active == owner else { return nil }
+        let scope = PersonFilmographyScope(session: owner, profileRevision: accounts.activeProfileRevision, personID: item.id)
+        #if os(tvOS)
+        if let tvPersonOpenedScope, tvPersonOpenedScope != scope { return nil }
+        #endif
+        return scope
     }
 
     private func loadPersonFilmography(_ scope: PersonFilmographyScope) async {
@@ -2227,6 +2252,9 @@ struct MediaDetailView: View {
             personCredits(filmography.snapshot, scope: scope)
         } else if let scope = personFilmographyScope, failedPersonFilmography == scope {
             Button("Try Again", systemImage: "arrow.clockwise") { retryPersonFilmography += 1 }
+                #if os(tvOS)
+                .buttonStyle(.bordered)
+                #endif
                 .padding(.horizontal, CatalogLayout.inset)
         } else {
             ProgressView("Loading Titles")
@@ -2239,10 +2267,13 @@ struct MediaDetailView: View {
         let categories = filmography.categories
         if let first = categories.first {
             let category = categories.contains(personCreditType) ? personCreditType : first
+            let credits = filmography.credits(in: category, orderedBy: personCreditSort)
+            #if os(tvOS)
+            tvPersonCredits(credits, category: category, categories: categories, scope: scope)
+            #else
             let selection = Binding(
                 get: { category }, set: { personCreditType = $0 }
             )
-            let credits = filmography.credits(in: category, orderedBy: personCreditSort)
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     if categories.count > 1 {
@@ -2288,6 +2319,7 @@ struct MediaDetailView: View {
                 .scrollTargetBehavior(.viewAligned)
                 .id(category.rawValue + personCreditSort.rawValue)
             }
+            #endif
         } else {
             ContentUnavailableView("No Titles", systemImage: "film")
                 .padding(.horizontal, CatalogLayout.inset)
@@ -2295,8 +2327,111 @@ struct MediaDetailView: View {
     }
     #endif
 
+    #if os(tvOS)
+    private enum TVPersonFocus: Hashable {
+        case category(JellyfinPersonFilmography.Category)
+        case sort
+        case credit(String)
+    }
+
+    private struct TVPersonCreditReturn {
+        let scope: PersonFilmographyScope
+        let category: JellyfinPersonFilmography.Category
+        let creditID: String
+    }
+
+    private func tvPersonCredits(_ credits: [JellyfinPersonFilmography.Credit],
+                                 category: JellyfinPersonFilmography.Category,
+                                 categories: [JellyfinPersonFilmography.Category],
+                                 scope: PersonFilmographyScope) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                if categories.count > 1 {
+                    ForEach(categories) { option in
+                        Button {
+                            guard personFilmographyScope == scope else { return }
+                            tvReturningPersonCredit = nil
+                            personCreditType = option
+                        } label: {
+                            Text(option.title)
+                                .fontWeight(category == option ? .semibold : .regular)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityAddTraits(category == option ? .isSelected : [])
+                        .accessibilityIdentifier("detail.person.category.\(option.rawValue)")
+                        .focused($tvPersonFocus, equals: .category(option))
+                    }
+                } else {
+                    Text(category.title)
+                        .font(.title2.bold())
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Menu {
+                    ForEach(JellyfinPersonFilmography.Order.allCases) { order in
+                        Button {
+                            guard personFilmographyScope == scope else { return }
+                            tvReturningPersonCredit = nil
+                            personCreditSort = order
+                        } label: {
+                            if order == personCreditSort {
+                                Label { Text(order.title) } icon: { Image(systemName: "checkmark") }
+                            } else {
+                                Text(order.title)
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Sort By", systemImage: "arrow.up.arrow.down")
+                }
+                .accessibilityValue(Text(personCreditSort.title))
+                .accessibilityIdentifier("detail.person.creditSort")
+                .focused($tvPersonFocus, equals: .sort)
+            }
+            .padding(.horizontal, CatalogLayout.inset)
+            .focusSection()
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                        ForEach(credits) { credit in
+                            MediaTile(catalog: catalog, item: credit.item, wide: category == .guestAppearances,
+                                      boundsArtworkInteraction: true,
+                                      accessibilityID: "detail.person.credit.\(credit.id)", subtitle: credit.role) { selected in
+                                guard personFilmographyScope == scope, kidsModePolicy.allows(selected),
+                                      selected.id == credit.id else { return }
+                                tvReturningPersonCredit = .init(scope: scope, category: category, creditID: credit.id)
+                                open(selected)
+                            }
+                            .frame(width: CatalogLayout.posterWidth(sizeClass))
+                            .focused($tvPersonFocus, equals: .credit(credit.id))
+                            .id(credit.id)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, CatalogLayout.inset)
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .focusSection()
+                .id(category.rawValue + personCreditSort.rawValue)
+                .task {
+                    guard let returning = tvReturningPersonCredit, returning.scope == scope,
+                          returning.category == category, credits.contains(where: { $0.id == returning.creditID }) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, personFilmographyScope == scope else { return }
+                    proxy.scrollTo(returning.creditID, anchor: .center)
+                    await Task.yield()
+                    guard !Task.isCancelled, personFilmographyScope == scope else { return }
+                    tvPersonFocus = .credit(returning.creditID)
+                    tvReturningPersonCredit = nil
+                }
+            }
+        }
+    }
+    #endif
+
     @ViewBuilder private var childSection: some View {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if usesJellyfinPersonFilmography {
             personFilmographyContent
         } else {
@@ -3328,7 +3463,7 @@ private enum CatalogListActions {
 }
 
 
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 private struct JellyfinPersonFilmography {
     static let itemTypes = ["Movie", "Series", "MusicVideo", "Episode"]
     static let limit = 100

@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from urllib.parse import urlencode, urlsplit
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -21,6 +21,10 @@ DVR = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-dvr.py"))
 BROWSE = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-library-browse-search.py"))
 TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
         "testStockJellyfinPersonFilmographyGroupsAndSortsExactAuthorizedCredits")
+TV_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+           "testStockAppleTVJellyfinCastShowsExactPersonFilmographyAndRestoresCreditFocus")
+TV_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
+           "testSeedAppleTVJellyfinLibraryCardPlaybackViewer")
 PERSON = "Morgan Reference"
 OTHER = "Avery Decoy"
 USERNAME = "filmography-viewer"
@@ -180,6 +184,15 @@ def stock_server():
 
 class PersonFilmographyRelay(BROWSE["LibraryRelay"]):
     def catalog_rejection(self, path, query):
+        if self.server.requires_person_approval and self.command == "GET":
+            items_path = f"/Users/{self.server.viewer_id}/Items"
+            if path == f"{items_path}/{self.server.person}" and not self.server.released.is_set():
+                with self.server.lock:
+                    if self.is_viewer(items_path):
+                        self.server.receipt["refusedPersonReads"] += 1
+                    else:
+                        self.server.receipt["wrongScope"] += 1
+                return 403
         if "personids" not in query:
             return None
         with self.server.lock:
@@ -222,7 +235,11 @@ def signed_case(upstream, stock, options):
         relay.tokens = set()
         relay.lock = Lock()
         relay.fixture_key = secrets.token_urlsafe(20)
+        relay.requires_person_approval = options.tv
+        relay.released = Event()
         relay.receipt = {"filmography": [], "scopeReads": [], "detailIDs": [], "wrongScope": 0, "writes": [], "playback": []}
+        if options.tv:
+            relay.receipt["refusedPersonReads"] = 0
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         try:
@@ -235,20 +252,34 @@ def signed_case(upstream, stock, options):
                     key: stock[key] for key in ("person", "other", "origin", "library", "authorized")
                 }),
             })
+            tests = [TEST]
+            scheme = "MoonfinNative"
+            if options.tv:
+                scheme = "MoonfinNativeTV"
+                tests = [TV_SEED, TV_TEST]
+                environment.update(
+                    TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL=environment["TEST_RUNNER_MOONFIN_PERSON_FILMOGRAPHY_URL"],
+                    TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER=USERNAME,
+                    TEST_RUNNER_MOONFIN_BROWSE_SEARCH_PASSWORD=stock["password"],
+                    TEST_RUNNER_MOONFIN_BROWSE_SEARCH_OWNED=stock["library"],
+                )
             subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data),
                 "-resultBundlePath", str(options.result_bundle), "-jobs", "3", "-parallel-testing-enabled", "NO",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + TEST,
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                *("-only-testing:" + test for test in tests),
             ], env=environment, check=True)
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(options.result_bundle),
             ]))
-            if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (1, 0, 0):
+            if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (len(tests), 0, 0):
                 raise RuntimeError("The focused signed stock Jellyfin Person filmography case did not pass.")
         finally:
             relay.shutdown()
             thread.join()
+            if options.receipt:
+                options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
             print("Signed Person filmography receipt " + json.dumps(relay.receipt, sort_keys=True), flush=True)
 
 
@@ -256,6 +287,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", nargs="?")
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--tv", action="store_true", help="Exercise the Apple TV Siri Cast and Person workflow.")
+    parser.add_argument("--receipt", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--derived-data", type=Path)
     options = parser.parse_args()

@@ -1283,6 +1283,197 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(returned.writes.isEmpty)
     }
 
+    // The pinned Nouveau Person tabs expose exact typed appearances and show the credited role.
+    @MainActor
+    func testStockAppleTVJellyfinCastShowsExactPersonFilmographyAndRestoresCreditFocus() async throws {
+        struct Stock: Decodable {
+            struct Credit: Decodable { let id: String; let name: String }
+            let person: String
+            let other: String
+            let origin: String
+            let library: String
+            let authorized: [Credit]
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable { let query: [String: String]; let status: Int; let authorized: Bool }
+            let refusedPersonReads: Int
+            let filmography: [Page]
+            let scopeReads: [String]
+            let detailIDs: [String]
+            let wrongScope: Int
+            let writes: [String]
+            let playback: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_PERSON_FILMOGRAPHY_URL"], let url = URL(string: address),
+              url.host == "127.0.0.1", let key = env["MOONFIN_PERSON_FILMOGRAPHY_KEY"],
+              let configuration = env["MOONFIN_PERSON_FILMOGRAPHY_STOCK"] else {
+            throw XCTSkip("Use the signed stock Apple TV Cast and Person fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(configuration.utf8))
+        let titles = Dictionary(uniqueKeysWithValues: stock.authorized.map { ($0.name, $0.id) })
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        continueAfterFailure = false
+        app.launch()
+        defer { app.terminate() }
+
+        func fixture(_ action: String = "state", method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func focused(_ target: XCUIElement) -> Bool {
+            target.exists && (target.hasFocus
+                || target.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(target.elementType, identifier: target.identifier).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(target) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 8), .completed, app.debugDescription, file: file, line: line)
+        }
+        func credit(_ title: String) throws -> XCUIElement {
+            app.buttons["detail.person.credit." + (try XCTUnwrap(titles[title]))].firstMatch
+        }
+        func order(_ names: [String]) throws {
+            let cards = try names.map(credit)
+            for card in cards { XCTAssertTrue(card.waitForExistence(timeout: 8), app.debugDescription) }
+            XCTAssertTrue(zip(cards, cards.dropFirst()).allSatisfy { $0.frame.midX < $1.frame.midX },
+                          app.debugDescription)
+        }
+
+        let home = element("Home", in: app)
+        let libraries = element("Libraries", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: 8))
+        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        expectFocus(libraries)
+        let libraryCell = app.cells["Filmography Movies"].firstMatch
+        let library = element("catalog.library." + stock.library, in: app)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        for _ in 0..<8 where !focused(library) && !focused(libraryCell) { remote.press(.down) }
+        XCTAssertTrue(focused(library) || focused(libraryCell), app.debugDescription)
+        remote.press(.select)
+        let origin = app.buttons["catalog.item." + stock.origin].firstMatch
+        XCTAssertTrue(origin.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<8 where !focused(origin) { remote.press(.down) }
+        expectFocus(origin)
+        remote.press(.select)
+        let person = app.buttons["catalog.item." + stock.person].firstMatch
+        let other = app.buttons["catalog.item." + stock.other].firstMatch
+        XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<12 where !focused(person) && !focused(other) { remote.press(.down) }
+        if focused(other) { remote.press(person.frame.midX > other.frame.midX ? .right : .left) }
+        expectFocus(person)
+        remote.press(.select)
+
+        let retry = app.buttons["Try Again"].firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await fixture()
+        XCTAssertEqual(refused.refusedPersonReads, 1)
+        XCTAssertTrue(refused.filmography.isEmpty)
+        XCTAssertTrue(refused.scopeReads.isEmpty)
+        XCTAssertFalse(app.staticTexts["Appearances"].exists)
+        XCTAssertFalse(try credit("Amber Credits").exists)
+        _ = try await fixture("release", method: "POST")
+        for _ in 0..<8 where !focused(retry) { remote.press(.down) }
+        expectFocus(retry)
+        remote.press(.select)
+
+        let categories = ["movies", "series", "guestAppearances", "musicVideos"]
+        let categoryButtons = categories.map { app.buttons["detail.person.category." + $0].firstMatch }
+        let sort = app.buttons["detail.person.creditSort"].firstMatch
+        func activateToolbar(_ target: XCUIElement) {
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            let toolbar = categoryButtons + [sort]
+            for _ in 0..<8 where !toolbar.contains(where: focused) {
+                let current = app.buttons.allElementsBoundByIndex.first(where: \.hasFocus)
+                remote.press(current.map { $0.frame.midY > target.frame.midY } == true ? .up : .down)
+            }
+            for _ in 0..<toolbar.count where !focused(target) {
+                guard let prior = toolbar.first(where: focused) else { break }
+                remote.press(prior.frame.midX < target.frame.midX ? .right : .left)
+            }
+            expectFocus(target)
+            remote.press(.select)
+        }
+        func chooseSort(_ label: String) {
+            activateToolbar(sort)
+            func choice(_ title: String) -> XCUIElement {
+                app.cells.containing(NSPredicate(format: "label == %@", title)).firstMatch
+            }
+            let options = ["Alphabetical", "Release Order (Descending)", "Release Order (Ascending)"].map(choice)
+            let target = choice(label)
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<4 where !options.contains(where: \.hasFocus) { remote.press(.down) }
+            for _ in 0..<options.count where !target.hasFocus {
+                guard let prior = options.first(where: \.hasFocus) else { break }
+                remote.press(prior.frame.midY < target.frame.midY ? .down : .up)
+            }
+            XCTAssertTrue(target.hasFocus, app.debugDescription)
+            remote.press(.select)
+            XCTAssertTrue(target.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(sort)
+        }
+
+        try order(["Amber Credits", "Brisk Credits", "Cinder Credits"])
+        XCTAssertTrue(app.staticTexts["Archive Guide"].exists)
+        XCTAssertFalse(app.staticTexts["Other Role"].exists)
+        XCTAssertFalse(app.buttons["Forbidden Credits"].exists)
+        XCTAssertFalse(try credit("Beacon Series").exists)
+        chooseSort("Release Order (Descending)")
+        try order(["Brisk Credits", "Cinder Credits", "Amber Credits"])
+        chooseSort("Release Order (Ascending)")
+        try order(["Amber Credits", "Cinder Credits", "Brisk Credits"])
+        activateToolbar(categoryButtons[1])
+        XCTAssertTrue(try credit("Beacon Series").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Series Lead"].exists)
+        XCTAssertFalse(try credit("Amber Credits").exists)
+        activateToolbar(categoryButtons[3])
+        XCTAssertTrue(try credit("Echo Music Video").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Lead Performer"].exists)
+        activateToolbar(categoryButtons[2])
+        let guest = try credit("Guest Visit Episode")
+        XCTAssertTrue(guest.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Episode Guest"].exists)
+        XCTAssertFalse(try credit("Regular Episode").exists)
+        for _ in 0..<5 where !focused(guest) { remote.press(.down) }
+        expectFocus(guest)
+        remote.press(.select)
+
+        let guestPlot = app.staticTexts["The exact episode Guest Visit Episode."].firstMatch
+        XCTAssertTrue(guestPlot.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(guestPlot.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(guest)
+        XCTAssertFalse(try credit("Beacon Series").exists)
+        XCTAssertEqual(sort.value as? String, "Release Order (Ascending)")
+        remote.press(.menu)
+        expectFocus(person)
+        XCTAssertFalse(focused(other))
+
+        let final = try await fixture()
+        let page = try XCTUnwrap(final.filmography.first)
+        XCTAssertEqual(final.filmography.count, 1)
+        XCTAssertEqual(final.scopeReads, ["person", "filmography"])
+        XCTAssertTrue(page.authorized)
+        XCTAssertEqual(page.status, 200)
+        XCTAssertEqual(page.query["personids"], stock.person)
+        XCTAssertEqual(Set((page.query["includeitemtypes"] ?? "").split(separator: ",").map(String.init)),
+                       Set(["Movie", "Series", "MusicVideo", "Episode"]))
+        XCTAssertEqual(page.query["sortby"], "PremiereDate")
+        XCTAssertEqual(page.query["sortorder"], "Descending")
+        XCTAssertEqual(page.query["recursive"], "true")
+        XCTAssertEqual(page.query["limit"], "100")
+        XCTAssertTrue(final.detailIDs.contains(try XCTUnwrap(titles["Guest Visit Episode"])))
+        XCTAssertFalse(final.detailIDs.contains(stock.other))
+        XCTAssertEqual(final.wrongScope, 0)
+        XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
+    }
+
     // Nouveau exposes directors in its own reachable Crew row regardless of the actor count.
     @MainActor
     func testAppleTVCastAndCrewReachesDirectorAfterThirtyActorCredits() async throws {
