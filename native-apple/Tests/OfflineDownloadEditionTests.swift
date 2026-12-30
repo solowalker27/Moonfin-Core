@@ -1,10 +1,54 @@
 #if os(iOS)
+import AVFoundation
 import Foundation
 import XCTest
 @testable import MoonfinNative
 
 @MainActor
 final class OfflineDownloadEditionTests: XCTestCase {
+    func testSeedStockOriginalForMovieDetailsLocalFirst() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              environment["MOONFIN_EDITION_LOCAL_KEY"] != nil else {
+            throw XCTSkip("Run with the disposable stock Movie Details fixture.")
+        }
+        continueAfterFailure = false
+        let user = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_EDITION_PASSWORD"])
+        let itemID = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let sourceID = try XCTUnwrap(environment["MOONFIN_EDITION_SOURCE"])
+        let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"].flatMap(Int.init))
+        let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: user,
+                                                   password: password, deviceID: "movie-details-local-first-seed")
+        XCTAssertEqual(session.userID, environment["MOONFIN_EDITION_OWNER"])
+        let server = MediaServer(session: session)
+        let movie = try await server.item(itemID)
+        let edition = try XCTUnwrap(movie.mediaSources?.first { $0.id == sourceID })
+        XCTAssertEqual(edition.container, "mp4")
+        XCTAssertNotEqual(sourceID, itemID)
+        let library = DownloadLibrary.production
+        let request = try server.downloadRequest(for: itemID, mediaSourceID: sourceID, downloadFileItemID: sourceID)
+        library.download(itemID: itemID, title: movie.name, accountID: session.accountID, request: request,
+                         runtimeTicks: edition.runtimeTicks ?? movie.runtimeTicks, mediaType: movie.type,
+                         mediaSourceID: sourceID, quality: .original, useBackgroundTransfer: false)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while library.items(for: session.accountID).isEmpty, library.error == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let copy = try XCTUnwrap(library.items(for: session.accountID).first, library.error ?? "The exact Original must finish.")
+        let playable = try await AVURLAsset(url: library.file(for: copy)).load(.isPlayable)
+        XCTAssertTrue(playable)
+        XCTAssertEqual(copy.itemID, itemID)
+        XCTAssertEqual(copy.mediaSourceID, sourceID)
+        await library.restoreOfflineSubtitles(session: session)
+        let saved = try XCTUnwrap(library.items(for: session.accountID).first)
+        let file = try XCTUnwrap(library.offlineSubtitles(for: saved).first { $0.id == caption }?.localFile)
+        let cues = try PlaybackSubtitleCues.readable(Data(contentsOf: file))
+        XCTAssertEqual(cues.text(at: 3), "Z Alternate caption")
+        library.savePosition(30_000_000, for: saved)
+        XCTAssertEqual(library.items(for: session.accountID).first?.resumeTicks, 30_000_000)
+    }
+
     // Translated from test/util/download_media_source_test.dart.
     func testJellyfinExplicitAlternateUsesItsOwnItemAndKeepsTheSelectedSource() throws {
         let server = makeServer(.jellyfin)

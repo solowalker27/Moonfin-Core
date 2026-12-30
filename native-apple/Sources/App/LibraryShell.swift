@@ -1,5 +1,6 @@
 import SwiftUI
 #if os(iOS)
+import AVFoundation
 import Network
 #endif
 
@@ -69,6 +70,7 @@ struct MoonfinLibraryShell: View {
     @State private var guideRecordingsHandoff: GuideRecordingsHandoff?
     @State private var albumBrowsing: AlbumBrowsing?
     @State private var albumInlineMenuPlaybackID: UUID?
+    @State private var detailsOriginalPlayback: Task<Void, Never>?
     @State private var followedEvents = AutoDownloadEventDebouncer()
     @AppStorage(AutoDownloadPreferences.enabledKey) private var followsNewEpisodes = true
     @AppStorage(DownloadNetworkPolicy.wifiOnlyKey) private var wifiOnlyDownloads = false
@@ -1226,6 +1228,9 @@ struct MoonfinLibraryShell: View {
                 MediaDetailView(catalog: catalog, item: item, play: play, open: open,
                                 download: canStartDownloads ? download : nil, playContainer: play, syncPlay: syncPlay,
                                 trailerContext: trailerContext, playFromChapter: playFromChapter,
+                                originalResumeTicks: { movie in
+                                    matchingDownloadedOriginal(for: movie).map { resume ? $0.resumeTicks : 0 }
+                                }, playDownloadedOriginal: playFromDetails, playFromServer: playMovieFromServer,
                                 playEpisodeFromDetailsMenu: playAuthorizedSearchTVTitle)
                 #else
                 MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
@@ -1766,6 +1771,80 @@ struct MoonfinLibraryShell: View {
     private var captionRepairTargets: [String] {
         guard scenePhase == .active, kidsModePolicy.allows(.downloads) else { return [] }
         return downloads.items(for: accountID).map(\.fileName)
+    }
+
+    private func matchingDownloadedOriginal(for movie: MediaItem) -> DownloadedMedia? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
+              accounts.active == session, catalog.server?.session == session, syncPlay?.group == nil,
+              kidsModePolicy.allows(.play), kidsModePolicy.allows(.downloads), kidsModePolicy.allows(movie),
+              maximumBitrate <= 0,
+              let copy = OfflineDownloadEdition.matchingOriginal(for: movie, accountID: session.accountID, in: downloads.folder,
+                                                                 among: downloads.items(for: session.accountID)) else { return nil }
+        return copy
+    }
+
+    private func playFromDetails(_ item: MediaItem, isCurrent: @escaping () -> Bool) {
+        guard isCurrent() else { return }
+        detailsOriginalPlayback?.cancel()
+        detailsOriginalPlayback = nil
+        guard let owner = session, let copy = matchingDownloadedOriginal(for: item) else {
+            play(item)
+            return
+        }
+
+        let verifiesEdits = applyEDL
+        let revision = accounts.activeProfileRevision
+        let playbackID = playback?.phonePresentationID
+        let tab = selectedTab
+        let preview = quickLook?.id
+        detailsOriginalPlayback = Task {
+            let canPlayLocal = await permitsDownloadedOriginal(copy, movie: item, owner: owner, verifiesEdits: verifiesEdits)
+            guard !Task.isCancelled else { return }
+            detailsOriginalPlayback = nil
+            guard isCurrent(), accounts.active == owner, catalog.server?.session == owner, accounts.activeProfileRevision == revision,
+                  playback?.phonePresentationID == playbackID, selectedTab == tab, quickLook?.id == preview else { return }
+            if canPlayLocal, !applyEDL || verifiesEdits, let current = matchingDownloadedOriginal(for: item),
+               current.id == copy.id, current.fileName == copy.fileName {
+                playDownload(current)
+            } else {
+                play(item)
+            }
+        }
+    }
+
+    private func permitsDownloadedOriginal(_ copy: DownloadedMedia, movie: MediaItem, owner: ServerSession,
+                                           verifiesEdits: Bool) async -> Bool {
+        let asset = AVURLAsset(url: downloads.file(for: copy))
+        guard (try? await asset.load(.isPlayable)) == true,
+              let video = try? await asset.loadTracks(withMediaType: .video), !video.isEmpty else { return false }
+        guard !Task.isCancelled, accounts.active == owner, catalog.server?.session == owner,
+              let item = copy.itemID, let source = copy.mediaSourceID else { return false }
+
+        let networkRequest = makeRequest(for: movie)
+        let opening = resume ? copy.resumeTicks : 0
+        if let cinema = cinemaMode(for: movie, request: networkRequest, openingTicks: opening) {
+            guard let prerolls = try? await MediaServer(session: owner).cinemaPrerolls(for: item), !Task.isCancelled,
+                  CinemaModePlan.requests(from: prerolls, before: networkRequest, skipButton: cinema.skipButton).isEmpty
+            else { return false }
+        }
+        guard verifiesEdits else { return true }
+
+        let service = JellyfinEdlService(serverURL: owner.baseURL, authorization: owner.authorization) { request in
+            var bounded = request
+            bounded.timeoutInterval = 5
+            let (data, response) = try await PlaybackHTTP.data(for: bounded)
+            guard response.url == request.url else { throw MediaServerError.invalidResponse }
+            return (data, response)
+        }
+        do { return try await service.load(itemID: item, mediaSourceID: source)?.hasActions != true }
+        catch { return false }
+    }
+
+    private func playMovieFromServer(_ item: MediaItem) {
+        guard matchingDownloadedOriginal(for: item) != nil else { return }
+        detailsOriginalPlayback?.cancel()
+        detailsOriginalPlayback = nil
+        play(item)
     }
 
     private func download(_ item: MediaItem, quality: OfflineDownloadQuality) {

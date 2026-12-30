@@ -3,16 +3,19 @@
 
 import argparse
 import hashlib
+from http.server import ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
 import plistlib
 from runpy import run_path
 import secrets
+import shutil
 import subprocess
 import tempfile
+from threading import Event, Lock, Thread
 import time
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +27,64 @@ REPAIR_TEST = ("MoonfinNativeTests/LiveJellyfinPlaybackTests/"
                "testStockJellyfinRepairsEmbeddedTextForTheDownloadedAlternate")
 NOTICE_TEST = ("MoonfinNativeTests/LiveDownloadTerminalNoticeTests/"
                "testStockRecoveredOriginalDefersItsNoticeUntilTheExactOwnerReturns")
+LOCAL_FIRST_SEED = ("MoonfinNativeTests/OfflineDownloadEditionTests/"
+                    "testSeedStockOriginalForMovieDetailsLocalFirst")
+LOCAL_FIRST_UI = TEST + "/testStockMovieDetailsUsesTheMatchingOriginalAndCanPlayFromServerOnce"
+
+
+class LocalFirstRelay(run_path(ROOT / "Integration/run-live-jellyfin-tvos-cinema.py")["Relay"]):
+    def stop_hold_item(self):
+        return None
+
+    def event(self, route, details):
+        event = super().event(route, details)
+        if event and event["kind"] == "stop" and not event["session"]:
+            event["kind"] = "bookmark"
+        return event
+
+    def dispatch(self):
+        original_route = urlsplit(self.path)
+        route = original_route.path
+        if route in ("/fixture/local-first/hold", "/fixture/local-first/release") and self.command == "POST":
+            if self.headers.get("X-Moonfin-Fixture-Key") != self.server.control_key:
+                return self.status(404)
+            if route.endswith("/hold"):
+                self.server.release_edl.clear()
+                self.server.hold_edl.set()
+            else:
+                self.server.hold_edl.clear()
+                self.server.release_edl.set()
+            return self.status(204)
+        if route == f"/Plugins/Edl/ByItem/{self.server.edl_item}" and self.server.hold_edl.is_set():
+            query = parse_qs(original_route.query)
+            if query.get("mediaSourceId") == [self.server.edl_source]:
+                with self.server.lock:
+                    self.server.receipt["transport"].append({"kind": "edl-held", "item": self.server.edl_item,
+                                                            "source": self.server.edl_source, "status": None})
+                if not self.server.release_edl.wait(10):
+                    return self.status(503)
+        if route in ("/fixture/local-first", "/fixture/local-first/edit") and self.command in ("GET", "POST"):
+            if self.headers.get("X-Moonfin-Fixture-Key") != self.server.control_key:
+                return self.status(404)
+            original = local_download_folder(self.server.device) / self.server.saved_name
+            if self.command == "POST":
+                if not original.is_file() or hashlib.sha256(original.read_bytes()).hexdigest() != self.server.saved_digest:
+                    return self.status(409)
+                if route.endswith("/edit"):
+                    self.server.authored_edl.write_text("0 7 0\n")
+                else:
+                    original.unlink()
+            records = json.loads((original.parent / "index.json").read_text())
+            saved = next((record for record in records if record["fileName"] == original.name
+                          and record.get("accountID") == self.server.download_account
+                          and record.get("itemID") == self.server.edl_item
+                          and record.get("mediaSourceID") == self.server.edl_source), None)
+            with self.server.lock:
+                body = {"transport": [event for event in self.server.receipt["transport"] if event["kind"] != "bookmark"],
+                        "localFileExists": original.is_file(),
+                        "bookmark": (saved or {}).get("positionTicks")}
+                return self.status(200, json.dumps(body).encode())
+        return super().dispatch()
 
 
 def run(*command, environment=None, capture=False):
@@ -201,9 +262,13 @@ def run_hosted_test(device, xctestrun, result, environment, selector):
             "-parallel-testing-enabled", "NO", f"-only-testing:{selector}", "-resultBundlePath", str(result))
 
 
-def verify(device, address, viewer, movie, alternate, expected):
+def local_download_folder(device):
     container = Path(run("xcrun", "simctl", "get_app_container", device, "org.moonfin.native", "data", capture=True))
-    folder = container / "Library" / "Application Support" / "MoonfinDownloads"
+    return container / "Library" / "Application Support" / "MoonfinDownloads"
+
+
+def verify(device, address, viewer, movie, alternate, expected):
+    folder = local_download_folder(device)
     records = json.loads((folder / "index.json").read_text())
     account = f"jellyfin|{address}|{viewer}"
     owned = [item for item in records if item.get("accountID") == account and item.get("itemID") == movie["Id"]
@@ -217,6 +282,63 @@ def verify(device, address, viewer, movie, alternate, expected):
     if not any("Z Alternate caption" in cue for cue in captions) or any("A Primary caption" in cue for cue in captions):
         raise RuntimeError("The saved alternate captions did not match the chosen source")
     print("Verified canonical library identity, exact alternate MP4 bytes, and its own saved text caption.", flush=True)
+    return local
+
+
+def local_first(options, admin, movie, sources, alternate, media):
+    username = "movie-details-local-first"
+    viewer, viewer_id, password = ordinary_downloader(admin, username)
+    grouped = viewer.request(f"/Users/{viewer_id}/Items/{movie['Id']}?Fields=MediaSources")
+    primary = next(source for source in sources if source["Id"] == movie["Id"])
+    sources_by_id = {source["Id"]: source for source in grouped["MediaSources"]}
+    if set(sources_by_id) != {primary["Id"], alternate["Id"]}:
+        raise RuntimeError("The ordinary viewer did not receive both exact grouped sources.")
+    alternate_row = sources_by_id[alternate["Id"]]
+    caption = next(track for track in alternate_row["MediaStreams"] if track["Type"] == "Subtitle" and track["IsExternal"])
+    with ThreadingHTTPServer(("127.0.0.1", 0), LocalFirstRelay) as relay:
+        relay.stock_port = urlsplit(admin.address).port
+        relay.control_key = secrets.token_urlsafe(24)
+        relay.lock = Lock()
+        relay.release_stop = Event()
+        relay.hold_edl = Event()
+        relay.release_edl = Event()
+        relay.edl_item = grouped["Id"]
+        relay.edl_source = alternate["Id"]
+        relay.device = options.device
+        relay.receipt = {"transport": []}
+        expected = media["Z Alternate"]
+        relay.authored_edl = expected.parent / "edl" / (expected.stem + ".edl")
+        relay.authored_edl.parent.mkdir()
+        address = f"http://127.0.0.1:{relay.server_port}"
+        relay.download_account = f"jellyfin|{address}|{viewer_id}"
+        environment = {f"MOONFIN_EDITION_{key}": value for key, value in {
+            "URL": address, "USER": username, "PASSWORD": password, "TITLE": grouped["Name"],
+            "OWNER": viewer_id, "ITEM": grouped["Id"], "SELECTION": alternate["Name"], "SOURCE": alternate["Id"],
+            "PRIMARY": primary["Name"], "PRIMARY_SOURCE": primary["Id"], "LOCAL_TEXT": str(caption["Index"]),
+            "LOCAL_TEXT_TITLE": caption["DisplayTitle"], "LOCAL_KEY": relay.control_key,
+        }.items()}
+        thread = Thread(target=relay.serve_forever, daemon=True)
+        thread.start()
+        try:
+            xctestrun = options.xctestrun.resolve()
+            run_hosted_test(options.device, xctestrun, options.seed_result.resolve(), environment, LOCAL_FIRST_SEED)
+            original = verify(options.device, address, viewer_id, movie, alternate, media["Z Alternate"])
+            relay.saved_name = original.name
+            relay.saved_digest = hashlib.sha256(original.read_bytes()).hexdigest()
+            runner = {**os.environ, **{f"TEST_RUNNER_{key}": value for key, value in environment.items()}}
+            try:
+                run("xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination", f"id={options.device}",
+                    "-parallel-testing-enabled", "NO", f"-only-testing:{LOCAL_FIRST_UI}",
+                    "-resultBundlePath", str(options.result.resolve()), environment=runner)
+            finally:
+                options.receipt.write_text(json.dumps({"item": movie["Id"], "primary": primary["Id"],
+                                                       "alternate": alternate["Id"], "savedSHA256": relay.saved_digest,
+                                                       "originalRemoved": not (local_download_folder(options.device) / original.name).exists(),
+                                                       **relay.receipt}, indent=2) + "\n")
+        finally:
+            relay.release_edl.set()
+            relay.shutdown()
+            thread.join()
 
 
 def main():
@@ -229,12 +351,22 @@ def main():
                        help="Run the signed hosted alternate embedded text repair and local playback check")
     modes.add_argument("--recover-notice", action="store_true",
                        help="Run the signed hosted Original completion notice while alternating ordinary viewers")
+    modes.add_argument("--local-first", action="store_true", help="Verify matching Original playback from Movie Details")
+    parser.add_argument("--seed-result", type=Path)
+    parser.add_argument("--receipt", type=Path)
+    parser.add_argument("--edl-plugin", type=Path)
     options = parser.parse_args()
+    if options.local_first and (options.seed_result is None or options.receipt is None or options.edl_plugin is None):
+        parser.error("--local-first requires --seed-result, --receipt and --edl-plugin")
     with tempfile.TemporaryDirectory(prefix="moonfin-download-edition-stock-") as work:
         root = Path(work)
         media = make_media(root, repair_text=options.repair_text)
         for name in ("config", "cache"):
             (root / name).mkdir()
+        if options.local_first:
+            plugin = root / "config" / "plugins" / "edl"
+            plugin.mkdir(parents=True)
+            shutil.copyfile(options.edl_plugin, plugin / "Jellyfin.Plugin.Edl.dll")
         container = run("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--mount", f"type=bind,source={root / 'config'},target=/config",
                         "--mount", f"type=bind,source={root / 'cache'},target=/cache",
@@ -244,6 +376,9 @@ def main():
             address = "http://" + run("docker", "port", container, "8096/tcp", capture=True)
             server, user, password, viewer, movie, sources = initialize(address)
             alternate = selection(server, movie, sources, media)
+            if options.local_first:
+                local_first(options, server, movie, sources, alternate, media)
+                return
             if options.repair_text:
                 environment = repair_viewer(server, movie, alternate)
                 run_hosted_test(options.device, options.xctestrun.resolve(), options.result.resolve(), environment, REPAIR_TEST)

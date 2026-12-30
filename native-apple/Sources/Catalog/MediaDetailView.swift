@@ -10,6 +10,11 @@ struct MediaDetailView: View {
     var syncPlay: SyncPlayCoordinator? = nil
     var trailerContext: MoonbaseFeatureContext? = nil
     var playFromChapter: ((MediaItem, Int64) -> Void)? = nil
+    #if os(iOS)
+    var originalResumeTicks: ((MediaItem) -> Int64?)? = nil
+    var playDownloadedOriginal: ((MediaItem, @escaping () -> Bool) -> Void)? = nil
+    var playFromServer: ((MediaItem) -> Void)? = nil
+    #endif
     #if os(iOS) || os(tvOS)
     var playEpisodeFromDetailsMenu: ((NativeMediaBarActivation.Intent) async -> Bool)? = nil
     #endif
@@ -56,6 +61,7 @@ struct MediaDetailView: View {
     @State private var pendingPlaylistRemoval: PlaylistEntryRemoval?
     #if os(iOS)
     @State private var visiblePlaylistVisit: UUID?
+    @State private var visibleOriginalVisit: UUID?
     @State private var approvedPlaylistMove: PlaylistMovePreview?
     @State private var verifiedPlaylistBrowse: PlaylistBrowseSnapshot?
     @State private var checkedPlaylistBrowse: PlaylistMovePreview?
@@ -570,6 +576,10 @@ struct MediaDetailView: View {
             if item.type == "Playlist", UIDevice.current.userInterfaceIdiom == .phone { visiblePlaylistVisit = UUID() }
         }
         .onDisappear { visiblePlaylistVisit = nil }
+        .onAppear {
+            if item.type == "Movie", playDownloadedOriginal != nil { visibleOriginalVisit = UUID() }
+        }
+        .onDisappear { visibleOriginalVisit = nil }
         .task(id: playlistMovePreview) { await refreshPlaylistBrowse() }
         .sheet(item: $playlistBrowsePanel) { panel in
             if let snapshot = currentPlaylistBrowse {
@@ -1667,22 +1677,47 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var mediaPlaybackAction: some View {
         if current.isPlayable {
+            #if os(iOS)
+            let movie = current.type == "Movie" && originalResumeTicks != nil ? itemForPlayback : nil
+            let localResume = movie.flatMap { originalResumeTicks?($0) }
+            let resumes = localResume.map { $0 > 0 } ?? (current.progress > 0)
+            #else
+            let resumes = current.progress > 0
+            #endif
             #if os(iOS) || os(tvOS)
             let isPreparing = standaloneSongScope != nil && playbackPreparation != nil
             #else
             let isPreparing = false
             #endif
-            Button(action: startPrimaryPlayback) {
+            Button {
+                #if os(iOS)
+                if localResume != nil, let movie, let visit = visibleOriginalVisit, let playDownloadedOriginal {
+                    let selected = mediaSourceID
+                    playDownloadedOriginal(movie) {
+                        visibleOriginalVisit == visit && current.id == movie.id && mediaSourceID == selected
+                    }
+                    return
+                }
+                #endif
+                startPrimaryPlayback()
+            } label: {
                 if isPreparing {
                     ProgressView("Preparing Playback")
                 } else {
-                    Label(current.progress > 0 ? "Resume" : "Play", systemImage: "play.fill")
+                    Label(resumes ? "Resume" : "Play", systemImage: "play.fill")
                 }
             }
             .buttonStyle(.borderedProminent)
             .disabled(isPreparing)
             .accessibilityIdentifier("detail.play")
-            #if os(tvOS)
+            #if os(iOS)
+            .contextMenu {
+                if localResume != nil, let movie, let playFromServer, !kidsModePolicy.enabled {
+                    Button("Play from Server", systemImage: "cloud") { playFromServer(movie) }
+                        .accessibilityIdentifier("detail.playFromServer")
+                }
+            }
+            #elseif os(tvOS)
             .focused($tvPlaybackActionFocus, equals: .primary)
             #endif
         } else if playContainer != nil, let kind = containerPlaybackKind {
