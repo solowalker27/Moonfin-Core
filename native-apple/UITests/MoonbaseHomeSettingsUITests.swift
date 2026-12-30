@@ -1256,6 +1256,135 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinHomeVisibilityImportsOnlyFreshOwnedMobileShelves() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1",
+              let password = environment["MOONFIN_FAVORITE_HOME_ORDER_PASSWORD"],
+              let key = environment["MOONFIN_FAVORITE_HOME_ORDER_KEY"] else {
+            throw XCTSkip("Run the installed Moonbase Home shelf visibility workflow.")
+        }
+        struct State: Decodable {
+            let attempts: Int
+            let writes: Int
+            let raced: Bool
+            let preserved: Bool
+            let visibility: [String: String]
+            let peerUnchanged: Bool
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func fixture(_ path: String, method: String = "GET") async throws -> State {
+            var request = URLRequest(url: base.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Favorite-Order-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(State.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "favorite-order-viewer"),
+                               (app.secureTextFields["login.password"], password)] {
+            tapLoginControl(field, in: app)
+            field.typeText(value)
+        }
+        tapLoginControl(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        if app.buttons["Not Now"].waitForExistence(timeout: 2) { tapHomeSyncControl(app.buttons["Not Now"], in: app) }
+
+        let form = app.navigationBars["Edit Home"]
+        let manage = app.buttons["home.layout-order.manage"]
+        let sync = app.buttons["home.layout-visibility.import"]
+        let pane = app.navigationBars["Home Order Sync"]
+        let back = pane.buttons.firstMatch
+        let error = app.alerts["Couldn’t Import Shelf Visibility"]
+        let recent = app.switches["home.row.builtin:recentlyReleased"]
+        let movies = app.switches["home.row.supplement:favoriteMovies"]
+        let shows = app.switches["home.row.supplement:favoriteShows"]
+        let genres = app.switches["home.row.builtin:genres"]
+        let studios = app.switches["home.row.builtin:studios"]
+        let firstState = [(recent, "1"), (movies, "0"), (shows, "1"), (genres, "0"), (studios, "1")]
+
+        func openEditor() {
+            tapHomeSyncControl(app.buttons["home.options"], in: app)
+            tapHomeSyncControl(app.buttons["Edit Home"], in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func openImportPane() {
+            revealHomeSyncControl(manage, in: app, towardTop: true)
+            for _ in 0..<3 where !pane.exists {
+                manage.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.58)).tap()
+                if pane.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(pane.exists, app.debugDescription)
+        }
+
+        func closeImportPane() {
+            tapHomeSyncControl(back, in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func verifyRows(_ expected: [(XCUIElement, String)], fromBottom: Bool = false) {
+            for (index, pair) in expected.enumerated() {
+                let (row, value) = pair
+                revealHomeSyncControl(row, in: app, towardTop: fromBottom && index == 0)
+                XCTAssertEqual(row.value as? String, value, row.debugDescription)
+            }
+        }
+
+        openEditor()
+        for row in [recent, shows, studios] { tapHomeSyncControl(row, in: app, scroll: true) }
+        verifyRows(firstState, fromBottom: true)
+        openImportPane()
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let inherited = try await fixture("state")
+        XCTAssertTrue(inherited.visibility.isEmpty)
+        XCTAssertEqual(inherited.attempts, 0)
+        tapHomeSyncControl(error.buttons["OK"], in: app)
+        closeImportPane()
+        verifyRows(firstState)
+
+        _ = try await fixture("own-mobile-layout", method: "POST")
+        _ = try await fixture("race", method: "POST")
+        openImportPane()
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let changed = try await fixture("state")
+        XCTAssertTrue(changed.raced)
+        XCTAssertEqual(changed.attempts, 0)
+        tapHomeSyncControl(error.buttons["OK"], in: app)
+        closeImportPane()
+        verifyRows(firstState)
+
+        _ = try await fixture("restore-visibility", method: "POST")
+        openImportPane()
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(app.staticTexts["Home shelf visibility imported from Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(app.staticTexts["Home shelf visibility is up to date."].waitForExistence(timeout: 8), app.debugDescription)
+        let imported = try await fixture("state")
+        XCTAssertEqual(imported.visibility["favoritemovies"], "true")
+        XCTAssertEqual(imported.visibility["favoriteseries"], "false")
+        XCTAssertEqual(imported.visibility["genres"], "null")
+        XCTAssertNil(imported.visibility["studios"])
+        XCTAssertEqual(imported.attempts, 0)
+        XCTAssertEqual(imported.writes, 0)
+        XCTAssertTrue(imported.preserved && imported.peerUnchanged)
+        closeImportPane()
+        verifyRows([(recent, "0"), (movies, "1"), (shows, "0"), (genres, "1"), (studios, "1")])
+        tapHomeSyncControl(form.buttons["Done"], in: app)
+        assertHomeSyncShelfOrder(["Favorite Movies", "Genres"], in: app)
+    }
+
+    @MainActor
     private func checkJellyfinHomeOrder(builtinsOnly: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
@@ -1281,25 +1410,7 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         defer { app.terminate() }
 
         func tap(_ element: XCUIElement, scroll: Bool = false, towardTop: Bool = false) {
-            if scroll {
-                let form = app.collectionViews.firstMatch
-                let viewport = (form.exists ? form.frame : app.frame).insetBy(dx: 8, dy: 24)
-                let origin = app.coordinate(withNormalizedOffset: .zero)
-                let x = viewport.midX - app.frame.minX
-                let upper = origin.withOffset(CGVector(dx: x, dy: viewport.minY + viewport.height * 0.33 - app.frame.minY))
-                let lower = origin.withOffset(CGVector(dx: x, dy: viewport.minY + viewport.height * 0.79 - app.frame.minY))
-                for _ in 0..<15 {
-                    if element.exists, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
-                    if towardTop { upper.press(forDuration: 0.07, thenDragTo: lower) }
-                    else { lower.press(forDuration: 0.07, thenDragTo: upper) }
-                }
-            }
-            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription)
-            if element.elementType == .switch {
-                element.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
-            } else {
-                element.tap()
-            }
+            tapHomeSyncControl(element, in: app, scroll: scroll, towardTop: towardTop)
         }
 
         func fixture(_ path: String, method: String = "GET") async throws -> State {
@@ -1318,24 +1429,7 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         }
 
         func assertShelfOrder(_ names: [String]) {
-            let scroll = app.scrollViews.firstMatch
-            let latest = app.staticTexts["Recently Added"].firstMatch
-            for _ in 0..<6 where !latest.isHittable { scroll.swipeDown(velocity: .slow) }
-            let top = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.33))
-            let bottom = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.78))
-            var reached: [String] = []
-            for _ in 0..<14 {
-                let viewport = scroll.frame.insetBy(dx: 0, dy: 20)
-                let visible = names.compactMap { name -> (String, CGFloat)? in
-                    let heading = app.staticTexts[name].firstMatch
-                    guard heading.exists, viewport.contains(CGPoint(x: heading.frame.midX, y: heading.frame.midY)) else { return nil }
-                    return (name, heading.frame.minY)
-                }.sorted { $0.1 < $1.1 }
-                for (name, _) in visible where !reached.contains(name) { reached.append(name) }
-                if reached.count == names.count { break }
-                bottom.press(forDuration: 0.08, thenDragTo: top)
-            }
-            XCTAssertEqual(reached, names, app.debugDescription)
+            assertHomeSyncShelfOrder(names, in: app)
         }
 
         for (field, value) in [(app.textFields["login.address"], address),
@@ -1459,6 +1553,58 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         tap(externalBack)
         tap(form.buttons["Done"])
         assertShelfOrder([anchorTitle, "Favorite Shows", "Favorite Movies"])
+    }
+
+    @MainActor
+    private func tapHomeSyncControl(_ element: XCUIElement, in app: XCUIApplication, scroll: Bool = false, towardTop: Bool = false) {
+        if scroll { revealHomeSyncControl(element, in: app, towardTop: towardTop) }
+        XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription)
+        if element.elementType == .switch {
+            element.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        } else {
+            element.tap()
+        }
+    }
+
+    @MainActor
+    private func revealHomeSyncControl(_ element: XCUIElement, in app: XCUIApplication, towardTop: Bool = false) {
+        let form = app.collectionViews.firstMatch
+        let frame = (form.exists ? form.frame : app.frame).insetBy(dx: 8, dy: 24)
+        let navigation = app.navigationBars["Edit Home"].firstMatch
+        let top = navigation.exists ? max(navigation.frame.maxY + 24, frame.minY) : frame.minY
+        let viewport = CGRect(x: frame.minX, y: top, width: frame.width, height: frame.maxY - top)
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let x = viewport.midX - app.frame.minX
+        let upper = origin.withOffset(CGVector(dx: x, dy: viewport.minY + viewport.height * 0.33 - app.frame.minY))
+        let lower = origin.withOffset(CGVector(dx: x, dy: viewport.minY + viewport.height * 0.79 - app.frame.minY))
+        for _ in 0..<15 {
+            if element.exists, element.isHittable, viewport.contains(CGPoint(x: element.frame.midX, y: element.frame.midY)) { break }
+            if towardTop { upper.press(forDuration: 0.07, thenDragTo: lower) }
+            else { lower.press(forDuration: 0.07, thenDragTo: upper) }
+        }
+        XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
+    private func assertHomeSyncShelfOrder(_ names: [String], in app: XCUIApplication) {
+        let scroll = app.scrollViews.firstMatch
+        let latest = app.staticTexts["Recently Added"].firstMatch
+        for _ in 0..<6 where !latest.isHittable { scroll.swipeDown(velocity: .slow) }
+        let top = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.33))
+        let bottom = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.78))
+        var reached: [String] = []
+        for _ in 0..<14 {
+            let viewport = scroll.frame.insetBy(dx: 0, dy: 20)
+            let visible = names.compactMap { name -> (String, CGFloat)? in
+                let heading = app.staticTexts[name].firstMatch
+                guard heading.exists, viewport.contains(CGPoint(x: heading.frame.midX, y: heading.frame.midY)) else { return nil }
+                return (name, heading.frame.minY)
+            }.sorted { $0.1 < $1.1 }
+            for (name, _) in visible where !reached.contains(name) { reached.append(name) }
+            if reached.count == names.count { break }
+            bottom.press(forDuration: 0.08, thenDragTo: top)
+        }
+        XCTAssertEqual(reached, names, app.debugDescription)
     }
 
     @MainActor

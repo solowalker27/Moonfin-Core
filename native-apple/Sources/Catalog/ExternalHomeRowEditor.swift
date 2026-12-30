@@ -32,6 +32,7 @@ struct ExternalHomeRowsEditor: View {
     @State private var syncTask: Task<Void, Never>?
     @State private var syncResult: String?
     @State private var syncError: String?
+    @State private var shelfVisibilityError: String?
     @State private var confirmsCancelRemovals = false
     @State private var orderConfirmation: [MoonbaseLinkedRowOrderEntry]?
     @State private var orderError: String?
@@ -60,6 +61,12 @@ struct ExternalHomeRowsEditor: View {
                             syncTask = Task { await synchronize(using: feature) }
                         }
                         .accessibilityIdentifier("home.external-rows.sync")
+                        if feature.supportsBuiltinHomeOrder && !availableVisibilityRows.isEmpty {
+                            Button("Import Shelf Visibility", systemImage: "eye") {
+                                syncTask = Task { await importShelfVisibility(using: feature) }
+                            }
+                            .accessibilityIdentifier("home.layout-visibility.import")
+                        }
                         if linkedOrder(using: feature).count > 1 {
                             Button("Publish Linked Row Order", systemImage: "arrow.up.arrow.down.circle") {
                                 orderConfirmation = linkedOrder(using: feature)
@@ -110,6 +117,13 @@ struct ExternalHomeRowsEditor: View {
             Button("OK", role: .cancel) { syncError = nil }
         } message: {
             Text(syncError ?? "")
+        }
+        .alert("Couldn’t Import Shelf Visibility", isPresented: Binding(get: { shelfVisibilityError != nil }, set: {
+            if !$0 { shelfVisibilityError = nil }
+        })) {
+            Button("OK", role: .cancel) { shelfVisibilityError = nil }
+        } message: {
+            Text(shelfVisibilityError ?? "")
         }
         .alert("Publish Linked Row Order?", isPresented: Binding(get: { orderConfirmation != nil }, set: {
             if !$0 { orderConfirmation = nil }
@@ -189,6 +203,38 @@ struct ExternalHomeRowsEditor: View {
     private func isCurrent(_ starting: Data, using feature: ExternalHomeRowsFeature) -> Bool {
         !Task.isCancelled && kidsModePolicy.allows(.requests) && feature.isCurrent(in: accounts, accountID: accountID) &&
             layoutData == starting
+    }
+
+    private var availableVisibilityRows: Set<String> {
+        Set(MoonbaseHomeOrderBuiltin.allCases.filter(\.supportsVisibilityImport).map(\.homeRowID))
+            .intersection(homeOrderDefaults)
+    }
+
+    private func importShelfVisibility(using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        let starting = layoutData
+        let available = availableVisibilityRows
+        guard feature.supportsBuiltinHomeOrder, !available.isEmpty, isCurrent(starting, using: feature) else { return }
+        syncResult = nil
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            let imported = try await client.readBuiltinHomeVisibility(available: available) {
+                isCurrent(starting, using: feature)
+            }
+            guard isCurrent(starting, using: feature), availableVisibilityRows == available else { return }
+            guard let imported else {
+                shelfVisibilityError = String(localized: "Moonbase has no shelf visibility saved for this mobile profile.")
+                return
+            }
+            var updated = HomeLayout(data: starting)
+            let changes = imported.filter { updated.isEnabled(row: $0.key, accountID: accountID) != $0.value }
+            for (row, enabled) in changes { updated.setEnabled(enabled, row: row, accountID: accountID) }
+            if !changes.isEmpty { layoutData = updated.data }
+            syncResult = changes.isEmpty ? String(localized: "Home shelf visibility is up to date.")
+                : String(localized: "Home shelf visibility imported from Moonbase.")
+        } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
+            shelfVisibilityError = error.localizedDescription
+        } catch {}
     }
 
     private func prepareMixedOrder(using feature: ExternalHomeRowsFeature) async {

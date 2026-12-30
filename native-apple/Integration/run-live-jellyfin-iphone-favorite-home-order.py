@@ -27,6 +27,8 @@ TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
         "testJellyfinMixedHomeOrderSynchronizesBothFavoriteShelves")
 BUILTIN_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
                 "testJellyfinBuiltinHomeOrderRequiresAnOwnedMobileLayout")
+VISIBILITY_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
+                   "testJellyfinHomeVisibilityImportsOnlyFreshOwnedMobileShelves")
 CONFIG = "/Plugins/8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b/Configuration"
 RAW = "/Moonfin/Settings"
 MOBILE = RAW + "/Profile/mobile"
@@ -85,7 +87,7 @@ def row_id(row):
     return row.get("pluginSection") or row["type"]
 
 
-def bootstrap(address, builtins_only):
+def bootstrap(address, builtins_only, visibility=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     config = admin.request(CONFIG)
@@ -138,6 +140,10 @@ def bootstrap(address, builtins_only):
     ]
     if builtins_only:
         rows[2] = {"type": "genres", "order": 15, "enabled": True}
+    if visibility:
+        rows[0]["enabled"] = False
+        rows[2]["enabled"] = None
+        rows.append({"type": "recentlyreleased", "order": 39, "enabled": False})
     global_fields = {"hideHomeUnwatchedCount": False}
     if builtins_only:
         global_fields["homeSections"] = rows
@@ -152,8 +158,9 @@ def bootstrap(address, builtins_only):
     resolved = owner.request(RAW + "/Resolved/mobile")["homeSections"]
     layout = initial["global" if builtins_only else "mobile"]["homeSections"]
     assert layout == resolved
-    assert [row_id(row) for row in layout] == ["favoriteseries", "future_fixture_layout", rows[2].get("pluginSection", rows[2]["type"]),
-                                               "collections", "favoritemovies"]
+    assert [row_id(row) for row in layout] == [row_id(row) for row in rows]
+    if visibility:
+        assert layout[0]["enabled"] is False and layout[2].get("enabled") is None and layout[4]["enabled"] is True
     assert initial["mobile"]["mediaBarItemCount"] == 4 and initial["tv"]["mediaBarItemCount"] == 7
     if builtins_only:
         assert initial["mobile"].get("homeSections") is None
@@ -188,6 +195,8 @@ class Relay(BROWSE["LibraryRelay"]):
                     server.race_in_reads = 2
                 elif route.path == "/fixture/own-mobile-layout" and self.command == "POST" and server.builtins_only:
                     publish(server.owner, "mobile", {"homeSections": server.original_layout})
+                elif route.path == "/fixture/restore-visibility" and self.command == "POST" and server.visibility:
+                    publish(server.owner, "mobile", {"homeSections": server.original_layout})
                 elif route.path == "/fixture/restore-and-lose-receipt" and self.command == "POST":
                     publish(server.owner, "mobile", {"homeSections": server.original_layout})
                     server.lose_receipt = True
@@ -213,6 +222,10 @@ class Relay(BROWSE["LibraryRelay"]):
         viewer_path = f"/Users/{server.viewer_id}/Items"
         if path.startswith("/Moonfin/") and not self.is_viewer(viewer_path):
             return 401
+        if server.visibility and self.command == "POST" and path.startswith(RAW):
+            with server.lock:
+                server.attempts += 1
+            return 422
         if path != MOBILE or self.command != "POST":
             return None
         with server.lock:
@@ -254,14 +267,16 @@ def jellyfin(archive, builtins_only):
 def signed_case(address, stock, options):
     owner, owner_id, password, peer, selected, baseline = stock
     with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
+        builtins_only = options.builtins_only or options.visibility
         relay.upstream = urlsplit(address)
         relay.owner, relay.viewer_id = owner, owner_id
-        relay.builtins_only = options.builtins_only
-        relay.original_layout = baseline["global" if options.builtins_only else "mobile"]["homeSections"]
+        relay.builtins_only, relay.visibility = builtins_only, options.visibility
+        relay.original_layout = baseline["global" if builtins_only else "mobile"]["homeSections"]
         relay.expected_layout = deepcopy(relay.original_layout)
-        earlier, later = 0, 2
-        relay.expected_layout[earlier], relay.expected_layout[later] = relay.expected_layout[later], relay.expected_layout[earlier]
-        relay.expected_layout[earlier]["order"], relay.expected_layout[later]["order"] = 5, 15
+        if not options.visibility:
+            earlier, later = 0, 2
+            relay.expected_layout[earlier], relay.expected_layout[later] = relay.expected_layout[later], relay.expected_layout[earlier]
+            relay.expected_layout[earlier]["order"], relay.expected_layout[later]["order"] = 5, 15
         relay.tokens, relay.stock_types = set(), set()
         relay.lock = Lock()
         relay.fixture_key = secrets.token_urlsafe(20)
@@ -274,14 +289,17 @@ def signed_case(address, stock, options):
             sections = saved["mobile"].get("homeSections") or []
             preserved = sections == relay.expected_layout and all(saved.get(key) == baseline.get(key) for key in ("global", "tv"))
             preserved = preserved and saved["mobile"]["mediaBarItemCount"] == baseline["mobile"]["mediaBarItemCount"]
-            types = ["favoriteseries", "genres", "favoritemovies"] if options.builtins_only else TYPES
+            types = ["favoriteseries", "genres", "favoritemovies"] if builtins_only else TYPES
             order = [row_id(row) for row in sorted(sections, key=lambda row: row["order"]) if row_id(row) in types]
             for kind, item in selected.items():
                 assert owner.request(f"/Users/{owner_id}/Items/{item}")["UserData"]["IsFavorite"] is True, kind
-            return {"writes": relay.writes, "attempts": relay.attempts, "lostReceipt": relay.lost_receipt, "raced": relay.raced,
+            receipt = {"writes": relay.writes, "attempts": relay.attempts, "lostReceipt": relay.lost_receipt, "raced": relay.raced,
                     "cachedCustomRequests": relay.cached_custom_requests,
                     "ownerOrder": order, "preserved": preserved, "stockFavorites": sorted(relay.stock_types.intersection(FAVORITES)),
                     "peerUnchanged": peer.request(RAW) == peer_baseline}
+            if options.visibility:
+                receipt["visibility"] = {row_id(row): json.dumps(row.get("enabled")) for row in sections}
+            return receipt
 
         relay.state = state
         thread = Thread(target=relay.serve_forever, daemon=True)
@@ -292,20 +310,24 @@ def signed_case(address, stock, options):
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_PASSWORD": password,
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_KEY": relay.fixture_key,
             })
+            test = VISIBILITY_TEST if options.visibility else BUILTIN_TEST if builtins_only else TEST
             subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                             "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data),
                             "-resultBundlePath", str(options.result_bundle), "-jobs", "3", "-parallel-testing-enabled", "NO",
                             "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                            "-only-testing:" + (BUILTIN_TEST if options.builtins_only else TEST)],
+                            "-only-testing:" + test],
                            env=environment, check=True)
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", options.result_bundle,
             ]))
             assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (1, 0, 0)
             final = state()
-            wanted = ["genres", "favoriteseries", "favoritemovies"] if options.builtins_only else EXPECTED
-            assert final["writes"] == final["attempts"] == 1 and final["ownerOrder"] == wanted and final["preserved"]
-            assert final["raced"] and (options.builtins_only or final["cachedCustomRequests"] > 0)
+            if options.visibility:
+                assert final["writes"] == final["attempts"] == 0 and final["preserved"] and final["peerUnchanged"] and final["raced"]
+            else:
+                wanted = ["genres", "favoriteseries", "favoritemovies"] if builtins_only else EXPECTED
+                assert final["writes"] == final["attempts"] == 1 and final["ownerOrder"] == wanted and final["preserved"]
+                assert final["raced"] and (builtins_only or final["cachedCustomRequests"] > 0)
         finally:
             relay.shutdown()
             thread.join()
@@ -317,14 +339,17 @@ def main():
     parser.add_argument("moonbase_archive", type=Path)
     parser.add_argument("device", nargs="?")
     parser.add_argument("--probe", action="store_true")
-    parser.add_argument("--builtins-only", action="store_true")
+    order_mode = parser.add_mutually_exclusive_group()
+    order_mode.add_argument("--builtins-only", action="store_true")
+    order_mode.add_argument("--visibility", action="store_true")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     options = parser.parse_args()
     if not options.probe and not all((options.device, options.derived_data, options.result_bundle)):
         parser.error("For the signed case provide the dedicated device and build/result paths.")
-    with jellyfin(options.moonbase_archive, options.builtins_only) as address:
-        stock = bootstrap(address, options.builtins_only)
+    builtins_only = options.builtins_only or options.visibility
+    with jellyfin(options.moonbase_archive, builtins_only) as address:
+        stock = bootstrap(address, builtins_only, visibility=options.visibility)
         if not options.probe:
             signed_case(address, stock, options)
 

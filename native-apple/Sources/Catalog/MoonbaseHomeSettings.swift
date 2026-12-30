@@ -51,6 +51,13 @@ enum MoonbaseHomeOrderBuiltin: String, CaseIterable {
 
     var isActivity: Bool { self == .resume || self == .nextUp }
 
+    var supportsVisibilityImport: Bool {
+        switch self {
+        case .favoriteMovies, .favoriteShows, .genres, .studios, .recentlyReleased: true
+        case .seasonal, .resume, .nextUp: false
+        }
+    }
+
     var homeRowID: String {
         switch self {
         case .genres: HomeLayout.genres
@@ -301,6 +308,28 @@ struct MoonbaseHomeSections: Equatable, Sendable {
 
     private static func hasCustomRows(_ sections: [[String: Any]]) -> Bool {
         sections.contains { MoonbaseHomeJSON.text("pluginSource", in: $0)?.lowercased() == "custom" }
+    }
+
+    fileprivate func builtinVisibility(available: Set<String>) throws -> [String: Bool] {
+        let sections = try items()
+        let pluginKeys: Set<String> = ["pluginsection", "pluginsource", "serverid", "pluginadditionaldata", "plugindisplaytext"]
+        let entries = MoonbaseHomeOrderBuiltin.allCases.compactMap { row -> (String, Bool)? in
+            guard row.supportsVisibilityImport, available.contains(row.homeRowID),
+                  let index = Self.orderIndex(of: .builtin(row), in: sections) else { return nil }
+            let section = sections[index]
+            let hasPluginData = section.contains { key, value in
+                guard pluginKeys.contains(key.lowercased()), !(value is NSNull) else { return false }
+                return (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) != ""
+            }
+            guard !hasPluginData,
+                  section.keys.filter({ $0.caseInsensitiveCompare("enabled") == .orderedSame }).count < 2 else { return nil }
+            if let value = MoonbaseHomeJSON.value("enabled", in: section), !(value is NSNull) {
+                guard let enabled = MoonbaseHomeJSON.boolean("enabled", in: section) else { return nil }
+                return (row.homeRowID, enabled)
+            }
+            return (row.homeRowID, true)
+        }
+        return Dictionary(uniqueKeysWithValues: entries)
     }
 
     private static func hasAdjacentActivityPair(in sections: [[String: Any]]) -> Bool {
@@ -818,6 +847,27 @@ struct MoonbaseHomeSettingsClient {
         } catch MediaServerError.http(404) {
             return nil
         }
+    }
+
+    @MainActor
+    func readBuiltinHomeVisibility(available: Set<String>, canSync: () -> Bool) async throws -> [String: Bool]? {
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard canSync() else { throw CancellationError() }
+        }
+
+        guard server.session.kind == .jellyfin else { throw MediaServerError.http(403) }
+        try checkScope()
+        let initial = try await snapshot(.mobile)
+        try checkScope()
+        guard let initial, initial.revision != nil, let sections = initial.sections else { return nil }
+        let resolved = try await resolvedHomeLayout(.mobile)
+        try checkScope()
+        guard resolved.sections == sections else { throw MoonbaseHomeSyncError.changed }
+        let current = try await snapshot(.mobile)
+        try checkScope()
+        guard let current, initial.matchesRevision(of: current) else { throw MoonbaseHomeSyncError.changed }
+        return try sections.builtinVisibility(available: available)
     }
 
     @MainActor
