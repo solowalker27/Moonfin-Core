@@ -1074,7 +1074,7 @@ struct NativePlayerView: View {
                         LiveTVPlaybackRecordingButton(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID)
                     }
                     #else
-                    LiveTVPlaybackRecordingButton(client: LiveTVClient(session: liveTVSession), channelID: session.request.itemID)
+                    liveRecordingButton(for: liveTVSession)
                     #endif
                     if onLiveChannelSelected != nil {
                         Button("Channels", systemImage: "list.bullet.rectangle") { showsLiveChannels = true }
@@ -2146,6 +2146,20 @@ struct NativePlayerView: View {
         }
         #endif
     }
+
+    #if os(iOS)
+    private func liveRecordingButton(for viewer: ServerSession) -> LiveTVPlaybackRecordingButton {
+        let tunedChannel = session.request.itemID
+        let client = LiveTVClient(session: viewer)
+        guard UIDevice.current.userInterfaceIdiom == .phone, viewer.kind == .jellyfin else {
+            return LiveTVPlaybackRecordingButton(client: client, channelID: tunedChannel)
+        }
+        return LiveTVPlaybackRecordingButton(client: client, channelID: tunedChannel, authorizesSeriesEdit: {
+            authorizesLiveChannelSelection() && session.request.matchesServerSession(viewer)
+                && session.request.itemID == tunedChannel && channelSwitch == nil && !session.isFinished
+        })
+    }
+    #endif
 
     #if os(tvOS)
     private func tvVideoPlaybackSurface(liveChannels: TVVideoPlaybackSurface.LiveChannels?,

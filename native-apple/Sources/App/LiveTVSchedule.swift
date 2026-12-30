@@ -434,6 +434,22 @@ extension LiveTVClient {
     }
     #endif
 
+    #if os(iOS)
+    @MainActor
+    func currentPlayerSeriesAiring(
+        _ expected: LiveTVProgram, target: LiveTVStandaloneGuideSeries,
+        savedEdit: (original: SeriesRecordingSettings, draft: SeriesRecordingSettings)? = nil,
+        isCurrent: () -> Bool
+    ) async throws -> LiveTVProgram {
+        guard expected.isAiring(at: .now) else { throw LiveTVStandaloneGuideSeries.Failure.changed }
+        let confirmed = try await standaloneGuideSeriesAiring(target, savedEdit: savedEdit, isCurrent: isCurrent)
+        guard confirmed.end == expected.end, confirmed.isAiring(at: .now) else {
+            throw LiveTVStandaloneGuideSeries.Failure.changed
+        }
+        return confirmed
+    }
+    #endif
+
     #if os(iOS) || os(tvOS)
     @MainActor
     func recordStandaloneFutureAiring(_ target: LiveTVStandaloneGuideFutureRecording, isCurrent: () -> Bool) async throws
@@ -818,7 +834,7 @@ extension LiveTVClient {
         return timer
     }
 
-    private func scheduleResponse(for request: URLRequest) async throws -> (data: Data, status: Int) {
+    func scheduleResponse(for request: URLRequest) async throws -> (data: Data, status: Int) {
         guard let url = request.url, PlaybackHTTP.sameOrigin(url, session.baseURL) else {
             throw MediaServerError.invalidURL
         }

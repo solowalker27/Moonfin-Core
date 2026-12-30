@@ -3,6 +3,197 @@ import XCTest
 
 #if os(iOS)
 final class LiveTVPlaybackRecordingUITests: XCTestCase {
+    // The pinned player refreshes the airing and recording badges after an existing rule changes.
+    @MainActor
+    func testStockJellyfinEditsTheExactSeriesDuringLivePlayback() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_PLAYER_SERIES_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_PLAYER_SERIES_KEY"] else {
+            throw XCTSkip("Run with the disposable stock in-player Jellyfin series fixture.")
+        }
+        continueAfterFailure = false
+        let password = try XCTUnwrap(environment["MOONFIN_PLAYER_SERIES_PASSWORD"])
+        let title = try XCTUnwrap(environment["MOONFIN_PLAYER_SERIES_TITLE"])
+        let channel = try XCTUnwrap(environment["MOONFIN_PLAYER_SERIES_CHANNEL"])
+        let channelID = try XCTUnwrap(environment["MOONFIN_PLAYER_SERIES_CHANNEL_ID"])
+        let rule = try XCTUnwrap(environment["MOONFIN_PLAYER_SERIES_RULE"])
+        let viewer = try XCTUnwrap(environment["MOONFIN_PLAYER_SERIES_VIEWER"])
+        func dateLabel(_ key: String) throws -> String {
+            let value = try XCTUnwrap(environment[key])
+            return try Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+                .formatted(date: .abbreviated, time: .shortened)
+        }
+        let later = try dateLabel("MOONFIN_PLAYER_SERIES_DATE_BEFORE")
+        let sooner = try dateLabel("MOONFIN_PLAYER_SERIES_DATE_AFTER")
+        XCTAssertNotEqual(later, sooner)
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let phase: String
+                let status: Int
+                let item: String?
+                let session: String?
+                let source: String?
+                let tuner: String?
+                let authorized: Bool
+            }
+            struct Transaction: Decodable {
+                let kind: String
+                let status: Int
+                let rule: String?
+                let outcome: String?
+                let authorized: Bool
+                let viewer: String?
+                let newOnly: Bool?
+                let postPadding: Int?
+                let channel: String?
+            }
+            let events: [Event]
+            let transactions: [Transaction]
+            let segments: Int
+            var writes: [Transaction] { transactions.filter { $0.kind == "write" } }
+            var lifecycle: [Event] { events.filter { $0.phase != "progress" } }
+        }
+        func state(until predicate: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let deadline = ContinuousClock.now + .seconds(14)
+            repeat {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+                if predicate(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, "The expected exact Jellyfin recording receipt didn’t arrive.")
+        }
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime"]
+        app.launch()
+        defer { app.terminate() }
+        func nextRecordingDate(_ expected: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                                  "Next Series Recording, ", expected)).firstMatch
+        }
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], "dvr-viewer"),
+                               (app.secureTextFields["login.password"], password)] {
+            reveal(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        reveal(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15))
+        let passwordPrompt = app.sheets["Save Password?"].buttons["Not Now"]
+        if passwordPrompt.waitForExistence(timeout: 3) { tap(passwordPrompt) }
+        tap(app.tabBars.buttons["Libraries"])
+        tap(app.navigationBars["Libraries"].buttons["Live TV"].firstMatch)
+        tap(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", channel)).firstMatch)
+        tap(app.buttons["Watch Live"].firstMatch)
+
+        let started = try await state { $0.lifecycle.count == 1 && $0.segments > 0 }
+        let playing = try XCTUnwrap(started.lifecycle.first)
+        XCTAssertEqual(playing.phase, "start")
+        XCTAssertTrue(playing.authorized)
+        XCTAssertEqual(playing.item?.replacingOccurrences(of: "-", with: "").lowercased(), channelID)
+        XCTAssertNotNil(playing.session)
+        XCTAssertNotNil(playing.source)
+        XCTAssertNotNil(playing.tuner)
+
+        openRecording(in: app)
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["This series rule skips the current airing."].exists)
+        XCTAssertTrue(nextRecordingDate(later).exists, app.debugDescription)
+        tap(app.buttons["Series Settings"].firstMatch)
+        tap(app.buttons["dvr.series.episodes"].firstMatch)
+        tap(app.buttons["All Episodes"].firstMatch)
+        let save = app.buttons["dvr.series.save"].firstMatch
+        tap(save)
+        let notConfirmed = app.alerts["Series Recording"]
+        XCTAssertTrue(notConfirmed.staticTexts["The server hasn’t confirmed the updated series settings."]
+            .waitForExistence(timeout: 8), app.debugDescription)
+        var receipt = try await state()
+        XCTAssertEqual(receipt.writes.map(\.outcome), ["acknowledged-only"])
+        XCTAssertEqual(receipt.lifecycle.map(\.phase), ["start"])
+        XCTAssertEqual(receipt.writes.first?.rule, rule)
+        XCTAssertTrue(receipt.transactions.drop(while: { $0.kind != "write" }).dropFirst()
+            .contains { $0.kind == "rule" && $0.status == 200 && $0.authorized })
+        tap(notConfirmed.buttons["OK"])
+
+        tap(save)
+        let success = app.alerts["Recording"]
+        let edited = success.staticTexts["Series recording updated"]
+        XCTAssertTrue(edited.waitForExistence(timeout: 12), app.debugDescription)
+        tap(success.buttons["OK"])
+        let recordingBadge = app.buttons["playback.liveRecording"].firstMatch
+        if !recordingBadge.isHittable { app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41)).tap() }
+        let confirmedBadge = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Recording in Progress"),
+                                                         object: recordingBadge)
+        XCTAssertEqual(XCTWaiter.wait(for: [confirmedBadge], timeout: 5), .completed, app.debugDescription)
+        openRecording(in: app)
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Recording in Progress"].exists)
+        XCTAssertTrue(nextRecordingDate(sooner).exists, app.debugDescription)
+        XCTAssertFalse(nextRecordingDate(later).exists)
+        XCTAssertFalse(app.staticTexts["This series rule skips the current airing."].exists)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "The same live channel shows its confirmed recording and earlier next episode"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        receipt = try await state()
+        XCTAssertEqual(receipt.writes.map(\.outcome), ["acknowledged-only", "stock"])
+        XCTAssertEqual(receipt.writes.map(\.newOnly), [false, false])
+        XCTAssertEqual(receipt.lifecycle.map(\.phase), ["start"])
+        tap(app.buttons["dvr.player.close"])
+
+        let guide = app.navigationBars["Program Guide"]
+        activatePlayerControl(app.buttons["playback.liveGuide"], in: app) { guide.waitForExistence(timeout: 3) }
+        let current = app.buttons["playback.guide.current"].firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 8), app.debugDescription)
+        tap(current)
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
+        tap(app.buttons["Series Settings"].firstMatch)
+        let padding = app.buttons["dvr.series.postPadding"].firstMatch
+        for _ in 0..<3 where !padding.isHittable { app.swipeUp() }
+        tap(padding)
+        tap(app.buttons["2 minutes"].firstMatch)
+        tap(save)
+        XCTAssertTrue(edited.waitForExistence(timeout: 12), app.debugDescription)
+        tap(success.buttons["OK"])
+        XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Recording in Progress"].exists)
+        let refreshed = try await state { receipt in
+            guard receipt.writes.count == 3, let position = receipt.transactions.lastIndex(where: { $0.kind == "write" })
+            else { return false }
+            let following = receipt.transactions.dropFirst(position + 1)
+            return following.contains { $0.kind == "rule" && $0.status == 200 && $0.authorized }
+                && following.contains { $0.kind == "airing" && $0.status == 200 && $0.viewer == viewer && $0.authorized }
+                && following.contains { $0.kind == "channel-schedule" && $0.status == 200 && $0.viewer == viewer && $0.authorized }
+        }
+        XCTAssertEqual(refreshed.writes.map(\.outcome), ["acknowledged-only", "stock", "stock"])
+        XCTAssertEqual(refreshed.writes.map(\.postPadding), [0, 0, 120])
+        XCTAssertTrue(refreshed.writes.allSatisfy { $0.authorized && $0.rule == rule && $0.channel == channelID })
+        XCTAssertEqual(refreshed.lifecycle.map(\.phase), ["start"])
+
+        tap(app.navigationBars[title].buttons.firstMatch)
+        XCTAssertTrue(guide.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await state { receipt in
+            guard let position = receipt.transactions.lastIndex(where: { $0.kind == "write" }) else { return false }
+            return receipt.transactions.dropFirst(position + 1)
+                .contains { $0.kind == "guide-grid" && $0.status == 200 && $0.viewer == viewer && $0.authorized }
+        }
+        tap(app.buttons["playback.guide.close"].firstMatch)
+        tap(app.revealPlayerCloseControl())
+        let closed = try await state { $0.lifecycle.count == 3 }
+        XCTAssertEqual(closed.lifecycle.map(\.phase), ["start", "stop", "close"])
+        XCTAssertEqual(closed.lifecycle[1].session, playing.session)
+        XCTAssertEqual(closed.lifecycle[1].source, playing.source)
+        XCTAssertEqual(closed.lifecycle[2].tuner, playing.tuner)
+        XCTAssertTrue(closed.lifecycle.allSatisfy { $0.status == 204 && $0.authorized })
+    }
+
     @MainActor
     func testJellyfinRecordingActionsKeepTheLivePlayerRunning() async throws {
         try await exercise(provider: "Jellyfin", variable: "MOONFIN_JELLYFIN_PLAYER_DVR_URL")

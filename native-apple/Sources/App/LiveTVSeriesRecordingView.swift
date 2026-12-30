@@ -1,9 +1,15 @@
 import SwiftUI
 
 struct LiveTVSeriesRecordingView: View {
+    static var confirmedSaveMessage: String {
+        String(localized: LocalizedStringResource("Series recording updated"))
+    }
+
     let client: LiveTVClient
     let timerID: String
     let name: String
+    var requiresExactResponses = false
+    var dismissesAfterSave = true
     var beforeSaving: (() async throws -> Void)?
     var onCancelled: (() -> Void)?
     var onSaved: (@MainActor (SeriesRecordingSettings, SeriesRecordingSettings) async throws -> Void)?
@@ -165,7 +171,7 @@ struct LiveTVSeriesRecordingView: View {
     private func load() async {
         loadError = nil
         do {
-            let settings = try await client.seriesRecording(timerID)
+            let settings = try await client.seriesRecording(timerID, exactResponse: requiresExactResponses)
             try Task.checkCancellation()
             original = settings
             draft = settings
@@ -178,8 +184,9 @@ struct LiveTVSeriesRecordingView: View {
 
     private func save() {
         guard operation == nil, let original, let draft, original != draft else { return }
-        perform {
-            try await client.updateSeriesRecording(timerID, original: original, draft: draft, beforeMutation: beforeSaving)
+        perform(dismissOnSuccess: dismissesAfterSave) {
+            try await client.updateSeriesRecording(timerID, original: original, draft: draft,
+                                                   exactResponse: requiresExactResponses, beforeMutation: beforeSaving)
             if let onSaved {
                 try Task.checkCancellation()
                 try await onSaved(original, draft)
@@ -195,12 +202,12 @@ struct LiveTVSeriesRecordingView: View {
         }
     }
 
-    private func perform(_ action: @escaping () async throws -> Void) {
+    private func perform(dismissOnSuccess: Bool = true, _ action: @escaping () async throws -> Void) {
         operation = Task {
             defer { operation = nil }
             do {
                 try await action()
-                if !Task.isCancelled { dismiss() }
+                if !Task.isCancelled, dismissOnSuccess { dismiss() }
             } catch where Task.isCancelled {
                 return
             } catch {

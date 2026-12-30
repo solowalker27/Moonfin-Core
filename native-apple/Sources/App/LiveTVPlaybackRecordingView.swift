@@ -5,6 +5,7 @@ struct LiveTVPlaybackRecordingButton: View {
     let channelID: String
     var guideScope: LiveTVGuideProgramWatch? = nil
     var onRecordingChanged: (() -> Void)? = nil
+    var authorizesSeriesEdit: (@MainActor () -> Bool)? = nil
 
     #if os(tvOS)
     @FocusState private var recordFocused: Bool
@@ -12,7 +13,8 @@ struct LiveTVPlaybackRecordingButton: View {
 
     var body: some View {
         LiveTVPlaybackRecordingHost(client: client, channelID: channelID, guideScope: guideScope,
-                                     onRecordingChanged: onRecordingChanged, restoreFocus: restoreGuideFocus) {
+                                     onRecordingChanged: onRecordingChanged, authorizesSeriesEdit: authorizesSeriesEdit,
+                                     restoreFocus: restoreGuideFocus) {
             status, hasGuideData, isOpening, open in
             if hasGuideData {
                 let recording = status?.isRecording == true
@@ -47,6 +49,7 @@ struct LiveTVPlaybackRecordingButton: View {
 
 struct LiveTVPlaybackRecordingHost<Content: View>: View {
     private struct Presentation: Identifiable {
+        let visit = UUID()
         let airing: LiveTVRecordingAiring
         let client: LiveTVClient
         let guideScope: LiveTVGuideProgramWatch?
@@ -58,14 +61,17 @@ struct LiveTVPlaybackRecordingHost<Content: View>: View {
     let channelID: String
     var guideScope: LiveTVGuideProgramWatch? = nil
     var onRecordingChanged: (() -> Void)? = nil
+    var authorizesSeriesEdit: (@MainActor () -> Bool)? = nil
     var restoreFocus: () -> Void = {}
     @ViewBuilder let content: (LiveTVRecordingAiring?, Bool, Bool, @escaping () -> Void) -> Content
 
     @State private var status: LiveTVRecordingAiring?
+    @State private var statusRevision = 0
     @State private var hasGuideData = true
     @State private var presented: Presentation?
     @State private var task: Task<Void, Never>?
     @State private var resultAfterClose: String?
+    @State private var confirmedSeriesAfterClose: LiveTVRecordingAiring?
     @State private var message: String?
 
     var body: some View {
@@ -78,11 +84,7 @@ struct LiveTVPlaybackRecordingHost<Content: View>: View {
         }
         .onDisappear { task?.cancel() }
         .sheet(item: $presented, onDismiss: finishPresentation) { selection in
-            let details = LiveTVPlaybackRecordingView(client: selection.client, airing: selection.airing,
-                                                      guideScope: selection.guideScope) { result in
-                resultAfterClose = result
-                presented = nil
-            }
+            let details = recordingDetails(for: selection)
             #if os(tvOS)
             if selection.guideScope != nil {
                 details.frame(idealWidth: 960, idealHeight: 560).presentationSizing(.fitted)
@@ -103,11 +105,31 @@ struct LiveTVPlaybackRecordingHost<Content: View>: View {
         } message: { Text(message ?? "") }
     }
 
+    private func recordingDetails(for selection: Presentation) -> LiveTVPlaybackRecordingView {
+        let seriesAuthority: (@MainActor () -> Bool)? = authorizesSeriesEdit.map { authorize in
+            { @MainActor in presented?.visit == selection.visit && authorize() }
+        }
+        return LiveTVPlaybackRecordingView(
+            client: selection.client, airing: selection.airing, guideScope: selection.guideScope,
+            authorizesSeriesEdit: seriesAuthority,
+            onSeriesSaved: { latest in
+                guard seriesAuthority?() == true else { return }
+                confirmedSeriesAfterClose = latest
+                resultAfterClose = LiveTVSeriesRecordingView.confirmedSaveMessage
+                presented = nil
+            }, onSuccess: { result in
+                resultAfterClose = result
+                presented = nil
+            }
+        )
+    }
+
     private func refreshStatus() async {
+        let revision = statusRevision
         do {
             try guideScope?.requireAuthorization()
             let latest = try await client.recordingAiring(channelID: channelID)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, statusRevision == revision else { return }
             try guideScope?.requireAuthorization()
             status = latest
             hasGuideData = latest != nil
@@ -142,11 +164,20 @@ struct LiveTVPlaybackRecordingHost<Content: View>: View {
 
     private func finishPresentation() {
         if let resultAfterClose {
-            message = resultAfterClose
             self.resultAfterClose = nil
+            if let confirmedSeriesAfterClose {
+                self.confirmedSeriesAfterClose = nil
+                guard confirmedSeriesAfterClose.channelID == channelID, authorizesSeriesEdit?() == true else { return }
+                statusRevision += 1
+                status = confirmedSeriesAfterClose
+                hasGuideData = true
+            } else if guideScope != nil {
+                Task { await refreshStatus() }
+            } else {
+                status = nil
+            }
+            message = resultAfterClose
             onRecordingChanged?()
-            if guideScope != nil { Task { await refreshStatus() } }
-            else { status = nil }
         } else {
             restoreFocus()
         }
@@ -169,6 +200,8 @@ private struct LiveTVPlaybackRecordingView: View {
     let client: LiveTVClient
     let airing: LiveTVRecordingAiring
     let guideScope: LiveTVGuideProgramWatch?
+    let authorizesSeriesEdit: (@MainActor () -> Bool)?
+    let onSeriesSaved: (LiveTVRecordingAiring) -> Void
     let onSuccess: (String) -> Void
 
 
@@ -284,11 +317,7 @@ private struct LiveTVPlaybackRecordingView: View {
         case .editSeries:
             if let timerID = airing.seriesTimerID {
                 NavigationLink {
-                    LiveTVSeriesRecordingView(client: client, timerID: timerID, name: airing.program.name, beforeSaving: {
-                        try guideScope?.requireAuthorization()
-                        try await client.validateRecording(.editSeries, airing: airing)
-                        try guideScope?.requireAuthorization()
-                    })
+                    seriesEditor(timerID)
                 } label: {
                     Label("Series Settings", systemImage: "calendar.badge.clock")
                 }
@@ -296,6 +325,38 @@ private struct LiveTVPlaybackRecordingView: View {
         case .cancelSeries:
             Button("Cancel Series Recording", systemImage: "calendar.badge.minus", role: .destructive) { prompt = .cancelSeries }
         }
+    }
+
+    private func seriesEditor(_ timerID: String) -> LiveTVSeriesRecordingView {
+        var editor = LiveTVSeriesRecordingView(client: client, timerID: timerID, name: airing.program.name, beforeSaving: {
+            try guideScope?.requireAuthorization()
+            try await client.validateRecording(.editSeries, airing: airing)
+            try guideScope?.requireAuthorization()
+        })
+        #if os(iOS)
+        if let authorizesSeriesEdit, let target = LiveTVStandaloneGuideSeries(program: airing.program, channelID: airing.channelID),
+           target.id == timerID {
+            editor.requiresExactResponses = true
+            editor.dismissesAfterSave = false
+            editor.beforeSaving = {
+                _ = try await client.currentPlayerSeriesAiring(airing.program, target: target, isCurrent: authorizesSeriesEdit)
+            }
+            editor.onSaved = { original, draft in
+                let confirmed = try await client.currentPlayerSeriesAiring(
+                    airing.program, target: target, savedEdit: (original, draft), isCurrent: authorizesSeriesEdit
+                )
+                let latest = try await client.recordingAiring(channelID: airing.channelID)
+                try Task.checkCancellation()
+                guard authorizesSeriesEdit() else { throw CancellationError() }
+                try airing.validate(.editSeries, against: latest)
+                guard let latest, latest.program.end == confirmed.end, latest.timerID == confirmed.timerID else {
+                    throw LiveTVStandaloneGuideSeries.Failure.editNotConfirmed
+                }
+                onSeriesSaved(latest)
+            }
+        }
+        #endif
+        return editor
     }
 
     private func perform(_ action: LiveTVRecordingAction, episodes: SeriesRecordingEpisodes? = nil) {

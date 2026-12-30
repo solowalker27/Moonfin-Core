@@ -1217,6 +1217,16 @@ struct LiveTVProgramView: View {
         return nil
     }
 
+    private var currentPlayerSeriesScope: LiveTVGuideProgramWatch? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, client.session.kind == .jellyfin,
+              standaloneRecordingScope == nil, program.isAiring(at: .now) else { return nil }
+        return guideWatch
+        #else
+        return nil
+        #endif
+    }
+
     var body: some View {
         List {
             ProgramLabel(program: program)
@@ -1410,7 +1420,8 @@ struct LiveTVProgramView: View {
         let program = updatedGuideProgram ?? self.program
         if scheduled || program.timerID.map({ !$0.isEmpty && $0 != cancelledGuideTimerID }) == true {
             #if os(iOS) || os(tvOS)
-            if standaloneRecordingScope != nil, program.recordingStatus == "InProgress", program.isAiring(at: .now) {
+            if (standaloneRecordingScope != nil || currentPlayerSeriesScope != nil),
+               program.recordingStatus == "InProgress", program.isAiring(at: .now) {
                 Label("Recording in Progress", systemImage: "record.circle")
             } else {
                 Label("Recording Scheduled", systemImage: "checkmark.circle")
@@ -1509,23 +1520,35 @@ struct LiveTVProgramView: View {
     private func seriesSettings(for airing: LiveTVProgram, timerID: String) -> LiveTVSeriesRecordingView {
         let editor = LiveTVSeriesRecordingView(client: client, timerID: timerID, name: airing.name)
         #if os(iOS) || os(tvOS)
-        guard let scope = standaloneRecordingScope else { return editor }
+        let playerScope = currentPlayerSeriesScope
+        guard let channel = standaloneRecordingScope?.channelID ?? playerScope?.channelID else { return editor }
         var scopedEditor = editor
-        guard let target = LiveTVStandaloneGuideSeries(program: airing, channelID: scope.channelID) else {
+        guard let target = LiveTVStandaloneGuideSeries(program: airing, channelID: channel) else {
             scopedEditor.beforeSaving = { throw LiveTVStandaloneGuideSeries.Failure.changed }
             return scopedEditor
         }
 
         func isCurrent() -> Bool {
-            scope.authorized() && LiveTVStandaloneGuideSeries(program: updatedGuideProgram ?? program,
-                                                              channelID: scope.channelID) == target
+            let authorized = standaloneRecordingScope?.authorized() ?? playerScope?.authorized() ?? false
+            return authorized && LiveTVStandaloneGuideSeries(program: updatedGuideProgram ?? program, channelID: channel) == target
         }
 
+        func resolveAiring(savedEdit: (original: SeriesRecordingSettings, draft: SeriesRecordingSettings)? = nil) async throws
+            -> LiveTVProgram {
+            #if os(iOS)
+            if playerScope != nil {
+                return try await client.currentPlayerSeriesAiring(airing, target: target, savedEdit: savedEdit, isCurrent: isCurrent)
+            }
+            #endif
+            return try await client.standaloneGuideSeriesAiring(target, savedEdit: savedEdit, isCurrent: isCurrent)
+        }
+
+        scopedEditor.requiresExactResponses = playerScope != nil
         scopedEditor.beforeSaving = {
-            _ = try await client.standaloneGuideSeriesAiring(target, isCurrent: isCurrent)
+            _ = try await resolveAiring()
         }
         scopedEditor.onSaved = { original, draft in
-            let fresh = try await client.standaloneGuideSeriesAiring(target, savedEdit: (original, draft), isCurrent: isCurrent)
+            let fresh = try await resolveAiring(savedEdit: (original, draft))
             try Task.checkCancellation()
             guard isCurrent() else { throw CancellationError() }
             updatedGuideProgram = fresh
@@ -1533,6 +1556,7 @@ struct LiveTVProgramView: View {
             scheduledSeries = false
             cancelledGuideTimerID = nil
             confirmedSkippedSeries = fresh.timerID == nil ? target : nil
+            if playerScope != nil { message = LiveTVSeriesRecordingView.confirmedSaveMessage }
             onGuideRecordingChanged?()
         }
         return scopedEditor

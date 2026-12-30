@@ -110,18 +110,22 @@ private enum SeriesRecordingError: LocalizedError {
 }
 
 extension LiveTVClient {
-    func seriesRecording(_ timerID: String) async throws -> SeriesRecordingSettings {
-        try await SeriesRecordingSettings(fields: seriesRecordingFields(timerID), provider: session.kind)
+    func seriesRecording(_ timerID: String, exactResponse: Bool = false) async throws -> SeriesRecordingSettings {
+        try await SeriesRecordingSettings(fields: seriesRecordingFields(timerID, exactResponse: exactResponse), provider: session.kind)
     }
 
     func updateSeriesRecording(_ timerID: String, original: SeriesRecordingSettings, draft: SeriesRecordingSettings,
-                               beforeMutation: (() async throws -> Void)? = nil) async throws {
+                               exactResponse: Bool = false, beforeMutation: (() async throws -> Void)? = nil) async throws {
         guard original != draft else { return }
-        let current = try await seriesRecordingFields(timerID)
+        let current = try await seriesRecordingFields(timerID, exactResponse: exactResponse)
         if let request = try seriesRecordingUpdateRequest(timerID, current: current, original: original, draft: draft) {
             try await beforeMutation?()
             try Task.checkCancellation()
-            _ = try await MediaServer(session: session).send(request)
+            if exactResponse {
+                _ = try await scheduleResponse(for: request)
+            } else {
+                _ = try await MediaServer(session: session).send(request)
+            }
         }
     }
 
@@ -139,9 +143,13 @@ extension LiveTVClient {
         return try MediaServer(session: session).request(path: ["LiveTv", "SeriesTimers", timerID], method: "POST", body: body)
     }
 
-    private func seriesRecordingFields(_ timerID: String) async throws -> [String: Any] {
+    private func seriesRecordingFields(_ timerID: String, exactResponse: Bool) async throws -> [String: Any] {
         let request = try seriesRecordingRequest(timerID)
-        let data = try await MediaServer(session: session).send(request)
+        let data = if exactResponse {
+            try await scheduleResponse(for: request).data
+        } else {
+            try await MediaServer(session: session).send(request)
+        }
         guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw MediaServerError.invalidResponse
         }
