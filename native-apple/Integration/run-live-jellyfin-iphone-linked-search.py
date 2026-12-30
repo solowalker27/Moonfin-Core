@@ -178,10 +178,12 @@ class SearchRelay(BROWSE["LibraryRelay"]):
                 return 403
             with server.lock:
                 server.preview_requests[item] = server.preview_requests.get(item, 0) + 1
-                hold = server.role == "owner" and item == server.copy_facts["Movie"]["item"] and server.preview_requests[item] == 2
-                if hold:
+                release = server.preview_releases.get(server.preview_requests[item]) if (
+                    server.role == "owner" and item == server.copy_facts["Movie"]["item"]
+                ) else None
+                if release is not None:
                     server.receipt["heldPreviews"] += 1
-            if hold and not server.preview_release.wait(timeout=12):
+            if release is not None and not release.wait(timeout=server.preview_hold_timeout):
                 return 504
         return None
 
@@ -196,7 +198,10 @@ class SearchRelay(BROWSE["LibraryRelay"]):
                 or self.headers.get("X-Moonfin-Fixture-Key") != server.fixture_key):
             return 404
         if path == "/fixture/release-preview":
-            server.preview_release.set()
+            index = query.get("request", "2")
+            if not index.isdigit() or int(index) not in server.preview_releases:
+                return 404
+            server.preview_releases[int(index)].set()
         else:
             server.revoke_movies()
         return 204
@@ -225,7 +230,7 @@ class SearchRelay(BROWSE["LibraryRelay"]):
 
 
 @contextmanager
-def stock_server(root, template, role, key, copy_info=False):
+def stock_server(root, template, role, key, copy_info=False, apple_tv=False):
     for part in ("media", "config", "cache"):
         (root / part).mkdir(parents=True)
     arrange_media(root, template, role)
@@ -244,7 +249,9 @@ def stock_server(root, template, role, key, copy_info=False):
             relay.receipt = dict(searches=[], details=[], wrongViewer=0, playback=0, writes=0)
             relay.role, relay.copy_facts, relay.revoke_movies = role, facts, revoke_movies
             if copy_info:
-                relay.preview_requests, relay.preview_release = {}, Event()
+                relay.preview_requests = {}
+                relay.preview_releases = {sequence: Event() for sequence in ((1, 2) if apple_tv else (2,))}
+                relay.preview_hold_timeout = 35 if apple_tv else 12
                 relay.receipt.update(previews=[], heldPreviews=0)
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
@@ -252,7 +259,8 @@ def stock_server(root, template, role, key, copy_info=False):
                 yield relay, password, items
             finally:
                 if copy_info:
-                    relay.preview_release.set()
+                    for release in relay.preview_releases.values():
+                        release.set()
                 relay.shutdown()
                 thread.join()
     finally:
@@ -268,13 +276,14 @@ def main():
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--probe-only", action="store_true")
     parser.add_argument("--ui-only", action="store_true", help="Reuse passed hosted results for an isolated UI fixture retry.")
-    parser.add_argument("--copy-info", action="store_true", help="Check the bounded iPhone Copy Picker metadata.")
+    parser.add_argument("--copy-info", action="store_true", help="Check the exact stock Copy Picker metadata.")
     args = parser.parse_args()
     if not args.probe_only and not all((args.device, args.derived_data, args.result_bundle)):
         parser.error("Use a dedicated simulator, derived data and fresh result bundle.")
-    if args.platform == "tvos":
-        if args.ui_only or args.copy_info:
-            parser.error("The Apple TV workflow uses its existing signed two-viewer seed and copy selectors.")
+    apple_tv = args.platform == "tvos"
+    if apple_tv:
+        if args.ui_only:
+            parser.error("The Apple TV workflow needs its signed two-viewer seed.")
         scheme, tests = "MoonfinNativeTV", (TV_SEED, TV_UI)
     else:
         selected_ui = COPY_INFO_UI if args.copy_info else UI
@@ -289,7 +298,7 @@ def main():
             template = BROWSE["create_template"](root)
             templates = dict.fromkeys(role_names, template)
         key = secrets.token_urlsafe(24)
-        roles = {role: stack.enter_context(stock_server(root / role, templates[role], role, key, args.copy_info))
+        roles = {role: stack.enter_context(stock_server(root / role, templates[role], role, key, args.copy_info, apple_tv))
                  for role in role_names}
         here, _, here_titles = roles["origin"]
         there, _, there_titles = roles["owner"]
@@ -332,10 +341,10 @@ def main():
         finally:
             args.receipt.write_text(json.dumps(dict(probe=proof, origin=here.receipt, owner=there.receipt), indent=2) + "\n")
         assert set(here.receipt["details"]) == {here_titles["Orbit Movie Here"]}
-        expected_owner_details = set() if args.copy_info else {there_titles["Orbit Series There"]}
+        expected_owner_details = set() if args.copy_info and not apple_tv else {there_titles["Orbit Series There"]}
         assert set(there.receipt["details"]) == expected_owner_details
         if args.copy_info:
-            assert there.receipt["heldPreviews"] == 1
+            assert there.receipt["heldPreviews"] == (2 if apple_tv else 1)
             assert any(row["status"] == 404 and row["item"] == there_titles["Orbit Movie There"]
                        for row in there.receipt["previews"])
             for relay in (here, there):

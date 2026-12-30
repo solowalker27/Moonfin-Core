@@ -152,9 +152,7 @@ struct SearchView: View {
 
     private struct SearchCopies: Identifiable {
         let id: NativeSearchSections.Match.ID
-        #if os(iOS)
         let presentationID = UUID()
-        #endif
         let matches: [NativeSearchSections.Match]
         let request: SearchQuery
         let category: ResultCategory?
@@ -724,26 +722,15 @@ struct SearchView: View {
         NavigationStack {
             List(selection.matches) { match in
                 if let server = match.session?.serverName {
-                    #if os(iOS)
-                    SearchCopyMetadataButton(match: match, server: server, presentationID: selection.presentationID, isCurrent: {
+                    let row = SearchCopyMetadataButton(match: match, server: server, presentationID: selection.presentationID, isCurrent: {
                         searchCopies?.presentationID == selection.presentationID && canOpenSearchCopy(match, from: selection)
                     }) {
                         selectSearchCopy(match, from: selection)
                     }
-                    #else
-                    Button {
-                        selectSearchCopy(match, from: selection)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Open on \(server)")
-                            Text(match.item.name).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityLabel(Text("Open on \(server)"))
-                    .accessibilityHint(Text(match.item.name))
                     #if os(tvOS)
-                    .focused($focusedSearchCopy, equals: match.id)
-                    #endif
+                    row.focused($focusedSearchCopy, equals: match.id)
+                    #else
+                    row
                     #endif
                 }
             }
@@ -1438,7 +1425,6 @@ struct SearchView: View {
     }
 }
 
-#if os(iOS)
 private struct SearchCopyMetadataButton: View {
     let match: NativeSearchSections.Match
     let server: String
@@ -1482,6 +1468,19 @@ private struct SearchCopyMetadataButton: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Open on \(server)")
                 Text(match.item.name).font(.subheadline).foregroundStyle(.secondary)
+                #if os(tvOS)
+                // Reserve the facts line so a late response cannot move the selected row.
+                Text([state.media, state.status ?? ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(height: 36)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .overlay(alignment: .leading) {
+                        if state == .loading { ProgressView().controlSize(.small) }
+                    }
+                    .accessibilityHidden(true)
+                #else
                 if state == .loading {
                     ProgressView().controlSize(.small)
                 }
@@ -1491,6 +1490,7 @@ private struct SearchCopyMetadataButton: View {
                 if let status = state.status {
                     Text(status).font(.caption.weight(.semibold))
                 }
+                #endif
             }
         }
         .accessibilityLabel(Text("Open on \(server)"))
@@ -1505,4 +1505,3 @@ private struct SearchCopyMetadataButton: View {
         }
     }
 }
-#endif

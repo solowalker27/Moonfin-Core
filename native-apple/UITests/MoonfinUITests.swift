@@ -1439,24 +1439,60 @@ final class MoonfinUITests: XCTestCase {
               let movieID = environment[prefix + "MOVIE"], let seriesID = environment[prefix + "SERIES"] else {
             throw XCTSkip("Run the two disposable stock Jellyfin Search origins and ordinary Apple TV viewer seed.")
         }
+        struct Fact: Decodable {
+            let item: String
+            let video: String?
+            let audio: String?
+            let size: Int64?
+            let percentage: Int?
+        }
+        typealias CopyFacts = [String: [String: Fact]]
+        let facts = try environment[prefix + "COPY_FACTS"].map {
+            try JSONDecoder().decode(CopyFacts.self, from: Data($0.utf8))
+        }
         struct Receipt: Decodable {
+            struct Preview: Decodable, Equatable {
+                let item: String
+                let fields: String
+                let status: Int
+            }
             struct Search: Decodable {
                 let term: String
                 let parent: String?
                 let fields: [String]
             }
             let searches: [Search]
+            let previews: [Preview]?
+            let heldPreviews: Int?
             let details: [String]
             let wrongViewer: Int
             let writes: Int
             let playback: Int
         }
-        func receipt(_ server: URL) async throws -> Receipt {
-            var request = URLRequest(url: server.appending(path: "fixture/state"))
+        func fixture(_ server: URL, action: String = "state", sequence: Int? = nil) async throws -> Data {
+            var url = server.appending(path: "fixture/" + action)
+            if let sequence {
+                url.append(queryItems: [.init(name: "request", value: String(sequence))])
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = action == "state" ? "GET" : "POST"
             request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
             let (data, response) = try await URLSession.shared.data(for: request)
-            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
-            return try JSONDecoder().decode(Receipt.self, from: data)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, action == "state" ? 200 : 204)
+            return data
+        }
+        func receipt(_ server: URL) async throws -> Receipt {
+            try await JSONDecoder().decode(Receipt.self, from: fixture(server))
+        }
+        func ownerReceipt(when condition: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(8)
+            var state = try await receipt(owner)
+            while !condition(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                state = try await receipt(owner)
+            }
+            XCTAssertTrue(condition(state), "Expected the exact owner metadata receipt.")
+            return state
         }
 
         continueAfterFailure = false
@@ -1563,7 +1599,10 @@ final class MoonfinUITests: XCTestCase {
         func selectCategory(_ target: XCUIElement, moving direction: XCUIRemote.Button) {
             for _ in 0..<8 where !categories.contains(where: focused) { remote.press(direction) }
             XCTAssertTrue(categories.contains(where: focused), app.debugDescription)
-            for _ in 0..<3 where !focused(target) { remote.press(.right) }
+            let destination = categories.firstIndex(of: target) ?? 0
+            for _ in 0..<3 where !focused(target) {
+                remote.press((categories.firstIndex(where: focused) ?? 0) > destination ? .left : .right)
+            }
             expectFocus(target)
         }
         func focusCard(_ target: XCUIElement) {
@@ -1581,6 +1620,20 @@ final class MoonfinUITests: XCTestCase {
             expectFocus(first)
         }
 
+        func expectFacts(_ title: String, showing phrases: [String], excluding: [String] = []) {
+            let row = app.buttons[title].firstMatch
+            let state = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard row.exists, let value = row.value as? String else { return false }
+                return phrases.allSatisfy(value.contains) && !excluding.contains(where: value.contains)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [state], timeout: 8), .completed, app.debugDescription)
+        }
+        func moviePhrases(_ fact: Fact) throws -> [String] {
+            let size = try XCTUnwrap(fact.size)
+            return [try XCTUnwrap(fact.video), try XCTUnwrap(fact.audio),
+                    ByteCountFormatter.string(fromByteCount: size, countStyle: .file)]
+        }
+
         selectCategory(movies, moving: .down)
         XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(card("Orbit Movie There").exists)
@@ -1589,6 +1642,10 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertFalse(card("Orbit Denied").exists)
         let startOrigin = try await receipt(origin)
         let startOwner = try await receipt(owner)
+        if facts != nil {
+            XCTAssertEqual(startOrigin.previews, [])
+            XCTAssertEqual(startOwner.previews, [])
+        }
         for state in [startOrigin, startOwner] {
             XCTAssertTrue(state.searches.contains { $0.term == term && $0.parent == nil && $0.fields.contains("ProviderIds") })
         }
@@ -1596,7 +1653,20 @@ final class MoonfinUITests: XCTestCase {
         focusCard(movie)
         openChooser(first: originChoice)
         remote.press(.down)
-        expectFocus(ownerChoice)
+        if let facts {
+            XCTAssertTrue(focused(ownerChoice), app.debugDescription)
+            let originMovie = try XCTUnwrap(facts["origin"]?["Movie"])
+            let ownerMovie = try XCTUnwrap(facts["owner"]?["Movie"])
+            let waiting = try await ownerReceipt { $0.heldPreviews == 1 }
+            XCTAssertEqual(waiting.previews, [])
+            _ = try await fixture(owner, action: "release-preview", sequence: 1)
+            expectFacts("Open on Origin Search", showing: try moviePhrases(originMovie) + ["Watched"])
+            let percent = try XCTUnwrap(ownerMovie.percentage)
+            expectFacts("Open on Owner Search", showing: try moviePhrases(ownerMovie) + ["\(percent)%", "Completed"])
+            expectFocus(ownerChoice)
+        } else {
+            expectFocus(ownerChoice)
+        }
         remote.press(.menu)
         XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
         expectFocus(movie)
@@ -1607,6 +1677,7 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(canceledOwner.details, startOwner.details)
 
         openChooser(first: originChoice)
+        if facts != nil { _ = try await ownerReceipt { $0.heldPreviews == 2 } }
         remote.press(.select)
         XCTAssertTrue(details.waitForExistence(timeout: 9), app.debugDescription)
         XCTAssertTrue(app.staticTexts["Orbit Movie Here"].exists)
@@ -1622,15 +1693,38 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(series.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertFalse(card("Orbit Series There").exists)
         focusCard(series)
-        func proposeLinkedCopy() {
-            openChooser(first: originChoice)
-            remote.press(.down)
-            expectFocus(ownerChoice)
+        func chooseLinkedCopy() {
             remote.press(.select)
             XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(control("Switch Server").waitForExistence(timeout: 8), app.debugDescription)
         }
-        proposeLinkedCopy()
+        func proposeLinkedCopy() {
+            openChooser(first: originChoice)
+            remote.press(.down)
+            expectFocus(ownerChoice)
+            chooseLinkedCopy()
+        }
+        if let facts {
+            let originMovie = try XCTUnwrap(facts["origin"]?["Movie"])
+            let ownerMovie = try XCTUnwrap(facts["owner"]?["Movie"])
+            let ownerSeries = try XCTUnwrap(facts["owner"]?["Series"])
+            openChooser(first: originChoice)
+            remote.press(.down)
+            expectFocus(ownerChoice)
+            _ = try await fixture(owner, action: "release-preview", sequence: 2)
+            _ = try await ownerReceipt { state in
+                (state.previews ?? []).filter { $0 == .init(item: ownerMovie.item, fields: "MediaSources", status: 200) }.count == 2
+            }
+            expectFacts("Open on Owner Search", showing: ["Watched"], excluding: try moviePhrases(ownerMovie) + ["Completed"])
+            let settled = try await receipt(owner)
+            XCTAssertTrue(settled.previews?.contains(.init(item: ownerSeries.item, fields: "MediaSources", status: 200)) == true)
+            let originValue = app.buttons["Open on Origin Search"].firstMatch.value as? String ?? ""
+            XCTAssertFalse(try (moviePhrases(originMovie) + ["Watched"]).contains(where: originValue.contains))
+            expectFocus(ownerChoice)
+            chooseLinkedCopy()
+        } else {
+            proposeLinkedCopy()
+        }
         let pendingOwner = try await receipt(owner)
         XCTAssertEqual(pendingOwner.details, canceledOwner.details)
         remote.press(.menu)
@@ -1638,6 +1732,27 @@ final class MoonfinUITests: XCTestCase {
         expectFocus(series)
         let declinedOwner = try await receipt(owner)
         XCTAssertEqual(declinedOwner.details, canceledOwner.details)
+
+        if let facts {
+            let originMovie = try XCTUnwrap(facts["origin"]?["Movie"])
+            let ownerMovie = try XCTUnwrap(facts["owner"]?["Movie"])
+            selectCategory(movies, moving: .up)
+            focusCard(movie)
+            _ = try await fixture(owner, action: "revoke-movies")
+            openChooser(first: originChoice)
+            remote.press(.down)
+            expectFacts("Open on Origin Search", showing: try moviePhrases(originMovie) + ["Watched"])
+            expectFacts("Open on Owner Search", showing: ["Unavailable"], excluding: try moviePhrases(ownerMovie) + ["Completed"])
+            expectFocus(ownerChoice)
+            let refused = try await receipt(owner)
+            XCTAssertTrue(refused.previews?.contains(.init(item: ownerMovie.item, fields: "MediaSources", status: 404)) == true)
+            XCTAssertEqual(refused.details, declinedOwner.details)
+            remote.press(.menu)
+            XCTAssertTrue(chooser.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(movie)
+            selectCategory(shows, moving: .up)
+            focusCard(series)
+        }
 
         proposeLinkedCopy()
         selectMenu("Open on Owner Search")
