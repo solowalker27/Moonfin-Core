@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**55 of 84 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**55 of 85 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 9 | 1 | 3 | 2 |
-| iPhone and shared catalog | 17 | 0 | 4 | 1 |
+| iPhone and shared catalog | 17 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 19 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **55** | **2** | **20** | **7** |
+| **Total** | **55** | **3** | **20** | **7** |
 
-**Active work** covers iPhone WebVTT pre-play and Apple TV album Repeat.
+**Active work** covers iPhone WebVTT pre-play and Home unwatched counts, and Apple TV album Repeat.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -54,6 +54,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Home and activity shelves** | Classic, Modern and Carousel, Media Bar and per-profile settings, activity paging and play or Details actions on supported routes. |
 | Complete | **Home description and watch progress** | Jellyfin iPhone profiles can hide Home descriptions and progress independently while preserving Details and saved bookmarks. |
+| In progress | **Home unwatched counts** | Show the signed-in viewer’s unwatched episode count on Favorite Shows and offer a profile setting to hide it. |
 | Complete | **Rewatch and recommendations** | Viewer-scoped Rewatch and Since You Watched, exact episode parent, visible-library settings and the separate server ranking behavior. |
 | Complete | **Library browsing and everyday actions** | Typed filters, alphabet and activity sorts, Random paging, ordinary Favorites, watched state, playlists and collections on covered owner routes. |
 | Complete | **Search, Details and title links** | Typed Search, history, Voice Search interface, exact merged-copy chooser and file facts, Details and Quick Look, and authorized incoming title links. |
