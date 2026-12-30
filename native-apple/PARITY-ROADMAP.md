@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**45 of 75 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**46 of 75 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 8 | 0 | 3 | 2 |
 | iPhone and shared catalog | 13 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 14 | 3 | 3 | 1 |
+| Apple TV | 15 | 2 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **45** | **3** | **20** | **7** |
+| **Total** | **46** | **2** | **20** | **7** |
 
-**Active work** covers Apple TV Playback Info, Discover Browse filters, and Artist Shuffle.
+**Active work** covers Apple TV Playback Info and Discover Browse filters. The next iPhone Music gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -101,7 +101,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Calendar Agenda** | Native Siri Upcoming and Recently Aired, exact return from release Info, and separate Month Grid. |
 | Complete | **Calendar Go to Series** | Native Siri action opens the exact authorized Series, with same-release focus on Menu and inline refusal. |
 | Complete | **Artist Play** | Exact credited tracks from Apple TV Artist Details, with the same session in native Now Playing and exact Siri return. |
-| In progress | **Artist Shuffle** | Verify the exact credited queue through Siri Shuffle and Now Playing. |
+| Complete | **Artist Shuffle** | Native Siri Shuffle preserves the exact credited tracks, the same queue while browsing, and return focus. |
 | In progress | **Discover Browse filters** | Verify status and alphabet choices, filtered pagination, and exact Siri return for Seerr’s Movie and TV Show shortcuts. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
@@ -206,7 +206,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
-- Artist Play on iPhone and Apple TV keeps the exact credited queue while browsing. iPhone also shuffles that authorized queue.
+- Artist Play and Shuffle on iPhone and Apple TV keep the exact credited queue while browsing.
 - Jellyfin Watch Together rosters and refresh, Join or Leave, queue editing and playback modes on iPhone and Apple TV.
 - Stock SyncPlay reconnect, album Create and Join, authorized Apple TV Siri Play/Pause, and exact Group Queue focus.
 
