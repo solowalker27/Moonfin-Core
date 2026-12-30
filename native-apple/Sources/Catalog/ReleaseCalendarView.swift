@@ -30,6 +30,26 @@ struct ReleaseCalendarView: View {
     @AppStorage("calendarSpoilerSafe") private var spoilerSafe = false
     @AppStorage("calendarIncludeUnmonitored") private var includeUnmonitored = false
 
+    #if os(tvOS)
+    @State private var tvAgendaDestination: TVAgendaDestination?
+    @FocusState private var tvAgendaFocus: TVAgendaFocus?
+
+    private enum TVAgendaFocus: Hashable {
+        case release(String), fullCalendar
+    }
+
+    private enum TVAgendaDestination {
+        case release(ReleaseCalendarEntry, ReleaseCalendarPresentation), fullCalendar
+
+        var focus: TVAgendaFocus {
+            switch self {
+            case .release(let entry, _): .release(entry.id)
+            case .fullCalendar: .fullCalendar
+            }
+        }
+    }
+    #endif
+
     private var accountID: String { client.server.session.accountID }
     private var preferences: ReleaseCalendarPreferences.Options {
         ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
@@ -46,6 +66,8 @@ struct ReleaseCalendarView: View {
     private var showsAgendaPeriods: Bool {
         #if os(iOS)
         display == .agenda && UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin
+        #elseif os(tvOS)
+        display == .agenda && client.server.session.kind == .jellyfin
         #else
         false
         #endif
@@ -177,6 +199,22 @@ struct ReleaseCalendarView: View {
                     }
             }
         }
+        #if os(tvOS)
+        .navigationDestination(isPresented: Binding(get: { tvAgendaDestination != nil },
+                                                    set: { if !$0 { closeTVAgendaDestination() } })) {
+            Group {
+                switch tvAgendaDestination {
+                case .release(let entry, let presentation):
+                    releaseDetails(entry, presentation: presentation, close: closeTVAgendaDestination)
+                case .fullCalendar:
+                    ReleaseCalendarView(client: client, libraries: libraries, availability: availability, opensFullMonth: true)
+                case nil:
+                    EmptyView()
+                }
+            }
+            .onExitCommand(perform: closeTVAgendaDestination)
+        }
+        #endif
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
@@ -188,13 +226,7 @@ struct ReleaseCalendarView: View {
         let byDay = byDay
         return List {
             if showsAgendaPeriods {
-                Picker("Release Period", selection: $agendaPeriod) {
-                    ForEach(ReleaseCalendarAgendaPeriod.allCases, id: \.self) { period in
-                        Text(agendaTitle(period)).tag(period)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("calendar.agenda.period")
+                agendaControls
             } else if display != .countdown {
                 monthNavigation(byDay: byDay, now: now)
             }
@@ -216,6 +248,55 @@ struct ReleaseCalendarView: View {
                 agendaSections(byDay: byDay, now: now)
             }
         }
+    }
+
+    @ViewBuilder
+    private var agendaControls: some View {
+        #if os(tvOS)
+        HStack(spacing: 32) {
+            agendaPicker
+            if !opensFullMonth {
+                Button {
+                    tvAgendaDestination = .fullCalendar
+                } label: {
+                    Label("Full calendar", systemImage: "calendar")
+                }
+                .buttonStyle(.bordered)
+                .focused($tvAgendaFocus, equals: .fullCalendar)
+                .accessibilityIdentifier("calendar.agenda.full")
+            }
+        }
+        .focusSection()
+        #else
+        agendaPicker
+        #endif
+    }
+
+    #if os(tvOS)
+    private func closeTVAgendaDestination() {
+        guard let destination = tvAgendaDestination else { return }
+        let origin = query
+        let period = agendaPeriod
+        tvAgendaDestination = nil
+        tvAgendaFocus = nil
+        Task { @MainActor in
+            await Task.yield()
+            guard tvAgendaDestination == nil, query == origin, agendaPeriod == period, showsAgendaPeriods else { return }
+            if case .release(let entry, _) = destination,
+               !visibleEntries.contains(where: { $0.id == entry.id }) { return }
+            tvAgendaFocus = destination.focus
+        }
+    }
+    #endif
+
+    private var agendaPicker: some View {
+        Picker("Release Period", selection: $agendaPeriod) {
+            ForEach(ReleaseCalendarAgendaPeriod.allCases, id: \.self) { period in
+                Text(agendaTitle(period)).tag(period)
+            }
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("calendar.agenda.period")
     }
 
     private func monthNavigation(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
@@ -312,9 +393,29 @@ struct ReleaseCalendarView: View {
         return formatter.string(from: now, to: target) ?? target.formatted(.relative(presentation: .named))
     }
 
+    @ViewBuilder
     private func releaseLink(_ entry: ReleaseCalendarEntry, now: Date) -> some View {
         let presentation = entry.presentation(hidingSpoilers: hidesSpoilers(entry))
-        return NavigationLink {
+        #if os(tvOS)
+        if showsAgendaPeriods {
+            Button {
+                tvAgendaDestination = .release(entry, presentation)
+            } label: {
+                releaseRow(entry, presentation: presentation, now: now)
+            }
+            .focused($tvAgendaFocus, equals: .release(entry.id))
+            .accessibilityIdentifier("calendar.release.\(entry.id)")
+        } else {
+            ordinaryReleaseLink(entry, presentation: presentation, now: now)
+        }
+        #else
+        ordinaryReleaseLink(entry, presentation: presentation, now: now)
+        #endif
+    }
+
+    private func ordinaryReleaseLink(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation,
+                                     now: Date) -> some View {
+        NavigationLink {
             releaseDetails(entry, presentation: presentation)
         } label: {
             releaseRow(entry, presentation: presentation, now: now)
@@ -322,10 +423,11 @@ struct ReleaseCalendarView: View {
         .accessibilityIdentifier("calendar.release.\(entry.id)")
     }
 
-    private func releaseDetails(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation) -> some View {
+    private func releaseDetails(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation,
+                                close: (() -> Void)? = nil) -> some View {
         ReleaseEntryView(client: client, entry: entry, presentation: presentation,
                          supportsReminders: availability.supportsReminders,
-                         playWhenAvailable: preferences.selectionAction == .play)
+                         playWhenAvailable: preferences.selectionAction == .play, closeTVAgendaDetail: close)
     }
 
     private func hidesSpoilers(_ entry: ReleaseCalendarEntry) -> Bool {
@@ -532,6 +634,7 @@ struct ReleaseEntryView: View {
     let presentation: ReleaseCalendarPresentation
     let supportsReminders: Bool
     var playWhenAvailable = false
+    var closeTVAgendaDetail: (() -> Void)? = nil
 
     @Environment(\.calendar) private var calendar
     @Environment(\.kidsModePolicy) private var kidsModePolicy
@@ -568,6 +671,13 @@ struct ReleaseEntryView: View {
 
     var body: some View {
         Form {
+            #if os(tvOS)
+            if let closeTVAgendaDetail {
+                Button("Back", systemImage: "chevron.left", action: closeTVAgendaDetail)
+                    .onExitCommand(perform: closeTVAgendaDetail)
+                    .accessibilityIdentifier("calendar.agenda.details.back")
+            }
+            #endif
             Section {
                 if let image = presentation.imageURL {
                     ReleaseCalendarArtworkView(url: image, width: 112, height: 152)

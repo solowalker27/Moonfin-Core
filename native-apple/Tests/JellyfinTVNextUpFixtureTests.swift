@@ -863,6 +863,19 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinCalendarAgendaViewer() async throws {
+        guard let value = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_AGENDA_FIXTURE_URL"],
+              let address = URL(string: value), address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Seed only the disposable Apple TV Agenda fixture.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "viewer", password: "",
+                                                  deviceID: "fixture-calendar-agenda-tv")
+        XCTAssertEqual(viewer.userID, "viewer")
+        try seedAccount(viewer)
+        UserDefaults.standard.set(ReleaseCalendarDisplay.agenda.rawValue, forKey: "calendarDisplay")
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinTitleVersionsViewer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_TV_JELLYFIN_TITLE_VERSIONS"],
               let address = URL(string: value), address.host == "127.0.0.1" else {

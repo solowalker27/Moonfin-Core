@@ -133,4 +133,102 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         XCTAssertTrue(special.exists, "The active release filter survives one Details round trip.")
     }
 }
+#elseif os(tvOS)
+final class ReleaseCalendarCountdownUITests: XCTestCase {
+    // The Flutter TV header keeps both periods and the full calendar on the same remote row.
+    @MainActor
+    func testSiriRemoteAgendaPeriodsReturnToTheExactReleaseAndKeepMonthGridSeparate() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_AGENDA_FIXTURE_URL"],
+              URL(string: address)?.host == "127.0.0.1" else { throw XCTSkip("Run with the TV Agenda fixture and seed.") }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-calendarScope", "everything", "-calendarSpoilerSafe", "NO",
+                               "-calendarIncludeUnmonitored", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.frame.intersects(app.frame) else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ element: XCUIElement) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 6), .completed, app.debugDescription)
+        }
+        func move(_ direction: XCUIRemote.Button, toward element: XCUIElement, limit: Int = 7) {
+            for _ in 0..<limit where !focused(element) { remote.press(direction) }
+            expectFocus(element)
+        }
+
+        let tabs = app.tabBars.buttons
+        let libraries = tabs["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !tabs.allElementsBoundByIndex.contains(where: focused) { remote.press(.up) }
+        move(.right, toward: libraries)
+        let calendarRoute = app.buttons["catalog.release-calendar"].firstMatch
+        if !calendarRoute.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(calendarRoute.waitForExistence(timeout: 12), app.debugDescription)
+        move(.down, toward: app.cells["Release Calendar"].firstMatch, limit: 12)
+        remote.press(.select)
+
+        let upcoming = app.buttons["Upcoming"].firstMatch
+        let recent = app.buttons["Recently aired"].firstMatch
+        let fullCalendar = app.buttons["calendar.agenda.full"].firstMatch
+        func release(_ id: String) -> XCUIElement { app.buttons["calendar.release.\(id)"].firstMatch }
+        let today = release("sonarr:71")
+        let future = release("radarr:72:digital")
+        let yesterday = release("sonarr:73")
+        let older = release("sonarr:74")
+        let weekday = app.staticTexts["calendar.weekday.0"].firstMatch
+
+        XCTAssertTrue(today.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(upcoming.exists && recent.exists && fullCalendar.exists, app.debugDescription)
+        XCTAssertTrue(future.exists, "Upcoming includes an authorized release from a later month.")
+        XCTAssertLessThan(today.frame.minY, future.frame.minY)
+        XCTAssertFalse(older.exists)
+        XCTAssertFalse(weekday.exists)
+        move(.up, toward: upcoming)
+        move(.right, toward: recent, limit: 1)
+        remote.press(.select)
+        XCTAssertTrue(yesterday.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(older.exists, "Recently aired includes an authorized episode from an earlier month.")
+        XCTAssertLessThan(yesterday.frame.minY, older.frame.minY)
+        XCTAssertFalse(today.exists)
+        XCTAssertFalse(future.exists)
+
+        move(.down, toward: older)
+        remote.press(.select)
+        XCTAssertTrue(app.navigationBars["Earlier Agenda Series"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Earlier Agenda Episode"].exists)
+        expectFocus(app.buttons["calendar.agenda.details.back"].firstMatch)
+        remote.press(.menu)
+        XCTAssertTrue(older.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(older)
+        XCTAssertFalse(today.exists)
+        remote.press(.up)
+        expectFocus(yesterday)
+
+        move(.up, toward: recent)
+        move(.right, toward: fullCalendar, limit: 2)
+        remote.press(.select)
+        XCTAssertTrue(weekday.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(recent.exists)
+        XCTAssertFalse(older.exists)
+        XCTAssertTrue(today.exists, "The separate grid opens with the local current day selected.")
+        remote.press(.menu)
+        XCTAssertTrue(older.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(fullCalendar)
+        XCTAssertFalse(weekday.exists)
+        move(.left, toward: upcoming, limit: 2)
+        remote.press(.select)
+        XCTAssertTrue(future.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(older.exists)
+    }
+}
 #endif

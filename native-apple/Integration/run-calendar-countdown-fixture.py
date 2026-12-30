@@ -40,22 +40,31 @@ def agenda_episode(identifier, series, title, days, season=2):
     }
 
 
-def verify_agenda_requests(path):
+def verify_agenda_requests(path, expect_month_grid=False):
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
-    sources = [event for event in events if event["path"] in (
-        "/Moonfin/Seerr/Sonarr/Calendar", "/Moonfin/Seerr/Radarr/Calendar"
-    )]
-    counts = {source: sum(event["path"] == source for event in sources) for source in
-              ("/Moonfin/Seerr/Sonarr/Calendar", "/Moonfin/Seerr/Radarr/Calendar")}
-    if set(counts.values()) != {1}:
-        raise ValueError(f"Expected one authorized calendar read per source, received {counts}.")
-    for event in sources:
+    sources = ("/Moonfin/Seerr/Sonarr/Calendar", "/Moonfin/Seerr/Radarr/Calendar")
+    calendar_requests = {source: [] for source in sources}
+    for event in events:
+        if event["path"] not in sources:
+            continue
         query = event["query"]
-        start = date.fromisoformat(query["start"][0])
-        end = date.fromisoformat(query["end"][0])
-        if (event["method"] != "GET" or not event["viewer"] or query != sources[0]["query"]
-                or set(query) != {"start", "end"} or (end - start).days != 86):
-            raise ValueError("Agenda calendar reads must share the same advertised authorized range.")
+        if event["method"] != "GET" or not event["viewer"] or set(query) != {"start", "end"}:
+            raise ValueError("Agenda calendar reads must carry the authorized viewer and exact dates.")
+        dates = (date.fromisoformat(query["start"][0]), date.fromisoformat(query["end"][0]))
+        calendar_requests[event["path"]].append(dates)
+
+    expected_reads = 2 if expect_month_grid else 1
+    sonarr, radarr = (sorted(calendar_requests[source]) for source in sources)
+    if len(sonarr) != expected_reads or sonarr != radarr:
+        raise ValueError(f"Expected one authorized read per source per window, received {calendar_requests}.")
+    start, end = sonarr[0]
+    if (end - start).days != 86:
+        raise ValueError("Upcoming and Recently Aired must share the advertised window.")
+    if expect_month_grid:
+        month_start, month_end = sonarr[1]
+        if not (start < month_start < month_end < end and 30 <= (month_end - month_start).days <= 33):
+            raise ValueError("The separate Month Grid must use just its own padded calendar month.")
+        print(f"One authenticated GET per Calendar source for the separate month {month_start} through {month_end}.")
     if any(event["method"] != "GET" and event["path"] != "/Users/AuthenticateByName" for event in events):
         raise ValueError("Agenda browsing must leave provider state unchanged.")
     if any("PlaybackInfo" in event["path"] or event["path"].startswith("/Sessions/Playing") for event in events):
@@ -136,9 +145,11 @@ if __name__ == "__main__":
     modes.add_argument("--agenda", action="store_true", help="Populate both Agenda periods across calendar months.")
     modes.add_argument("--verify-agenda-trace", type=Path, help="Verify a captured Agenda scenario request trace.")
     parser.add_argument("--trace", type=Path, help="Record sanitized fixture requests.")
+    parser.add_argument("--expect-month-grid", action="store_true",
+                        help="The trace should also include one read per source for the separate Month Grid.")
     options = parser.parse_args()
     if options.verify_agenda_trace:
-        verify_agenda_requests(options.verify_agenda_trace)
+        verify_agenda_requests(options.verify_agenda_trace, expect_month_grid=options.expect_month_grid)
         raise SystemExit(0)
     TRACE = options.trace
     variable = "MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL"
