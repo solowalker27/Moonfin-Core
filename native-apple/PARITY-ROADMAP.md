@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**62 of 92 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**64 of 92 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 12 | 2 | 3 | 2 |
+| iPhone and shared playback | 14 | 0 | 3 | 2 |
 | iPhone and shared catalog | 19 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 21 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **62** | **3** | **20** | **7** |
+| **Total** | **64** | **1** | **20** | **7** |
 
-**Active work** covers iPhone album Repeat, WebVTT in the Episodes picker, and syncing favorite Home shelves alongside a linked custom row.
+**Active work** covers syncing favorite Home shelves alongside a linked custom row. The next iPhone and Apple TV playback slices are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -44,8 +44,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **WebVTT pre-play** | Eligible iPhone Jellyfin MP4 movies Direct Play with an external WebVTT track selected in Details, Automatic audio and the original EDL clock. |
 | Complete | **WebVTT across manual episode changes** | Eligible iPhone Jellyfin Direct Play episodes keep the exact WebVTT and independent AAC choice through Previous and Next, with captions Off for ambiguous matches. |
 | Complete | **Full-screen album Previous and Next** | iPhone adds track Previous and Next for chapterless Jellyfin Direct Play albums and retains the same Now Playing when minimized. |
-| In progress | **WebVTT in the Episodes picker** | Keep the exact selected caption and independent audio when choosing another eligible Direct Play episode. |
-| In progress | **iPhone album Repeat** | Add Off, All and One for eligible local Jellyfin Direct Play albums, including the existing mini-player Next action. |
+| Complete | **WebVTT in the Episodes picker** | Eligible iPhone Jellyfin Direct Play episodes keep the exact caption and independent audio when chosen from the picker, with captions Off for ambiguous matches. |
+| Complete | **iPhone album Repeat** | Eligible local Jellyfin Direct Play albums offer Off, All and One, including natural track changes while minimized and mini-player Next. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
@@ -188,7 +188,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
 - Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
-- Selected external WebVTT plays on compatible iPhone Jellyfin MP4 movies and carries through eligible manual episode changes.
+- Selected external WebVTT plays on compatible iPhone Jellyfin movies and carries through eligible Previous, Next and Episodes picker changes.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
@@ -227,7 +227,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone Lyrics stays open through Jellyfin album track changes and displays the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Next and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
-- iPhone and Apple TV support Previous and Next on chapterless Jellyfin Direct Play albums. Apple TV also supports Repeat Off, All and One.
+- iPhone and Apple TV offer Previous, Next and Repeat Off, All and One for eligible Jellyfin Direct Play albums.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
