@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**47 of 76 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**48 of 77 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 8 | 0 | 3 | 2 |
-| iPhone and shared catalog | 13 | 1 | 4 | 1 |
+| iPhone and shared catalog | 13 | 2 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 16 | 1 | 3 | 1 |
+| Apple TV | 17 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **47** | **2** | **20** | **7** |
+| **Total** | **48** | **2** | **20** | **7** |
 
-**Active work** covers Apple TV Playback Info and iPhone standalone song playback while browsing. The next iPhone Discover gap is being audited.
+**Active work** covers iPhone standalone song playback while browsing and Discover shelf continuation. The next iPhone playback gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -64,6 +64,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
 | Complete | **Artist Play** | iPhone plays only the artist’s exact authorized track credits and keeps that queue available while browsing. |
 | Complete | **Discover Browse filters** | iPhone Seerr Movie and TV Show shortcuts offer status and alphabet filters while preserving the server filters. |
+| In progress | **Discover shelf continuation** | Load eligible later pages into the same configured iPhone Discover rail with exact viewer and shelf identity. |
 | Complete | **Artist Shuffle** | iPhone shuffles the exact authorized credited tracks and keeps the chosen order while browsing. |
 | In progress | **Standalone songs while browsing** | Verify the exact authorized Music-library song, retained iPhone session, and native mini-player Stop. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
@@ -92,7 +93,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Merged Search selection** | Native two-server source chooser, exact local and linked title selection and Siri Menu return. |
 | Complete | **Search copy comparison** | Authorized file and watch facts load on the exact server row without moving Siri focus. |
 | Complete | **On-demand transport and episode controls** | Native playback, chapters, EDL and chapter-first episode controls, eligible AAC, embedded text and SubRip carry, and track and quality controls. |
-| In progress | **Active tracks in Playback Info** | Verify the exact playing audio and loaded primary caption in the supported native TV Info tab. |
+| Complete | **Active tracks in Playback Info** | The supported native TV Info tab marks exact selected audio and SubRip and preserves Siri transport on return. |
 | Complete | **Guide, DVR and audiobook playback** | Siri browsing and actions for covered guide and recordings routes, with verified audiobook chapter and next-file controls. |
 | Complete | **Album and private playlist browsing** | Menu back to browsing, continued audio, and Now Playing reopening for eligible album and Play All routes. |
 | Complete | **Playback from a private playlist row** | Exact selected music occurrence and surrounding queue, with stale-order protection and Siri Menu or Now Playing. |
@@ -166,7 +167,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 ### Playback and recordings
 
 - Jellyfin AVKit Direct Play and HLS, compatible HEVC and AAC or Dolby audio copy, and source-aware Playback Info.
-- Eligible iPhone HLS Playback Info marks the exact playing audio and primary SubRip tracks.
+- Eligible iPhone and Apple TV HLS Playback Info marks the exact playing audio and primary SubRip tracks.
 - Original EDL cuts, resume, seeks and reporting. Chapter artwork and Timeline preview and Jump on verified editions.
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
