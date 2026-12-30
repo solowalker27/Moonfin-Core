@@ -4,6 +4,7 @@ struct ExternalHomeRowsFeature {
     let client: ExternalChartsClient
     let kinds: [ExternalHomeRow.Kind]
     let supportsSettingsSync: Bool
+    let supportsBuiltinHomeOrder: Bool
     let profileRevision: UUID
 
     var orderEndpoint: URL { client.companion?.baseURL ?? client.server.session.baseURL }
@@ -24,6 +25,7 @@ struct ExternalHomeRowsEditor: View {
     let accountID: String
     let feature: ExternalHomeRowsFeature?
     let homeOrderDefaults: [String]
+    let managesExternalRows: Bool
     @Environment(Accounts.self) private var accounts
     @Environment(\.kidsModePolicy) private var kidsModePolicy
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
@@ -71,7 +73,7 @@ struct ExternalHomeRowsEditor: View {
                             .accessibilityIdentifier("home.external-rows.mixed-order.publish")
                         }
                         if syncTask != nil {
-                            ProgressView("Syncing External Rows")
+                            ProgressView(managesExternalRows ? "Syncing External Rows" : "Syncing Home Order")
                         } else if let syncResult {
                             Text(syncResult).font(.footnote).foregroundStyle(.secondary)
                         }
@@ -101,9 +103,10 @@ struct ExternalHomeRowsEditor: View {
             }
         }
         .disabled(syncTask != nil)
-        .navigationTitle("External Rows")
+        .navigationTitle(managesExternalRows ? "External Rows" : "Home Order Sync")
         .onDisappear { syncTask?.cancel() }
-        .alert("Couldn’t Sync External Rows", isPresented: Binding(get: { syncError != nil }, set: { if !$0 { syncError = nil } })) {
+        .alert(managesExternalRows ? "Couldn’t Sync External Rows" : "Couldn’t Sync Home Order",
+               isPresented: Binding(get: { syncError != nil }, set: { if !$0 { syncError = nil } })) {
             Button("OK", role: .cancel) { syncError = nil }
         } message: {
             Text(syncError ?? "")
@@ -164,9 +167,11 @@ struct ExternalHomeRowsEditor: View {
         let linked = linkedOrder(using: feature).map(\.row.chart.homeRowID)
         let activityMerged = layout.mergesContinueWatchingAndNextUp(accountID: accountID)
         let compatible = syncOrderDefaults(using: feature)
-        let builtins = MoonbaseHomeOrderBuiltin.allCases.filter { !activityMerged || $0 != .nextUp }
+        let builtins = MoonbaseHomeOrderBuiltin.allCases.filter { row in
+            (!activityMerged || row != .nextUp) && (!linked.isEmpty || !row.isActivity)
+        }
             .map(\.homeRowID).filter { compatible.contains($0) && layout.isEnabled(row: $0, accountID: accountID) }
-        guard !linked.isEmpty, !builtins.isEmpty else { return [] }
+        guard linked.isEmpty ? feature.supportsBuiltinHomeOrder && builtins.count > 1 : !builtins.isEmpty else { return [] }
         let eligible = Set(linked + builtins)
         return layout.rows(defaults: homeOrderDefaults + linked, accountID: accountID,
                            moonbaseOrderEndpoint: feature.orderEndpoint).filter(eligible.contains)
@@ -196,7 +201,8 @@ struct ExternalHomeRowsEditor: View {
         do {
             let proposed = try await client.prepareMixedHomeOrder(
                 homeOrder: ordered, linked: linkedOrder(using: feature),
-                localActivityMerged: layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+                localActivityMerged: layout.mergesContinueWatchingAndNextUp(accountID: accountID),
+                allowsBuiltinOnly: feature.supportsBuiltinHomeOrder
             ) {
                 isCurrent(starting, using: feature)
             }
@@ -204,7 +210,9 @@ struct ExternalHomeRowsEditor: View {
             if let proposed {
                 mixedOrderConfirmation = MixedOrderPreview(rows: proposed, startingLayout: starting)
             } else {
-                mixedOrderError = String(localized: "The current Moonbase device profile has no eligible mixed row order.")
+                mixedOrderError = feature.supportsBuiltinHomeOrder
+                    ? String(localized: "Moonbase has no eligible row order saved for this device profile.")
+                    : String(localized: "The current Moonbase device profile has no eligible mixed row order.")
             }
         } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
             mixedOrderError = error.localizedDescription
@@ -217,7 +225,9 @@ struct ExternalHomeRowsEditor: View {
         guard isCurrent(starting, using: feature) else { return }
         let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
         do {
-            let confirmed = try await client.saveMixedHomeOrder(preview.rows) { isCurrent(starting, using: feature) }
+            let confirmed = try await client.saveMixedHomeOrder(preview.rows, allowsBuiltinOnly: feature.supportsBuiltinHomeOrder) {
+                isCurrent(starting, using: feature)
+            }
             guard isCurrent(starting, using: feature) else { return }
             let linked = preview.rows.compactMap { entry -> ExternalHomeRow? in
                 if case .linked(let row) = entry.target { return row }
@@ -269,7 +279,8 @@ struct ExternalHomeRowsEditor: View {
         let starting = layoutData
         let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
         do {
-            let result = try await client.synchronize(layout: HomeLayout(data: starting), peerOrderDefaults: syncOrderDefaults(using: feature)) {
+            let result = try await client.synchronize(layout: HomeLayout(data: starting), peerOrderDefaults: syncOrderDefaults(using: feature),
+                                                      allowsBuiltinOnly: feature.supportsBuiltinHomeOrder) {
                 kidsModePolicy.allows(.requests) && feature.isCurrent(in: accounts, accountID: accountID) && layoutData == starting
             }
             guard !Task.isCancelled, kidsModePolicy.allows(.requests), feature.isCurrent(in: accounts, accountID: accountID),

@@ -1247,6 +1247,16 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
 
     @MainActor
     func testJellyfinMixedHomeOrderSynchronizesBothFavoriteShelves() async throws {
+        try await checkJellyfinHomeOrder(builtinsOnly: false)
+    }
+
+    @MainActor
+    func testJellyfinBuiltinHomeOrderRequiresAnOwnedMobileLayout() async throws {
+        try await checkJellyfinHomeOrder(builtinsOnly: true)
+    }
+
+    @MainActor
+    private func checkJellyfinHomeOrder(builtinsOnly: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
               let base = URL(string: address), base.host == "127.0.0.1",
@@ -1338,49 +1348,88 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
         if app.buttons["Not Now"].waitForExistence(timeout: 2) { tap(app.buttons["Not Now"]) }
 
-        let manage = app.buttons["home.external-rows.manage"]
+        let manage = app.buttons[builtinsOnly ? "home.layout-order.manage" : "home.external-rows.manage"]
         let sync = app.buttons["home.external-rows.sync"]
         let movies = app.switches["home.row.supplement:favoriteMovies"]
         let shows = app.switches["home.row.supplement:favoriteShows"]
         let form = app.navigationBars["Edit Home"]
-        let externalBack = app.navigationBars["External Rows"].buttons.firstMatch
+        let externalBack = app.navigationBars[builtinsOnly ? "Home Order Sync" : "External Rows"].buttons.firstMatch
         let customTitle = "Exact Mixed Picks"
+        let published = app.staticTexts["Home row order published to Moonbase."]
+        let publish = app.buttons["home.external-rows.mixed-order.publish"]
+        let confirm = app.alerts["Publish Home Row Order?"]
+        let error = app.alerts["Couldn’t Publish Home Row Order"]
+        let anchorID: String
         editHome()
-        tap(manage, scroll: true)
-        tap(sync)
-        XCTAssertTrue(app.staticTexts["Imported 1 row."].waitForExistence(timeout: 10), app.debugDescription)
-        let linkedRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", customTitle)).firstMatch
-        let linkedID = try XCTUnwrap(linkedRow.identifier.split(separator: ".").last)
-        tap(externalBack)
+        if builtinsOnly {
+            XCTAssertFalse(app.buttons["home.external-rows.manage"].exists)
+            anchorID = "home.row.builtin:genres"
+        } else {
+            tap(manage, scroll: true)
+            tap(sync)
+            XCTAssertTrue(app.staticTexts["Imported 1 row."].waitForExistence(timeout: 10), app.debugDescription)
+            let linkedRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", customTitle)).firstMatch
+            let linkedID = try XCTUnwrap(linkedRow.identifier.split(separator: ".").last)
+            anchorID = "home.row.external-chart:custom:" + linkedID
+            tap(externalBack)
+        }
         tap(movies, scroll: true)
         tap(shows, scroll: true)
         XCTAssertEqual(movies.value as? String, "1")
         XCTAssertEqual(shows.value as? String, "1")
+        if builtinsOnly {
+            let genres = app.switches[anchorID]
+            tap(genres, scroll: true)
+            XCTAssertEqual(genres.value as? String, "1")
+        }
 
         tap(manage, scroll: true, towardTop: true)
+        if builtinsOnly {
+            tap(sync)
+            XCTAssertTrue(app.staticTexts["External rows are up to date."].waitForExistence(timeout: 10), app.debugDescription)
+            tap(publish)
+            XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+            let inherited = try await fixture("state")
+            XCTAssertEqual(inherited.writes, 0)
+            XCTAssertTrue(inherited.ownerOrder.isEmpty)
+            tap(error.buttons["OK"])
+            tap(externalBack)
+            tap(form.buttons["Done"])
+            assertShelfOrder(["Favorite Movies", "Favorite Shows", "Genres"])
+
+            _ = try await fixture("own-mobile-layout", method: "POST")
+            editHome()
+            tap(manage, scroll: true)
+        }
         tap(sync)
         XCTAssertTrue(app.staticTexts["Home row order imported from Moonbase."].waitForExistence(timeout: 10), app.debugDescription)
+        if builtinsOnly {
+            tap(publish)
+            tap(confirm.buttons["Publish"])
+            XCTAssertTrue(published.waitForExistence(timeout: 8), app.debugDescription)
+            let noOp = try await fixture("state")
+            XCTAssertEqual(noOp.writes, 0)
+            XCTAssertEqual(noOp.ownerOrder, ["favoriteseries", "genres", "favoritemovies"])
+        }
         tap(externalBack)
         tap(form.buttons["Done"])
-        assertShelfOrder(["Favorite Shows", customTitle, "Favorite Movies"])
+        let anchorTitle = builtinsOnly ? "Genres" : customTitle
+        assertShelfOrder(["Favorite Shows", anchorTitle, "Favorite Movies"])
 
         editHome()
-        let customUp = app.cells.containing(.switch, identifier: "home.row.external-chart:custom:" + linkedID)
-            .buttons["Move Up"].firstMatch
-        tap(customUp, scroll: true)
+        let moveUp = app.cells.containing(.switch, identifier: anchorID).buttons["Move Up"].firstMatch
+        tap(moveUp, scroll: true)
         tap(manage, scroll: true, towardTop: true)
-        let publish = app.buttons["home.external-rows.mixed-order.publish"]
-        let confirm = app.alerts["Publish Home Row Order?"]
-        let error = app.alerts["Couldn’t Publish Home Row Order"]
         tap(publish)
         XCTAssertTrue(confirm.waitForExistence(timeout: 10), app.debugDescription)
         let preview = confirm.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n")
-        let positions = try [customTitle, "Favorite Shows", "Favorite Movies"].map { try XCTUnwrap(preview.range(of: $0)?.lowerBound) }
+        let positions = try [anchorTitle, "Favorite Shows", "Favorite Movies"].map { try XCTUnwrap(preview.range(of: $0)?.lowerBound) }
         XCTAssertEqual(positions, positions.sorted())
-        XCTAssertFalse(preview.contains("Exact Omitted Picks"))
+        XCTAssertFalse(preview.contains("Collections"))
+        let anchorWire = builtinsOnly ? "genres" : "custom_row_170"
         let before = try await fixture("state")
         XCTAssertEqual(before.writes, 0)
-        XCTAssertEqual(before.ownerOrder, ["favoriteseries", "custom_row_170", "favoritemovies"])
+        XCTAssertEqual(before.ownerOrder, ["favoriteseries", anchorWire, "favoritemovies"])
 
         _ = try await fixture("race", method: "POST")
         tap(confirm.buttons["Publish"])
@@ -1401,15 +1450,15 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
 
         tap(publish)
         tap(confirm.buttons["Publish"])
-        XCTAssertTrue(app.staticTexts["Home row order published to Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(published.waitForExistence(timeout: 8), app.debugDescription)
         let finished = try await fixture("state")
-        XCTAssertEqual(finished.ownerOrder, ["custom_row_170", "favoriteseries", "favoritemovies"])
+        XCTAssertEqual(finished.ownerOrder, [anchorWire, "favoriteseries", "favoritemovies"])
         XCTAssertEqual(finished.writes, 1)
         XCTAssertTrue(finished.preserved && finished.peerUnchanged)
         XCTAssertEqual(Set(finished.stockFavorites), Set(["Movie", "Series"]))
         tap(externalBack)
         tap(form.buttons["Done"])
-        assertShelfOrder([customTitle, "Favorite Shows", "Favorite Movies"])
+        assertShelfOrder([anchorTitle, "Favorite Shows", "Favorite Movies"])
     }
 
     @MainActor

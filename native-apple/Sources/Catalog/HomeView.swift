@@ -928,8 +928,15 @@ struct HomeView: View {
     private var externalRowsFeature: ExternalHomeRowsFeature? {
         guard let discoverContext, let status = externalCharts.currentAvailability(for: discoverContext) else { return nil }
         let kinds = ExternalHomeRow.Kind.allCases.filter { status.offers($0.source, kidsMode: kidsModePolicy) }
+        #if os(iOS)
+        let supportsBuiltinHomeOrder = UIDevice.current.userInterfaceIdiom == .phone && discoverContext.session.kind == .jellyfin
+            && accounts.active == discoverContext.session && status.installed == true && status.syncEnabled == true
+        #else
+        let supportsBuiltinHomeOrder = false
+        #endif
         return ExternalHomeRowsFeature(client: ExternalChartsClient(context: discoverContext), kinds: kinds,
                                        supportsSettingsSync: status.installed != false && status.syncEnabled != false,
+                                       supportsBuiltinHomeOrder: supportsBuiltinHomeOrder,
                                        profileRevision: accounts.activeProfileRevision)
     }
 
@@ -3703,6 +3710,7 @@ struct HomeLayoutEditor: View {
     var body: some View {
         let options = includesRecommendations ? layout.recommendations(accountID: accountID) : HomeRecommendationOptions()
         let externalRows = layout.externalRows(accountID: accountID)
+        let managesExternalRows = externalRowsFeature?.kinds.isEmpty == false || !externalRows.isEmpty
         let configuredRows = rows.filter { !$0.id.hasPrefix(ExternalChart.homeRowPrefix + "custom:") }
         let allRows = configuredRows + externalRows.map { Row(id: $0.chart.homeRowID, title: $0.title) } + options.rowIDs.enumerated().map { index, id in
             Row(id: id, title: "Recommendation Row \(index + 1)")
@@ -3922,14 +3930,15 @@ struct HomeLayoutEditor: View {
                         .accessibilityIdentifier("home.seasonal.settings")
                     }
                 }
-                if externalRowsFeature?.kinds.isEmpty == false || !externalRows.isEmpty {
+                if managesExternalRows || externalRowsFeature?.supportsBuiltinHomeOrder == true {
                     Section {
                         NavigationLink {
-                            ExternalHomeRowsEditor(accountID: accountID, feature: externalRowsFeature, homeOrderDefaults: defaults)
+                            ExternalHomeRowsEditor(accountID: accountID, feature: externalRowsFeature, homeOrderDefaults: defaults,
+                                                   managesExternalRows: managesExternalRows)
                         } label: {
-                            Label("External Rows", systemImage: "list.bullet.rectangle")
+                            Label(managesExternalRows ? "External Rows" : "Home Order Sync", systemImage: "list.bullet.rectangle")
                         }
-                        .accessibilityIdentifier("home.external-rows.manage")
+                        .accessibilityIdentifier(managesExternalRows ? "home.external-rows.manage" : "home.layout-order.manage")
                     }
                 }
                 if !availableImageRows.isEmpty {
