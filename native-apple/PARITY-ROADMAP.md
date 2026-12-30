@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**94 of 122 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**94 of 123 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 30 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 1 | 3 | 1 |
-| iPad | 7 | 0 | 3 | 1 |
+| iPad | 7 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **94** | **2** | **19** | **7** |
+| **Total** | **94** | **3** | **19** | **7** |
 
-**Active work** covers iPhone in-player DVR edits and Apple TV People sort import. The next iPad layout is being audited.
+**Active work** covers iPhone in-player DVR edits, Apple TV People sort import, and the iPad Guide programme preview.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -164,6 +164,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Adaptive Calendar Agenda** | iPad Jellyfin Agenda shows Upcoming and Recently Aired with an exact wide preview and a narrow list, retaining selection on rotation. |
 | Complete | **Adaptive Search Quick Look** | iPad Jellyfin Movie Search keeps its exact preview and query when Quick Look changes between native sheet and drawer. |
 | Complete | **Adaptive Appearance previews** | iPad Detail Style and Home Rows show live samples beside wide layouts or above narrow controls and keep saved selections. |
+| In progress | **Wide Guide programme preview** | Show the exact Jellyfin airing above the wide iPad Guide and preserve selection, filters and Details through rotation. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar reminder actions, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
