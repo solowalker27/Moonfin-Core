@@ -1539,6 +1539,165 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinBuiltinHomeActivityOrderRequiresTheExactOwnedPair() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1",
+              let password = environment["MOONFIN_FAVORITE_HOME_ORDER_PASSWORD"],
+              let key = environment["MOONFIN_FAVORITE_HOME_ORDER_KEY"] else {
+            throw XCTSkip("Run the installed Moonbase built-in activity order workflow.")
+        }
+        struct State: Decodable {
+            let attempts: Int
+            let writes: Int
+            let raced: Bool
+            let preserved: Bool
+            let ownedMode: Bool?
+            let resolvedMode: Bool
+            let ownerOrder: [String]
+            let visibility: [String: Bool]
+            let peerUnchanged: Bool
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func fixture(_ path: String, method: String = "GET") async throws -> State {
+            var request = URLRequest(url: base.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Favorite-Order-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(State.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "favorite-order-viewer"),
+                               (app.secureTextFields["login.password"], password)] {
+            tapLoginControl(field, in: app)
+            field.typeText(value)
+        }
+        tapLoginControl(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        if app.buttons["Not Now"].waitForExistence(timeout: 2) { tapHomeSyncControl(app.buttons["Not Now"], in: app) }
+
+        let form = app.navigationBars["Edit Home"]
+        let manage = app.buttons["home.layout-order.manage"]
+        let pane = app.navigationBars["Home Order Sync"]
+        let back = pane.buttons.firstMatch
+        let sync = app.buttons["home.external-rows.sync"]
+        let publish = app.buttons["home.external-rows.mixed-order.publish"]
+        let confirmation = app.alerts["Publish Home Row Order?"]
+        let error = app.alerts["Couldn’t Publish Home Row Order"]
+        let published = app.staticTexts["Home row order published to Moonbase."]
+        let imported = app.staticTexts["Home row order imported from Moonbase."]
+        let favorites = app.switches["home.row.supplement:favoriteMovies"]
+        let grouping = app.switches["home.activity.merge"]
+        let combined = "Continue Watching & Next Up"
+
+        func openEditor() {
+            tapHomeSyncControl(app.buttons["home.options"], in: app)
+            tapHomeSyncControl(app.buttons["Edit Home"], in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func openPane(fromBottom: Bool = false) {
+            revealHomeSyncControl(manage, in: app, towardTop: fromBottom)
+            for _ in 0..<3 where !pane.exists {
+                manage.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.58)).tap()
+                if pane.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(pane.exists, app.debugDescription)
+        }
+
+        func showHome() {
+            tapHomeSyncControl(back, in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+            tapHomeSyncControl(form.buttons["Done"], in: app)
+        }
+
+        openEditor()
+        tapHomeSyncControl(favorites, in: app, scroll: true)
+        openPane(fromBottom: true)
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(app.staticTexts["External rows are up to date."].waitForExistence(timeout: 8), app.debugDescription)
+        let inherited = try await fixture("state")
+        XCTAssertNil(inherited.ownedMode)
+        XCTAssertFalse(inherited.resolvedMode)
+        XCTAssertEqual(inherited.attempts, 0)
+        showHome()
+        assertHomeSyncShelfOrder(["Continue Watching", "Next Up", "Favorite Movies"], in: app, fromFeatured: true)
+
+        _ = try await fixture("activity-split", method: "POST")
+        openEditor()
+        openPane()
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(imported.waitForExistence(timeout: 8), app.debugDescription)
+        showHome()
+        assertHomeSyncShelfOrder(["Next Up", "Favorite Movies", "Continue Watching"], in: app, fromFeatured: true)
+
+        openEditor()
+        tapHomeSyncControl(grouping, in: app, scroll: true)
+        XCTAssertEqual(grouping.value as? String, "1")
+        openPane()
+        for phase in ["activity-omitted", "activity-ambiguous"] {
+            _ = try await fixture(phase, method: "POST")
+            tapHomeSyncControl(publish, in: app)
+            XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+            let refused = try await fixture("state")
+            XCTAssertEqual(refused.attempts, 0)
+            tapHomeSyncControl(error.buttons["OK"], in: app)
+        }
+
+        _ = try await fixture("activity-merged", method: "POST")
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(imported.waitForExistence(timeout: 8), app.debugDescription)
+        showHome()
+        assertHomeSyncShelfOrder(["Favorite Movies", combined], in: app, fromFeatured: true)
+        XCTAssertFalse(app.staticTexts["Next Up"].exists)
+
+        _ = try await fixture("activity-shifted", method: "POST")
+        openEditor()
+        openPane()
+        tapHomeSyncControl(publish, in: app)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let preview = confirmation.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n")
+        let moviePosition = try XCTUnwrap(preview.range(of: "Favorite Movies")?.lowerBound)
+        let activityPosition = try XCTUnwrap(preview.range(of: combined)?.lowerBound)
+        XCTAssertLessThan(moviePosition, activityPosition)
+        XCTAssertFalse(preview.split(separator: "\n").contains("Next Up"))
+        _ = try await fixture("race", method: "POST")
+        tapHomeSyncControl(confirmation.buttons["Publish"], in: app)
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await fixture("state")
+        XCTAssertTrue(stale.raced)
+        XCTAssertEqual(stale.ownedMode, false)
+        XCTAssertEqual(stale.attempts, 0)
+        tapHomeSyncControl(error.buttons["OK"], in: app)
+
+        _ = try await fixture("activity-shifted", method: "POST")
+        tapHomeSyncControl(publish, in: app)
+        tapHomeSyncControl(confirmation.buttons["Publish"], in: app)
+        XCTAssertTrue(published.waitForExistence(timeout: 8), app.debugDescription)
+        tapHomeSyncControl(publish, in: app)
+        tapHomeSyncControl(confirmation.buttons["Publish"], in: app)
+        XCTAssertTrue(published.waitForExistence(timeout: 8), app.debugDescription)
+        let final = try await fixture("state")
+        XCTAssertEqual(final.writes, 1)
+        XCTAssertEqual(final.attempts, 1)
+        XCTAssertEqual(final.ownedMode, true)
+        XCTAssertTrue(final.resolvedMode && final.preserved && final.peerUnchanged)
+        XCTAssertEqual(final.ownerOrder, ["favoritemovies", "resume", "nextup"])
+        XCTAssertEqual(final.visibility["resume"], true)
+        XCTAssertEqual(final.visibility["nextup"], false)
+        showHome()
+        assertHomeSyncShelfOrder(["Favorite Movies", combined], in: app, fromFeatured: true)
+    }
+
+    @MainActor
     private func checkJellyfinHomeOrder(builtinsOnly: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
@@ -1740,12 +1899,21 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
     }
 
     @MainActor
-    private func assertHomeSyncShelfOrder(_ names: [String], in app: XCUIApplication) {
+    private func assertHomeSyncShelfOrder(_ names: [String], in app: XCUIApplication, fromFeatured: Bool = false) {
         let scroll = app.scrollViews.firstMatch
-        let latest = app.staticTexts["Recently Added"].firstMatch
-        for _ in 0..<6 where !latest.isHittable { scroll.swipeDown(velocity: .slow) }
         let top = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.33))
         let bottom = scroll.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.78))
+        if fromFeatured {
+            let featured = app.buttons["catalog.featured"].firstMatch
+            for _ in 0..<10 {
+                if featured.exists && featured.isHittable { break }
+                top.press(forDuration: 0.08, thenDragTo: bottom)
+            }
+            XCTAssertTrue(featured.isHittable, app.debugDescription)
+        } else {
+            let latest = app.staticTexts["Recently Added"].firstMatch
+            for _ in 0..<6 where !latest.isHittable { scroll.swipeDown(velocity: .slow) }
+        }
         var reached: [String] = []
         for _ in 0..<14 {
             let viewport = scroll.frame.insetBy(dx: 0, dy: 20)

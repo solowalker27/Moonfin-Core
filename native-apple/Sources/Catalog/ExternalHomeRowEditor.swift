@@ -220,7 +220,7 @@ struct ExternalHomeRowsEditor: View {
         let activityMerged = layout.mergesContinueWatchingAndNextUp(accountID: accountID)
         let compatible = syncOrderDefaults(using: feature)
         let builtins = MoonbaseHomeOrderBuiltin.allCases.filter { row in
-            (!activityMerged || row != .nextUp) && (!linked.isEmpty || !row.isActivity)
+            !activityMerged || row != .nextUp
         }
             .map(\.homeRowID).filter { compatible.contains($0) && layout.isEnabled(row: $0, accountID: accountID) }
         guard linked.isEmpty ? feature.supportsBuiltinHomeOrder && builtins.count > 1 : !builtins.isEmpty else { return [] }

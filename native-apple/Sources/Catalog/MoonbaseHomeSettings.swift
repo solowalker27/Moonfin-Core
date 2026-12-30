@@ -363,12 +363,27 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         }
     }
 
+    private static func hasSplitActivityPair(in sections: [[String: Any]], available: Set<String>) throws -> Bool {
+        try [MoonbaseHomeOrderBuiltin.resume, .nextUp].allSatisfy { row in
+            guard available.contains(row.homeRowID), let index = orderIndex(of: .builtin(row), in: sections) else { return false }
+            let entry = MoonbaseHomeOrderEntry(target: .builtin(row), receipt: try receipt(for: sections[index]), activityMerged: false)
+            guard let rank = orderRank(entry) else { return false }
+            return !sections.enumerated().contains { other, section in
+                guard other != index else { return false }
+                let order = MoonbaseHomeJSON.integer("order", in: section)
+                return (order ?? other) == rank || (order == nil && rank == 0)
+            }
+        }
+    }
+
     fileprivate func peerMixedOrder(available: Set<String>, linked: [MoonbaseLinkedRowOrderEntry],
                                     activityMerged: Bool?, allowsBuiltinOnly: Bool) throws -> MoonbasePeerHomeOrder? {
         let builtinsOnly = linked.isEmpty
         guard !builtinsOnly || allowsBuiltinOnly else { return nil }
         let sections = try items()
         guard !builtinsOnly || !Self.hasCustomRows(sections) else { return nil }
+        let allowsSplitActivity = !builtinsOnly || activityMerged != false
+            ? true : try Self.hasSplitActivityPair(in: sections, available: available)
         let rankedSlots = sections.enumerated().flatMap { index, section in
             MoonbaseHomeJSON.integer("order", in: section).map { [$0] } ?? (index == 0 ? [0] : [0, index])
         }
@@ -397,7 +412,7 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         let builtins = try MoonbaseHomeOrderBuiltin.allCases.compactMap { row -> (row: MoonbaseHomeOrderBuiltin, rank: Int)? in
             guard available.contains(row.homeRowID) else { return nil }
             if row.isActivity {
-                guard !builtinsOnly, let activityMerged, !activityMerged || (row == .resume && hasMergedPartner) else { return nil }
+                guard let activityMerged, activityMerged ? row == .resume && hasMergedPartner : allowsSplitActivity else { return nil }
             }
             guard let rank = try rank(.builtin(row), activityMode: row.isActivity ? activityMerged : nil) else { return nil }
             return (row, rank)
@@ -416,6 +431,8 @@ struct MoonbaseHomeSections: Equatable, Sendable {
         guard !builtinsOnly || allowsBuiltinOnly else { return nil }
         let sections = try items()
         guard !builtinsOnly || !Self.hasCustomRows(sections) else { return nil }
+        let allowsSplitActivity = !builtinsOnly || activityMerged != false
+            ? true : try Self.hasSplitActivityPair(in: sections, available: Set(homeOrder))
         let linkedByID = Dictionary(grouping: linked, by: \.row.chart.homeRowID)
         let builtins = Dictionary(uniqueKeysWithValues: MoonbaseHomeOrderBuiltin.allCases.map { ($0.homeRowID, $0) })
         var proposed: [MoonbaseHomeOrderEntry] = []
@@ -438,7 +455,7 @@ struct MoonbaseHomeSections: Equatable, Sendable {
             } else if let builtin = builtins[id] {
                 let members: [MoonbaseHomeOrderBuiltin]
                 if builtin.isActivity {
-                    guard !builtinsOnly, let activityMerged else { continue }
+                    guard let activityMerged, activityMerged || allowsSplitActivity else { continue }
                     if activityMerged {
                         guard builtin == .resume, Self.hasAdjacentActivityPair(in: sections) else { continue }
                         members = [.resume, .nextUp]
@@ -460,7 +477,8 @@ struct MoonbaseHomeSections: Equatable, Sendable {
                 }
             }
         }
-        guard builtinsOnly ? builtinCount > 1 : builtinCount > 0 && proposed.count > builtinCount else { return nil }
+        let visibleCount = proposed.filter { $0.target != .builtin(.nextUp) || $0.activityMerged != true }.count
+        guard builtinsOnly ? visibleCount > 1 : builtinCount > 0 && proposed.count > builtinCount else { return nil }
         let ranks = proposed.compactMap(Self.orderRank)
         guard ranks.count == proposed.count, Set(ranks).count == ranks.count,
               !linkedRankChanged || ranks == ranks.sorted() else { throw MoonbaseHomeSyncError.linkedOrderChanged }
@@ -1035,13 +1053,14 @@ struct MoonbaseHomeSettingsClient {
         guard canPublish() else { throw CancellationError() }
         guard let initial, initial.revision != nil, let sections = initial.sections else { return nil }
         let supportsBuiltinOnly = allowsBuiltinOnly && profile == .mobile && server.session.kind == .jellyfin
+        var activityMerged = initial.activityMerged == localActivityMerged ? localActivityMerged : nil
         if linked.isEmpty, supportsBuiltinOnly {
             let resolved = try await resolvedHomeLayout(profile)
             try Task.checkCancellation()
             guard canPublish() else { throw CancellationError() }
             guard resolved.sections == sections else { return nil }
+            if resolved.activityMerged != activityMerged { activityMerged = nil }
         }
-        let activityMerged = initial.activityMerged == localActivityMerged ? localActivityMerged : nil
         return try sections.mixedOrderPreview(homeOrder: homeOrder, linked: linked, activityMerged: activityMerged,
                                               allowsBuiltinOnly: supportsBuiltinOnly)
     }
@@ -1066,7 +1085,8 @@ struct MoonbaseHomeSettingsClient {
             return false
         }
         if builtinsOnly {
-            guard allowsBuiltinOnly, profile == .mobile, server.session.kind == .jellyfin, activity.isEmpty else {
+            guard allowsBuiltinOnly, profile == .mobile, server.session.kind == .jellyfin,
+                  activity.isEmpty || activity.count == 2 else {
                 throw MoonbaseHomeSyncError.linkedOrderChanged
             }
         }
@@ -1109,6 +1129,9 @@ struct MoonbaseHomeSettingsClient {
             let resolved = try await resolvedHomeLayout(profile)
             try checkScope()
             guard resolved.sections == remote else { throw MoonbaseHomeSyncError.changed }
+            guard expectedActivityMerged == nil || resolved.activityMerged == expectedActivityMerged else {
+                throw MoonbaseHomeSyncError.activityOrderChanged
+            }
         }
         let edit = try update(remote)
 

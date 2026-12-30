@@ -31,6 +31,8 @@ VISIBILITY_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
                    "testJellyfinHomeVisibilityImportsOnlyFreshOwnedMobileShelves")
 PUBLISH_VISIBILITY_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
                            "testJellyfinHomeVisibilityPublishesOnlyConfirmedOwnedShelfEdits")
+ACTIVITY_ORDER_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
+                       "testJellyfinBuiltinHomeActivityOrderRequiresTheExactOwnedPair")
 CONFIG = "/Plugins/8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b/Configuration"
 RAW = "/Moonfin/Settings"
 MOBILE = RAW + "/Profile/mobile"
@@ -39,13 +41,27 @@ CUSTOM = "custom_row_170"
 TYPES = ["favoriteseries", CUSTOM, "favoritemovies"]
 EXPECTED = [CUSTOM, "favoriteseries", "favoritemovies"]
 PARAMS = {"id": "25"}
+ACTIVITY_MODE = "mergeContinueWatchingNextUp"
+ACTIVITY_BOOKMARK = 30_000_000
+
+
+def activity_layout(order, merged):
+    rows = [{"type": "future_fixture_layout", "order": 1, "enabled": False}]
+    rows += [{"type": name, "order": rank, "enabled": not (merged and name == "nextup")}
+             for name, rank in zip(order, (5, 12, 13))]
+    return rows + [{"type": "collections", "order": 21, "enabled": False}]
+
+
+SPLIT_ACTIVITY = activity_layout(["nextup", "favoritemovies", "resume"], False)
+MERGED_ACTIVITY = activity_layout(["favoritemovies", "resume", "nextup"], True)
+SHIFTED_ACTIVITY = activity_layout(["resume", "nextup", "favoritemovies"], True)
 
 
 def canonical(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
-def make_fixture(root, archive, builtins_only):
+def make_fixture(root, archive, builtins_only, activity_order=False):
     for name in ("config", "cache", "media"):
         (root / name).mkdir()
     plugin = root / "config/plugins/Moonfin"
@@ -72,12 +88,14 @@ def make_fixture(root, archive, builtins_only):
     (movie / f"{movie_name}.nfo").write_text(f"<movie><title>{movie_name}</title><year>2025</year>{genre}</movie>")
     media = movie / f"{movie_name}.mp4"
     subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=navy:s=160x90:r=24",
-                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(media)], check=True)
+                    "-t", "12" if activity_order else "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(media)], check=True)
     show_name = FAVORITES["Series"]
     show = root / f"media/shows/{show_name}"
     (show / "Season 01").mkdir(parents=True)
     (show / "tvshow.nfo").write_text(f"<tvshow><title>{show_name}</title></tvshow>")
     os.link(media, show / "Season 01" / f"{show_name} S01E01.mp4")
+    if activity_order:
+        os.link(media, show / "Season 01" / f"{show_name} S01E02.mp4")
 
 
 def publish(client, name, fields):
@@ -89,7 +107,7 @@ def row_id(row):
     return row.get("pluginSection") or row["type"]
 
 
-def bootstrap(address, builtins_only, visibility=False):
+def bootstrap(address, builtins_only, visibility=False, activity_order=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     config = admin.request(CONFIG)
@@ -98,6 +116,10 @@ def bootstrap(address, builtins_only, visibility=False):
         config[known_keys.get("tmdbapikey", "TmdbApiKey")] = "synthetic-local-cache-fixture"
     config[known_keys.get("enablesettingssync", "EnableSettingsSync")] = True
     admin.request(CONFIG, "POST", config)
+    if activity_order:
+        general = admin.request("/System/Configuration")
+        general["MinResumeDurationSeconds"] = 0
+        admin.request("/System/Configuration", "POST", general)
     admin.add_library("Fixture Movies", "movies", "/media/movies")
     admin.add_library("Fixture Shows", "tvshows", "/media/shows")
 
@@ -127,6 +149,23 @@ def bootstrap(address, builtins_only, visibility=False):
         owner.request(f"/UserFavoriteItems/{item}", "POST")
         assert owner.request(f"/Users/{owner_id}/Items/{item}")["UserData"]["IsFavorite"] is True
         assert peer.request(f"/Users/{peer_id}/Items/{item}")["UserData"]["IsFavorite"] is False
+    if activity_order:
+        for _ in range(30):
+            episodes = owner.request(f"/Shows/{selected['Series']}/Episodes?UserId={owner_id}")["Items"]
+            by_number = {item.get("IndexNumber"): item["Id"] for item in episodes}
+            if {1, 2} <= by_number.keys():
+                break
+            sleep(1)
+        else:
+            raise RuntimeError("The disposable show's two stock episodes did not index.")
+        owner.request(f"/UserPlayedItems/{by_number[1]}", "POST")
+        owner.request(f"/UserItems/{selected['Movie']}/UserData", "POST", {
+            "PlaybackPositionTicks": ACTIVITY_BOOKMARK, "IsFavorite": True, "LastPlayedDate": datetime.now(timezone.utc).isoformat()
+        })
+        resumed = owner.request("/UserItems/Resume?MediaTypes=Video")["Items"]
+        next_up = owner.request(f"/Shows/NextUp?UserId={owner_id}")["Items"]
+        assert [item["Id"] for item in resumed] == [selected["Movie"]]
+        assert [item["Id"] for item in next_up] == [by_number[2]]
 
     ping = owner.request("/Moonfin/Ping")
     assert ping["installed"] and ping["settingsSyncEnabled"] and ping["tmdbAvailable"] != builtins_only
@@ -147,12 +186,17 @@ def bootstrap(address, builtins_only, visibility=False):
         rows[2]["enabled"] = None
         rows.append({"type": "recentlyreleased", "order": 39, "enabled": False})
     global_fields = {"hideHomeUnwatchedCount": False}
+    if activity_order:
+        rows = SPLIT_ACTIVITY
+        global_fields[ACTIVITY_MODE] = False
     if builtins_only:
         global_fields["homeSections"] = rows
     publish(owner, "global", global_fields)
     publish(owner, "tv", {"mediaBarItemCount": 7})
     mobile = {"mediaBarItemCount": 4}
     if not builtins_only:
+        mobile["homeSections"] = rows
+    if activity_order:
         mobile["homeSections"] = rows
     publish(owner, "mobile", mobile)
     publish(peer, "mobile", {"mediaBarItemCount": 2, "homeSections": [{"type": "genres", "order": 2, "enabled": True}]})
@@ -164,7 +208,10 @@ def bootstrap(address, builtins_only, visibility=False):
     if visibility:
         assert layout[0]["enabled"] is False and layout[2].get("enabled") is None and layout[4]["enabled"] is True
     assert initial["mobile"]["mediaBarItemCount"] == 4 and initial["tv"]["mediaBarItemCount"] == 7
-    if builtins_only:
+    if activity_order:
+        assert initial["mobile"].get(ACTIVITY_MODE) is None
+        assert owner.request(RAW + "/Resolved/mobile")[ACTIVITY_MODE] is False
+    elif builtins_only:
         assert initial["mobile"].get("homeSections") is None
         assert any(row["Name"] == "Moonbase Order Fixture Genre" for row in owner.request("/Genres?UserId=" + owner_id)["Items"])
     else:
@@ -195,6 +242,19 @@ class Relay(BROWSE["LibraryRelay"]):
             with server.lock:
                 if route.path == "/fixture/race" and self.command == "POST":
                     server.race_in_reads = 2
+                elif server.activity_order and route.path == "/fixture/activity-split" and self.command == "POST":
+                    publish(server.owner, "mobile", {ACTIVITY_MODE: False, "homeSections": SPLIT_ACTIVITY})
+                elif server.activity_order and route.path == "/fixture/activity-omitted" and self.command == "POST":
+                    publish(server.owner, "mobile", {ACTIVITY_MODE: True, "homeSections": [
+                        row for row in MERGED_ACTIVITY if row["type"] != "nextup"
+                    ]})
+                elif server.activity_order and route.path == "/fixture/activity-ambiguous" and self.command == "POST":
+                    duplicate = {"type": "nextup", "order": 31, "enabled": False}
+                    publish(server.owner, "mobile", {ACTIVITY_MODE: True, "homeSections": MERGED_ACTIVITY + [duplicate]})
+                elif server.activity_order and route.path == "/fixture/activity-merged" and self.command == "POST":
+                    publish(server.owner, "mobile", {ACTIVITY_MODE: True, "homeSections": MERGED_ACTIVITY})
+                elif server.activity_order and route.path == "/fixture/activity-shifted" and self.command == "POST":
+                    publish(server.owner, "mobile", {ACTIVITY_MODE: True, "homeSections": SHIFTED_ACTIVITY})
                 elif route.path == "/fixture/own-mobile-layout" and self.command == "POST" and server.builtins_only:
                     publish(server.owner, "mobile", {"homeSections": server.original_layout})
                 elif route.path == "/fixture/restore-visibility" and self.command == "POST" and server.visibility:
@@ -210,9 +270,12 @@ class Relay(BROWSE["LibraryRelay"]):
                 if server.race_in_reads:
                     server.race_in_reads -= 1
                     if not server.race_in_reads:
-                        edited = deepcopy(server.original_layout)
-                        edited[1]["enabled"] = True
-                        publish(server.owner, "mobile", {"homeSections": edited})
+                        if server.activity_order:
+                            publish(server.owner, "mobile", {ACTIVITY_MODE: False})
+                        else:
+                            edited = deepcopy(server.original_layout)
+                            edited[1]["enabled"] = True
+                            publish(server.owner, "mobile", {"homeSections": edited})
                         server.raced = True
                 if server.lose_receipt and server.writes and not server.lost_receipt:
                     server.lost_receipt = True
@@ -247,16 +310,25 @@ class Relay(BROWSE["LibraryRelay"]):
             if self.command == "GET" and status == 200 and path == f"/Users/{server.viewer_id}/Items" and self.is_viewer(path):
                 if query.get("isfavorite", "").lower() == "true" or "IsFavorite" in query.get("filters", "").split(","):
                     server.stock_types.add(query.get("includeitemtypes"))
+            if server.activity_order and self.is_viewer(f"/Users/{server.viewer_id}/Items"):
+                if self.command == "GET" and status == 200:
+                    if path == "/UserItems/Resume":
+                        server.activity_shelves.add("Resume")
+                    elif path == "/Shows/NextUp" and query.get("userid") == server.viewer_id:
+                        server.activity_shelves.add("NextUp")
+                if self.command in {"POST", "DELETE"} and (path.endswith("/UserData") or path.startswith((
+                        "/Sessions/Playing", "/UserPlayedItems/", "/UserFavoriteItems/"))):
+                    server.activity_mutations += 1
 
     do_GET = exchange
     do_POST = exchange
 
 
 @contextmanager
-def jellyfin(archive, builtins_only):
+def jellyfin(archive, builtins_only, activity_order=False):
     with TemporaryDirectory(prefix="moonfin-favorite-home-order-server-") as folder:
         root = Path(folder)
-        make_fixture(root, archive, builtins_only)
+        make_fixture(root, archive, builtins_only, activity_order)
         arguments = ["docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096"]
         for name in ("config", "cache", "media"):
             mount = f"type=bind,source={root / name},target=/{name}"
@@ -273,14 +345,17 @@ def jellyfin(archive, builtins_only):
 def signed_case(address, stock, options):
     owner, owner_id, password, peer, selected, baseline = stock
     with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
-        builtins_only = options.builtins_only or options.visibility or options.publish_visibility
+        builtins_only = options.builtins_only or options.visibility or options.publish_visibility or options.activity_order
         relay.upstream = urlsplit(address)
         relay.owner, relay.viewer_id = owner, owner_id
         relay.builtins_only, relay.visibility = builtins_only, options.visibility
         relay.publish_visibility = options.publish_visibility
+        relay.activity_order = options.activity_order
         relay.original_layout = baseline["global" if builtins_only else "mobile"]["homeSections"]
         relay.expected_layout = deepcopy(relay.original_layout)
-        if options.publish_visibility:
+        if options.activity_order:
+            relay.expected_layout = MERGED_ACTIVITY
+        elif options.publish_visibility:
             relay.expected_layout[0]["enabled"] = True
             relay.expected_layout[4]["enabled"] = False
         elif not options.visibility:
@@ -288,6 +363,7 @@ def signed_case(address, stock, options):
             relay.expected_layout[earlier], relay.expected_layout[later] = relay.expected_layout[later], relay.expected_layout[earlier]
             relay.expected_layout[earlier]["order"], relay.expected_layout[later]["order"] = 5, 15
         relay.tokens, relay.stock_types = set(), set()
+        relay.activity_shelves, relay.activity_mutations = set(), 0
         relay.lock = Lock()
         relay.fixture_key = secrets.token_urlsafe(20)
         relay.race_in_reads = relay.attempts = relay.writes = relay.cached_custom_requests = 0
@@ -299,7 +375,10 @@ def signed_case(address, stock, options):
             sections = saved["mobile"].get("homeSections") or []
             preserved = sections == relay.expected_layout and all(saved.get(key) == baseline.get(key) for key in ("global", "tv"))
             preserved = preserved and saved["mobile"]["mediaBarItemCount"] == baseline["mobile"]["mediaBarItemCount"]
-            types = ["favoriteseries", "genres", "favoritemovies"] if builtins_only else TYPES
+            if options.activity_order:
+                types = ["resume", "nextup", "favoritemovies"]
+            else:
+                types = ["favoriteseries", "genres", "favoritemovies"] if builtins_only else TYPES
             order = [row_id(row) for row in sorted(sections, key=lambda row: row["order"]) if row_id(row) in types]
             for kind, item in selected.items():
                 assert owner.request(f"/Users/{owner_id}/Items/{item}")["UserData"]["IsFavorite"] is True, kind
@@ -309,6 +388,12 @@ def signed_case(address, stock, options):
                     "peerUnchanged": peer.request(RAW) == peer_baseline}
             if options.visibility or options.publish_visibility:
                 receipt["visibility"] = {row_id(row): json.dumps(row.get("enabled")) for row in sections}
+            if options.activity_order:
+                receipt.update(ownedMode=saved["mobile"].get(ACTIVITY_MODE),
+                               resolvedMode=owner.request(RAW + "/Resolved/mobile").get(ACTIVITY_MODE),
+                               activityShelves=sorted(relay.activity_shelves), activityMutations=relay.activity_mutations,
+                               visibility={row_id(row): row.get("enabled") for row in sections},
+                               movieBookmark=owner.request(f"/Users/{owner_id}/Items/{selected['Movie']}")["UserData"]["PlaybackPositionTicks"])
             return receipt
 
         relay.state = state
@@ -320,7 +405,9 @@ def signed_case(address, stock, options):
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_PASSWORD": password,
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_KEY": relay.fixture_key,
             })
-            if options.publish_visibility:
+            if options.activity_order:
+                test = ACTIVITY_ORDER_TEST
+            elif options.publish_visibility:
                 test = PUBLISH_VISIBILITY_TEST
             elif options.visibility:
                 test = VISIBILITY_TEST
@@ -342,6 +429,13 @@ def signed_case(address, stock, options):
             elif options.publish_visibility:
                 assert final["writes"] == final["attempts"] == 1 and final["preserved"] and final["peerUnchanged"]
                 assert final["raced"] and final["lostReceipt"] and final["ownerOrder"] == ["favoriteseries", "genres", "favoritemovies"]
+            elif options.activity_order:
+                assert final["writes"] == final["attempts"] == 1 and final["preserved"] and final["peerUnchanged"] and final["raced"]
+                assert final["ownerOrder"] == ["favoritemovies", "resume", "nextup"]
+                assert final["ownedMode"] is True and final["resolvedMode"] is True
+                assert final["visibility"]["resume"] is True and final["visibility"]["nextup"] is False
+                assert final["activityShelves"] == ["NextUp", "Resume"] and final["activityMutations"] == 0
+                assert final["movieBookmark"] == ACTIVITY_BOOKMARK
             else:
                 wanted = ["genres", "favoriteseries", "favoritemovies"] if builtins_only else EXPECTED
                 assert final["writes"] == final["attempts"] == 1 and final["ownerOrder"] == wanted and final["preserved"]
@@ -361,14 +455,16 @@ def main():
     order_mode.add_argument("--builtins-only", action="store_true")
     order_mode.add_argument("--visibility", action="store_true")
     order_mode.add_argument("--publish-visibility", action="store_true")
+    order_mode.add_argument("--activity-order", action="store_true")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     options = parser.parse_args()
     if not options.probe and not all((options.device, options.derived_data, options.result_bundle)):
         parser.error("For the signed case provide the dedicated device and build/result paths.")
-    builtins_only = options.builtins_only or options.visibility or options.publish_visibility
-    with jellyfin(options.moonbase_archive, builtins_only) as address:
-        stock = bootstrap(address, builtins_only, visibility=options.visibility or options.publish_visibility)
+    builtins_only = options.builtins_only or options.visibility or options.publish_visibility or options.activity_order
+    with jellyfin(options.moonbase_archive, builtins_only, options.activity_order) as address:
+        stock = bootstrap(address, builtins_only, visibility=options.visibility or options.publish_visibility,
+                          activity_order=options.activity_order)
         if not options.probe:
             signed_case(address, stock, options)
 
