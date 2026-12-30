@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 32 | 2 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 0 | 3 | 1 |
-| iPad | 9 | 1 | 3 | 1 |
+| iPad | 9 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **102** | **3** | **19** | **7** |
+| **Total** | **102** | **2** | **19** | **8** |
 
-**Active work** covers iPhone Jellyfin Watch Together reconnect, Seerr Issue Updates navigation, and iPad Search keyboard Back.
+**Active work** covers iPhone Jellyfin Watch Together reconnect and Seerr Issue Updates navigation. The next iPad layout is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -173,7 +173,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Wide Guide programme preview** | The wide iPad Jellyfin Guide shows the exact airing and keeps its selection, filter and window through rotation and Details Back. |
 | Complete | **Inline Agenda reminders** | Schedule or remove the exact owned Jellyfin release reminder in both iPad Agenda layouts, retaining the selected release and period. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish additional Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
-| In progress | **Search keyboard Back** | Let Escape close the current Jellyfin Movie Search preview or Details layer on iPad while preserving query and results. |
+| Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
 | Planned | **Tablet release checkpoint** | Complete signed compact and regular size checks and integrated Jellyfin acceptance after the Apple TV user-facing gate. |
