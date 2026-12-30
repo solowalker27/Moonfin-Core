@@ -52,7 +52,7 @@ def group_rows(client):
 
 
 def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_track_duration=150,
-          chaptered_first_track=False):
+          chaptered_first_track=False, encoded_album=False):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-syncplay-album-")))
     album_folder = root / "media" / ARTIST / ALBUM
     album_folder.mkdir(parents=True)
@@ -68,12 +68,14 @@ def stock(cleanup, viewer_name=VIEWER, first_track_duration=150, *, remaining_tr
     for number, (title, frequency) in enumerate(zip(TRACKS, (433, 509, 613)), start=1):
         duration = first_track_duration if number == 1 else remaining_track_duration
         chapter_map = ["-f", "ffmetadata", "-i", str(chapters), "-map_chapters", "1"] if chaptered_first_track and number == 1 else []
+        media_format = ["-c:a", "libopus", "-b:a", "96k"] if encoded_album else [
+            "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"]
+        extension = "ogg" if encoded_album else "m4a"
         subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
                         f"sine=frequency={frequency}:duration={duration}", *chapter_map, "-metadata", f"title={title}",
                         "-metadata", f"artist={ARTIST}", "-metadata", f"album_artist={ARTIST}",
-                        "-metadata", f"album={ALBUM}", "-metadata", f"track={number}/3",
-                        "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart",
-                        str(album_folder / f"{number:02d} - {title}.m4a")], check=True)
+                        "-metadata", f"album={ALBUM}", "-metadata", f"track={number}/3", *media_format,
+                        str(album_folder / f"{number:02d} - {title}.{extension}")], check=True)
     docker = LEAVE["docker"]
     container = docker("run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
         "--mount", f"type=bind,source={root / 'config'},target=/config",

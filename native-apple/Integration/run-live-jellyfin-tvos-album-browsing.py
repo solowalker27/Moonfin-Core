@@ -21,6 +21,10 @@ SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVReturn
 REPEAT_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVRepeatsTheExactOrdinaryAlbumOccurrences"
 MANUAL_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVManuallyStepsTheExactOrdinaryAlbumOccurrences"
 CHAPTER_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVAlbumTransportStepsExactEmbeddedChaptersBeforeOccurrences"
+ENCODED_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVEncodedAlbumAwaitsBothRetirementReceipts"
+START = "/Sessions/Playing"
+STOP = START + "/Stopped"
+ENCODER = "/Videos/ActiveEncodings"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 VIEWER = "sync-guest"
 
@@ -79,6 +83,77 @@ class BrowsingRelay(ACCESSORY["AlbumRelay"]):
                 method=payload.get("PlayMethod")))
 
 
+class EncodedAlbumRelay(BrowsingRelay):
+    def exchange(self):
+        path = urlsplit(self.path).path
+        if path.startswith("/fixture/encoder/"):
+            phase = path.rsplit("/", 1)[1]
+            if (self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key
+                    or phase not in {"deny-stop", "hold-alpha", "hold-gamma", "allow", "deny-release"}):
+                return self.reply(404)
+            with self.server.lock:
+                if phase in {"hold-alpha", "hold-gamma"}:
+                    self.server.encoder_gate.clear()
+                else:
+                    self.server.encoder_gate.set()
+                self.server.encoder_phase = phase
+            return self.reply(204)
+        return super().exchange()
+
+    do_GET = do_POST = do_DELETE = exchange
+
+    def report_device(self):
+        match = re.search(r'\bDeviceId="([^"]+)"', self.headers.get("Authorization", ""), re.IGNORECASE)
+        return match[1] if match else None
+
+    def record(self, path, payload, status):
+        super().record(path, payload, status)
+        if path == START and status == 204:
+            with self.server.lock:
+                self.server.encoder_devices[payload["PlaySessionId"]] = self.report_device()
+
+    def encoder_event(self, metadata, status):
+        with self.server.lock:
+            self.server.receipt["events"].append(dict(metadata, path=ENCODER, status=status))
+
+    def request_rejection(self, path, query, body):
+        if self.command == "POST" and path == STOP:
+            with self.server.lock:
+                deny = self.server.encoder_phase == "deny-stop"
+            if deny:
+                self.record(path, json.loads(body or b"{}"), 403)
+                return 403
+        if self.command == "DELETE" and path == ENCODER:
+            session = query.get("playsessionid")
+            device = query.get("deviceid")
+            with self.server.lock:
+                phase = self.server.encoder_phase
+                stopped = [row for row in self.server.receipt["events"] if row["path"] == STOP
+                           and row["session"] == session and row["status"] == 204 and row["authorized"]]
+                exact_device = bool(device) and device == self.server.encoder_devices.get(session) == self.report_device()
+                item = stopped[0]["item"] if len(stopped) == 1 else None
+                attempt = dict(session=session, item=item, exactDevice=exact_device, authorized=self.authorized(), phase=phase)
+                self.server.receipt["encoderAttempts"].append(attempt)
+            self.encoder_reply = attempt
+            if not item or not exact_device or not attempt["authorized"] or phase == "deny-release":
+                self.encoder_event(attempt, 403)
+                return 403
+            if self.server.encoder_hold_items.get(phase) == item and not self.server.encoder_gate.wait(25):
+                self.encoder_event(attempt, 504)
+                return 504
+            return None
+        return super().request_rejection(path, query, body)
+
+    def observe_response(self, path, query, body, status):
+        if self.command == "DELETE" and path == ENCODER:
+            self.encoder_event(self.encoder_reply, status)
+        elif self.command == "GET" and path.lower().startswith("/audio/") and path.lower().endswith((".aac", ".ts", ".m4s")):
+            if status in {200, 206}:
+                with self.server.lock:
+                    self.server.receipt["successfulAudioSegments"] += 1
+        super().observe_response(path, query, body, status)
+
+
 def exact_stock_tone(viewer, item):
     request = Request(viewer.address + f"/Audio/{item}/stream.m4a?Static=true",
                       headers={"Authorization": viewer.authorization})
@@ -124,16 +199,20 @@ def main():
     scenario.add_argument("--repeat", action="store_true")
     scenario.add_argument("--manual", action="store_true")
     scenario.add_argument("--chapters", action="store_true")
+    scenario.add_argument("--encoded", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
         album_fixture = ACCESSORY["ALBUM"]
         durations = dict(first_track_duration=60, remaining_track_duration=7) if args.repeat else {}
+        if args.encoded:
+            durations = dict(first_track_duration=75, remaining_track_duration=19)
         admin, address, viewer, viewer_id, _, _, _, library, album, tracks = album_fixture["stock"](
-            cleanup, VIEWER, chaptered_first_track=args.chapters, **durations)
-        tone = exact_stock_tone(viewer, tracks[0]["Id"])
+            cleanup, VIEWER, chaptered_first_track=args.chapters, encoded_album=args.encoded, **durations)
+        tone = exact_stock_tone(viewer, tracks[0]["Id"]) if not args.encoded else None
         token = re.search(r'\bToken="([^"]+)"', viewer.authorization)[1]
-        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), BrowsingRelay))
+        handler = EncodedAlbumRelay if args.encoded else BrowsingRelay
+        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         relay.upstream = urlsplit(address)
         relay.viewer_id = viewer_id
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -155,6 +234,14 @@ def main():
         if args.manual:
             relay.receipt["manualStopAttempts"] = 0
         suite = CHAPTER_TEST if args.chapters else MANUAL_SUITE if args.manual else REPEAT_SUITE if args.repeat else SUITE
+        if args.encoded:
+            suite = ENCODED_TEST
+            relay.encoder_phase = "allow"
+            relay.encoder_gate = Event()
+            relay.encoder_devices = {}
+            relay.encoder_hold_items = {"hold-alpha": tracks[0]["Id"], "hold-gamma": tracks[-1]["Id"]}
+            relay.receipt.update(encoderAttempts=[], successfulAudioSegments=0)
+            cleanup.callback(relay.encoder_gate.set)
 
         def snapshot():
             with relay.lock:

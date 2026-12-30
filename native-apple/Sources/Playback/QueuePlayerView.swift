@@ -150,6 +150,7 @@ struct QueuePlayerView: View {
     #if os(tvOS)
     @State private var episodeSheetDismissal: AsyncStream<Void>.Continuation?
     @State private var albumTransportFocus: NativePlayerView.AlbumTransport.FocusRequest?
+    @State private var confirmedTVAlbumFinishedEncoder: UUID?
     #endif
     #if os(iOS) || os(tvOS)
     @State private var albumRepeatMode = PlaybackQueue.AlbumRepeatMode.off
@@ -275,7 +276,8 @@ struct QueuePlayerView: View {
         .onChange(of: albumBrowsing?.isMinimized == true) { wasMinimized, isMinimized in
             guard wasMinimized, !isMinimized, authorizesAlbumTransport(),
                   albumBrowsing?.scope.playbackID == queue.playbackID, let player = albumBrowsing?.scope.player,
-                  player.offersTVAlbumTransport, !player.navigation.chapters.isEmpty else { return }
+                  player.offersTVAlbumTransport,
+                  player.usesExactTVAlbumEncoder || !player.navigation.chapters.isEmpty else { return }
             let direction = albumTransportFocus?.playbackID == queue.playbackID ? albumTransportFocus?.direction : nil
             albumTransportFocus = .init(playbackID: queue.playbackID, direction: direction ?? .next)
         }
@@ -599,14 +601,31 @@ struct QueuePlayerView: View {
         #endif
     }
 
-    private var waitsForAlbumRepeat: Bool {
-        #if os(iOS) || os(tvOS)
-        queue.didFinishCurrent && albumRepeatMode != .off
-            && finishedStopReport?.playbackID == queue.playbackID
-            && finishedStopReport?.report.finishedExactJellyfinMusicDirectPlay == true
-            && (albumRepeatTransition != nil || authorizesAlbumTransport())
+    private var awaitsTVAlbumFinishedEncoder: Bool {
+        #if os(tvOS)
+        return finishedStopReport?.playbackID == queue.playbackID
+            && finishedStopReport?.report.finishedExactTVAlbumEncoder == true
+            && confirmedTVAlbumFinishedEncoder != queue.playbackID
+        #else
+        return false
+        #endif
+    }
+
+    private var allowsFinishedTVEncodedAlbumReplay: Bool {
+        #if os(tvOS)
+        confirmedTVAlbumFinishedEncoder == queue.playbackID && albumRepeatMode == .off
         #else
         false
+        #endif
+    }
+
+    private var waitsForAlbumRepeat: Bool {
+        #if os(iOS) || os(tvOS)
+        return queue.didFinishCurrent && (albumRepeatTransition != nil || authorizesAlbumTransport())
+            && (awaitsTVAlbumFinishedEncoder || (albumRepeatMode != .off && finishedStopReport?.playbackID == queue.playbackID
+                && finishedStopReport?.report.finishedExactJellyfinMusicDirectPlay == true))
+        #else
+        return false
         #endif
     }
 
@@ -693,9 +712,12 @@ struct QueuePlayerView: View {
             seek(to: direction == .previous ? 0 : duration)
         case .occurrence(let occurrence):
             guard player.canConfirmJellyfinStopForQueueSelection else { return }
-            confirmQueueSelection(playbackID: playbackID, stop: { await player.confirmJellyfinStopForQueueSelection() },
-                                  stillEligible: { isCurrent() && albumRepeatMode == mode },
-                                  onRejected: {
+            confirmQueueSelection(playbackID: playbackID, retire: {
+                #if os(tvOS)
+                if player.usesExactTVAlbumEncoder { return await player.retireTVAlbumEncoder() }
+                #endif
+                return await player.confirmJellyfinStopForQueueSelection() ? .stopped : .stopRejected
+            }, stillEligible: { isCurrent() && albumRepeatMode == mode }, onRejected: {
                 #if os(tvOS)
                 albumTransportFocus = .init(playbackID: playbackID, direction: direction)
                 #endif
@@ -721,9 +743,20 @@ struct QueuePlayerView: View {
     #endif
 
     #if os(iOS) || os(tvOS)
+    #if os(tvOS)
+    private var activeTVAlbumEncoder: NativePlayerSession? {
+        guard authorizesAlbumTransport(), albumBrowsing?.scope.playbackID == queue.playbackID,
+              let player = albumBrowsing?.scope.player, player.ownsTVAlbumEncoderRetirement else { return nil }
+        return player
+    }
+    #endif
+
     private func completeAlbumRepeat(playbackID: UUID, stopReport: PlaybackFinishReport?) -> Bool {
         let mode = albumRepeatMode
-        guard waitsForAlbumRepeat, let stopReport, let target = queue.albumRepeatOccurrence(mode) else { return false }
+        let target = queue.albumRepeatOccurrence(mode)
+        let encoded = awaitsTVAlbumFinishedEncoder
+        let ordinaryNext = encoded && mode == .off && autoplay ? queue.nextUp : nil
+        guard waitsForAlbumRepeat, let stopReport, encoded || target != nil else { return false }
         albumRepeatTransition = Task {
             defer { albumRepeatTransition = nil }
             let accepted = await stopReport.stop.value
@@ -733,8 +766,16 @@ struct QueuePlayerView: View {
                 playbackStopUnconfirmed = true
                 return
             }
-            showsQueue = false
-            queue.playAlbumRepeat(mode, matching: target)
+            #if os(tvOS)
+            if encoded { confirmedTVAlbumFinishedEncoder = playbackID }
+            #endif
+            if let target {
+                showsQueue = false
+                queue.playAlbumRepeat(mode, matching: target)
+            } else if let ordinaryNext, queue.nextUp == ordinaryNext {
+                showsQueue = false
+                queue.advance(ordinaryNext)
+            }
         }
         return true
     }
@@ -887,6 +928,12 @@ struct QueuePlayerView: View {
            onQueueStep: { action in
             guard !requiresAudiobookStop, queue.playbackID == playbackID, nextUpTransition == nil, episodeTransition == nil,
                   !playbackStopUnconfirmed, !waitsForAlbumRepeat, authorizesAutomation() else { return false }
+            #if os(tvOS)
+            if let player = activeTVAlbumEncoder {
+                stepAlbum(action == .next ? .next : .previous, player: player, playbackID: playbackID)
+                return true
+            }
+            #endif
             if action == .next, let offer = queue.nextUp {
                 stillWatching.noteActivity()
                 commitNextUp(offer)
@@ -905,7 +952,8 @@ struct QueuePlayerView: View {
             return true
         }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing, albumBrowsingPlaybackID: playbackID,
            onOpenMusicLyrics: musicLyricsAction(for: request, playbackID: playbackID),
-           albumRepeat: albumRepeatControl(for: playbackID), albumTransport: albumTransport(for: playbackID))
+           albumRepeat: albumRepeatControl(for: playbackID), allowsFinishedTVEncodedAlbumReplay: allowsFinishedTVEncodedAlbumReplay,
+           albumTransport: albumTransport(for: playbackID))
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {
@@ -953,6 +1001,8 @@ struct QueuePlayerView: View {
         } message: {
             if requiresAudiobookStop {
                 Text("Jellyfin couldn’t confirm that the previous audiobook file stopped.")
+            } else if awaitsTVAlbumFinishedEncoder {
+                Text("Jellyfin couldn’t confirm that the previous track’s encoder closed.")
             } else if requiresCollectionCompletionStop || waitsForAlbumRepeat {
                 Text("Jellyfin couldn’t confirm that the current title stopped.")
             } else if requiresJellyfinEpisodeStop {
@@ -1054,6 +1104,16 @@ struct QueuePlayerView: View {
             guard let signal, episodeTransition == nil, nextUpTransition == nil,
                   !waitsForAlbumRepeat, authorizesAutomation() else { return }
             stillWatching.noteActivity()
+            #if os(tvOS)
+            if let player = activeTVAlbumEncoder {
+                switch signal.command {
+                case .next, .previous:
+                    stepAlbum(signal.command == .next ? .next : .previous, player: player, playbackID: queue.playbackID)
+                    return
+                default: break
+                }
+            }
+            #endif
             switch signal.command {
             case .next:
                 if let offer = queue.nextUp { commitNextUp(offer) }
@@ -1619,6 +1679,13 @@ struct QueuePlayerView: View {
 
     private func selectQueueEntry(_ select: @escaping () -> Bool) {
         guard !waitsForAlbumRepeat, !isSteppingAlbum else { return }
+        #if os(tvOS)
+        if let player = activeTVAlbumEncoder {
+            confirmQueueSelection(playbackID: queue.playbackID, retire: { await player.retireTVAlbumEncoder() },
+                                  stillEligible: { authorizesAlbumTransport() }, select: { select() })
+            return
+        }
+        #endif
         guard let stop = playlistQueueStop else {
             if select() {
                 stillWatching.noteActivity()

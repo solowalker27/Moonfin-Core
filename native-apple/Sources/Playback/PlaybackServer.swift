@@ -678,8 +678,8 @@ struct PlaybackServer {
         return JellyfinHLSAudioMenu(selected: selected, tracks: audio)
     }
 
-    private func jellyfinHLSQuery(in stream: Stream) -> [URLQueryItem]? {
-        guard request.serverKind == .jellyfin, !request.isLive, !request.isAudio,
+    private func jellyfinHLSQuery(in stream: Stream, isAudio: Bool = false) -> [URLQueryItem]? {
+        guard request.serverKind == .jellyfin, !request.isLive, request.isAudio == isAudio,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
               request.deviceID?.isEmpty == false, stream.method == "Transcode", stream.usesServerEncoder,
@@ -693,7 +693,7 @@ struct PlaybackServer {
             (UUID(uuidString: id)?.uuidString.replacingOccurrences(of: "-", with: "") ?? id).lowercased()
         }
         guard path.count == prefix.count + 3, Array(path.dropLast(3)) == prefix,
-              path[prefix.count].caseInsensitiveCompare("Videos") == .orderedSame,
+              path[prefix.count].caseInsensitiveCompare(isAudio ? "Audio" : "Videos") == .orderedSame,
               compactID(path[prefix.count + 1]) == compactID(request.itemID),
               let leaf = path.last?.lowercased(), ["master.m3u8", "main.m3u8"].contains(leaf) else { return nil }
         let query = endpoint.queryItems ?? []
@@ -705,6 +705,23 @@ struct PlaybackServer {
               value("PlaySessionId") == session else { return nil }
         return query
     }
+
+    #if os(tvOS)
+    func isCanonicalTVAlbumEncoder(_ stream: Stream) -> Bool {
+        guard !request.isAudiobook, let source = stream.sourceID,
+              source.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              let information = stream.information, information.container == "OGG", information.sourceVideo == nil,
+              information.sourceAudio.count == 1, information.sourceAudio.first?.codec?.caseInsensitiveCompare("Opus") == .orderedSame,
+              let query = jellyfinHLSQuery(in: stream, isAudio: true) else { return false }
+        func value(_ name: String) -> String? {
+            let matches = query.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+            return matches.count == 1 ? matches[0].value : nil
+        }
+        return value("AudioCodec")?.caseInsensitiveCompare("AAC") == .orderedSame
+            && value("DeviceId") == request.deviceID && value("api_key") == request.accessToken
+            && !query.contains { $0.name.caseInsensitiveCompare("Params") == .orderedSame }
+    }
+    #endif
 
     func replacingJellyfinHLSAudio(_ id: Int, in previous: Stream, position: Double,
                                        quality: StreamingQuality?, forceTranscoding: Bool) async throws -> Stream {
@@ -996,7 +1013,13 @@ struct PlaybackServer {
 
         // Jellyfin also releases a tuner when a stop report includes its ID.
         // Leave that release to the explicit close so shared viewers stay connected.
-        let reported = (try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload)) != nil
+        #if os(tvOS)
+        let requiresExactResponse = event == .stop && requiresAcceptedJellyfinStop && isCanonicalTVAlbumEncoder(stream)
+        #else
+        let requiresExactResponse = false
+        #endif
+        let reported = (try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload,
+                                         refusesRedirects: requiresExactResponse)) != nil
         guard event == .stop, releaseAfterStop else { return reported }
         if requiresAcceptedJellyfinStop && !reported { return false }
         let released = await release(stream, requiresAcceptedEncoderRelease: requiresAcceptedJellyfinEncoderRelease)
@@ -1024,7 +1047,12 @@ struct PlaybackServer {
                 URLQueryItem(name: "deviceId", value: deviceID),
                 URLQueryItem(name: "playSessionId", value: sessionID)
             ])
-            let encoderReleased = (try? await send(url, method: "DELETE")) != nil
+            #if os(tvOS)
+            let requiresExactResponse = requiresAcceptedEncoderRelease && isCanonicalTVAlbumEncoder(stream)
+            #else
+            let requiresExactResponse = false
+            #endif
+            let encoderReleased = (try? await send(url, method: "DELETE", refusesRedirects: requiresExactResponse)) != nil
             if requiresAcceptedEncoderRelease { released = released && encoderReleased }
         }
         return released
@@ -1111,7 +1139,7 @@ struct PlaybackServer {
     #endif
 
     private func send(_ url: URL, method: String = "GET", body: [String: Any]? = nil, timeout: TimeInterval = 15,
-                      exactResponse: Bool = false) async throws -> Data {
+                      exactResponse: Bool = false, refusesRedirects: Bool = false) async throws -> Data {
         var http = URLRequest(url: url, timeoutInterval: timeout)
         http.httpMethod = method
         http.setValue(request.authorization, forHTTPHeaderField: "Authorization")
@@ -1119,6 +1147,14 @@ struct PlaybackServer {
         if let body {
             http.setValue("application/json", forHTTPHeaderField: "Content-Type")
             http.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        if refusesRedirects {
+            let (responseBody, response) = try await MediaServer.stream(for: http, allowsRedirects: false)
+            guard response.url == url, (200..<300).contains(response.statusCode) else {
+                throw PlaybackFailure("Jellyfin didn’t confirm retirement of the playback stream.")
+            }
+            return try await MediaServer.readBoundedBody(responseBody, expectedLength: response.expectedContentLength,
+                                                         limit: 1_048_576, oversizedError: MediaServerError.invalidResponse)
         }
         let (data, response) = try await transport(http)
         guard !exactResponse || response.url == url else {

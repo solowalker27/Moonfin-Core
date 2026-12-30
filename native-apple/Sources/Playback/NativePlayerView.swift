@@ -185,7 +185,8 @@ struct NativePlayerView: View {
     }
 
     private var allowsReplayAfterCompletion: Bool {
-        !session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off
+        (!session.finishedExactTVAlbumEncoder || allowsFinishedTVEncodedAlbumReplay)
+            && (!session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off)
     }
 
     private var usesNativeAudiobookChapterList: Bool {
@@ -412,6 +413,7 @@ struct NativePlayerView: View {
     let albumBrowsingPlaybackID: UUID?
     let onOpenMusicLyrics: (() -> Void)?
     let albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
+    let allowsFinishedTVEncodedAlbumReplay: Bool
     let albumTransport: AlbumTransport?
 
     struct AlbumTransport {
@@ -473,6 +475,7 @@ struct NativePlayerView: View {
         albumBrowsingPlaybackID: UUID? = nil,
         onOpenMusicLyrics: (() -> Void)? = nil,
         albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil,
+        allowsFinishedTVEncodedAlbumReplay: Bool = false,
         albumTransport: AlbumTransport? = nil
     ) {
         #if os(tvOS)
@@ -541,6 +544,7 @@ struct NativePlayerView: View {
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
         self.onOpenMusicLyrics = onOpenMusicLyrics
         self.albumRepeat = albumRepeat
+        self.allowsFinishedTVEncodedAlbumReplay = allowsFinishedTVEncodedAlbumReplay
         self.albumTransport = albumTransport
     }
 
@@ -1188,7 +1192,7 @@ struct NativePlayerView: View {
                         restoredTVAlbumTransportFocus = focus.id
                     }
                 }
-                if let albumRepeat, showsJellyfinMusicNowPlaying, session.isExactJellyfinMusicDirectPlay {
+                if let albumRepeat, showsJellyfinMusicNowPlaying, session.offersTVAlbumRepeat {
                     AlbumRepeatButton(mode: albumRepeat)
                 }
                 #endif

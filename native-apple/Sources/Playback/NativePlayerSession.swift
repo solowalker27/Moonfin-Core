@@ -131,7 +131,8 @@ final class NativePlayerSession {
                                     jellyfinHLSAudio: finishedJellyfinHLSAudio,
                                     jellyfinHLSExternalSubRip: finishedJellyfinHLSExternalSubRip,
                                     jellyfinDirectWebVTT: finishedJellyfinDirectWebVTT,
-                                    finishedExactJellyfinMusicDirectPlay: finishedExactJellyfinMusicDirectPlay)
+                                    finishedExactJellyfinMusicDirectPlay: finishedExactJellyfinMusicDirectPlay,
+                                    finishedExactTVAlbumEncoder: finishedExactTVAlbumEncoder)
     }
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
@@ -309,8 +310,26 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
+    var usesExactTVAlbumEncoder: Bool {
+        guard let server, let stream, authorizesTVAlbumChapterRead() else { return false }
+        return server.isCanonicalTVAlbumEncoder(stream)
+    }
+
+    var ownsTVAlbumEncoderRetirement: Bool { usesExactTVAlbumEncoder || isRetiringTVAlbumEncoder }
+
+    private var offersTVEncodedAlbumTransport: Bool {
+        usesExactTVAlbumEncoder && player.currentItem?.status == .readyToPlay
+            && navigationLoaded && navigation.chapters.isEmpty
+            && navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
+            && verifiedTVAlbumChapterRead && navigationDuration != nil && !isLoading && !isFinished && prompt == nil
+    }
+
     var offersTVAlbumTransport: Bool {
-        offersCanonicalAlbumTransport && verifiedTVAlbumChapterRead
+        (offersCanonicalAlbumTransport && verifiedTVAlbumChapterRead) || offersTVEncodedAlbumTransport || isRetiringTVAlbumEncoder
+    }
+
+    var offersTVAlbumRepeat: Bool {
+        isExactJellyfinMusicDirectPlay || offersTVEncodedAlbumTransport || isRetiringTVAlbumEncoder
     }
     #endif
 
@@ -551,6 +570,10 @@ final class NativePlayerSession {
     @ObservationIgnored private var finishedJellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity?
     @ObservationIgnored private var finishedJellyfinDirectWebVTT: (PlaybackEpisodeTrackSelection, PlaybackEpisodeTrackIdentity)?
     @ObservationIgnored private(set) var finishedExactJellyfinMusicDirectPlay = false
+    @ObservationIgnored private(set) var finishedExactTVAlbumEncoder = false
+    #if os(tvOS)
+    private var isRetiringTVAlbumEncoder = false
+    #endif
     #if os(iOS) || os(tvOS)
     @ObservationIgnored private var chosenJellyfinHLSAudio: (session: String, track: PlaybackEpisodeTrackIdentity, captionsOff: Bool)?
     #endif
@@ -2537,6 +2560,7 @@ final class NativePlayerSession {
         finishedJellyfinHLSExternalSubRip = nil
         finishedJellyfinDirectWebVTT = nil
         finishedExactJellyfinMusicDirectPlay = false
+        finishedExactTVAlbumEncoder = false
         #if os(iOS) || os(tvOS)
         chosenJellyfinHLSAudio = nil
         #endif
@@ -2641,12 +2665,22 @@ final class NativePlayerSession {
         await retireJellyfinQueuePlayback() == .stopped
     }
 
+    #if os(tvOS)
+    func retireTVAlbumEncoder() async -> JellyfinQueueRetirement {
+        guard usesExactTVAlbumEncoder, !isRetiringTVAlbumEncoder else { return .stopRejected }
+        isRetiringTVAlbumEncoder = true
+        defer { isRetiringTVAlbumEncoder = false }
+        return await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: true, isTVAlbumEncoder: true)
+    }
+    #endif
+
     var canConfirmJellyfinStopForQueueSelection: Bool {
         request.serverKind == .jellyfin && startedReporting && !isLoading && !seeking && !isFinished && prompt == nil
             && server != nil && stream != nil && player.currentItem != nil
     }
 
-    private func retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: Bool = false) async -> JellyfinQueueRetirement {
+    private func retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: Bool = false,
+                                             isTVAlbumEncoder: Bool = false) async -> JellyfinQueueRetirement {
         if let finishedReport { return await finishedReport.stop.value ? .stopped : .stopRejected }
         guard canConfirmJellyfinStopForQueueSelection, let server, let stream, let item = player.currentItem else {
             return .stopRejected
@@ -2690,8 +2724,10 @@ final class NativePlayerSession {
             guard generation == attempt, player.currentItem === item, !isFinished else { return .stopRejected }
             if !released {
                 stop()
-                prompt = .playback(String(localized: "Jellyfin couldn’t confirm that the previous episode’s encoder closed."),
-                                   canTranscode: false)
+                let message = isTVAlbumEncoder
+                    ? String(localized: "Jellyfin couldn’t confirm that the previous track’s encoder closed.")
+                    : String(localized: "Jellyfin couldn’t confirm that the previous episode’s encoder closed.")
+                prompt = .playback(message, canTranscode: false)
                 return .encoderReleaseRejected
             }
         }
@@ -5086,7 +5122,9 @@ final class NativePlayerSession {
         func authorizesInstalledAsset() -> Bool {
             guard generation == attempt, !Task.isCancelled, player.currentItem?.asset === asset,
                   let activeStream = self.stream, activeStream.sessionID == stream.sessionID,
-                  activeStream.url == stream.url, isExactJellyfinMusicDirectStream(activeStream) else { return false }
+                  activeStream.url == stream.url,
+                  isExactJellyfinMusicDirectStream(activeStream) || server?.isCanonicalTVAlbumEncoder(activeStream) == true
+            else { return false }
             return authorizesTVAlbumChapterRead()
         }
 
@@ -5103,7 +5141,9 @@ final class NativePlayerSession {
             guard metadata.verifiedChapterSourceID?.caseInsensitiveCompare(sourceID) == .orderedSame else { return metadata }
             chapters = metadata.chapters
         }
-        if !chapters.isEmpty {
+        if server?.isCanonicalTVAlbumEncoder(stream) == true {
+            guard chapters.isEmpty, let client, await client.isInMusicLibrary(), authorizesInstalledAsset() else { return metadata }
+        } else if !chapters.isEmpty {
             guard let client, await client.isInMusicLibrary(), authorizesInstalledAsset() else { return metadata }
             confirmedMusicLibrary = true
         }
@@ -5590,6 +5630,7 @@ final class NativePlayerSession {
             }
         }
         #if os(tvOS)
+        finishedExactTVAlbumEncoder = trigger == .playbackEnd && startedReporting && usesExactTVAlbumEncoder
         finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting && isExactJellyfinMusicDirectPlay
         #elseif os(iOS)
         finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting
@@ -5604,8 +5645,9 @@ final class NativePlayerSession {
             let confirmsCappedEncoder = observesNextUp && request.maxStreamingBitrate != nil
                 && (finishedPlexNextUpFile != nil || finishedPlexNextUpSplitChild?.isCapped == true)
             reportProgress(.stop, at: time, confirmsPlexEncoderRelease: confirmsCappedEncoder,
-                           requiresAcceptedJellyfinEncoderRelease: finishedJellyfinEmbeddedTracks != nil
-                               || finishedJellyfinHLSAudio != nil)
+                           requiresAcceptedJellyfinStop: finishedExactTVAlbumEncoder,
+                           requiresAcceptedJellyfinEncoderRelease: finishedExactTVAlbumEncoder
+                               || finishedJellyfinEmbeddedTracks != nil || finishedJellyfinHLSAudio != nil)
         } else if let server, let stream {
             release(stream: stream, from: server)
         }

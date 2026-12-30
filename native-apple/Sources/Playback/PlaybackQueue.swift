@@ -114,6 +114,7 @@ struct PlaybackFinishReport {
     var jellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity? = nil
     var jellyfinDirectWebVTT: (selection: PlaybackEpisodeTrackSelection, subtitle: PlaybackEpisodeTrackIdentity)?
     var finishedExactJellyfinMusicDirectPlay = false
+    var finishedExactTVAlbumEncoder = false
 
     func tracks(matching file: PlexDirectEpisodeFile?) -> PlaybackEpisodeTrackSelection? {
         guard let file, file == plexFile else { return nil }
