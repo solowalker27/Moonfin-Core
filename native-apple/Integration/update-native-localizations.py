@@ -85,6 +85,7 @@ TRANSLATION_KEYS = {
     "Zoom to Fill": "autoCrop",
     "Hide Media Description": "hideHomeMediaDescription",
     "Hide Watch Progress": "hideHomeWatchProgress",
+    "Hide Unwatched Count": "hideHomeUnwatchedCount",
 }
 # These pinned Home translations name a different screen. Fall back to the development language
 # until each translation is corrected upstream.

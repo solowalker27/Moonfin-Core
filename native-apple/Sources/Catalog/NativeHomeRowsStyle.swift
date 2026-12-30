@@ -2,6 +2,7 @@ import SwiftUI
 
 extension EnvironmentValues {
     @Entry var homeCardPresentation: HomeCardPresentation? = nil
+    @Entry var showsHomeUnwatchedCount = false
 }
 
 enum NativeHomeRowsStyle: String, CaseIterable, Identifiable {

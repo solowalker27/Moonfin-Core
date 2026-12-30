@@ -35,6 +35,8 @@ ACTIVITY_ACTION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                         "testStockJellyfinHomeContextResumesAndPlaysThroughExactDetails")
 HOME_PRESENTATION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                           "testStockJellyfinHomeDescriptionAndProgressStayIndependentAndViewerScoped")
+HOME_UNWATCHED_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
+                       "testStockJellyfinFavoriteShowsUsesTheViewerUnwatchedCountWithIndependentHomeVisibility")
 HOME_PRESENTATION_PLOT = "The lighthouse lamp paints one stripe across the water."
 USERNAME = "home-viewer"
 SERIES = "Home Next Up Series"
@@ -75,25 +77,26 @@ def arrange_movies(root, administrator, viewer, viewer_id, *, separate_library=F
     raise RuntimeError("Stock Jellyfin did not index the ordinary viewer’s exact fixture titles.")
 
 
-def arrange_episodes(root, administrator, viewer, viewer_id):
-    series = root / "media" / "series" / (SERIES + " (2025)")
+def arrange_episodes(root, administrator, viewer, viewer_id, *, name=SERIES, existing_library=False):
+    series = root / "media" / "series" / (name + " (2025)")
     season = series / "Season 01"
     season.mkdir(parents=True)
-    (series / "tvshow.nfo").write_text(f"<tvshow><title>{SERIES}</title><year>2025</year></tvshow>\n")
+    (series / "tvshow.nfo").write_text(f"<tvshow><title>{name}</title><year>2025</year></tvshow>\n")
     for number in (1, 2, 3):
-        stem = season / f"{SERIES} S01E{number:02d}"
+        stem = season / f"{name} S01E{number:02d}"
         shutil.copyfile(root / "template.mp4", stem.with_suffix(".mp4"))
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>Journey {number}</title><season>1</season>"
             f"<episode>{number}</episode><aired>2025-01-0{number}</aired></episodedetails>\n"
         )
 
-    administrator.add_library("Home Next Up Television", "tvshows", "/media/series")
+    if not existing_library:
+        administrator.add_library("Home Next Up Television", "tvshows", "/media/series")
     administrator.request("/Library/Refresh", "POST")
     show_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series"})
     for _ in range(45):
         shows = viewer.request(f"/Users/{viewer_id}/Items?{show_query}")["Items"]
-        show = next((item for item in shows if item["Name"] == SERIES), None)
+        show = next((item for item in shows if item["Name"] == name), None)
         if show is not None:
             episodes = viewer.request(f"/Shows/{show['Id']}/Episodes?UserId={viewer_id}")["Items"]
             by_number = {item.get("IndexNumber"): item for item in episodes
@@ -116,6 +119,8 @@ class Fixture:
         self.lock = Lock()
         self.app_tokens = {}
         self.presentation_peer = None
+        self.favorite_shows = None
+        self.favorite_reads = []
         self.presentation_writes = []
         self.presentation_playback = []
         self.playing = None
@@ -145,6 +150,32 @@ class Fixture:
         with self.lock:
             return {"viewer": status(self.viewer), "peer": status(peer),
                     "signedIn": sorted({users[user] for user in self.app_tokens.values()}),
+                    "writes": list(self.presentation_writes), "playback": list(self.presentation_playback)}
+
+    def favorite_counts(self, client, user_id):
+        query = urlencode({"IncludeItemTypes": "Series", "Recursive": "true", "Filters": "IsFavorite",
+                           "SortBy": "SortName", "Limit": 18, "Fields": "Overview,Genres"})
+        items = client.request(f"/Users/{user_id}/Items?{query}")["Items"]
+        by_id = {row["Id"]: row for row in items}
+        if set(by_id) != set(self.favorite_shows.values()):
+            raise RuntimeError("The exact stock Favorite Shows query returned unexpected titles.")
+        states = {}
+        for key, item_id in self.favorite_shows.items():
+            row = by_id[item_id]
+            is_finished = key == "finished"
+            if row["Type"] != "Series" or not row["UserData"]["IsFavorite"] or row["UserData"]["Played"] != is_finished:
+                raise RuntimeError("Stock Favorite Shows returned inconsistent typed viewer UserData.")
+            states[key] = row["UserData"]["UnplayedItemCount"]
+        return states
+
+    def unwatched_receipt(self):
+        peer, peer_id = self.presentation_peer
+        with self.lock:
+            return {"viewer": self.favorite_counts(self.viewer, self.viewer_id),
+                    "peer": self.favorite_counts(peer, peer_id),
+                    "favoriteReads": sorted(set(self.favorite_reads)),
+                    "signedIn": sorted({"viewer" if user == self.viewer_id else "peer"
+                                        for user in self.app_tokens.values()}),
                     "writes": list(self.presentation_writes), "playback": list(self.presentation_playback)}
 
     def require_next_up(self, expected):
@@ -239,7 +270,7 @@ class Relay(BaseHTTPRequestHandler):
         route = urlsplit(self.path)
         if route.path.startswith("/fixture/"):
             action = route.path.removeprefix("/fixture/")
-            method = "GET" if action in {"state", "transport-check", "playing", "home-presentation"} else "POST"
+            method = "GET" if action in {"state", "transport-check", "playing", "home-presentation", "home-unwatched"} else "POST"
             actions = {"state", "fail", "recover", "deny", "restore", "empty",
                        "transport-down", "transport-check", "probe-503", "probe-403", "probe-healthy",
                        "hold-resume", "release-resume"}
@@ -249,6 +280,8 @@ class Relay(BaseHTTPRequestHandler):
                 actions.add("playing")
             if self.fixture.presentation_peer is not None:
                 actions.add("home-presentation")
+            if self.fixture.favorite_shows is not None:
+                actions.add("home-unwatched")
             if (self.headers.get("X-Moonfin-Fixture-Key") != self.fixture.key or self.command != method
                     or action not in actions):
                 return self.reply(404)
@@ -262,6 +295,8 @@ class Relay(BaseHTTPRequestHandler):
                 receipt = self.fixture.playing()
             elif action == "home-presentation":
                 receipt = self.fixture.presentation_receipt()
+            elif action == "home-unwatched":
+                receipt = self.fixture.unwatched_receipt()
             else:
                 receipt = self.fixture.control(action)
             return self.reply(200, json.dumps(receipt).encode())
@@ -271,16 +306,18 @@ class Relay(BaseHTTPRequestHandler):
         latest = route.path.endswith("/Items/Latest")
         next_up = self.fixture.episodes is not None and route.path == "/Shows/NextUp"
         ping = route.path == "/System/Ping"
+        favorite_series = (self.fixture.favorite_shows is not None and route.path.endswith("/Items")
+                           and query.get("includeitemtypes") == ["Series"] and query.get("filters") == ["IsFavorite"])
         token = re.search(r'\bToken="([^"]+)"', self.headers.get("Authorization", ""))
         wait_for_resume_release = False
-        if resume or latest or ping or next_up:
+        if resume or latest or ping or next_up or favorite_series:
             with self.fixture.lock:
                 viewer_id = self.fixture.app_tokens.get(token[1]) if token else None
                 requested_user = query.get("userid", [viewer_id])
                 correct_user = viewer_id is not None and requested_user == [viewer_id]
                 if next_up:
                     correct_user = correct_user and query.get("userid") == [viewer_id]
-                if latest:
+                if latest or favorite_series:
                     parts = route.path.split("/")
                     correct_user = correct_user and parts[1:3] == ["Users", viewer_id]
                 if not correct_user:
@@ -343,6 +380,8 @@ class Relay(BaseHTTPRequestHandler):
                         self.fixture.counts["latestReads"] += 1
                     if next_up:
                         self.fixture.counts["nextUpSuccesses"] += 1
+                    if favorite_series:
+                        self.fixture.favorite_reads.append("viewer" if viewer_id == self.fixture.viewer_id else "peer")
             return self.reply(response.status, body, response.getheader("Content-Type", "application/octet-stream"))
         finally:
             connection.close()
@@ -386,10 +425,13 @@ def main():
                            help="Verify the signed Home Resume and Play context actions against stock media.")
     selection.add_argument("--home-presentation", dest="case", action="store_const", const=HOME_PRESENTATION_TEST,
                            help="Verify exact stock Home card description and watch-progress visibility on iPhone.")
+    selection.add_argument("--favorite-shows-unwatched", dest="case", action="store_const", const=HOME_UNWATCHED_TEST,
+                           help="Verify exact viewer-scoped unwatched counts on iPhone Favorite Shows.")
     parser.set_defaults(case=TEST)
     options = parser.parse_args()
     result = options.result_bundle.resolve()
     home_presentation = options.case == HOME_PRESENTATION_TEST
+    home_unwatched = options.case == HOME_UNWATCHED_TEST
     activity_actions = options.case == ACTIVITY_ACTION_TEST
     next_up = options.case in {NEXT_UP_TEST, NEXT_UP_HOSTED_TEST, ACTIVITY_ACTION_TEST}
     if result.exists():
@@ -426,13 +468,14 @@ def main():
                 viewer.request("/Users/Configuration", "POST", profile)
                 if viewer.request(f"/Users/{viewer_id}")["Configuration"]["HidePlayedInLatest"]:
                     raise RuntimeError("The disposable profile must keep completed media in Recently Added.")
-            movies = arrange_movies(root, administrator, viewer, viewer_id, separate_library=next_up,
+            movies = arrange_movies(root, administrator, viewer, viewer_id, separate_library=next_up or home_unwatched,
                                     home_presentation=home_presentation)
             episodes = arrange_episodes(root, administrator, viewer, viewer_id) if next_up else None
             fixture = Fixture(urlsplit(address), viewer, viewer_id, movies, episodes)
             if activity_actions:
                 fixture.playing = lambda: current_viewer_playback(administrator, viewer_id)
-            if home_presentation:
+            if home_presentation or home_unwatched:
+                print("Dedicated stock Home profile container " + container, flush=True)
                 peer_name, peer_password = "home-peer", secrets.token_urlsafe(18)
                 administrator.request("/Users/New", "POST", {"Name": peer_name, "Password": peer_password})
                 peer = DVR["Jellyfin"](address)
@@ -441,14 +484,32 @@ def main():
                 if peer_auth["User"]["Policy"]["IsAdministrator"] or peer_id == viewer_id:
                     raise RuntimeError("The second Home profile must be a distinct ordinary stock viewer.")
                 peer.authorization += ', Token="' + peer_auth["AccessToken"] + '"'
-                peer.request(f"/UserItems/{fixture.old['Id']}/UserData", "POST", {"PlaybackPositionTicks": 240_000_000})
                 fixture.presentation_peer = (peer, peer_id)
+            if home_presentation:
+                peer.request(f"/UserItems/{fixture.old['Id']}/UserData", "POST", {"PlaybackPositionTicks": 240_000_000})
                 for profile, profile_id, expected in ((viewer, viewer_id, 180_000_000), (peer, peer_id, 240_000_000)):
                     item = profile.request(f"/Users/{profile_id}/Items/{fixture.old['Id']}?Fields=Overview,UserData")
                     if item["Overview"] != HOME_PRESENTATION_PLOT or item["UserData"]["PlaybackPositionTicks"] != expected:
                         raise RuntimeError("The exact stock title did not expose its NFO plot and distinct profile bookmark.")
-                print("Dedicated stock Home presentation container " + container, flush=True)
                 print("Stock returned the exact NFO plot and distinct bookmarks for two ordinary viewers.", flush=True)
+
+            if home_unwatched:
+                partial = arrange_episodes(root, administrator, viewer, viewer_id)
+                finished = arrange_episodes(root, administrator, viewer, viewer_id, name="Home Watched Series",
+                                            existing_library=True)
+                for client, already_watched in ((viewer, partial[:1]), (peer, partial[:2])):
+                    for episode in already_watched + finished:
+                        client.request(f"/UserPlayedItems/{episode['Id']}", "POST")
+                    for series_id in (partial[0]["SeriesId"], finished[0]["SeriesId"]):
+                        client.request(f"/UserFavoriteItems/{series_id}", "POST")
+                fixture.favorite_shows = {"target": partial[0]["SeriesId"], "finished": finished[0]["SeriesId"]}
+                expected = {"viewer": {"target": 2, "finished": 0}, "peer": {"target": 1, "finished": 0}}
+                actual = fixture.unwatched_receipt()
+                if {key: actual[key] for key in expected} != expected:
+                    raise RuntimeError("Stock viewer-scoped Favorite Shows counts did not match the seeded episodes.")
+                tv_library, = [row for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"]
+                               if row["Name"] == "Home Next Up Television"]
+                print("Exact authenticated stock Favorite Shows count proof " + json.dumps(expected), flush=True)
 
             with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
                 relay.fixture = fixture
@@ -466,12 +527,19 @@ def main():
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_NEW_ITEM": fixture.new["Id"],
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_HEALTHY_ITEM": fixture.healthy["Id"],
                 })
-                if home_presentation:
+                if home_presentation or home_unwatched:
                     environment.update({
-                        "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_PLOT": HOME_PRESENTATION_PLOT,
                         "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_SERVER": server_info["ServerName"],
                         "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_PEER": peer_name,
                         "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_PEER_PASSWORD": peer_password,
+                    })
+                if home_presentation:
+                    environment["TEST_RUNNER_MOONFIN_HOME_PRESENTATION_PLOT"] = HOME_PRESENTATION_PLOT
+                if home_unwatched:
+                    environment.update({
+                        "TEST_RUNNER_MOONFIN_HOME_UNWATCHED_SERIES": fixture.favorite_shows["target"],
+                        "TEST_RUNNER_MOONFIN_HOME_UNWATCHED_FINISHED": fixture.favorite_shows["finished"],
+                        "TEST_RUNNER_MOONFIN_HOME_UNWATCHED_LIBRARY": tv_library["Id"],
                     })
                 if episodes:
                     print("Stock /Shows/NextUp returned exact season-one episode two for the signed-in viewer.", flush=True)
@@ -504,6 +572,9 @@ def main():
                     print(json.dumps(fixture.counts, sort_keys=True), flush=True)
                     if home_presentation:
                         print("Home card presentation receipt " + json.dumps(fixture.presentation_receipt(), sort_keys=True),
+                              flush=True)
+                    if home_unwatched:
+                        print("Home Favorite Shows count receipt " + json.dumps(fixture.unwatched_receipt(), sort_keys=True),
                               flush=True)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)

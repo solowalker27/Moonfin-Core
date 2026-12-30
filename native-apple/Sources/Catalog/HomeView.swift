@@ -2752,6 +2752,8 @@ struct HomeView: View {
             }
         } else {
             localCatalogShelf(shelf, row: row)
+                .environment(\.showsHomeUnwatchedCount,
+                             row == HomeSupplement.favoriteShows.id && cardPresentation?.hidesUnwatchedCount == false)
         }
     }
 

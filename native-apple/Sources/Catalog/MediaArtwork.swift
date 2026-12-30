@@ -57,12 +57,15 @@ struct MediaTile: View {
     var accessibilityID: String? = nil
     let open: (MediaItem) -> Void
     @Environment(\.homeCardPresentation) private var homeCardPresentation
+    @Environment(\.showsHomeUnwatchedCount) private var showsHomeUnwatchedCount
     @Environment(\.locale) private var locale
 
     var body: some View {
         let current = catalog.resolved(item)
         let progress = current.progress
         let showProgress = homeCardPresentation?.hidesWatchProgress != true && progress > 0 && current.userData?.played != true
+        let unwatched = showsHomeUnwatchedCount && current.type == "Series" && current.userData?.played != true
+            ? current.userData?.unplayedItemCount ?? 0 : 0
         let activate = { open(current) }
         let titleID = "catalog.item.\(current.id)"
         let identifier = playlistOccurrence.map { "\(titleID).occurrence.\($0)" } ?? titleID
@@ -73,6 +76,19 @@ struct MediaTile: View {
                     .overlay {
                         MediaArtwork(catalog: catalog, item: current, wide: wide, homeImageType: homeImageType)
                             .allowsHitTesting(!boundsArtworkInteraction)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if unwatched > 0 {
+                            Text(unwatched > 99 ? 99.formatted(.number.locale(locale)) + "+" : unwatched.formatted(.number.locale(locale)))
+                                .font(.caption.weight(.semibold))
+                                .monospacedDigit()
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(.white)
+                                .background(.ultraThinMaterial, in: .capsule)
+                                .padding(6)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .overlay(alignment: .topTrailing) {
                         if current.userData?.isFavorite == true {
@@ -114,10 +130,19 @@ struct MediaTile: View {
         .buttonStyle(.plain)
         #endif
         .accessibilityLabel(current.name)
-        .accessibilityValue(homeCardPresentation != nil && showProgress ? progress.formatted(.percent.locale(locale)) : "")
+        .accessibilityValue(accessibilityWatchValue(unwatched: unwatched, progress: showProgress ? progress : nil))
         .accessibilityHint(current.metadata)
         .accessibilityIdentifier(accessibilityID ?? identifier)
         .modifier(RemoteCatalogTileFocus(activate: activate))
+    }
+
+    private func accessibilityWatchValue(unwatched: Int, progress: Double?) -> String {
+        if unwatched > 0 {
+            let label = String(localized: LocalizedStringResource("Unwatched", locale: locale))
+            return "\(label): \(unwatched.formatted(.number.locale(locale)))"
+        }
+        guard homeCardPresentation != nil, let progress else { return "" }
+        return progress.formatted(.percent.locale(locale))
     }
 
     private var aspectRatio: Double {

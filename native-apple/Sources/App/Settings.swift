@@ -1409,6 +1409,8 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("settings.homeRows.hideDescription")
                 Toggle("Hide Watch Progress", isOn: homeCardPresentation(\.hidesWatchProgress, owner: owner, revision: revision))
                     .accessibilityIdentifier("settings.homeRows.hideWatchProgress")
+                Toggle("Hide Unwatched Count", isOn: homeCardPresentation(\.hidesUnwatchedCount, owner: owner, revision: revision))
+                    .accessibilityIdentifier("settings.homeRows.hideUnwatchedCount")
             }
         }
         .navigationTitle("Home Rows")

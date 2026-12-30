@@ -23,6 +23,169 @@ final class HomeVisibilityUITests: XCTestCase {
     }
 
 
+    // The pinned Home poster count is independent of the Library view and watch state.
+    @MainActor
+    func testStockJellyfinFavoriteShowsUsesTheViewerUnwatchedCountWithIndependentHomeVisibility() async throws {
+        struct Receipt: Decodable {
+            struct Counts: Decodable {
+                let target: Int
+                let finished: Int
+            }
+
+            let viewer: Counts
+            let peer: Counts
+            let favoriteReads: [String]
+            let signedIn: [String]
+            let writes: [String]
+            let playback: [String]
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let stock = StockHomeFixture.configured(),
+              let serverName = environment["MOONFIN_HOME_PRESENTATION_SERVER"],
+              let peer = environment["MOONFIN_HOME_PRESENTATION_PEER"],
+              let peerPassword = environment["MOONFIN_HOME_PRESENTATION_PEER_PASSWORD"],
+              let target = environment["MOONFIN_HOME_UNWATCHED_SERIES"],
+              let finished = environment["MOONFIN_HOME_UNWATCHED_FINISHED"],
+              let library = environment["MOONFIN_HOME_UNWATCHED_LIBRARY"] else {
+            throw XCTSkip("Run the dedicated stock Jellyfin Favorite Shows count integration.")
+        }
+        continueAfterFailure = false
+        let app = openHome(stock, extraArguments: ["-showServerMessagesButton", "NO"])
+        defer { app.terminate() }
+
+        let heading = app.staticTexts["catalog.shelf.heading.supplement:favoriteShows"].firstMatch
+        let favoriteRow = app.switches["home.row.supplement:favoriteShows"].firstMatch
+        let hideCount = app.switches["settings.homeRows.hideUnwatchedCount"].firstMatch
+
+        func reveal(_ item: XCUIElement, towardBottom: Bool = true) {
+            for _ in 0..<8 where !item.exists || !item.isHittable {
+                if towardBottom { app.swipeUp() } else { app.swipeDown() }
+            }
+            XCTAssertTrue(item.exists && item.isHittable, app.debugDescription)
+        }
+        func tab(_ label: String) {
+            let tabs = app.tabBars.buttons
+            let collapsed = tabs.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            if collapsed.exists { collapsed.tap() }
+            let next = tabs[label].firstMatch
+            XCTAssertTrue(next.waitForExistence(timeout: 8), app.debugDescription)
+            next.tap()
+        }
+        func set(_ toggle: XCUIElement, to enabled: Bool) {
+            reveal(toggle)
+            let expected = enabled ? "1" : "0"
+            if toggle.value as? String != expected {
+                let control = toggle.switches.firstMatch
+                if control.exists, control.isHittable { control.tap() }
+                else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap() }
+            }
+            let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, app.debugDescription)
+        }
+        func enableFavoriteShows() {
+            let options = app.buttons["home.options"].firstMatch
+            reveal(options, towardBottom: false)
+            options.tap()
+            app.buttons["Edit Home"].firstMatch.tap()
+            set(favoriteRow, to: true)
+            app.navigationBars["Edit Home"].buttons["Done"].firstMatch.tap()
+        }
+        func openRows() {
+            tab("Settings")
+            let rows = app.buttons["settings.homeRows"].firstMatch
+            reveal(rows)
+            rows.tap()
+            XCTAssertTrue(hideCount.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func closeRows() {
+            app.navigationBars["Home Rows"].buttons["BackButton"].firstMatch.tap()
+            tab("Home")
+        }
+        func homeCard(_ id: String) throws -> XCUIElement {
+            reveal(heading)
+            let cards = app.buttons.matching(identifier: "catalog.item." + id)
+            for _ in 0..<4 {
+                let candidates = cards.allElementsBoundByIndex.filter {
+                    $0.isHittable && $0.frame.midY > heading.frame.midY
+                }
+                if let card = candidates.min(by: { $0.frame.midY < $1.frame.midY }) { return card }
+                app.swipeUp()
+            }
+            XCTFail("The expected Favorite Shows occurrence was never visible. " + app.debugDescription)
+            throw NSError(domain: "Favorite Shows", code: 1)
+        }
+        func assertBadge(_ expected: String?, for id: String) throws {
+            let card = try homeCard(id)
+            XCTAssertEqual(card.value as? String ?? "", expected ?? "", card.debugDescription)
+        }
+        func switchProfiles() {
+            tab("Settings")
+            let switcher = app.buttons["Switch or Add Account"].firstMatch
+            reveal(switcher, towardBottom: false)
+            switcher.tap()
+        }
+
+        enableFavoriteShows()
+        try assertBadge("Unwatched: 2", for: target)
+        try assertBadge(nil, for: finished)
+        openRows()
+        XCTAssertEqual(hideCount.value as? String, "0")
+        set(hideCount, to: true)
+        closeRows()
+        try assertBadge(nil, for: target)
+        try homeCard(target).tap()
+        let details = app.navigationBars["Details"]
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Home Next Up Series"].firstMatch.exists, app.debugDescription)
+        details.buttons["BackButton"].tap()
+        try assertBadge(nil, for: target)
+
+        tab("Libraries")
+        let shows = app.buttons["catalog.library." + library].firstMatch
+        reveal(shows)
+        shows.tap()
+        XCTAssertTrue(app.navigationBars["Home Next Up Television"].waitForExistence(timeout: 8))
+        let libraryCard = app.buttons["catalog.item." + target].firstMatch
+        reveal(libraryCard)
+        XCTAssertEqual(libraryCard.value as? String ?? "", "")
+        libraryCard.tap()
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Home Next Up Series"].firstMatch.exists, app.debugDescription)
+        details.buttons["BackButton"].tap()
+
+        switchProfiles()
+        connectHome(in: app, url: stock.url, username: peer, password: peerPassword)
+        enableFavoriteShows()
+        try assertBadge("Unwatched: 1", for: target)
+        try assertBadge(nil, for: finished)
+        switchProfiles()
+        let owner = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", stock.username, serverName)
+        ).firstMatch
+        reveal(owner)
+        owner.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
+        try assertBadge(nil, for: target)
+        openRows()
+        XCTAssertEqual(hideCount.value as? String, "1")
+        set(hideCount, to: false)
+        closeRows()
+        try assertBadge("Unwatched: 2", for: target)
+
+        let (data, response) = try await URLSession.shared.data(for: stock.request("home-unwatched", method: "GET"))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+        XCTAssertEqual(receipt.viewer.target, 2)
+        XCTAssertEqual(receipt.viewer.finished, 0)
+        XCTAssertEqual(receipt.peer.target, 1)
+        XCTAssertEqual(receipt.peer.finished, 0)
+        XCTAssertEqual(Set(receipt.favoriteReads), Set(["viewer", "peer"]))
+        XCTAssertEqual(Set(receipt.signedIn), Set(["viewer", "peer"]))
+        XCTAssertTrue(receipt.writes.isEmpty)
+        XCTAssertTrue(receipt.playback.isEmpty)
+    }
+
     // The pinned Home Looks toggles hide only an authorized Home card's description or progress.
     @MainActor
     func testStockJellyfinHomeDescriptionAndProgressStayIndependentAndViewerScoped() async throws {

@@ -30,6 +30,12 @@ enum HomeNextUpWindow: Int, CaseIterable, Sendable {
 struct HomeCardPresentation: Codable, Equatable {
     var hidesDescription = false
     var hidesWatchProgress = false
+    private var hiddenUnwatchedCount: Bool?
+
+    var hidesUnwatchedCount: Bool {
+        get { hiddenUnwatchedCount == true }
+        set { hiddenUnwatchedCount = newValue ? true : nil }
+    }
 }
 
 struct HomeLayout {
