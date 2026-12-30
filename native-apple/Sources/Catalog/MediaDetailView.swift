@@ -51,6 +51,8 @@ struct MediaDetailView: View {
     #if os(tvOS)
     @State private var tvPersonOpenedScope: PersonFilmographyScope?
     @State private var tvReturningPersonCredit: TVPersonCreditReturn?
+    @State private var tvPersonSortImport: TVPersonSortImport?
+    @State private var tvPersonSortNotice: (scope: PersonFilmographyScope, message: LocalizedStringResource)?
     @FocusState private var tvPersonFocus: TVPersonFocus?
     #endif
     @State private var updating = false
@@ -659,6 +661,15 @@ struct MediaDetailView: View {
         }
         #if os(iOS) || os(tvOS)
         .task(id: artistShuffleSelection) { await refreshArtistShuffleAvailability() }
+        #endif
+        #if os(tvOS)
+        .task(id: tvPersonSortImport) { [request = tvPersonSortImport] in
+            if let request { await importTVPersonSort(request) }
+        }
+        .onDisappear {
+            tvPersonSortImport = nil
+            tvPersonSortNotice = nil
+        }
         #endif
         .onDisappear {
             playbackPreparation?.cancel()
@@ -2522,6 +2533,50 @@ struct MediaDetailView: View {
         let creditID: String
     }
 
+    private struct TVPersonSortImport: Equatable {
+        let id = UUID()
+        let scope: PersonFilmographyScope
+        let previous: PersonFilmographySortPreferences.Order
+    }
+
+    private func importTVPersonSort(_ request: TVPersonSortImport) async {
+        let scope = request.scope
+        func isCurrent() -> Bool {
+            !Task.isCancelled && tvPersonSortImport == request
+                && personFilmographyScope == scope && personFilmography?.scope == scope
+                && personCreditSort(for: scope) == request.previous
+        }
+        defer { if tvPersonSortImport == request { tvPersonSortImport = nil } }
+        guard isCurrent() else { return }
+        let client = MoonbasePeopleSortClient(server: MediaServer(session: scope.session))
+        do {
+            let available = try await client.supportsSync(whileCurrent: isCurrent)
+            guard isCurrent() else { return }
+            guard available else {
+                tvPersonSortNotice = (scope, "Moonbase People sort sync is unavailable.")
+                return
+            }
+            let order = try await client.verifiedOrder(for: .tv, whileCurrent: isCurrent)
+            guard isCurrent() else { return }
+            guard let order else {
+                tvPersonSortNotice = (scope, "Moonbase has no People sort for this TV profile.")
+                return
+            }
+            if order != request.previous {
+                let focus = tvPersonFocus
+                selectPersonCreditSort(order, scope: scope)
+                let categories = personFilmography?.snapshot.categories ?? []
+                let category = categories.contains(personCreditType) ? personCreditType : categories.first
+                if case let .credit(id) = focus, let category {
+                    tvReturningPersonCredit = .init(scope: scope, category: category, creditID: id)
+                }
+            }
+            tvPersonSortNotice = (scope, "People sort imported from Moonbase.")
+        } catch where isCurrent() {
+            tvPersonSortNotice = (scope, "Couldn’t import the Moonbase People sort.")
+        } catch {}
+    }
+
     private func tvPersonCredits(_ credits: [JellyfinPersonFilmography.Credit],
                                  category: JellyfinPersonFilmography.Category,
                                  categories: [JellyfinPersonFilmography.Category],
@@ -2552,6 +2607,8 @@ struct MediaDetailView: View {
                 Menu {
                     ForEach(PersonFilmographySortPreferences.Order.allCases) { option in
                         Button {
+                            tvPersonSortImport = nil
+                            tvPersonSortNotice = nil
                             selectPersonCreditSort(option, scope: scope)
                         } label: {
                             if option == order {
@@ -2561,6 +2618,12 @@ struct MediaDetailView: View {
                             }
                         }
                     }
+                    Button("Import Moonbase People Sort", systemImage: "arrow.down") {
+                        guard personFilmographyScope == scope, tvPersonSortImport == nil else { return }
+                        tvPersonSortNotice = nil
+                        tvPersonSortImport = .init(scope: scope, previous: order)
+                    }
+                    .disabled(tvPersonSortImport != nil)
                 } label: {
                     Label("Sort By", systemImage: "arrow.up.arrow.down")
                 }
@@ -2570,6 +2633,16 @@ struct MediaDetailView: View {
             }
             .padding(.horizontal, CatalogLayout.inset)
             .focusSection()
+
+            if tvPersonSortImport?.scope == scope {
+                ProgressView("Importing People Sort")
+                    .padding(.horizontal, CatalogLayout.inset)
+            } else if let notice = tvPersonSortNotice, notice.scope == scope {
+                Text(notice.message)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, CatalogLayout.inset)
+                    .accessibilityIdentifier("detail.person.sortSync.status")
+            }
 
             ScrollViewReader { proxy in
                 ScrollView(.horizontal) {

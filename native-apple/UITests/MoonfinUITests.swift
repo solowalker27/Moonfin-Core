@@ -1303,6 +1303,18 @@ final class MoonfinUITests: XCTestCase {
             let wrongScope: Int
             let writes: [String]
             let playback: [String]
+            let sortSync: SortSync?
+        }
+        struct SortSync: Decodable {
+            let donorGlobal: String?
+            let resolvedTV: String?
+            let held: Int
+            let released: Bool
+            let denied: Int
+            let deviceWrites: [String]
+            let peerUnchanged: Bool
+            let ownerUnchanged: Bool
+            let verifiedPeerFilmography: Int
         }
         let env = ProcessInfo.processInfo.environment
         guard let address = env["MOONFIN_PERSON_FILMOGRAPHY_URL"], let url = URL(string: address),
@@ -1313,6 +1325,7 @@ final class MoonfinUITests: XCTestCase {
         let stock = try JSONDecoder().decode(Stock.self, from: Data(configuration.utf8))
         let titles = Dictionary(uniqueKeysWithValues: stock.authorized.map { ($0.name, $0.id) })
         let verifiesPreference = env["MOONFIN_TV_PERSON_SORT_PREFERENCE"] == "1"
+        let verifiesMoonbase = env["MOONFIN_TV_PERSON_SORT_MOONBASE"] == "1"
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         continueAfterFailure = false
@@ -1377,7 +1390,7 @@ final class MoonfinUITests: XCTestCase {
         }
         openPrimaryPerson()
 
-        if !verifiesPreference {
+        if !verifiesPreference && !verifiesMoonbase {
             let retry = app.buttons["Try Again"].firstMatch
             XCTAssertTrue(retry.waitForExistence(timeout: 8), app.debugDescription)
             let refused = try await fixture()
@@ -1414,10 +1427,11 @@ final class MoonfinUITests: XCTestCase {
             func choice(_ title: String) -> XCUIElement {
                 app.cells.containing(NSPredicate(format: "label == %@", title)).firstMatch
             }
-            let options = ["Alphabetical", "Release Order (Descending)", "Release Order (Ascending)"].map(choice)
+            let options = (["Alphabetical", "Release Order (Descending)", "Release Order (Ascending)"]
+                           + (verifiesMoonbase ? ["Import Moonbase People Sort"] : [])).map(choice)
             let target = choice(label)
             XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
-            for _ in 0..<4 where !options.contains(where: \.hasFocus) { remote.press(.down) }
+            for _ in 0..<6 where !options.contains(where: \.hasFocus) { remote.press(.down) }
             for _ in 0..<options.count where !target.hasFocus {
                 guard let prior = options.first(where: \.hasFocus) else { break }
                 remote.press(prior.frame.midY < target.frame.midY ? .down : .up)
@@ -1448,6 +1462,117 @@ final class MoonfinUITests: XCTestCase {
             remote.press(.menu)
             expectFocus(person)
             XCTAssertFalse(focused(other))
+        }
+
+        if verifiesMoonbase {
+            let alphabetical = ["Amber Credits", "Brisk Credits", "Cinder Credits"]
+            let ascending = ["Amber Credits", "Cinder Credits", "Brisk Credits"]
+            let descending = ["Brisk Credits", "Cinder Credits", "Amber Credits"]
+            let importAction = "Import Moonbase People Sort"
+            let notice = app.staticTexts["detail.person.sortSync.status"].firstMatch
+            let peer = try XCTUnwrap(env["MOONFIN_BROWSE_SEARCH_DECADE_PEER_NAME"])
+            let owner = try XCTUnwrap(env["MOONFIN_BROWSE_SEARCH_USER"])
+            func waitForNotice(_ label: String) {
+                let showsNotice = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                    notice.exists && notice.label == label
+                }, object: nil)
+                XCTAssertEqual(XCTWaiter.wait(for: [showsNotice], timeout: 8), .completed, app.debugDescription)
+            }
+            func focusSettingsAfterLeavingPerson() {
+                remote.press(.menu)
+                expectFocus(person)
+                remote.press(.menu)
+                XCTAssertTrue(person.waitForNonExistence(timeout: 8), app.debugDescription)
+                let details = app.navigationBars["Details"].firstMatch
+                XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+                let library = element("catalog.library." + stock.library, in: app)
+                for _ in 0..<4 where !library.waitForExistence(timeout: 1) { remote.press(.menu) }
+                XCTAssertTrue(library.waitForExistence(timeout: 8), app.debugDescription)
+                let tabs = ["Home", "Libraries", "Settings", "Search"].map { app.tabBars.buttons[$0].firstMatch }
+                let settings = tabs[2]
+                for _ in 0..<8 where !tabs.contains(where: focused) { remote.press(.up) }
+                for _ in 0..<tabs.count where !focused(settings) {
+                    guard let current = tabs.first(where: focused) else { break }
+                    remote.press(current.frame.midX < settings.frame.midX ? .right : .left)
+                }
+                expectFocus(settings)
+            }
+
+            let verifiesStaleOnly = env["MOONFIN_TV_PERSON_SORT_STALE_ONLY"] == "1"
+            if verifiesStaleOnly {
+                _ = try await fixture("inherit", method: "POST")
+                _ = try await fixture("override", method: "POST")
+                chooseSort("Release Order (Descending)")
+            } else {
+                try order(alphabetical)
+                chooseSort(importAction)
+                waitForNotice("Moonbase has no People sort for this TV profile.")
+                try order(alphabetical)
+
+                let inheritance = try await fixture("inherit", method: "POST")
+                XCTAssertEqual(inheritance.sortSync?.donorGlobal, "releaseDateAsc")
+                XCTAssertEqual(inheritance.sortSync?.resolvedTV, "releaseDateAsc")
+                chooseSort(importAction)
+                waitForNotice("People sort imported from Moonbase.")
+                try order(ascending)
+                try guestDetailsAndCastBack()
+                remote.press(.select)
+                try order(ascending)
+
+                let overridden = try await fixture("override", method: "POST")
+                XCTAssertEqual(overridden.sortSync?.donorGlobal, "releaseDateAsc")
+                XCTAssertEqual(overridden.sortSync?.resolvedTV, "releaseDateDesc")
+                _ = try await fixture("deny", method: "POST")
+                chooseSort(importAction)
+                waitForNotice("Couldn’t import the Moonbase People sort.")
+                try order(ascending)
+                chooseSort(importAction)
+                waitForNotice("People sort imported from Moonbase.")
+            }
+            try order(descending)
+
+            _ = try await fixture("hold", method: "POST")
+            chooseSort(importAction)
+            var held = try await fixture()
+            for _ in 0..<24 where held.sortSync?.held != 1 {
+                try await Task.sleep(for: .milliseconds(250))
+                held = try await fixture()
+            }
+            XCTAssertEqual(held.sortSync?.held, 1)
+            XCTAssertEqual(held.sortSync?.resolvedTV, "alphabetical")
+            try order(descending)
+
+            focusSettingsAfterLeavingPerson()
+            switchAppleTVCatalogViewer(to: peer, in: app, remote: remote)
+            let released = try await fixture("release", method: "POST")
+            XCTAssertEqual(released.sortSync?.released, true)
+            openOrigin()
+            openPrimaryPerson()
+            try order(alphabetical)
+            XCTAssertEqual(sort.value as? String, "Alphabetical")
+            XCTAssertFalse(notice.exists)
+
+            focusSettingsAfterLeavingPerson()
+            switchAppleTVCatalogViewer(to: owner, in: app, remote: remote)
+            openOrigin()
+            openPrimaryPerson()
+            try order(descending)
+            XCTAssertEqual(sort.value as? String, "Release Order (Descending)")
+            XCTAssertFalse(notice.exists)
+
+            let final = try await fixture()
+            let sync = try XCTUnwrap(final.sortSync)
+            XCTAssertEqual(sync.denied, verifiesStaleOnly ? 0 : 1)
+            XCTAssertEqual(sync.held, 1)
+            XCTAssertEqual(sync.verifiedPeerFilmography, 1)
+            XCTAssertTrue(sync.released && sync.peerUnchanged && sync.ownerUnchanged)
+            XCTAssertTrue(sync.deviceWrites.isEmpty)
+            if !verifiesStaleOnly {
+                XCTAssertTrue(final.detailIDs.contains(try XCTUnwrap(titles["Guest Visit Episode"])))
+            }
+            XCTAssertEqual(final.wrongScope, 0)
+            XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
+            return
         }
 
         if verifiesPreference {

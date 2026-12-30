@@ -130,6 +130,11 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinPeopleSortViewers() async throws {
+        try await seedAppleTVStockLibraryPreferences(libraryKeys: ["MOONFIN_BROWSE_SEARCH_OWNED"], includeDecadePeer: true)
+    }
+
+    @MainActor
     private func seedAppleTVStockLibraryPreferences(libraryKey: String, year: Int? = nil) async throws {
         try await seedAppleTVStockLibraryPreferences(libraryKeys: [libraryKey], year: year)
     }

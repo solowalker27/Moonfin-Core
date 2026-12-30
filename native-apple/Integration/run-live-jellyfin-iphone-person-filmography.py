@@ -100,7 +100,7 @@ def credited_rows(items, person):
     } for row in items]
 
 
-def prepare(address, *, checks_sort_preference=False, enables_moonbase=False):
+def prepare(address, *, checks_sort_preference=False, enables_moonbase=False, signed_in_peer=False):
     administrator = DVR["Jellyfin"](address)
     admin_id = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     if enables_moonbase:
@@ -169,11 +169,26 @@ def prepare(address, *, checks_sort_preference=False, enables_moonbase=False):
             ("Brisk Credits", ["Other Role"]), ("Cinder Credits", ["Other Role"]), ("Amber Credits", ["Other Role"]),
         ]
     movie_library, = [row["Id"] for row in folders if row["Name"] == LIBRARIES["films"][0]]
+    peer = {}
+    if signed_in_peer:
+        name, password = "Independent People Viewer", secrets.token_urlsafe(18)
+        administrator.request("/Users/New", "POST", {"Name": name, "Password": password})
+        client = DVR["Jellyfin"](address)
+        login = client.request("/Users/AuthenticateByName", "POST", {"Username": name, "Pw": password})
+        peer_id, peer_policy = login["User"]["Id"], login["User"]["Policy"]
+        assert peer_id != viewer and not peer_policy["IsAdministrator"]
+        client.authorization += ', Token="' + login["AccessToken"] + '"'
+        administrator.request(f"/Users/{peer_id}/Policy", "POST",
+                              peer_policy | dict(EnableAllFolders=False, EnabledFolders=sorted(visible)))
+        assert {row["Id"] for row in client.request(f"/Users/{peer_id}/Views")["Items"]} == visible
+        peer = dict(peer=client, peerID=peer_id, peerName=name, peerPassword=password)
+    elif enables_moonbase:
+        peer = {"peer": BROWSE["ordinary_peer"](address, administrator, viewer)[0]}
     return {
         "version": administrator.request("/System/Info/Public")["Version"], "viewer": viewer,
         "password": viewer_password, "person": person, "other": other, "origin": origin["Id"],
         "library": movie_library, "authorized": found, "denied": True,
-        **({"peer": BROWSE["ordinary_peer"](address, administrator, viewer)[0]} if enables_moonbase else {}),
+        **peer,
     }
 
 

@@ -4,9 +4,15 @@ import Foundation
 struct MoonbasePeopleSortClient {
     typealias Order = PersonFilmographySortPreferences.Order
 
+    enum ReadProfile: String {
+        case global
+        case tv
+    }
+
     struct Snapshot: Equatable {
         let revision: Int64?
         let rawOrder: String?
+        let source: ReadProfile?
 
         var order: Order? { rawOrder.flatMap(Order.init(rawValue:)) }
     }
@@ -25,27 +31,39 @@ struct MoonbasePeopleSortClient {
 
     @MainActor
     func snapshot(whileCurrent: () -> Bool) async throws -> Snapshot {
+        try await snapshot(for: .global, whileCurrent: whileCurrent)
+    }
+
+    @MainActor
+    private func snapshot(for profile: ReadProfile, whileCurrent: () -> Bool) async throws -> Snapshot {
         let raw: [String: Any]
         do {
             raw = try await read(Self.settings, whileCurrent: whileCurrent)
         } catch MediaServerError.http(404) {
-            return Snapshot(revision: nil, rawOrder: nil)
+            return Snapshot(revision: nil, rawOrder: nil, source: nil)
         }
         guard let revision = MoonbaseHomeJSON.positiveRevision(in: raw) else { throw MediaServerError.invalidResponse }
-        let value = MoonbaseHomeJSON.value("global", in: raw)
-        if value == nil || value is NSNull { return Snapshot(revision: revision, rawOrder: nil) }
-        guard let global = value as? [String: Any] else { throw MediaServerError.invalidResponse }
-        return Snapshot(revision: revision, rawOrder: try Self.readOrder(global))
+        func ownedOrder(_ key: ReadProfile) throws -> String? {
+            let value = MoonbaseHomeJSON.value(key.rawValue, in: raw)
+            if value == nil || value is NSNull { return nil }
+            guard let owned = value as? [String: Any] else { throw MediaServerError.invalidResponse }
+            return try Self.readOrder(owned)
+        }
+        if profile == .tv, let order = try ownedOrder(.tv) {
+            return Snapshot(revision: revision, rawOrder: order, source: .tv)
+        }
+        let global = try ownedOrder(.global)
+        return Snapshot(revision: revision, rawOrder: global, source: global == nil ? nil : .global)
     }
 
     @MainActor
-    func verifiedOrder(whileCurrent: () -> Bool) async throws -> Order? {
-        let initial = try await snapshot(whileCurrent: whileCurrent)
+    func verifiedOrder(for profile: ReadProfile = .global, whileCurrent: () -> Bool) async throws -> Order? {
+        let initial = try await snapshot(for: profile, whileCurrent: whileCurrent)
         guard initial.rawOrder != nil else { return nil }
         guard let order = initial.order else { throw SyncError.unsupported }
-        let resolved = try await read(Self.settings + ["Resolved", "global"], whileCurrent: whileCurrent)
+        let resolved = try await read(Self.settings + ["Resolved", profile.rawValue], whileCurrent: whileCurrent)
         guard try Self.readOrder(resolved) == order.rawValue,
-              initial == (try await snapshot(whileCurrent: whileCurrent)) else { throw SyncError.changed }
+              initial == (try await snapshot(for: profile, whileCurrent: whileCurrent)) else { throw SyncError.changed }
         return order
     }
 
