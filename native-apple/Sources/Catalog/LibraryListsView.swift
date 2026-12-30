@@ -354,6 +354,9 @@ struct EditLibraryListView: View {
     @State private var pendingRemoval: RemovalSelection?
     @State private var saving = false
     @State private var error: String?
+    #if os(iOS) || os(tvOS)
+    @State private var verifiedMoveScope: PlaylistEntryRemoval.Scope?
+    #endif
 
     private enum RowID: Hashable {
         case offset(Int)
@@ -373,7 +376,6 @@ struct EditLibraryListView: View {
     }
 
     @FocusState private var editorFocus: EditorFocus?
-    @State private var verifiedMoveScope: PlaylistEntryRemoval.Scope?
     #endif
 
     private struct RemovalSelection {
@@ -436,6 +438,8 @@ struct EditLibraryListView: View {
                             #if os(tvOS)
                             .focused($editorFocus, equals: .row(row.id))
                             .accessibilityIdentifier("library-list.edit.row.\(index).\(item.playlistEntryID ?? "")")
+                            #elseif os(iOS)
+                            .accessibilityIdentifier(requiresExactPlaylistRemoval ? "library-list.edit.row.\(index).\(item.playlistEntryID ?? "")" : "")
                             #endif
                         }
                     }
@@ -477,7 +481,7 @@ struct EditLibraryListView: View {
     }
 
     private func rowID(for item: MediaItem, at index: Int, uniqueIDs: Set<String>) -> RowID {
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         if requiresExactPlaylistRemoval, let entryID = item.playlistEntryID, uniqueIDs.contains(entryID) {
             return .occurrence(entryID)
         }
@@ -490,7 +494,7 @@ struct EditLibraryListView: View {
                             from: Int, to: Int) -> some View {
         if let move = PlaylistEntryMove(entries: entries, from: from, to: to) {
             Button(title, systemImage: symbol) {
-                #if os(tvOS)
+                #if os(iOS) || os(tvOS)
                 if requiresExactPlaylistRemoval {
                     moveOwnedEntry(move, visible: entries, from: from)
                     return
@@ -501,13 +505,13 @@ struct EditLibraryListView: View {
                     await reload()
                 }
             }
-            #if os(tvOS)
+            #if os(iOS) || os(tvOS)
             .disabled(requiresExactPlaylistRemoval && (!uniqueIDs.contains(move.entryID) || !canMoveOwnedEntries))
             #endif
         }
     }
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     private var canMoveOwnedEntries: Bool {
         guard let scope = verifiedMoveScope else { return false }
         return playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)
@@ -525,12 +529,14 @@ struct EditLibraryListView: View {
             guard isCurrent() else { return }
             entries = updated
             verifiedMoveScope = scope
+            #if os(tvOS)
             Task {
                 await Task.yield()
                 guard isCurrent(), let entries, entries.indices.contains(move.index),
                       entries[move.index].playlistEntryID == move.entryID else { return }
                 editorFocus = .row(.occurrence(move.entryID))
             }
+            #endif
         }
     }
     #endif
@@ -589,12 +595,12 @@ struct EditLibraryListView: View {
 
     private func reload() async {
         error = nil
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         verifiedMoveScope = nil
         #endif
         do {
             let updated = try await client.entries(in: list, kind: kind)
-            #if os(tvOS)
+            #if os(iOS) || os(tvOS)
             if requiresExactPlaylistRemoval, let scope = playlistRemovalScope, isPlaylistRemovalCurrent(scope) {
                 let complete = try? await client.isCompleteOwnedPlaylistOrder(in: list, visible: updated) {
                     playlistRemovalScope == scope && isPlaylistRemovalCurrent(scope)

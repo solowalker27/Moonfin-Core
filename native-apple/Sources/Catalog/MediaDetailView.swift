@@ -54,6 +54,10 @@ struct MediaDetailView: View {
     @State private var approvedPlaylistRename: PlaylistEntryRemoval.Scope?
     #endif
     @State private var pendingPlaylistRemoval: PlaylistEntryRemoval?
+    #if os(iOS)
+    @State private var visiblePlaylistVisit: UUID?
+    @State private var approvedPlaylistMove: PlaylistMovePreview?
+    #endif
     @State private var editingMetadata = false
     @State private var editingArtwork: ArtworkSelection?
     @State private var metadataAccountID: String?
@@ -188,6 +192,20 @@ struct MediaDetailView: View {
         return nil
         #endif
     }
+
+    #if os(iOS)
+    private struct PlaylistMovePreview: Equatable {
+        let scope: PlaylistEntryRemoval.Scope
+        let visit: UUID
+        let order: [LibraryListsClient.PlaylistMembership]
+    }
+
+    private var playlistMovePreview: PlaylistMovePreview? {
+        guard let visit = visiblePlaylistVisit, let scope = playlistRenameScope,
+              accounts?.kidsMode.isEnabled == false, children.count > 1 else { return nil }
+        return .init(scope: scope, visit: visit, order: children.map(LibraryListsClient.PlaylistMembership.init))
+    }
+    #endif
 
     private var editPlaylistRemovalScope: PlaylistEntryRemoval.Scope? {
         #if os(iOS)
@@ -513,6 +531,13 @@ struct MediaDetailView: View {
                 AddToLibraryListView(client: LibraryListsClient(server: server), kind: kind, item: current)
             }
         }
+        #if os(iOS)
+        .onAppear {
+            if item.type == "Playlist", UIDevice.current.userInterfaceIdiom == .phone { visiblePlaylistVisit = UUID() }
+        }
+        .onDisappear { visiblePlaylistVisit = nil }
+        .task(id: playlistMovePreview) { await refreshPlaylistMoveAvailability() }
+        #endif
         #if os(iOS) || os(tvOS)
         .task(id: playlistRenameScope) { await refreshPlaylistRenameAvailability() }
         .onChange(of: playlistRenameScope) {
@@ -2510,6 +2535,9 @@ struct MediaDetailView: View {
                         HStack {
                             playlistRowButton(child, at: index)
                             Menu("Manage \(child.name)", systemImage: "ellipsis.circle") {
+                                #if os(iOS)
+                                playlistRowMoveActions(at: index)
+                                #endif
                                 Button("Remove from Playlist", systemImage: "minus.circle", role: .destructive) {
                                     pendingPlaylistRemoval = removal
                                 }
@@ -2584,6 +2612,51 @@ struct MediaDetailView: View {
     }
 
     #if os(iOS)
+    private func refreshPlaylistMoveAvailability() async {
+        guard let preview = playlistMovePreview else {
+            approvedPlaylistMove = nil
+            return
+        }
+        guard approvedPlaylistMove != preview, let server = catalog.server else { return }
+        let complete = try? await LibraryListsClient(server: server).isCompleteOwnedPlaylistOrder(in: current, visible: children) {
+            playlistMovePreview == preview
+        }
+        guard !Task.isCancelled, playlistMovePreview == preview else { return }
+        approvedPlaylistMove = complete == true ? preview : nil
+    }
+
+    @ViewBuilder private func playlistRowMoveActions(at index: Int) -> some View {
+        if let preview = playlistMovePreview {
+            let displayed = children
+            if let move = PlaylistEntryMove(entries: displayed, from: index, to: index - 1) {
+                Button("Move Up", systemImage: "arrow.up") {
+                    movePlaylistRow(from: index, to: move.index, displayed: displayed, preview: preview)
+                }
+                .disabled(approvedPlaylistMove != preview)
+            }
+            if let move = PlaylistEntryMove(entries: displayed, from: index, to: index + 1) {
+                Button("Move Down", systemImage: "arrow.down") {
+                    movePlaylistRow(from: index, to: move.index, displayed: displayed, preview: preview)
+                }
+                .disabled(approvedPlaylistMove != preview)
+            }
+        }
+    }
+
+    private func movePlaylistRow(from source: Int, to destination: Int, displayed: [MediaItem], preview: PlaylistMovePreview) {
+        mutate {
+            func isCurrent() -> Bool { playlistMovePreview == preview }
+            guard approvedPlaylistMove == preview, isCurrent(), let server = catalog.server else { return }
+            approvedPlaylistMove = nil
+            let updated = try await LibraryListsClient(server: server).moveOwnedPlaylistEntry(
+                from: source, to: destination, in: current, visible: displayed, whileCurrent: isCurrent
+            )
+            guard isCurrent() else { return }
+            children = updated
+            approvedPlaylistMove = playlistMovePreview
+        }
+    }
+
     private enum MusicPlaylistAction {
         case row(Int)
         case shuffle

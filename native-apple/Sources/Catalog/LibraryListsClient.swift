@@ -477,7 +477,7 @@ struct LibraryListsClient {
         fileprivate let previousEntries: [PlaylistMembership]
     }
 
-    fileprivate struct PlaylistMembership: Equatable {
+    struct PlaylistMembership: Equatable {
         let id: String
         let type: String
         let seriesID: String?
@@ -824,7 +824,7 @@ struct LibraryListsClient {
     }
     #endif
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     @MainActor
     func isCompleteOwnedPlaylistOrder(in list: MediaItem, visible: [MediaItem],
                                       whileCurrent: @MainActor () -> Bool) async throws -> Bool {

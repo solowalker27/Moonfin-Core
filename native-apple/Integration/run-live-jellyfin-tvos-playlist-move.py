@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify exact ordinary Apple TV Jellyfin playlist moves with disposable stock."""
+"""Verify exact ordinary Jellyfin playlist moves with disposable stock."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -24,6 +24,8 @@ DVR = FIXTURE["DVR"]
 RESTRICTED = "Restricted Queue"
 BLOCKED = "Hidden Playlist Feature"
 TESTS = (SERIES["TV_SEED"], "MoonfinNativeTVUITests/MoonfinUITests/testStockJellyfinAppleTVMovesOnlyTheExactOwnedPlaylistOccurrence")
+IPHONE_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+               "testStockJellyfinIPhoneMovesOnlyTheExactOwnedPlaylistOccurrence")
 
 
 def arrange_restricted(root, admin, owner, viewer, before):
@@ -173,17 +175,27 @@ def run(root, address, args):
                 dict(target=[row[1] for row in initial], stale=[row[1] for row in stale_initial],
                      repeated=[row[1] for row in duplicate], restricted=[row[1] for row in restricted_initial])),
         })
+        scheme, tests = "MoonfinNativeTV", TESTS
+        if args.iphone:
+            scheme, tests = "MoonfinNative", (IPHONE_TEST,)
+            env.update({
+                "TEST_RUNNER_MOONFIN_IPHONE_PLAYLIST_MOVE_URL": url,
+                "TEST_RUNNER_MOONFIN_IPHONE_PLAYLIST_MOVE_USER": username,
+                "TEST_RUNNER_MOONFIN_IPHONE_PLAYLIST_MOVE_PASSWORD": password,
+                "TEST_RUNNER_MOONFIN_IPHONE_PLAYLIST_MOVE_KEY": relay.fixture_key,
+                "TEST_RUNNER_MOONFIN_IPHONE_PLAYLIST_MOVE_STOCK": env["TEST_RUNNER_MOONFIN_TV_PLAYLIST_MOVE_STOCK"],
+            })
         try:
             subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()), "-jobs", "3",
                 "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                *("-only-testing:" + test for test in TESTS), "-resultBundlePath", str(args.result_bundle.resolve()),
+                *("-only-testing:" + test for test in tests), "-resultBundlePath", str(args.result_bundle.resolve()),
             ], check=True, env=env)
             summary = json.loads(subprocess.check_output([
                 "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
             ]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(TESTS), 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
         finally:
             relay.shutdown()
             thread.join()
@@ -199,13 +211,14 @@ def run(root, address, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--iphone", action="store_true", help="Verify iPhone Details and Edit on the same stock fixture.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     if args.result_bundle.exists():
         parser.error("Use a fresh result bundle.")
-    with TemporaryDirectory(prefix="stock-tvos-playlist-move-") as temporary:
+    with TemporaryDirectory(prefix="stock-playlist-move-") as temporary:
         root = Path(temporary)
         for name in ("media", "config", "cache"):
             (root / name).mkdir()
@@ -216,6 +229,7 @@ def main():
             "--mount", f"type=bind,source={root / 'cache'},target=/cache",
             "ghcr.io/jellyfin/jellyfin:12.4",
         ], text=True).strip()
+        print("Dedicated stock playlist move container " + container, flush=True)
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             run(root, address, args)

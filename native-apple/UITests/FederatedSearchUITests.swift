@@ -1904,6 +1904,158 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneMovesOnlyTheExactOwnedPlaylistOccurrence() async throws {
+        struct Stock: Decodable {
+            let target: [String]
+            let stale: [String]
+            let repeated: [String]
+            let restricted: [String]
+        }
+        struct Receipt: Decodable {
+            struct Move: Decodable {
+                let index: Int
+                let entry: String
+                let status: Int
+                let authorized: Bool
+                let order: [[String]]
+            }
+            let moves: [Move]
+            let staleChanged: Bool
+            let unexpectedWrites: [String]
+            let playbackRequests: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_IPHONE_PLAYLIST_MOVE_"
+        guard let origin = environment[prefix + "URL"], let url = URL(string: origin), url.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let username = environment[prefix + "USER"],
+              let password = environment[prefix + "PASSWORD"], let raw = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Run the disposable stock iPhone playlist movement fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        defer { app.terminate() }
+        let playlists = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)",
+                                                          "Playlists", "catalog.library.")).firstMatch
+        scrollTo(playlists, in: app)
+        tap(playlists)
+        let directory = app.navigationBars["Playlists"]
+        let details = app.navigationBars["Details"]
+        let more = app.buttons["detail.moreActions"].firstMatch
+        let up = app.buttons["Move Up"].firstMatch
+        let down = app.buttons["Move Down"].firstMatch
+        func detailsRow(_ entry: String) -> XCUIElement {
+            app.buttons["detail.playlist.entry.actions." + entry].firstMatch
+        }
+        func editorRow(_ index: Int, _ entry: String) -> XCUIElement {
+            app.buttons["library-list.edit.row.\(index).\(entry)"].firstMatch
+        }
+        func rowTitle(_ index: Int) -> XCUIElement {
+            app.buttons["detail.playlist.track.\(index)"].firstMatch
+        }
+        func openDetails(_ name: String) {
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+            let entry = app.buttons[name].firstMatch
+            scrollTo(entry, in: app)
+            tap(entry)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openEditor(_ name: String) {
+            scrollTo(more, in: app)
+            tap(more)
+            tap(app.buttons["Edit Playlist"].firstMatch)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func closeEditor(_ name: String) {
+            tap(app.navigationBars[name].buttons["Done"].firstMatch)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func returnToDirectory() {
+            tap(details.buttons["BackButton"])
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openRow(_ row: XCUIElement) {
+            scrollTo(row, in: app)
+            tap(row)
+        }
+        func dismissMenu(on bar: XCUIElement, action: XCUIElement) {
+            bar.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.5)).tap()
+            XCTAssertTrue(action.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+
+        let stale = "Changed Queue"
+        openDetails(stale)
+        openEditor(stale)
+        openRow(editorRow(0, stock.stale[0]))
+        XCTAssertTrue(down.waitForExistence(timeout: 8) && down.isEnabled, app.debugDescription)
+        let changed = try await control("change-order")
+        XCTAssertTrue(changed.staleChanged && changed.moves.isEmpty)
+        tap(down)
+        XCTAssertTrue(app.buttons["Refresh"].waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await control()
+        XCTAssertTrue(refused.moves.isEmpty && refused.unexpectedWrites.isEmpty)
+        closeEditor(stale)
+        returnToDirectory()
+
+        let target = "Evening Queue"
+        let entry = stock.target[2]
+        openDetails(target)
+        openRow(detailsRow(entry))
+        XCTAssertTrue(up.waitForExistence(timeout: 8) && up.isEnabled, app.debugDescription)
+        dismissMenu(on: details, action: up)
+        let cancelled = try await control()
+        XCTAssertTrue(cancelled.moves.isEmpty)
+        openRow(detailsRow(entry))
+        tap(up)
+        XCTAssertTrue(rowTitle(1).wait(for: \.label, toEqual: "Twice Featured", timeout: 8), app.debugDescription)
+        XCTAssertEqual(rowTitle(2).label, "Between Features")
+        let raised = try await control()
+        XCTAssertEqual(raised.moves.map(\.index), [1])
+        XCTAssertEqual(raised.moves.first?.order.map { $0[1] }, [stock.target[0], entry, stock.target[1]])
+
+        openEditor(target)
+        openRow(editorRow(1, entry))
+        XCTAssertTrue(down.waitForExistence(timeout: 8) && down.isEnabled, app.debugDescription)
+        tap(down)
+        XCTAssertTrue(editorRow(2, entry).waitForExistence(timeout: 8), app.debugDescription)
+        closeEditor(target)
+        XCTAssertTrue(rowTitle(1).wait(for: \.label, toEqual: "Between Features", timeout: 8), app.debugDescription)
+        returnToDirectory()
+
+        let duplicate = "Repeated Media Queue"
+        openDetails(duplicate)
+        XCTAssertTrue(rowTitle(2).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(stock.repeated[0], stock.repeated[2])
+        XCTAssertFalse(detailsRow(stock.repeated[2]).exists)
+        openEditor(duplicate)
+        openRow(editorRow(2, stock.repeated[2]))
+        XCTAssertTrue(up.waitForExistence(timeout: 8) && !up.isEnabled, app.debugDescription)
+        dismissMenu(on: app.navigationBars[duplicate], action: up)
+        closeEditor(duplicate)
+        returnToDirectory()
+
+        openDetails("Restricted Queue")
+        openRow(detailsRow(stock.restricted[1]))
+        XCTAssertTrue(up.waitForExistence(timeout: 8) && !up.isEnabled, app.debugDescription)
+        dismissMenu(on: details, action: up)
+        returnToDirectory()
+        let final = try await control()
+        XCTAssertEqual(final.moves.map(\.index), [1, 2])
+        XCTAssertEqual(final.moves.last?.order.map { $0[1] }, stock.target)
+        XCTAssertTrue(final.moves.allSatisfy { $0.entry == entry && $0.status == 204 && $0.authorized })
+        XCTAssertTrue(final.unexpectedWrites.isEmpty && final.playbackRequests == 0)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneRenamesOnlyTheOwnedPrivatePlaylist() async throws {
         struct Receipt: Decodable {
             struct Write: Decodable { let name: String; let status: Int; let authorized: Bool }
