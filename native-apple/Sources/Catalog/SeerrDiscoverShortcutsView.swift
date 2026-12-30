@@ -102,13 +102,34 @@ private struct SeerrShortcutBrowseView: View {
 
     @State private var options = SeerrBrowseOptions()
     @State private var showsFilters = false
+    @State private var resultFilter = SeerrBrowseResultFilter()
+
+    private struct BrowseIdentity: Hashable {
+        let options: SeerrBrowseOptions
+        let resultFilter: SeerrBrowseResultFilter?
+    }
+
+    private var supportsResultFilters: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone && navigation.client.server.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
 
     var body: some View {
+        let filter = supportsResultFilters ? resultFilter : nil
         SeerrPagedTitlesView(title: String(localized: title), navigation: navigation, kind: kind,
-                            moreIdentifier: "seerr.discovery.shortcut.more", isCurrent: isCurrent) { page in
+                            moreIdentifier: "seerr.discovery.shortcut.more", browseResultFilter: filter,
+                            isCurrent: isCurrent) { page in
             .browse(kind: kind, options: options, page: page)
         }
-        .id(options)
+        .id(BrowseIdentity(options: options, resultFilter: filter))
+        #if os(iOS)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if supportsResultFilters, isCurrent() { resultFilterControls }
+        }
+        #endif
         .toolbar {
             if isCurrent() {
                 ToolbarItem {
@@ -125,4 +146,36 @@ private struct SeerrShortcutBrowseView: View {
             }
         }
     }
+
+    #if os(iOS)
+    private var resultFilterControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Picker("Availability", selection: $resultFilter.availability) {
+                ForEach(SeerrBrowseResultFilter.Availability.allCases, id: \.self) { option in
+                    Text(option.title).tag(option)
+                }
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("seerr.discovery.shortcut.availability")
+            HStack {
+                Picker("Title Starts With", selection: $resultFilter.initial) {
+                    Text("Any").tag("")
+                    ForEach(LibraryAlphabet.letters, id: \.self) { letter in
+                        Text(letter).tag(letter)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("seerr.discovery.shortcut.initial")
+                Spacer()
+                if resultFilter.isActive {
+                    Button("Reset", action: { resultFilter = SeerrBrowseResultFilter() })
+                        .accessibilityIdentifier("seerr.discovery.shortcut.resetResults")
+                }
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+    #endif
 }

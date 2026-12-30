@@ -125,6 +125,7 @@ struct SeerrPagedTitlesView: View {
     let moreIdentifier: String
     var initialPage: SeerrPage? = nil
     var excludesAvailable = false
+    var browseResultFilter: SeerrBrowseResultFilter? = nil
     var isCurrent: @MainActor () -> Bool = { true }
     let endpoint: (Int) -> SeerrClient.Endpoint
 
@@ -133,10 +134,12 @@ struct SeerrPagedTitlesView: View {
     @State private var started = false
     @State private var loading = false
     @State private var error: String?
+    @State private var browsePageTask: Task<Void, Never>?
 
     private var visibleItems: [SeerrTitle] {
-        SeerrDiscoveryPreferences(data: preferenceData).contentPolicy(accountID: navigation.client.server.session.accountID)
-            .visible(results.items)
+        let allowed = SeerrDiscoveryPreferences(data: preferenceData)
+            .contentPolicy(accountID: navigation.client.server.session.accountID).visible(results.items)
+        return browseResultFilter.map { filter in allowed.filter(filter.permits) } ?? allowed
     }
 
     var body: some View {
@@ -147,9 +150,9 @@ struct SeerrPagedTitlesView: View {
                     ProgressView("Loading Titles")
                 } else if let error {
                     Text(error).foregroundStyle(.secondary)
-                    Button("Try Again") { Task { await load() } }
+                    Button("Try Again", action: requestMore)
                 } else if results.nextPage != nil {
-                    Button("Load More") { Task { await load() } }
+                    Button("Load More", action: requestMore)
                         .accessibilityIdentifier(moreIdentifier)
                 } else if visibleItems.isEmpty {
                     ContentUnavailableView("No Titles", systemImage: "film")
@@ -165,24 +168,41 @@ struct SeerrPagedTitlesView: View {
                     await load()
                 }
             }
+            .onDisappear { browsePageTask?.cancel() }
         } else {
             ContentUnavailableView("Discovery Unavailable", systemImage: "lock")
         }
     }
 
+    private func requestMore() {
+        guard !loading else { return }
+        let task = Task { await load() }
+        if browseResultFilter != nil { browsePageTask = task }
+    }
+
     private func load() async {
-        guard !loading, isCurrent(), let page = results.nextPage else { return }
+        guard !loading, isCurrent(), results.nextPage != nil else { return }
         loading = true
         error = nil
+        let filtered = browseResultFilter?.isActive == true
+        let initialMatches = visibleItems.count
         defer {
             loading = false
             if !Task.isCancelled { started = true }
         }
         do {
-            let response = try await navigation.client.send(endpoint(page), as: SeerrPage.self)
-            try Task.checkCancellation()
-            guard isCurrent() else { return }
-            results.append(response, requestedPage: page, kind: kind, excludesAvailable: excludesAvailable)
+            for _ in 0..<(filtered ? 6 : 1) {
+                guard isCurrent(), let page = results.nextPage else { return }
+                try Task.checkCancellation()
+                let response = try await navigation.client.send(endpoint(page), as: SeerrPage.self)
+                try Task.checkCancellation()
+                guard isCurrent() else { return }
+                if filtered, let reportedPage = response.page, reportedPage != page {
+                    throw MediaServerError.invalidResponse
+                }
+                results.append(response, requestedPage: page, kind: kind, excludesAvailable: excludesAvailable)
+                if response.resultCount == 0 || visibleItems.count - initialMatches >= 10 { break }
+            }
         } catch where !Task.isCancelled && isCurrent() {
             self.error = error.localizedDescription
         } catch {}

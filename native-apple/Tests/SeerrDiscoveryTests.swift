@@ -85,6 +85,25 @@ final class SeerrDiscoveryTests: XCTestCase {
         XCTAssertNil(query(series)["primaryReleaseDateGte"])
     }
 
+    // Flutter SeerrBrowseViewModel ._applyFilter reads main status and the first trimmed UTF-16 value.
+    func testBrowseResultFiltersUseMainAvailabilityAndPinnedTitleInitials() throws {
+        let data = Data(#"{"page":1,"totalPages":2,"results":[{"id":1,"title":" Alpha partial ","mediaInfo":{"status":4}},{"id":2,"title":"7 Film","mediaInfo":{"status":5}},{"id":3,"title":"Alpha Processing","mediaInfo":{"status":3,"status4k":5}},{"id":4,"title":"Étoile","mediaInfo":{"status":2}},{"id":5,"title":"   ","mediaType":"movie","mediaInfo":{"status":5}},{"id":6,"title":"Alpha blocked","mediaInfo":{"status":6}},{"id":7,"title":"Alpha hidden adult","adult":true,"mediaInfo":{"status":5}},{"id":8,"title":"éclair","mediaInfo":{"status":5}}]}"#.utf8)
+        let page = try client().decode(SeerrPage.self, data: data)
+        let catalog = SeerrDiscoverContentPolicy(hidesAdultContent: true).visible(page.media)
+        let all = SeerrBrowseResultFilter()
+        let available = SeerrBrowseResultFilter(availability: .available)
+        let requested = SeerrBrowseResultFilter(availability: .requested)
+        XCTAssertFalse(all.isActive)
+        XCTAssertTrue(available.isActive)
+        XCTAssertEqual(catalog.filter(available.permits).map(\.tmdbID), [1, 2, 5, 8])
+        XCTAssertEqual(catalog.filter(requested.permits).map(\.tmdbID), [3, 4])
+        XCTAssertEqual(catalog.filter(SeerrBrowseResultFilter(initial: "#").permits).map(\.tmdbID), [2, 4])
+        XCTAssertEqual(catalog.filter(SeerrBrowseResultFilter(availability: .available, initial: "E").permits)
+            .map(\.tmdbID), [8])
+        XCTAssertEqual(catalog.filter(SeerrBrowseResultFilter(availability: .requested, initial: "A").permits)
+            .map(\.tmdbID), [3])
+    }
+
     func testUpcomingAndFilterDefinitionsUseTheirOwnProviderRoutes() throws {
         XCTAssertEqual(try client().request(.upcoming(kind: .movie, page: 1)).url?.path,
                        "/proxy/Moonfin/Seerr/Api/discover/movies/upcoming")

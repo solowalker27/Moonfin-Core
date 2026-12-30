@@ -76,6 +76,7 @@ def issue(identifier, owner, status, kind, title, message):
 class Fixture(BaseHTTPRequestHandler):
     discover_shelves = False
     shortcuts = False
+    browse_result_filters = False
     owned_issue_status = False
     issues = {
         81: issue(81, "viewer", 1, "movie", "Exact Film Issue", "Originally reported picture judder."),
@@ -260,6 +261,12 @@ class Fixture(BaseHTTPRequestHandler):
             self.respond({"id": 955, "title": "Exact Category Movie Details"})
         elif self.category_shelves and path == ROOT + "/tv/951":
             self.respond({"id": 951, "name": "Exact Category Series Details"})
+        elif self.browse_result_filters and path in (ROOT + "/discover/movies", ROOT + "/discover/tv"):
+            self.browse_result_filter_page(path.removeprefix(ROOT), parse_qs(url.query))
+        elif self.browse_result_filters and path == ROOT + "/movie/914":
+            self.respond({"id": 914, "title": "Exact Filtered Movie Details", "mediaInfo": {"status": 4}})
+        elif self.browse_result_filters and path == ROOT + "/tv/914":
+            self.respond({"id": 914, "name": "Exact Filtered Series Details", "mediaInfo": {"status": 5}})
         elif self.shortcuts and path in (ROOT + "/discover/movies", ROOT + "/discover/tv"):
             self.shortcut_browse(path.removeprefix(ROOT), parse_qs(url.query))
         elif self.shortcuts and path == ROOT + "/genres/movie":
@@ -393,6 +400,54 @@ class Fixture(BaseHTTPRequestHandler):
             break
         self.respond({}, 422)
 
+    def browse_result_filter_page(self, path, query):
+        raw_page = query.get("page", [])
+        if raw_page == ["1"] and len(query) == 1:
+            # The built-in shelf previews are outside this typed Browse scenario.
+            self.respond({"page": 1, "totalPages": 1, "results": []})
+            return
+        if len(raw_page) != 1 or not raw_page[0].isdigit():
+            self.respond({}, 422)
+            return
+        page = int(raw_page[0])
+        if path.endswith("/movies"):
+            allowed = {"page": raw_page, "sortBy": ["popularity.desc"]}
+            if query.get("genre") == ["18"]:
+                allowed["genre"] = ["18"]
+            if query != allowed or not 1 <= page <= 8:
+                self.respond({}, 422)
+                return
+            titles = {
+                1: [
+                    {"id": 910, "title": "Beta Pending Film", "mediaInfo": {"status": 2}},
+                    {"id": 911, "title": " Alpha Processing Film ", "mediaInfo": {"status": 3, "status4k": 5}},
+                    {"id": 912, "title": "4K Only Film", "mediaInfo": {"status": 1, "status4k": 5}},
+                ],
+                2: [{"id": 913, "title": "Hidden Fixture Film", "adult": True, "mediaInfo": {"status": 5}}],
+                3: [{"id": 918, "title": "Blocklisted Fixture Film", "mediaInfo": {"status": 6}}],
+                4: [{"id": 914, "name": "Wrong Kind Film Page", "mediaType": "tv", "mediaInfo": {"status": 5}}],
+                5: [{"id": 919, "title": "Waiting Film", "mediaInfo": {"status": 1}}],
+                6: [{"id": 910, "title": "Duplicate Pending Film", "mediaInfo": {"status": 2}}],
+                7: [
+                    {"id": 914, "title": "Alpha Partially Available Film", "mediaInfo": {"status": 4}},
+                    {"id": 915, "title": "7 Current Film", "mediaInfo": {"status": 5}},
+                ],
+                8: [
+                    {"id": 914, "title": "Duplicate Late Film", "mediaInfo": {"status": 4}},
+                    {"id": 916, "title": "Alpha Classic Film", "mediaInfo": {"status": 5}},
+                ],
+            }
+            self.respond({"page": page, "totalPages": 8, "results": titles[page]})
+            return
+        if query != {"page": raw_page, "sortBy": ["popularity.desc"]} or page not in (1, 2):
+            self.respond({}, 422)
+            return
+        series = [{"id": 920, "name": "Alpha Available Series", "mediaInfo": {"status": 5}}] if page == 1 else [
+            {"id": 914, "name": "7 Current Series", "mediaInfo": {"status": 5}},
+            {"id": 921, "name": "7 Requested Series", "mediaInfo": {"status": 2}},
+        ]
+        self.respond({"page": page, "totalPages": 2, "results": series})
+
     def shortcut_browse(self, path, query):
         page = query.get("page")
         if query == {"page": ["1"]}:
@@ -453,14 +508,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--discover-shelves", action="store_true")
     parser.add_argument("--discover-shortcuts", action="store_true")
+    parser.add_argument("--browse-result-filters", action="store_true")
     parser.add_argument("--owned-issue-status", action="store_true")
     parser.add_argument("--popular-upcoming-shelves", action="store_true")
     parser.add_argument("--category-shelves", action="store_true")
     parser.add_argument("--inline-managed-shelves", action="store_true")
     args = parser.parse_args()
     Fixture.discover_shelves = (args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
-                                or args.inline_managed_shelves or args.discover_shortcuts)
-    Fixture.shortcuts = args.discover_shortcuts
+                                or args.inline_managed_shelves or args.discover_shortcuts or args.browse_result_filters)
+    Fixture.shortcuts = args.discover_shortcuts or args.browse_result_filters
+    Fixture.browse_result_filters = args.browse_result_filters
     Fixture.owned_issue_status = args.owned_issue_status
     Fixture.expanded_shelves = args.popular_upcoming_shelves or args.category_shelves or args.inline_managed_shelves
     Fixture.category_shelves = args.category_shelves

@@ -22,6 +22,7 @@ struct SeerrPage: Decodable, Sendable {
     let page: Int?
     let totalPages: Int?
     let media: [SeerrTitle]
+    let resultCount: Int
 
     enum CodingKeys: String, CodingKey { case page, totalPages, results }
 
@@ -29,7 +30,9 @@ struct SeerrPage: Decodable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         page = try values.decodeIfPresent(Int.self, forKey: .page)
         totalPages = try values.decodeIfPresent(Int.self, forKey: .totalPages)
-        media = try values.decodeIfPresent([SeerrTitle].self, forKey: .results)?.filter { $0.kind != nil } ?? []
+        let results = try values.decodeIfPresent([SeerrTitle].self, forKey: .results) ?? []
+        resultCount = results.count
+        media = results.filter { $0.kind != nil }
     }
 }
 

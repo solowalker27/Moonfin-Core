@@ -188,6 +188,108 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
     }
 
     @MainActor
+    func testDiscoverTypedBrowseFiltersContinueAcrossMaskedPagesAndRetainExactDetails() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_BROWSE_RESULT_FILTERS_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the authenticated Discover Browse result filters fixture.")
+        }
+        let fixture = try shortcutsFixture()
+        let app = try openDiscover(username: "viewer")
+        choose("Shelves", in: app)
+        let movieShelf = app.buttons["seerr.discovery.shortcut.movies"]
+        let seriesShelf = app.buttons["seerr.discovery.shortcut.series"]
+        XCTAssertTrue(movieShelf.waitForExistence(timeout: 8))
+        tapVisible(movieShelf, in: app)
+
+        func item(_ kind: String, _ id: Int) -> XCUIElement {
+            app.buttons["seerr.related.item.\(kind):\(id)"]
+        }
+        let availability = app.segmentedControls["seerr.discovery.shortcut.availability"]
+        let initial = app.descendants(matching: .any)["seerr.discovery.shortcut.initial"].firstMatch
+        let more = app.buttons["seerr.discovery.shortcut.more"]
+        func selectStatus(_ rule: String) {
+            XCTAssertTrue(availability.waitForExistence(timeout: 8), app.debugDescription)
+            availability.buttons[rule].tap()
+        }
+        func selectInitial(_ letter: String) {
+            tapVisible(initial, in: app)
+            tapVisible(app.buttons[letter].firstMatch, in: app)
+        }
+        func browseReads(_ receipt: ShelfReceipt, kind: String) -> [ShelfReceipt.Read] {
+            receipt.reads.filter { $0.user == "viewer" && $0.path == "/discover/\(kind)" && $0.query?["sortBy"] != nil }
+        }
+
+        XCTAssertTrue(item("movie", 910).waitForExistence(timeout: 8), app.debugDescription)
+        tapVisible(app.buttons["seerr.discovery.shortcut.filters"], in: app)
+        tapVisible(app.buttons["Genres"].firstMatch, in: app)
+        let drama = app.descendants(matching: .any)["seerr.genre.18"].firstMatch
+        XCTAssertTrue(drama.waitForExistence(timeout: 8), app.debugDescription)
+        drama.switches.firstMatch.tap()
+        tapVisible(app.buttons["seerr.discovery.filters.apply"], in: app)
+        XCTAssertTrue(item("movie", 910).waitForExistence(timeout: 8), app.debugDescription)
+        let start = try await shelfReceipt(fixture)
+
+        selectStatus("Available")
+        XCTAssertTrue(item("movie", 910).waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(more.waitForExistence(timeout: 8), app.debugDescription)
+        let masked = try await shelfReceipt(fixture)
+        let initialScan = Array(browseReads(masked, kind: "movies").dropFirst(browseReads(start, kind: "movies").count))
+        XCTAssertEqual(initialScan.compactMap { $0.query?["page"] }, (1...6).map(String.init))
+        XCTAssertTrue(initialScan.allSatisfy { ($0.query?.keys.sorted() ?? []) == ["genre", "page", "sortBy"]
+            && $0.query?["genre"] == "18" && $0.query?["sortBy"] == "popularity.desc" })
+        tapVisible(more, in: app)
+        XCTAssertTrue(item("movie", 914).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(item("movie", 915).exists)
+        XCTAssertTrue(item("movie", 916).exists)
+        XCTAssertFalse(item("movie", 913).exists)
+        XCTAssertFalse(item("tv", 914).exists)
+        let continued = try await shelfReceipt(fixture)
+        XCTAssertEqual(browseReads(continued, kind: "movies").dropFirst(browseReads(masked, kind: "movies").count)
+            .compactMap { $0.query?["page"] }, ["7", "8"])
+
+        tapVisible(item("movie", 914), in: app)
+        XCTAssertTrue(app.navigationBars["Exact Filtered Movie Details"].waitForExistence(timeout: 8), app.debugDescription)
+        back(in: app)
+        XCTAssertTrue(item("movie", 914).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(availability.buttons["Available"].isSelected)
+        let returned = try await shelfReceipt(fixture)
+        XCTAssertEqual(browseReads(returned, kind: "movies").count, browseReads(continued, kind: "movies").count)
+
+        selectStatus("Requested")
+        XCTAssertTrue(item("movie", 910).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(item("movie", 911).exists)
+        selectInitial("A")
+        XCTAssertTrue(item("movie", 911).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(item("movie", 910).exists)
+        XCTAssertFalse(item("movie", 914).exists)
+        tapVisible(app.buttons["seerr.discovery.shortcut.resetResults"], in: app)
+        XCTAssertTrue(item("movie", 910).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(availability.buttons["All"].isSelected)
+        let cleared = try await shelfReceipt(fixture)
+        XCTAssertEqual(browseReads(cleared, kind: "movies").last?.query?["genre"], "18")
+        back(in: app)
+
+        tapVisible(seriesShelf, in: app)
+        XCTAssertTrue(item("tv", 920).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(availability.buttons["All"].isSelected)
+        selectStatus("Available")
+        selectInitial("#")
+        XCTAssertTrue(item("tv", 914).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(item("tv", 920).exists)
+        XCTAssertFalse(item("movie", 914).exists)
+        tapVisible(item("tv", 914), in: app)
+        XCTAssertTrue(app.navigationBars["Exact Filtered Series Details"].waitForExistence(timeout: 8), app.debugDescription)
+        back(in: app)
+        XCTAssertTrue(item("tv", 914).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(availability.buttons["Available"].isSelected)
+        let final = try await shelfReceipt(fixture)
+        XCTAssertTrue(browseReads(final, kind: "tv").allSatisfy { ($0.query?.keys.sorted() ?? []) == ["page", "sortBy"] })
+        XCTAssertEqual(final.calls("/movie/914", user: "viewer"), 1)
+        XCTAssertEqual(final.calls("/tv/914", user: "viewer"), 1)
+        XCTAssertFalse(final.reads.contains { $0.user != "viewer" && $0.path.hasPrefix("/discover/") })
+        XCTAssertTrue(final.mutations.isEmpty)
+    }
+
+    @MainActor
     func testDiscoverShortcutsRespectIssueAccessAndCanBeHidden() async throws {
         let fixture = try shortcutsFixture()
         let app = try openDiscover(username: "viewer")

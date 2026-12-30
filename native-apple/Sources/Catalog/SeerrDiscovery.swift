@@ -140,6 +140,44 @@ struct SeerrBrowseOptions: Hashable, Sendable {
     }
 }
 
+struct SeerrBrowseResultFilter: Hashable {
+    enum Availability: CaseIterable, Hashable {
+        case all, available, requested
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .all: LocalizedStringResource("All")
+            case .available: LocalizedStringResource("Available")
+            case .requested: LocalizedStringResource("Requested")
+            }
+        }
+
+        func permits(status: Int?) -> Bool {
+            switch self {
+            case .all: true
+            case .available: status == 4 || status == 5
+            case .requested: status == 2 || status == 3
+            }
+        }
+    }
+
+    var availability = Availability.all
+    var initial = ""
+
+    var isActive: Bool { availability != .all || !initial.isEmpty }
+
+    func permits(_ item: SeerrTitle) -> Bool {
+        guard availability.permits(status: item.mediaInfo?.status) else { return false }
+        guard !initial.isEmpty else { return true }
+        let title = (item.title ?? item.seriesName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = title.utf16.first else { return false }
+        // Match the reference's first code unit and ASCII buckets, including # for non-ASCII initials.
+        let upper = UnicodeScalar(first).map { String($0).uppercased() } ?? ""
+        if initial == "#" { return !upper.utf16.contains { (65...90).contains($0) } }
+        return upper == initial
+    }
+}
+
 struct SeerrDiscoveryGenre: Decodable, Identifiable, Sendable {
     let id: Int
     let name: String
