@@ -87,6 +87,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
     var jellyfinExternalSubRip: PlaybackSubtitleTrack?
     var jellyfinMovieWebVTT: PlaybackSubtitleTrack?
     var jellyfinEpisodeWebVTT: PlaybackSubtitleTrack?
+    var jellyfinEpisodeWebVTTAudio: JellyfinMovieNativeAudio?
     var jellyfinMovieEmbeddedText: JellyfinMovieEmbeddedText?
     var jellyfinMovieNativeAudio: JellyfinMovieNativeAudio?
     #if os(iOS) || os(tvOS)
@@ -164,6 +165,7 @@ struct PlaybackTrackSelection: Hashable, Sendable {
         jellyfinExternalSubRip = nil
         jellyfinMovieWebVTT = nil
         jellyfinEpisodeWebVTT = nil
+        jellyfinEpisodeWebVTTAudio = nil
         jellyfinMovieEmbeddedText = nil
         jellyfinMovieNativeAudio = nil
         #if os(iOS) || os(tvOS)
@@ -198,6 +200,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.audioIndex = nil
             selection.plexAudioChoice = nil
             selection.jellyfinMovieNativeAudio = nil
+            selection.jellyfinEpisodeWebVTT = nil
+            selection.jellyfinEpisodeWebVTTAudio = nil
             #if os(iOS) || os(tvOS)
             selection.jellyfinAlternateMovieTracksParentID = nil
             #endif
@@ -208,6 +212,8 @@ struct PlaybackTrackSelection: Hashable, Sendable {
             selection.prefersNativeJellyfinExternalPGS = false
             selection.embeddedJellyfinPGS = nil
             selection.jellyfinMovieEmbeddedText = nil
+            selection.jellyfinEpisodeWebVTT = nil
+            selection.jellyfinEpisodeWebVTTAudio = nil
         }
         if selection.plexEmbeddedSubtitle?.id != selection.subtitles.serverIndex { selection.plexEmbeddedSubtitle = nil }
         if selection.plexSidecarSubtitle?.id != selection.subtitles.serverIndex { selection.plexSidecarSubtitle = nil }

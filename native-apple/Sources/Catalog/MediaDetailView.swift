@@ -1802,13 +1802,20 @@ struct MediaDetailView: View {
                 if current.type == "Episode", let context = primarySeriesSubtitleContext,
                    explicitPrimarySubtitleScope == context.source, context.source.sourceID == choices.sourceID,
                    context.source.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,
-                   details.container == "MP4", trackSelection.audioIndex == nil, choices.audioIndex == nil,
-                   selected.jellyfinSeriesAudioStartup == nil,
+                   details.container == "MP4", selected.jellyfinSeriesAudioStartup == nil,
                    case .track(let index) = choices.subtitles, let sources = current.mediaSources, sources.count == 1,
                    let source = sources.first, source.id == context.source.sourceID,
                    details.tracks.filter({ $0.id == index }).count == 1,
-                   let tracks = source.subtitleStreams?.tracks.filter({ $0.id == index }), tracks.count == 1 {
-                    choices.jellyfinEpisodeWebVTT = tracks.first.flatMap { $0.isJellyfinExternalWebVTT ? $0 : nil }
+                   let tracks = source.subtitleStreams?.tracks.filter({ $0.id == index }), tracks.count == 1,
+                   let webVTT = tracks.first, webVTT.isJellyfinExternalWebVTT {
+                    if let audioIndex = trackSelection.audioIndex, choices.audioIndex == audioIndex,
+                       explicitSeriesAudioScope == context.source,
+                       let audio = source.mediaInformation?.tracks.filter({ $0.id == audioIndex }), audio.count == 1 {
+                        choices.jellyfinEpisodeWebVTTAudio = audio.first.flatMap(JellyfinMovieNativeAudio.init)
+                    }
+                    if trackSelection.audioIndex == nil || choices.jellyfinEpisodeWebVTTAudio != nil {
+                        choices.jellyfinEpisodeWebVTT = webVTT
+                    }
                 }
                 #endif
                 #if os(iOS) || os(tvOS)

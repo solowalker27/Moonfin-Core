@@ -13022,11 +13022,18 @@ final class PlaybackInformationUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneEpisodeDetailsAACAndWebVTTUseExactSource() async throws {
+        for mode in DetailsSidecarMode.allCases {
+            try await verifyStockJellyfinIPhoneDetailsSidecar(mode, webVTT: true, episode: true, explicitAudio: true)
+        }
+    }
+
     private enum DetailsSidecarMode: Int, CaseIterable { case direct, incompatible, redirect }
 
     @MainActor
     private func verifyStockJellyfinIPhoneDetailsSidecar(_ mode: DetailsSidecarMode, webVTT: Bool = false,
-                                                        episode: Bool = false) async throws {
+                                                        episode: Bool = false, explicitAudio: Bool = false) async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
@@ -13036,9 +13043,12 @@ final class PlaybackInformationUITests: XCTestCase {
             let cue: String
             let startTicks: Int64
             let automaticAudioIndex: Int?
+            let audioIndex: Int?
+            let audioName: String?
         }
         let env = ProcessInfo.processInfo.environment
-        let fixtureKey = episode ? "MOONFIN_IPHONE_EPISODE_EXTERNAL_WEBVTT"
+        let fixtureKey = explicitAudio ? "MOONFIN_IPHONE_EPISODE_AAC_WEBVTT"
+            : episode ? "MOONFIN_IPHONE_EPISODE_EXTERNAL_WEBVTT"
             : webVTT ? "MOONFIN_IPHONE_MOVIE_EXTERNAL_WEBVTT" : "MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"
         guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let viewer = env["MOONFIN_BROWSE_SEARCH_USER"],
@@ -13050,6 +13060,7 @@ final class PlaybackInformationUITests: XCTestCase {
         continueAfterFailure = false
         XCTAssertEqual(movies.count, 3)
         let movie = movies[mode.rawValue]
+        let requestedAudioIndex = explicitAudio ? try XCTUnwrap(movie.audioIndex) : nil
         let app = XCUIApplication()
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
@@ -13077,6 +13088,18 @@ final class PlaybackInformationUITests: XCTestCase {
         openStockResultFromSearch(movie.title, item: movie.item, in: app)
         let subtitles = app.buttons["detail.subtitles"].firstMatch
         let audio = app.buttons["detail.audio"].firstMatch
+        if explicitAudio {
+            let audioName = try XCTUnwrap(movie.audioName)
+            for _ in 0..<5 where !audio.isHittable { app.swipeUp() }
+            XCTAssertTrue(audio.isHittable, app.debugDescription)
+            audio.tap()
+            let trackPicker = app.navigationBars["Audio Track"].firstMatch
+            XCTAssertTrue(trackPicker.waitForExistence(timeout: 6), app.debugDescription)
+            let selectedAudio = app.buttons[audioName].firstMatch
+            XCTAssertTrue(selectedAudio.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+            selectedAudio.tap()
+            XCTAssertTrue(trackPicker.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
         for _ in 0..<5 where !subtitles.isHittable { app.swipeUp() }
         XCTAssertTrue(subtitles.isHittable, app.debugDescription)
         subtitles.tap()
@@ -13089,7 +13112,7 @@ final class PlaybackInformationUITests: XCTestCase {
         row.tap()
         XCTAssertTrue(picker.waitForNonExistence(timeout: 6))
         XCTAssertEqual(subtitles.value as? String, movie.captionName)
-        XCTAssertEqual(audio.value as? String, "Automatic")
+        XCTAssertEqual(audio.value as? String, explicitAudio ? movie.audioName : "Automatic")
         let beforePlay = try await reports()
         XCTAssertTrue(beforePlay.allSatisfy { webVTT && $0.event == "webvttApproval" })
 
@@ -13114,8 +13137,19 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(failure.buttons["Try Server Transcoding"].exists)
             let refused = try await reports()
             try verifiesWebVTTApproval(refused)
-            XCTAssertEqual(refused.filter { $0.event != "webvttApproval" }.map(\.event), ["negotiate", "subtitle"])
-            let read = try XCTUnwrap(refused.last)
+            let plan = try XCTUnwrap(refused.first { $0.event == "negotiate" })
+            XCTAssertNil(plan.requestedAudioIndex)
+            if explicitAudio {
+                let assetReads = refused.filter { $0.event == "stream" }
+                XCTAssertTrue(assetReads.allSatisfy {
+                    $0.authorized && $0.item == movie.item && $0.source == movie.source && $0.session == plan.session
+                        && [200, 206].contains($0.status)
+                })
+            }
+            XCTAssertEqual(refused.filter {
+                $0.event != "webvttApproval" && (!explicitAudio || $0.event != "stream")
+            }.map(\.event), ["negotiate", "subtitle"])
+            let read = try XCTUnwrap(refused.first { $0.event == "subtitle" })
             XCTAssertEqual(read.status, 302)
             XCTAssertEqual(read.item, movie.item)
             XCTAssertEqual(read.source, movie.source)
@@ -13141,13 +13175,19 @@ final class PlaybackInformationUITests: XCTestCase {
         let negotiations = started.filter { $0.event == "negotiate" }
         if webVTT {
             let automaticAudio = try XCTUnwrap(movie.automaticAudioIndex)
-            XCTAssertTrue(negotiations.allSatisfy { $0.offeredAutomaticAudioIndex == automaticAudio })
+            if explicitAudio {
+                XCTAssertNotEqual(requestedAudioIndex, automaticAudio)
+                XCTAssertEqual(negotiations.first?.offeredAutomaticAudioIndex, automaticAudio)
+            } else {
+                XCTAssertTrue(negotiations.allSatisfy { $0.offeredAutomaticAudioIndex == automaticAudio })
+            }
             XCTAssertEqual(negotiations.first?.reportedContainer?.lowercased(), "mov")
         }
         XCTAssertEqual(negotiations.map(\.allowsDirectPlay), direct ? [true] : [true, false])
         XCTAssertEqual(negotiations.map(\.requestedSubtitleIndex), direct ? [nil] : [nil, movie.track])
+        XCTAssertEqual(negotiations.map(\.requestedAudioIndex), direct ? [nil] : [nil, requestedAudioIndex])
         XCTAssertTrue(negotiations.allSatisfy {
-            $0.item == movie.item && $0.source == movie.source && $0.authorized && $0.requestedAudioIndex == nil
+            $0.item == movie.item && $0.source == movie.source && $0.authorized
         })
         if direct {
             let cue = app.staticTexts["playback.subtitleText"].firstMatch
@@ -13162,18 +13202,27 @@ final class PlaybackInformationUITests: XCTestCase {
         } else {
             let unused = try XCTUnwrap(negotiations.first?.session)
             XCTAssertNotEqual(unused, session)
-            let retired = try XCTUnwrap(started.firstIndex {
-                $0.event == "encoderRelease" && $0.session == unused && $0.status == 204 && $0.authorized
-            })
-            let fallback = try XCTUnwrap(started.firstIndex { $0.event == "negotiate" && $0.allowsDirectPlay == false })
-            XCTAssertLessThan(retired, fallback)
+            if explicitAudio {
+                XCTAssertFalse(started.contains { $0.event == "encoderRelease" || $0.event == "subtitle" })
+                XCTAssertFalse(started.contains { $0.event == "start" && $0.session == unused })
+            } else {
+                let retired = try XCTUnwrap(started.firstIndex {
+                    $0.event == "encoderRelease" && $0.session == unused && $0.status == 204 && $0.authorized
+                })
+                let fallback = try XCTUnwrap(started.firstIndex { $0.event == "negotiate" && $0.allowsDirectPlay == false })
+                XCTAssertLessThan(retired, fallback)
+            }
         }
 
         let closingClock: SubtitleReport
         if direct {
-            let pauseControl = nativeTransport(in: app, paused: false).firstMatch
-            let resumeControl = nativeTransport(in: app, paused: true).firstMatch
-            PlaybackChromeUITests.tapNativeTransport(pauseControl, until: resumeControl, in: app)
+            if explicitAudio {
+                tapIPhonePGSNativeTransport(in: app)
+            } else {
+                let pauseControl = nativeTransport(in: app, paused: false).firstMatch
+                let resumeControl = nativeTransport(in: app, paused: true).firstMatch
+                PlaybackChromeUITests.tapNativeTransport(pauseControl, until: resumeControl, in: app)
+            }
             let paused = try await wait("Native Pause must report the original source.") {
                 $0.contains { $0.event == "progress" && $0.session == session && $0.paused == true }
             }
@@ -13188,8 +13237,11 @@ final class PlaybackInformationUITests: XCTestCase {
                 let activeAudio = app.buttons["playback.audioTracks"].firstMatch
                 if !activeAudio.isHittable { tapPicture(in: app) }
                 XCTAssertTrue(activeAudio.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
-                XCTAssertTrue((activeAudio.value as? String)?.contains("English") == true, app.debugDescription)
-                try captureVisibleSecondaryCue(movie.cue, cue: cue, in: app, named: "iPhone Episode Details exact WebVTT")
+                XCTAssertTrue((activeAudio.value as? String)?.contains(explicitAudio ? "Japanese" : "English") == true,
+                              app.debugDescription)
+                let screenshot = explicitAudio ? "iPhone Episode Details exact Japanese AAC and WebVTT"
+                    : "iPhone Episode Details exact WebVTT"
+                try captureVisibleSecondaryCue(movie.cue, cue: cue, in: app, named: screenshot)
             }
             attach(XCUIScreen.main.screenshot(), named: "Direct Play exact French external \(webVTT ? "WebVTT" : "SubRip") on the original EDL clock")
         } else {
@@ -13218,7 +13270,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(ended.filter { $0.event == "start" }.map(\.session), [session])
         XCTAssertEqual(ended.filter { $0.event == "edl" }.map(\.source), [movie.source])
         XCTAssertEqual(ended.filter { $0.event == "subtitle" }.map(\.subtitleIndex), direct ? [movie.track] : [])
-        XCTAssertEqual(ended.filter { $0.event == "encoderRelease" }.count, direct ? 0 : 2)
+        XCTAssertEqual(ended.filter { $0.event == "encoderRelease" }.count, direct ? 0 : explicitAudio ? 1 : 2)
         func normalized(_ value: String) -> String { value.replacingOccurrences(of: "-", with: "").lowercased() }
         XCTAssertTrue(ended.allSatisfy { $0.authorized && normalized($0.item) == normalized(movie.item)
             && ($0.source == nil || $0.source == movie.source) })
@@ -13227,7 +13279,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(ended.contains { $0.event == "hls" })
         } else {
             XCTAssertTrue(ended.contains { $0.event == "hls" && $0.session == session && $0.status == 200
-                && $0.hlsSubtitleIndex == movie.track && $0.hlsSubtitleMethod?.lowercased() == "encode" })
+                && $0.hlsSubtitleIndex == movie.track && $0.hlsSubtitleMethod?.lowercased() == "encode"
+                && (!explicitAudio || $0.hlsAudioIndex == requestedAudioIndex) })
         }
     }
 

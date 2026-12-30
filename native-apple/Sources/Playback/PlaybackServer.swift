@@ -210,18 +210,19 @@ struct PlaybackServer {
         let movieWebVTT = canonicalJellyfinMovie ? selectedTracks?.nativeJellyfinMovieWebVTT : nil
         let episodeWebVTT = !googleCast && jellyfinBitmapSelection == nil && quality == nil
             && requestedSource == request.mediaSourceID ? request.nativeJellyfinEpisodeWebVTT : nil
-        let nativeSidecar = movieSubRip ?? movieWebVTT ?? episodeWebVTT
+        let nativeSidecar = movieSubRip ?? movieWebVTT ?? episodeWebVTT?.subtitle
         let movieEmbedded = nativeMovie ? selectedTracks?.nativeJellyfinMovieEmbeddedText : nil
         let movieAudio = nativeMovie ? selectedTracks?.nativeJellyfinMovieAudio : nil
+        let nativeAudio = movieAudio ?? episodeWebVTT?.audio
         if alternateJellyfinMovie || movieWebVTT != nil,
            let source = requestedSource, preferringNativeJellyfinSubtitle, !forceTranscoding {
             try await approveJellyfinMovieTracks(movieAudio, sourceID: source, sidecar: nativeSidecar, embedded: movieEmbedded)
         }
         if let episodeWebVTT, let source = requestedSource, preferringNativeJellyfinSubtitle, !forceTranscoding {
-            try await approveJellyfinEpisodeWebVTT(episodeWebVTT, sourceID: source)
+            try await approveJellyfinEpisodeWebVTT(episodeWebVTT.subtitle, audio: episodeWebVTT.audio, sourceID: source)
         }
         let nativeCaptionIndex = nativeSidecar?.id ?? movieEmbedded?.index
-        let verifiesNativeTracks = alternateJellyfinMovie || nativeCaptionIndex != nil || movieAudio != nil
+        let verifiesNativeTracks = alternateJellyfinMovie || nativeCaptionIndex != nil || nativeAudio != nil
         if verifiesNativeTracks, preferringNativeJellyfinSubtitle, !forceTranscoding {
             selectedTracks = nil
         }
@@ -319,7 +320,7 @@ struct PlaybackServer {
         guard let source = candidate else {
             #if os(iOS) || os(tvOS)
             if verifiesNativeTracks {
-                throw nativeCaptionIndex != nil || movieAudio == nil ? JellyfinMovieTrackFailure.subtitleUnavailable : .audioUnavailable
+                throw nativeCaptionIndex != nil || nativeAudio == nil ? JellyfinMovieTrackFailure.subtitleUnavailable : .audioUnavailable
             }
             #endif
             throw PlaybackFailure("The server did not provide the selected media source.")
@@ -368,9 +369,9 @@ struct PlaybackServer {
                 captionMatches = true
             }
             let audioMatches: Bool
-            if let movieAudio {
-                let tracks = source.information.tracks.filter { $0.id == movieAudio.index }
-                audioMatches = tracks.count == 1 && tracks.first.flatMap(JellyfinMovieNativeAudio.init) == movieAudio
+            if let nativeAudio {
+                let tracks = source.information.tracks.filter { $0.id == nativeAudio.index }
+                audioMatches = tracks.count == 1 && tracks.first.flatMap(JellyfinMovieNativeAudio.init) == nativeAudio
             } else {
                 audioMatches = true
             }
@@ -382,7 +383,7 @@ struct PlaybackServer {
                                       usesServerEncoder: usesServerEncoder)
                 let released = await Task { await release(rejected, requiresAcceptedEncoderRelease: true) }.value
                 try Task.checkCancellation()
-                let failure: JellyfinMovieTrackFailure = audioMatches && (nativeCaptionIndex != nil || movieAudio == nil)
+                let failure: JellyfinMovieTrackFailure = audioMatches && (nativeCaptionIndex != nil || nativeAudio == nil)
                     ? .subtitleUnavailable : .audioUnavailable
                 throw released ? failure : JellyfinMovieTrackFailure.unusedEncoder
             }
@@ -1071,7 +1072,8 @@ struct PlaybackServer {
         }
     }
 
-    private func approveJellyfinEpisodeWebVTT(_ track: PlaybackSubtitleTrack, sourceID: String) async throws {
+    private func approveJellyfinEpisodeWebVTT(_ track: PlaybackSubtitleTrack, audio: JellyfinMovieNativeAudio?,
+                                              sourceID: String) async throws {
         let path = baseURL.appending(component: "Users").appending(component: request.userID)
             .appending(component: "Items").appending(component: request.itemID)
         let url = path.appending(queryItems: [URLQueryItem(name: "Fields", value: "MediaSources")])
@@ -1098,6 +1100,12 @@ struct PlaybackServer {
               rows.first?.codec?.caseInsensitiveCompare("WebVTT") == .orderedSame,
               source.subtitleStreams?.tracks.filter({ $0.id == track.id }) == [track] else {
             throw JellyfinMovieTrackFailure.subtitleUnavailable
+        }
+        if let audio {
+            let tracks = source.mediaInformation?.tracks.filter { $0.id == audio.index } ?? []
+            guard tracks.count == 1, tracks.first.flatMap(JellyfinMovieNativeAudio.init) == audio else {
+                throw JellyfinMovieTrackFailure.audioUnavailable
+            }
         }
     }
     #endif

@@ -2889,9 +2889,10 @@ final class NativePlayerSession {
         }
         #if os(iOS) || os(tvOS)
         if let selection = request.trackSelection {
-            let sidecar = selection.nativeJellyfinMovieSidecar ?? request.nativeJellyfinEpisodeWebVTT
+            let episodeWebVTT = request.nativeJellyfinEpisodeWebVTT
+            let sidecar = selection.nativeJellyfinMovieSidecar ?? episodeWebVTT?.subtitle
             let embedded = selection.nativeJellyfinMovieEmbeddedText
-            let audio = selection.nativeJellyfinMovieAudio
+            let audio = selection.nativeJellyfinMovieAudio ?? episodeWebVTT?.audio
             if selection.prefersNativeJellyfinMovieSubtitleOff || sidecar != nil || embedded != nil || audio != nil {
                 return try await prepareJellyfinNativeSelectedTracks(selection, sidecar: sidecar, embedded: embedded,
                                                                      audio: audio, using: server, attempt: attempt)
@@ -2929,7 +2930,9 @@ final class NativePlayerSession {
         #endif
         let allowsAlternateTracks = selection.hasNativeAlternateJellyfinMovieTracks(parentID: request.itemID,
                                                                                       sourceID: request.mediaSourceID)
-        let usesEpisodeWebVTT = request.nativeJellyfinEpisodeWebVTT.map { $0 == sidecar } == true
+        let usesEpisodeWebVTT = request.nativeJellyfinEpisodeWebVTT.map {
+            $0.subtitle == sidecar && $0.audio == audio
+        } == true
         guard request.serverKind == .jellyfin,
               (request.isMovie && !request.isEpisode) || usesEpisodeWebVTT, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
@@ -3513,7 +3516,7 @@ final class NativePlayerSession {
                 if let sidecar = prepared.jellyfinNativeMovieSidecar {
                     selectedExternalSubtitle = sidecar.trackID
                     setExternalSubtitle(sidecar.cues)
-                    if let track = request.nativeJellyfinEpisodeWebVTT, track.id == sidecar.trackID,
+                    if let track = request.nativeJellyfinEpisodeWebVTT?.subtitle, track.id == sidecar.trackID,
                        jellyfinDirectEpisodeWebVTTScope(for: track, in: stream) != nil {
                         verifiedJellyfinDirectEpisodeWebVTT = track
                     }
@@ -3538,11 +3541,15 @@ final class NativePlayerSession {
             }
         }
         if let audio = prepared.jellyfinNativeMovieAudio,
-           prepared.jellyfinNativeMovieEmbeddedText != nil || prepared.jellyfinNativeMovieSidecar != nil,
-           item.currentMediaSelection.selectedMediaOption(in: audio.group) != audio.option {
-            isLoading = false
-            prompt = .playback(String(localized: "The selected audio track is unavailable."), canTranscode: canTranscode)
-            return
+           prepared.jellyfinNativeMovieEmbeddedText != nil || prepared.jellyfinNativeMovieSidecar != nil {
+            guard item.currentMediaSelection.selectedMediaOption(in: audio.group) == audio.option else {
+                isLoading = false
+                prompt = .playback(String(localized: "The selected audio track is unavailable."), canTranscode: canTranscode)
+                return
+            }
+            if request.nativeJellyfinEpisodeWebVTT?.audio?.identity == audio.identity {
+                recordedEpisodeTracks.audio = audio.identity
+            }
         }
         #endif
         if shouldPlay && appliesStartupTracks { player.play() }
