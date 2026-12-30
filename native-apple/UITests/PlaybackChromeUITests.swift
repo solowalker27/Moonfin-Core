@@ -1431,6 +1431,187 @@ final class SyncPlayDiscoveryUITests: XCTestCase {
 
 @MainActor
 final class JellyfinAlbumAccessoryUITests: XCTestCase {
+    func testStockIPhoneJellyfinLyricsStayOpenAcrossTheExactAlbumTrackChange() async throws {
+        struct Receipt: Decodable {
+            struct Track: Decodable {
+                let id: String
+                let title: String
+                let lines: [String]
+            }
+
+            struct Lookup: Decodable {
+                let item: String
+                let status: Int
+                let authorized: Bool
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+            }
+
+            let viewer: String
+            let album: String
+            let albumTitle: String
+            let tracks: [Track]
+            let lookups: [Lookup]
+            let awaitingSuccessorLyrics: Bool
+            let events: [Event]
+            let unexpectedWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var progress: [Event] { events.filter { $0.path == "/Sessions/Playing/Progress" } }
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_IPHONE_LYRICS_URL"], let url = URL(string: address), url.host == "127.0.0.1",
+              let password = environment["MOONFIN_IPHONE_LYRICS_PASSWORD"],
+              let key = environment["MOONFIN_IPHONE_LYRICS_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin iPhone Lyrics fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(releaseSuccessor: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: releaseSuccessor ? "fixture/release-lyrics" : "fixture/state"))
+            if releaseSuccessor { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observe(_ description: String, until predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(25)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let fixture = try await state()
+        XCTAssertEqual(fixture.tracks.count, 2)
+        let first = fixture.tracks[0]
+        let second = fixture.tracks[1]
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tapCenter(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            let frame = element.frame
+            XCTAssertTrue(frame.intersects(app.frame) && !frame.isEmpty, app.debugDescription, file: file, line: line)
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        }
+
+        func selectSearch() {
+            let tab = app.tabBars.buttons["Search"].firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<3 {
+                if tab.isSelected { return }
+                tab.tap()
+                let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tab.isSelected }, object: nil)
+                if XCTWaiter.wait(for: [selected], timeout: 2) == .completed { return }
+            }
+            XCTAssertTrue(tab.isSelected, app.debugDescription)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], fixture.viewer),
+                               (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        app.buttons["login.signIn"].tap()
+        let passwordSheet = app.sheets["Save Password?"]
+        let postponePassword = passwordSheet.buttons["Not Now"]
+        if postponePassword.waitForExistence(timeout: 3) {
+            postponePassword.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), postponePassword.exists { tapCenter(postponePassword) }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].firstMatch.waitForExistence(timeout: 15), app.debugDescription)
+        selectSearch()
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+        search.tap()
+        search.typeText(fixture.albumTitle)
+        let album = app.buttons["catalog.item." + fixture.album].firstMatch
+        tapCenter(album.staticTexts[fixture.albumTitle].firstMatch)
+        let details = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        tapCenter(app.buttons["detail.play-container"].firstMatch)
+        let started = try await observe("The exact first album track starts.") { $0.starts.count == 1 }
+        let firstSession = try XCTUnwrap(started.starts.first?.session)
+        XCTAssertEqual(started.starts.first?.item, first.id)
+
+        let lyricsControl = app.buttons["playback.lyrics"].firstMatch
+        let queueControl = app.buttons["playback.queue"].firstMatch
+        XCTAssertTrue(lyricsControl.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(queueControl.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(lyricsControl.frame.intersects(queueControl.frame), app.debugDescription)
+        tapCenter(lyricsControl)
+        let lyrics = app.navigationBars["Lyrics"].firstMatch
+        XCTAssertTrue(lyrics.waitForExistence(timeout: 8), app.debugDescription)
+        let firstLine = app.buttons[first.lines[0]].firstMatch
+        let seekLine = app.buttons[first.lines[1]].firstMatch
+        XCTAssertTrue(firstLine.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(seekLine.exists, app.debugDescription)
+        XCTAssertTrue(firstLine.isSelected, app.debugDescription)
+        tapCenter(seekLine)
+        _ = try await observe("The timed line seeks the first track’s exact session.") {
+            $0.progress.contains { $0.item == first.id && $0.session == firstSession && ($0.ticks ?? 0) >= 785_000_000 }
+        }
+        XCTAssertTrue(seekLine.wait(for: \.isSelected, toEqual: true, timeout: 4), app.debugDescription)
+
+        let transitioning = try await observe("The next album song starts and requests its own lyrics while the sheet remains open.") {
+            $0.awaitingSuccessorLyrics && $0.starts.count == 2
+        }
+        XCTAssertEqual(transitioning.starts.map(\.item), [first.id, second.id])
+        let secondSession = try XCTUnwrap(transitioning.starts.last?.session)
+        XCTAssertNotEqual(secondSession, firstSession)
+        XCTAssertTrue(lyrics.exists, app.debugDescription)
+        XCTAssertFalse(firstLine.exists || seekLine.exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts[second.lines[0]].exists, app.debugDescription)
+        _ = try await state(releaseSuccessor: true)
+
+        for line in second.lines {
+            XCTAssertTrue(app.staticTexts[line].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.buttons[line].exists, app.debugDescription)
+        }
+        XCTAssertTrue(lyrics.exists, app.debugDescription)
+        XCTAssertFalse(firstLine.exists || seekLine.exists, app.debugDescription)
+        let visible = try await observe("The exact second track’s clock keeps advancing under untimed lyrics.") {
+            $0.progress.contains { $0.item == second.id && $0.session == secondSession && $0.paused == false && ($0.ticks ?? 0) > 0 }
+        }
+        XCTAssertEqual(visible.lookups.map(\.item), [first.id, second.id])
+        XCTAssertTrue(visible.lookups.allSatisfy { $0.authorized && $0.status == 200 })
+        XCTAssertEqual(visible.stops.map(\.session), [firstSession])
+        app.buttons["Done"].firstMatch.tap()
+        XCTAssertTrue(lyrics.waitForNonExistence(timeout: 8), app.debugDescription)
+        tapCenter(app.buttons["playback-close"].firstMatch)
+        let finished = try await observe("The original successor session accepts exactly one explicit Stop.") {
+            $0.stops.count == 2 && $0.stops.last?.status == 204
+        }
+        XCTAssertEqual(finished.stops.map(\.item), [first.id, second.id])
+        XCTAssertEqual(finished.stops.map(\.session), [firstSession, secondSession])
+        XCTAssertEqual(finished.starts.count, 2)
+        XCTAssertTrue(finished.events.allSatisfy { $0.authorized && (200...299).contains($0.status) })
+        XCTAssertTrue(finished.unexpectedWrites.isEmpty)
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
     func testStockStandaloneSongDetailsRetainsOnlyTheExactMusicTrack() async throws {
         struct Receipt: Decodable {
             struct Read: Decodable {

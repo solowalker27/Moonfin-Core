@@ -35,7 +35,7 @@ ALBUM = runpy.run_path(str(SOURCE / "Integration/run-live-jellyfin-iphone-album-
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockArtistPlayAllRetainsExactCreditedTracks"
 SHUFFLE = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockArtistShuffleRetainsEveryCreditedTrack"
 
-def fixture(cleanup):
+def fixture(cleanup, *, prepare_music=None):
     root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="moonfin-stock-artist-tracks-")))
     (root / "config").mkdir()
     (root / "cache").mkdir()
@@ -84,6 +84,9 @@ def fixture(cleanup):
             return items
 
     items = WAIT_FOR(visible, "Stock did not index the ordinary viewer's artist, tracks and separate movie.", timeout=60)
+    if prepare_music is not None:
+        prepare_music(root / "media" / "music")
+        admin.request("/Library/Refresh", "POST")
     return address, admin, viewer, user, password, views, items, info["Version"]
 
 def page(client, user, artist, index, limit):

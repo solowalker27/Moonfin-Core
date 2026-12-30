@@ -133,6 +133,7 @@ struct QueuePlayerView: View {
     @State private var stillWatching = StillWatchingState()
     #if os(iOS)
     @State private var stillWatchingSheetAnswer: Bool?
+    @State private var showsMusicLyrics = false
     #endif
     @State private var showsQueue = false
     @State private var playlistQueueStop: (playbackID: UUID, perform: NativePlayerView.QueueSelectionStop)?
@@ -261,6 +262,54 @@ struct QueuePlayerView: View {
         .task(id: albumBrowsing?.scope.command?.id) {
             if let albumBrowsing { await performAlbumCommand(albumBrowsing) }
         }
+        #if os(iOS)
+        .sheet(isPresented: $showsMusicLyrics) {
+            NavigationStack {
+                if let player = musicLyricsPlayer, let client = PlaybackLyricsClient(playback: player.request) {
+                    let playbackID = queue.playbackID
+                    PlaybackLyricsView(client: client, session: player, insideNavigationStack: true, authorizesPlayback: {
+                        queue.playbackID == playbackID && musicLyricsPlayer === player
+                    })
+                    .id(playbackID)
+                } else {
+                    ProgressView("Loading Lyrics")
+                        .navigationTitle("Lyrics")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Done", systemImage: "xmark") { showsMusicLyrics = false }
+                            }
+                        }
+                }
+            }
+        }
+        .onChange(of: albumBrowsing?.authorizes() == true) { _, authorized in
+            if !authorized { showsMusicLyrics = false }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private var musicLyricsPlayer: NativePlayerSession? {
+        guard !isClosing, authorizesAutomation(), let albumBrowsing,
+              albumBrowsing.authorizes(), !albumBrowsing.isMinimized, albumBrowsing.scope.playbackID == queue.playbackID,
+              let player = albumBrowsing.scope.player, !player.isLoading, !player.isFinished,
+              player.request.id == queue.current.id, player.request.matchesServerSession(albumBrowsing.scope.owner) else { return nil }
+        return player
+    }
+    #endif
+
+    private func musicLyricsAction(for request: PlaybackRequest, playbackID: UUID) -> (() -> Void)? {
+        #if os(iOS)
+        guard let albumBrowsing, albumBrowsing.authorizes(), request.matchesServerSession(albumBrowsing.scope.owner),
+              request.serverKind == .jellyfin, request.isAudio, !request.isAudiobook,
+              request.localURL == nil, !request.isLive else { return nil }
+        return {
+            guard queue.playbackID == playbackID, musicLyricsPlayer != nil else { return }
+            showsMusicLyrics = true
+        }
+        #else
+        return nil
+        #endif
     }
 
     private func albumSelection(_ browsing: AlbumBrowsingPlaybackActions) -> AlbumBrowsing.Selection {
@@ -636,7 +685,8 @@ struct QueuePlayerView: View {
             guard CinemaSkipWindow.canSkip(after: lastCinemaSkip, now: now) else { return false }
             lastCinemaSkip = now
             return true
-        }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing, albumBrowsingPlaybackID: playbackID)
+        }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing, albumBrowsingPlaybackID: playbackID,
+           onOpenMusicLyrics: musicLyricsAction(for: request, playbackID: playbackID))
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {

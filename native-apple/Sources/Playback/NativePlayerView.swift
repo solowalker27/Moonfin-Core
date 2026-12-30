@@ -372,6 +372,7 @@ struct NativePlayerView: View {
     let syncPlayAlbumActions: SyncPlayAlbumActions?
     let albumBrowsing: AlbumBrowsingPlaybackActions?
     let albumBrowsingPlaybackID: UUID?
+    let onOpenMusicLyrics: (() -> Void)?
 
     init(
         request: PlaybackRequest,
@@ -417,7 +418,8 @@ struct NativePlayerView: View {
         reserveCinemaSkip: (() -> Bool)? = nil,
         syncPlayAlbumActions: SyncPlayAlbumActions? = nil,
         albumBrowsing: AlbumBrowsingPlaybackActions? = nil,
-        albumBrowsingPlaybackID: UUID? = nil
+        albumBrowsingPlaybackID: UUID? = nil,
+        onOpenMusicLyrics: (() -> Void)? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -474,6 +476,7 @@ struct NativePlayerView: View {
         self.syncPlayAlbumActions = syncPlayAlbumActions
         self.albumBrowsing = albumBrowsing
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
+        self.onOpenMusicLyrics = onOpenMusicLyrics
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -1068,7 +1071,8 @@ struct NativePlayerView: View {
                 #endif
                 if session.request.isAudio {
                     if let client = PlaybackLyricsClient(playback: session.request) {
-                        PlaybackLyricsButton(client: client, session: session, usesNavigationLink: usesNativeMusicLyrics)
+                        PlaybackLyricsButton(client: client, session: session,
+                                             usesNavigationLink: usesNativeMusicLyrics, open: onOpenMusicLyrics)
                     }
                     if !showsNowPlaying {
                         Text(session.request.title)
@@ -1193,7 +1197,7 @@ struct NativePlayerView: View {
                 #if os(iOS)
                 if controlsLock.isLocked {
                     EmptyView()
-                } else if !session.request.isAudio {
+                } else if !session.request.isAudio || onOpenMusicLyrics != nil {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 8) {
                             leadingActions.fixedSize()

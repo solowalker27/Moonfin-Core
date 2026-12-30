@@ -140,12 +140,15 @@ struct PlaybackLyricsButton: View {
     let client: PlaybackLyricsClient
     let session: NativePlayerSession
     var usesNavigationLink = false
+    var open: (() -> Void)?
     @State private var showing = false
 
     var body: some View {
         let label = Label("Lyrics", systemImage: "quote.bubble")
         Group {
-            if usesNavigationLink {
+            if let open {
+                Button(action: open) { label }
+            } else if usesNavigationLink {
                 NavigationLink {
                     PlaybackLyricsView(client: client, session: session, insideNavigationStack: true)
                 } label: { label }
@@ -162,10 +165,11 @@ struct PlaybackLyricsButton: View {
     }
 }
 
-private struct PlaybackLyricsView: View {
+struct PlaybackLyricsView: View {
     let client: PlaybackLyricsClient
     let session: NativePlayerSession
     var insideNavigationStack = false
+    var authorizesPlayback: () -> Bool = { true }
     @Environment(\.dismiss) private var dismiss
     #if os(tvOS)
     @FocusState private var focusedLyric: Int?
@@ -215,12 +219,14 @@ private struct PlaybackLyricsView: View {
             }
         }
         .task(id: retry) {
+            guard authorizesPlayback() else { return }
             error = nil
             do {
                 let result = try await client.lyrics(for: session.request.itemID)
                 try Task.checkCancellation()
+                guard authorizesPlayback() else { return }
                 lyrics = result
-            } catch where !Task.isCancelled {
+            } catch where !Task.isCancelled && authorizesPlayback() {
                 self.error = error.localizedDescription
             } catch {}
         }
@@ -268,7 +274,10 @@ private struct PlaybackLyricsView: View {
         ForEach(Array(lyrics.lines.enumerated()), id: \.offset) { index, line in
             if lyrics.isSynced, let start = line.start, !line.text.isEmpty {
                 Button {
-                    Task { await session.seekFromNavigation(to: start) }
+                    Task {
+                        guard !Task.isCancelled, authorizesPlayback() else { return }
+                        await session.seekFromNavigation(to: start)
+                    }
                 } label: {
                     lyricLine(line, active: index == active)
                 }
