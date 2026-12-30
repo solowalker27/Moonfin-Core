@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**51 of 80 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**52 of 81 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 8 | 1 | 3 | 2 |
-| iPhone and shared catalog | 15 | 0 | 4 | 1 |
+| iPhone and shared catalog | 15 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 18 | 1 | 3 | 1 |
+| Apple TV | 19 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **51** | **2** | **20** | **7** |
+| **Total** | **52** | **2** | **20** | **7** |
 
-**Active work** covers iPhone playback recovery and Apple TV Discover shelf continuation. The next iPhone Music gap is being audited.
+**Active work** covers iPhone playback recovery and keeping Lyrics open when an album advances. The next iPhone catalog gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -68,6 +68,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover shelf continuation** | Configured iPhone Discover rails load later pages in place and share that snapshot with See All. |
 | Complete | **Artist Shuffle** | iPhone shuffles the exact authorized credited tracks and keeps the chosen order while browsing. |
 | Complete | **Standalone songs while browsing** | iPhone retains the exact authorized Music-library song with native reopening and Stop. |
+| In progress | **Lyrics across song changes** | Keep iPhone Lyrics open during album playback and load the new song’s timed or untimed lyrics. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -107,7 +108,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Artist Play** | Exact credited tracks from Apple TV Artist Details, with the same session in native Now Playing and exact Siri return. |
 | Complete | **Artist Shuffle** | Native Siri Shuffle preserves the exact credited tracks, the same queue while browsing, and return focus. |
 | Complete | **Discover Browse filters** | Native Siri status and alphabet filters, bounded pagination, and exact return for Seerr Movie and TV Show shortcuts. |
-| In progress | **Discover shelf continuation** | Verify native Siri navigation while paging the same configured rail and reopening its exact selected title. |
+| Complete | **Discover shelf continuation** | Configured rails load later pages in place and preserve loaded cards and Siri focus through Details and See All. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Player focus after overlays** | Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -199,7 +200,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering.
-- Configured iPhone Discover shelves continue in place and preserve the loaded cards in See All.
+- Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
 - iPhone Agenda adds and removes reminders directly on eligible release rows.
 - Apple TV Agenda offers Go to Series with exact authorization and Siri return focus.
