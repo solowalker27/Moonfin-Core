@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**106 of 135 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**107 of 136 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 25 | 0 | 3 | 2 |
+| iPhone and shared playback | 25 | 1 | 3 | 2 |
 | iPhone and shared catalog | 35 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 28 | 1 | 3 | 1 |
+| Apple TV | 29 | 0 | 3 | 1 |
 | iPad | 10 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **106** | **2** | **19** | **8** |
+| **Total** | **107** | **2** | **19** | **8** |
 
-**Active work** covers Apple TV Calendar library settings and iPad saved show playback and season management.
+**Active work** covers iPhone Credits Next Up track continuity and iPad saved show playback and season management. The Jellyfin Books series contract is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -50,6 +50,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **WebVTT selected in Episode Details** | Compatible iPhone Jellyfin MP4 episodes Direct Play with selected external WebVTT and Automatic audio, preserving authorized fallback when needed. |
 | Complete | **WebVTT with explicit AAC in Episode Details** | Eligible iPhone Jellyfin episodes Direct Play with the exact AAC and external WebVTT choices and use the selected indices for authorized fallback. |
 | Complete | **SubRip selected in Episode Details** | Compatible iPhone Jellyfin episodes Direct Play with external SubRip and Automatic or eligible explicit AAC, with exact authorized fallback. |
+| In progress | **Selected tracks through Credits Next Up** | Carry the exact external WebVTT caption and independent AAC choice through early Credits Next Up on eligible iPhone Jellyfin Direct Play episodes. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
@@ -153,7 +154,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Search long library filters** | Apple TV searches long Jellyfin Genre and Tag lists with Siri Remote, preserves other filters and restores View Options focus. |
 | Complete | **Import People sort on Apple TV** | Siri Remote can import the exact owned Moonbase TV sort or its inherited Global value for the current viewer. |
 | Complete | **Sort Seerr Requests with Siri** | Apple TV switches between Newest and Last Modified with exact requester, status, paging and Menu focus. |
-| In progress | **Calendar library settings** | Save the viewer’s authorized Jellyfin library selection on Apple TV across Agenda, Countdown and Month. |
+| Complete | **Calendar library settings** | Apple TV saves the viewer’s authorized Jellyfin library selection across Agenda, Countdown and Month, with a restore to All Libraries. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -263,7 +264,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
 - iPhone and iPad Agenda offer inline reminders. Eligible iPhone Countdown episodes open the exact local parent Series.
-- Apple TV Agenda offers Go to Series with exact authorization and Siri return focus.
+- Apple TV Calendar keeps authorized library filters across Agenda, Countdown and Month. Agenda offers Go to Series with exact authorization and Siri return focus.
 
 ### Music and shared playback
 
