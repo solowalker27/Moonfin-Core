@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**53 of 83 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**54 of 83 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 9 | 1 | 3 | 2 |
-| iPhone and shared catalog | 15 | 2 | 4 | 1 |
+| iPhone and shared catalog | 16 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 19 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **53** | **3** | **20** | **7** |
+| **Total** | **54** | **2** | **20** | **7** |
 
-**Active work** covers iPhone WebVTT pre-play, Lyrics across song changes, and Home description and watch-progress preferences.
+**Active work** covers iPhone WebVTT pre-play and Home description and watch-progress preferences.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -70,7 +70,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover shelf continuation** | Configured iPhone Discover rails load later pages in place and share that snapshot with See All. |
 | Complete | **Artist Shuffle** | iPhone shuffles the exact authorized credited tracks and keeps the chosen order while browsing. |
 | Complete | **Standalone songs while browsing** | iPhone retains the exact authorized Music-library song with native reopening and Stop. |
-| In progress | **Lyrics across song changes** | Keep iPhone Lyrics open during album playback and load the new song’s timed or untimed lyrics. |
+| Complete | **Lyrics across song changes** | iPhone Lyrics stays open as a Jellyfin album advances, clears the old lines and shows the current song’s lyrics. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -212,6 +212,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Native iPhone mini-player continues the same album while browsing and in the background.
 - An authorized standalone Jellyfin song keeps playing while browsing on iPhone and Apple TV.
+- iPhone Lyrics stays open through Jellyfin album track changes and displays the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Next and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
