@@ -20,13 +20,19 @@ struct AlbumBrowsingPlaybackActions {
 
 @MainActor @Observable
 final class AlbumBrowsing {
+    enum Next: Equatable {
+        case adjacent(UUID)
+        case repeating(UUID, PlaybackQueue.AlbumRepeatMode)
+        case finishRepeating(PlaybackQueue.AlbumRepeatMode)
+    }
+
     struct Selection: Equatable {
         let playbackID: UUID
-        let nextOccurrence: UUID?
+        let next: Next?
     }
 
     enum Command: Identifiable {
-        case next(id: UUID, playbackID: UUID, occurrence: UUID)
+        case next(id: UUID, playbackID: UUID, target: Next)
         case stop(id: UUID, playbackID: UUID)
 
         var id: UUID {
@@ -64,7 +70,7 @@ final class AlbumBrowsing {
 
     var player: NativePlayerSession? { mounted?.value }
     var playbackID: UUID? { mounted?.playbackID }
-    var nextOccurrence: UUID? { selection?.playbackID == playbackID ? selection?.nextOccurrence : nil }
+    var next: Next? { selection?.playbackID == playbackID ? selection?.next : nil }
 
     func attach(_ player: NativePlayerSession, playbackID: UUID) {
         guard player.request.matchesServerSession(owner) else { return }
@@ -143,9 +149,11 @@ struct QueuePlayerView: View {
     @State private var showsEpisodes = false
     #if os(tvOS)
     @State private var episodeSheetDismissal: AsyncStream<Void>.Continuation?
+    @State private var albumTransportFocus: NativePlayerView.AlbumTransport.FocusRequest?
+    #endif
+    #if os(iOS) || os(tvOS)
     @State private var albumRepeatMode = PlaybackQueue.AlbumRepeatMode.off
     @State private var albumRepeatTransition: Task<Void, Never>?
-    @State private var albumTransportFocus: NativePlayerView.AlbumTransport.FocusRequest?
     #endif
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
     @State private var episodeStop: PlaybackEpisodeStop?
@@ -317,14 +325,43 @@ struct QueuePlayerView: View {
     }
 
     private func albumSelection(_ browsing: AlbumBrowsingPlaybackActions) -> AlbumBrowsing.Selection {
-        let next = queue.adjacentOccurrence(.next).flatMap { occurrence -> UUID? in
-            let request = occurrence.request
-            guard request.matchesServerSession(browsing.scope.owner), request.isAudio, !request.isAudiobook,
-                  !request.isLive, request.localURL == nil else { return nil }
-            return occurrence.id
+        let next: AlbumBrowsing.Next?
+        if queue.didFinishCurrent {
+            next = nil
+        } else {
+            #if os(iOS)
+            if albumRepeatMode != .off, authorizesAlbumTransport(),
+               browsing.scope.playbackID == queue.playbackID, let player = browsing.scope.player,
+               player.offersChapterlessAlbumTransport, !player.player.isExternalPlaybackActive {
+                next = repeatingAlbumAccessoryNext(mode: albumRepeatMode)
+            } else {
+                next = adjacentAlbumAccessoryNext(browsing)
+            }
+            #else
+            next = adjacentAlbumAccessoryNext(browsing)
+            #endif
         }
-        return .init(playbackID: queue.playbackID, nextOccurrence: queue.didFinishCurrent ? nil : next)
+        return .init(playbackID: queue.playbackID, next: next)
     }
+
+    private func adjacentAlbumAccessoryNext(_ browsing: AlbumBrowsingPlaybackActions) -> AlbumBrowsing.Next? {
+        guard !queue.didFinishCurrent, let occurrence = queue.adjacentOccurrence(.next) else { return nil }
+        let request = occurrence.request
+        guard request.matchesServerSession(browsing.scope.owner), request.isAudio, !request.isAudiobook,
+              !request.isLive, request.localURL == nil else { return nil }
+        return .adjacent(occurrence.id)
+    }
+
+    #if os(iOS)
+    private func repeatingAlbumAccessoryNext(mode: PlaybackQueue.AlbumRepeatMode) -> AlbumBrowsing.Next? {
+        guard mode != .off, !queue.didFinishCurrent else { return nil }
+        switch queue.albumManualStep(.next, mode: mode, elapsed: 0) {
+        case .occurrence(let id): return .repeating(id, mode)
+        case .finish: return .finishRepeating(mode)
+        case .restart: return nil
+        }
+    }
+    #endif
 
     private func performAlbumCommand(_ browsing: AlbumBrowsingPlaybackActions) async {
         let scope = browsing.scope
@@ -336,13 +373,31 @@ struct QueuePlayerView: View {
                   queue.playbackID == command.playbackID, scope.playbackID == command.playbackID,
                   scope.player === player, scope.command?.id == command.id,
                   player.request.matchesServerSession(scope.owner) else { return false }
-            if case .next(_, _, let occurrence) = command {
-                return albumSelection(browsing).nextOccurrence == occurrence
+            if case .next(_, _, let target) = command {
+                switch target {
+                case .adjacent:
+                    return adjacentAlbumAccessoryNext(browsing) == target
+                case .repeating(_, let mode), .finishRepeating(let mode):
+                    #if os(iOS)
+                    return authorizesAlbumTransport() && albumRepeatMode == mode && repeatingAlbumAccessoryNext(mode: mode) == target
+                    #else
+                    return false
+                    #endif
+                }
             }
             return true
         }
 
-        guard !Task.isCancelled, isCurrent() else { return }
+        guard !Task.isCancelled, isCurrent(), !isSteppingAlbum, !waitsForAlbumRepeat else { return }
+        if case .next(_, _, let target) = command {
+            guard albumSelection(browsing).next == target else { return }
+            if case .finishRepeating = target {
+                guard let duration = player.navigationDuration else { return }
+                await player.seekFromNavigation(to: duration)
+                return
+            }
+        }
+
         let accepted = await player.confirmJellyfinStopForQueueSelection()
         guard !Task.isCancelled, isCurrent() else { return }
         guard accepted else {
@@ -350,8 +405,14 @@ struct QueuePlayerView: View {
             return
         }
         switch command {
-        case .next(_, _, let occurrence):
+        case .next(_, _, .adjacent(let occurrence)):
             if queue.playAdjacentOccurrence(.next, matching: occurrence) { stillWatching.noteActivity() }
+        case .next(_, _, .repeating(let occurrence, _)):
+            #if os(iOS)
+            if queue.playAlbumOccurrence(occurrence) { stillWatching.noteActivity() }
+            #endif
+        case .next(_, _, .finishRepeating):
+            break
         case .stop:
             close()
         }
@@ -530,7 +591,7 @@ struct QueuePlayerView: View {
     }
 
     private var waitsForAlbumRepeat: Bool {
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         queue.didFinishCurrent && albumRepeatMode != .off
             && finishedStopReport?.playbackID == queue.playbackID
             && finishedStopReport?.report.finishedExactJellyfinMusicDirectPlay == true
@@ -541,11 +602,12 @@ struct QueuePlayerView: View {
     }
 
     private func albumRepeatControl(for playbackID: UUID) -> Binding<PlaybackQueue.AlbumRepeatMode>? {
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         guard authorizesAlbumTransport() else { return nil }
         return Binding(get: { albumRepeatMode }, set: { mode in
             guard queue.playbackID == playbackID, !queue.didFinishCurrent, albumRepeatTransition == nil,
-                  episodeTransition == nil, albumBrowsing?.isMinimized == false, authorizesAlbumTransport() else { return }
+                  episodeTransition == nil, albumBrowsing?.isMinimized == false, albumBrowsing?.scope.command == nil,
+                  authorizesAlbumTransport() else { return }
             albumRepeatMode = mode
         })
         #else
@@ -579,29 +641,19 @@ struct QueuePlayerView: View {
     }
 
     #if os(iOS) || os(tvOS)
-    private var manualAlbumRepeatMode: PlaybackQueue.AlbumRepeatMode {
-        #if os(tvOS)
-        albumRepeatMode
-        #else
-        .off
-        #endif
-    }
-
     private func stepAlbum(_ direction: PlaybackQueue.AdjacentDirection, player: NativePlayerSession, playbackID: UUID) {
         func isCurrent() -> Bool {
             authorizesAlbumTransport() && queue.playbackID == playbackID && !queue.didFinishCurrent
                 && albumBrowsing?.scope.player === player && !playbackStopUnconfirmed
         }
         guard isCurrent(), albumBrowsing?.isMinimized == false, player.offersChapterlessAlbumTransport,
-              episodeTransition == nil, nextUpTransition == nil,
+              episodeTransition == nil, nextUpTransition == nil, albumRepeatTransition == nil, albumBrowsing?.scope.command == nil,
               !showsQueue, !showsEpisodes, !queueSelectionStopRejected, let duration = player.navigationDuration else { return }
-        #if os(tvOS)
-        guard albumRepeatTransition == nil else { return }
-        #else
+        #if os(iOS)
         guard !player.player.isExternalPlaybackActive else { return }
         #endif
 
-        let mode = manualAlbumRepeatMode
+        let mode = albumRepeatMode
         switch queue.albumManualStep(direction, mode: mode, elapsed: player.navigationPosition) {
         case .restart, .finish:
             let destination = direction == .previous ? 0 : duration
@@ -612,7 +664,7 @@ struct QueuePlayerView: View {
         case .occurrence(let occurrence):
             guard player.canConfirmJellyfinStopForQueueSelection else { return }
             confirmQueueSelection(playbackID: playbackID, stop: { await player.confirmJellyfinStopForQueueSelection() },
-                                  stillEligible: { isCurrent() && manualAlbumRepeatMode == mode },
+                                  stillEligible: { isCurrent() && albumRepeatMode == mode },
                                   onRejected: {
                 #if os(tvOS)
                 albumTransportFocus = .init(playbackID: playbackID, direction: direction)
@@ -638,7 +690,7 @@ struct QueuePlayerView: View {
 
     #endif
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     private func completeAlbumRepeat(playbackID: UUID, stopReport: PlaybackFinishReport?) -> Bool {
         let mode = albumRepeatMode
         guard waitsForAlbumRepeat, let stopReport, let target = queue.albumRepeatOccurrence(mode) else { return false }
@@ -726,7 +778,7 @@ struct QueuePlayerView: View {
                 finishedStopReport = stopReport.map { (playbackID, $0) }
                 stillWatching.recordCompletion(isEpisode: request.isEpisode)
                 onFinish(request)
-                #if os(tvOS)
+                #if os(iOS) || os(tvOS)
                 if completeAlbumRepeat(playbackID: playbackID, stopReport: stopReport) { return }
                 #endif
                 if episodeTransition != nil { return }
@@ -1017,7 +1069,7 @@ struct QueuePlayerView: View {
             invalidateTitleFavoriteUpdates()
             episodeTransition?.cancel()
             nextUpTransition?.task.cancel()
-            #if os(tvOS)
+            #if os(iOS) || os(tvOS)
             albumRepeatTransition?.cancel()
             #endif
             episodeBrowser?.close()
@@ -1986,7 +2038,7 @@ struct QueuePlayerView: View {
     private func close() {
         guard !isClosing else { return }
         isClosing = true
-        #if os(tvOS)
+        #if os(iOS) || os(tvOS)
         albumRepeatTransition?.cancel()
         #endif
         invalidateTitleFavoriteUpdates()

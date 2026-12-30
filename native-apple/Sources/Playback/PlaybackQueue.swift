@@ -455,7 +455,7 @@ struct PlaybackQueue {
 
     #endif
 
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     func albumRepeatOccurrence(_ mode: AlbumRepeatMode) -> UUID? {
         albumRepeatIndex(mode).map { items[$0].id }
     }

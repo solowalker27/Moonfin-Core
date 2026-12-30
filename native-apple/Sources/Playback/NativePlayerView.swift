@@ -180,6 +180,14 @@ struct NativePlayerView: View {
         #endif
     }
 
+    private var iPhoneAlbumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? {
+        iPhoneAlbumTrackControls != nil ? albumRepeat : nil
+    }
+
+    private var allowsReplayAfterCompletion: Bool {
+        !session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off
+    }
+
     private var usesNativeAudiobookChapterList: Bool {
         #if os(tvOS)
         let request = session.request
@@ -231,25 +239,6 @@ struct NativePlayerView: View {
         .frame(maxWidth: 760)
         .padding(.bottom, 90)
         .allowsHitTesting(false)
-    }
-
-    private var allowsReplayAfterCompletion: Bool {
-        !session.finishedExactJellyfinMusicDirectPlay || (albumRepeat?.wrappedValue ?? .off) == .off
-    }
-
-    private func tvAlbumRepeatButton(_ mode: Binding<PlaybackQueue.AlbumRepeatMode>) -> some View {
-        let value: LocalizedStringKey
-        let image: String
-        switch mode.wrappedValue {
-        case .off: (value, image) = ("Off", "repeat")
-        case .all: (value, image) = ("All", "repeat.circle.fill")
-        case .one: (value, image) = ("One", "repeat.1")
-        }
-        return Button("Repeat", systemImage: image) { mode.wrappedValue = mode.wrappedValue.next }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.glass)
-            .accessibilityValue(Text(value))
-            .accessibilityIdentifier("playback.music.repeat")
     }
 
     private var canShowTVAlbumTransport: Bool {
@@ -957,11 +946,7 @@ struct NativePlayerView: View {
                 } else {
                     VStack(spacing: 16) {
                         Text(session.request.title).font(.headline)
-                        #if os(tvOS)
                         if allowsReplayAfterCompletion { replayButton }
-                        #else
-                        replayButton
-                        #endif
                     }
                     .padding()
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
@@ -974,7 +959,8 @@ struct NativePlayerView: View {
                                         && !hasCompatibilityPlayback,
                                     canEndCurrentFile: audiobookEndPosition != nil,
                                     audiobookFileStopRejected: audiobookFileStopRejected,
-                                    albumTrackControls: iPhoneAlbumTrackControls)
+                                    albumTrackControls: iPhoneAlbumTrackControls,
+                                    albumRepeat: iPhoneAlbumRepeat)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("playback-screen")
             }
@@ -1192,7 +1178,7 @@ struct NativePlayerView: View {
                     }
                 }
                 if let albumRepeat, showsJellyfinMusicNowPlaying, session.isExactJellyfinMusicDirectPlay {
-                    tvAlbumRepeatButton(albumRepeat)
+                    AlbumRepeatButton(mode: albumRepeat)
                 }
                 #endif
                 if onShowQueue != nil, !usesTVPlaylistQueue {
@@ -2379,9 +2365,7 @@ struct NativePlayerView: View {
 
     private var replayButton: some View {
         Button("Play Again", systemImage: "arrow.counterclockwise") {
-            #if os(tvOS)
             guard allowsReplayAfterCompletion else { return }
-            #endif
             if let onReplay {
                 onReplay()
             } else {

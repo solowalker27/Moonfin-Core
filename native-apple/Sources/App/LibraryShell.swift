@@ -530,7 +530,7 @@ struct MoonfinLibraryShell: View {
             set: { if !$0 { albumInlineMenuPlaybackID = nil } }
         ), titleVisibility: .hidden, presenting: inlineAlbumMenu) { menu in
             Button("Next") { advanceAlbumAccessory(menu.album, player: menu.player) }
-                .disabled(menu.album.nextOccurrence == nil)
+                .disabled(menu.album.next == nil)
             Button("Stop", role: .destructive) { stopAlbumAccessory(menu.album, player: menu.player) }
             Button("Cancel", role: .cancel) {}
         }
@@ -918,7 +918,7 @@ struct MoonfinLibraryShell: View {
 
     #if os(iOS)
     private func albumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) -> some View {
-        IPhoneAlbumAccessory(player: player, hasNext: album.nextOccurrence != nil, pending: album.command != nil,
+        IPhoneAlbumAccessory(player: player, hasNext: album.next != nil, pending: album.command != nil,
                              canControl: { canControlAlbumAccessory(album, player: player) },
             open: {
                 guard authorizesAlbumBrowsing(album), album.player === player, album.isMinimized, album.command == nil else { return }
@@ -945,8 +945,8 @@ struct MoonfinLibraryShell: View {
 
     private func advanceAlbumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) {
         guard canControlAlbumAccessory(album, player: player), let playbackID = album.playbackID,
-              let occurrence = album.nextOccurrence else { return }
-        album.command = .next(id: UUID(), playbackID: playbackID, occurrence: occurrence)
+              let target = album.next else { return }
+        album.command = .next(id: UUID(), playbackID: playbackID, target: target)
     }
 
     private func stopAlbumAccessory(_ album: AlbumBrowsing, player: NativePlayerSession) {

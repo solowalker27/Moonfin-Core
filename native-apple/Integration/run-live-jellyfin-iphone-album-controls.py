@@ -23,6 +23,7 @@ STOP = ACCESSORY["PLAYING"] + "/Stopped"
 VIEWER = "album-controls-viewer"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockAlbumAccessoryShowsExactArtworkAndConfirmsNextAndStop"
 MANUAL_TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneManuallyStepsTheExactOrdinaryAlbumOccurrences"
+REPEAT_TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneRepeatsTheExactOrdinaryAlbumOccurrences"
 
 
 def paint_stock_cover(admin, viewer, viewer_id, album, tracks):
@@ -110,11 +111,16 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--manual", action="store_true")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--manual", action="store_true")
+    scenario.add_argument("--repeat", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
-        admin, address, viewer, viewer_id, password, _, _, _, album, tracks = ACCESSORY["ALBUM"]["stock"](cleanup, VIEWER)
+        selector = REPEAT_TEST if args.repeat else MANUAL_TEST if args.manual else TEST
+        durations = dict(first_track_duration=38, remaining_track_duration=16) if args.repeat else {}
+        admin, address, viewer, viewer_id, password, _, _, _, album, tracks = ACCESSORY["ALBUM"]["stock"](
+            cleanup, VIEWER, **durations)
         cover_tag = paint_stock_cover(admin, viewer, viewer_id, album, tracks)
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), ControlsRelay))
         relay.upstream = urlsplit(address)
@@ -149,7 +155,7 @@ def main():
                 "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()),
                 "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + (MANUAL_TEST if args.manual else TEST),
+                "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + selector,
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")

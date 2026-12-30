@@ -5500,6 +5500,9 @@ final class NativePlayerSession {
         }
         #if os(tvOS)
         finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting && isExactJellyfinMusicDirectPlay
+        #elseif os(iOS)
+        finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting
+            && offersChapterlessAlbumTransport && !player.isExternalPlaybackActive
         #endif
         isFinished = true
         nextUpWindow = .outside

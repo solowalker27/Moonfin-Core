@@ -9,6 +9,7 @@ struct AudioNowPlayingView: View {
     var canEndCurrentFile = false
     var audiobookFileStopRejected = false
     var albumTrackControls: AlbumTrackControls?
+    var albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
 
     struct AlbumTrackControls {
         let isPending: Bool
@@ -60,6 +61,10 @@ struct AudioNowPlayingView: View {
                 }
                 timeline
                 transport
+                if let albumRepeat {
+                    AlbumRepeatButton(mode: albumRepeat)
+                        .disabled(albumTrackControls?.isPending == true)
+                }
                 if session.offersAudiobookControls { additionalControls }
                 #if os(tvOS)
                 quickSavedPlaces
@@ -371,6 +376,25 @@ struct AudioNowPlayingView: View {
         }
     }
     #endif
+}
+
+struct AlbumRepeatButton: View {
+    @Binding var mode: PlaybackQueue.AlbumRepeatMode
+
+    var body: some View {
+        let value: LocalizedStringKey
+        let image: String
+        switch mode {
+        case .off: (value, image) = ("Off", "repeat")
+        case .all: (value, image) = ("All", "repeat.circle.fill")
+        case .one: (value, image) = ("One", "repeat.1")
+        }
+        return Button("Repeat", systemImage: image) { mode = mode.next }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .accessibilityValue(Text(value))
+            .accessibilityIdentifier("playback.music.repeat")
+    }
 }
 
 struct AudioPlaybackCover: View {
