@@ -23,6 +23,8 @@ TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
         "testStockJellyfinPersonFilmographyGroupsAndSortsExactAuthorizedCredits")
 TV_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
            "testStockAppleTVJellyfinCastShowsExactPersonFilmographyAndRestoresCreditFocus")
+PREFERENCE_TEST = ("MoonfinNativeTVTests/LibraryBrowsingPreferencesTests/"
+                   "testPersonSortPersistsByExactJellyfinAccountAndDefaultsWithoutWritingPeers")
 TV_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
            "testSeedAppleTVJellyfinLibraryCardPlaybackViewer")
 PERSON = "Morgan Reference"
@@ -97,7 +99,7 @@ def credited_rows(items, person):
     } for row in items]
 
 
-def prepare(address):
+def prepare(address, *, checks_sort_preference=False):
     administrator = DVR["Jellyfin"](address)
     admin_id = DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     viewer_password = secrets.token_urlsafe(18)
@@ -154,6 +156,12 @@ def prepare(address):
     assert credits["Regular Episode"]["series"] == credits["Beacon Series"]["id"]
     assert credits["Guest Visit Episode"]["series"] not in {None, credits["Beacon Series"]["id"]}
     assert [row["name"] for row in found if row["type"] == "Movie"] == ["Brisk Credits", "Cinder Credits", "Amber Credits"]
+    if checks_sort_preference:
+        other_movies = [row for row in credited_rows(person_items(viewer_client, viewer, other), other)
+                        if row["type"] == "Movie"]
+        assert [(row["name"], row["roles"]) for row in other_movies] == [
+            ("Brisk Credits", ["Other Role"]), ("Cinder Credits", ["Other Role"]), ("Amber Credits", ["Other Role"]),
+        ]
     movie_library, = [row["Id"] for row in folders if row["Name"] == LIBRARIES["films"][0]]
     return {
         "version": administrator.request("/System/Info/Public")["Version"], "viewer": viewer,
@@ -196,7 +204,7 @@ class PersonFilmographyRelay(BROWSE["LibraryRelay"]):
         if "personids" not in query:
             return None
         with self.server.lock:
-            authorized = bool(self.is_viewer(path) and query["personids"] == self.server.person)
+            authorized = bool(self.is_viewer(path) and query["personids"] in self.server.allowed_people)
             if not authorized:
                 self.server.receipt["wrongScope"] += 1
                 return 403
@@ -222,6 +230,8 @@ class PersonFilmographyRelay(BROWSE["LibraryRelay"]):
                     self.server.receipt["detailIDs"].append(detail_id)
                     if detail_id == self.server.person:
                         self.server.receipt["scopeReads"].append("person")
+                    elif detail_id in self.server.allowed_people:
+                        self.server.receipt["scopeReads"].append("other person")
 
     do_DELETE = BROWSE["LibraryRelay"].exchange
     do_PUT = BROWSE["LibraryRelay"].exchange
@@ -235,7 +245,8 @@ def signed_case(upstream, stock, options):
         relay.tokens = set()
         relay.lock = Lock()
         relay.fixture_key = secrets.token_urlsafe(20)
-        relay.requires_person_approval = options.tv
+        relay.allowed_people = {stock["person"], stock["other"]} if options.tv_sort_preference else {stock["person"]}
+        relay.requires_person_approval = options.tv and not options.tv_sort_preference
         relay.released = Event()
         relay.receipt = {"filmography": [], "scopeReads": [], "detailIDs": [], "wrongScope": 0, "writes": [], "playback": []}
         if options.tv:
@@ -257,6 +268,9 @@ def signed_case(upstream, stock, options):
             if options.tv:
                 scheme = "MoonfinNativeTV"
                 tests = [TV_SEED, TV_TEST]
+                if options.tv_sort_preference:
+                    tests.insert(0, PREFERENCE_TEST)
+                    environment["TEST_RUNNER_MOONFIN_TV_PERSON_SORT_PREFERENCE"] = "1"
                 environment.update(
                     TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL=environment["TEST_RUNNER_MOONFIN_PERSON_FILMOGRAPHY_URL"],
                     TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER=USERNAME,
@@ -288,16 +302,19 @@ def main():
     parser.add_argument("device", nargs="?")
     parser.add_argument("--probe", action="store_true")
     parser.add_argument("--tv", action="store_true", help="Exercise the Apple TV Siri Cast and Person workflow.")
+    parser.add_argument("--tv-sort-preference", action="store_true",
+                        help="Exercise the shared Person sort preference across Apple TV visits.")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--derived-data", type=Path)
     options = parser.parse_args()
+    options.tv = options.tv or options.tv_sort_preference
     if not options.probe and not all((options.device, options.result_bundle, options.derived_data)):
         parser.error("Specify a dedicated device and fresh --result-bundle and --derived-data paths.")
     if options.result_bundle and options.result_bundle.exists():
         parser.error("--result-bundle must point to a new .xcresult path.")
     with stock_server() as address:
-        result = prepare(address)
+        result = prepare(address, checks_sort_preference=options.tv_sort_preference)
         print("Stock Jellyfin " + result["version"], flush=True)
         print("Stock Person probe " + json.dumps({"authorized": result["authorized"], "denied": result["denied"]}), flush=True)
         if not options.probe:

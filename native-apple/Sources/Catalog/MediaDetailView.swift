@@ -38,7 +38,7 @@ struct MediaDetailView: View {
     @State private var failedPersonFilmography: PersonFilmographyScope?
     @State private var retryPersonFilmography = 0
     @State private var personCreditType = JellyfinPersonFilmography.Category.movies
-    @State private var personCreditSort = JellyfinPersonFilmography.Order.alphabetical
+    @AppStorage(PersonFilmographySortPreferences.storageKey) private var personCreditSortData = Data()
     #endif
     #if os(tvOS)
     @State private var tvPersonOpenedScope: PersonFilmographyScope?
@@ -2262,15 +2262,33 @@ struct MediaDetailView: View {
         }
     }
 
+    private func personCreditSort(for scope: PersonFilmographyScope) -> PersonFilmographySortPreferences.Order {
+        guard personFilmographyScope == scope else { return .alphabetical }
+        return PersonFilmographySortPreferences(data: personCreditSortData).order(for: scope.session)
+    }
+
+    private func selectPersonCreditSort(_ order: PersonFilmographySortPreferences.Order, scope: PersonFilmographyScope) {
+        guard personFilmographyScope == scope else { return }
+        var preferences = PersonFilmographySortPreferences(data: personCreditSortData)
+        guard order != preferences.order(for: scope.session) else { return }
+        #if os(tvOS)
+        tvReturningPersonCredit = nil
+        #endif
+        preferences.set(order, for: scope.session)
+        personCreditSortData = preferences.data
+    }
+
     @ViewBuilder
     private func personCredits(_ filmography: JellyfinPersonFilmography, scope: PersonFilmographyScope) -> some View {
         let categories = filmography.categories
         if let first = categories.first {
             let category = categories.contains(personCreditType) ? personCreditType : first
-            let credits = filmography.credits(in: category, orderedBy: personCreditSort)
+            let order = personCreditSort(for: scope)
+            let credits = filmography.credits(in: category, orderedBy: order)
             #if os(tvOS)
-            tvPersonCredits(credits, category: category, categories: categories, scope: scope)
+            tvPersonCredits(credits, category: category, categories: categories, order: order, scope: scope)
             #else
+            let sort = Binding(get: { personCreditSort(for: scope) }, set: { selectPersonCreditSort($0, scope: scope) })
             let selection = Binding(
                 get: { category }, set: { personCreditType = $0 }
             )
@@ -2291,8 +2309,8 @@ struct MediaDetailView: View {
                     }
                     Spacer()
                     Menu("Sort By", systemImage: "arrow.up.arrow.down") {
-                        Picker("Sort By", selection: $personCreditSort) {
-                            ForEach(JellyfinPersonFilmography.Order.allCases) { order in
+                        Picker("Sort By", selection: sort) {
+                            ForEach(PersonFilmographySortPreferences.Order.allCases) { order in
                                 Text(order.title).tag(order)
                             }
                         }
@@ -2317,7 +2335,7 @@ struct MediaDetailView: View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollTargetBehavior(.viewAligned)
-                .id(category.rawValue + personCreditSort.rawValue)
+                .id(category.rawValue + order.rawValue)
             }
             #endif
         } else {
@@ -2343,6 +2361,7 @@ struct MediaDetailView: View {
     private func tvPersonCredits(_ credits: [JellyfinPersonFilmography.Credit],
                                  category: JellyfinPersonFilmography.Category,
                                  categories: [JellyfinPersonFilmography.Category],
+                                 order: PersonFilmographySortPreferences.Order,
                                  scope: PersonFilmographyScope) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             HStack {
@@ -2367,23 +2386,21 @@ struct MediaDetailView: View {
                         .accessibilityAddTraits(.isHeader)
                 }
                 Menu {
-                    ForEach(JellyfinPersonFilmography.Order.allCases) { order in
+                    ForEach(PersonFilmographySortPreferences.Order.allCases) { option in
                         Button {
-                            guard personFilmographyScope == scope else { return }
-                            tvReturningPersonCredit = nil
-                            personCreditSort = order
+                            selectPersonCreditSort(option, scope: scope)
                         } label: {
-                            if order == personCreditSort {
-                                Label { Text(order.title) } icon: { Image(systemName: "checkmark") }
+                            if option == order {
+                                Label { Text(option.title) } icon: { Image(systemName: "checkmark") }
                             } else {
-                                Text(order.title)
+                                Text(option.title)
                             }
                         }
                     }
                 } label: {
                     Label("Sort By", systemImage: "arrow.up.arrow.down")
                 }
-                .accessibilityValue(Text(personCreditSort.title))
+                .accessibilityValue(Text(order.title))
                 .accessibilityIdentifier("detail.person.creditSort")
                 .focused($tvPersonFocus, equals: .sort)
             }
@@ -2413,7 +2430,7 @@ struct MediaDetailView: View {
                 .scrollIndicators(.hidden)
                 .scrollTargetBehavior(.viewAligned)
                 .focusSection()
-                .id(category.rawValue + personCreditSort.rawValue)
+                .id(category.rawValue + order.rawValue)
                 .task {
                     guard let returning = tvReturningPersonCredit, returning.scope == scope,
                           returning.category == category, credits.contains(where: { $0.id == returning.creditID }) else { return }
@@ -3464,6 +3481,44 @@ private enum CatalogListActions {
 
 
 #if os(iOS) || os(tvOS)
+struct PersonFilmographySortPreferences {
+    static let storageKey = "jellyfinPersonSortByAccount"
+
+    enum Order: String, CaseIterable, Identifiable {
+        case alphabetical
+        case newestFirst = "releaseDateDesc"
+        case oldestFirst = "releaseDateAsc"
+
+        var id: Self { self }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .alphabetical: LocalizedStringResource("Alphabetical")
+            case .newestFirst: LocalizedStringResource("Release Order (Descending)")
+            case .oldestFirst: LocalizedStringResource("Release Order (Ascending)")
+            }
+        }
+    }
+
+    private var orders: [String: String]
+
+    init(data: Data = Data()) {
+        orders = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(orders)) ?? Data() }
+
+    func order(for session: ServerSession) -> Order {
+        guard session.kind == .jellyfin, !session.userID.isEmpty else { return .alphabetical }
+        return orders[session.accountID].flatMap(Order.init(rawValue:)) ?? .alphabetical
+    }
+
+    mutating func set(_ order: Order, for session: ServerSession) {
+        guard session.kind == .jellyfin, !session.userID.isEmpty else { return }
+        orders[session.accountID] = order.rawValue
+    }
+}
+
 private struct JellyfinPersonFilmography {
     static let itemTypes = ["Movie", "Series", "MusicVideo", "Episode"]
     static let limit = 100
@@ -3479,20 +3534,6 @@ private struct JellyfinPersonFilmography {
             case .series: LocalizedStringResource("Series")
             case .guestAppearances: LocalizedStringResource("Guest Appearances")
             case .musicVideos: LocalizedStringResource("Music Videos")
-            }
-        }
-    }
-
-    enum Order: String, CaseIterable, Identifiable {
-        case alphabetical, newestFirst, oldestFirst
-
-        var id: Self { self }
-
-        var title: LocalizedStringResource {
-            switch self {
-            case .alphabetical: LocalizedStringResource("Alphabetical")
-            case .newestFirst: LocalizedStringResource("Release Order (Descending)")
-            case .oldestFirst: LocalizedStringResource("Release Order (Ascending)")
             }
         }
     }
@@ -3536,7 +3577,7 @@ private struct JellyfinPersonFilmography {
 
     var categories: [Category] { Category.allCases.filter { grouped[$0] != nil } }
 
-    func credits(in category: Category, orderedBy order: Order) -> [Credit] {
+    func credits(in category: Category, orderedBy order: PersonFilmographySortPreferences.Order) -> [Credit] {
         (grouped[category] ?? []).sorted { lhs, rhs in
             if order != .alphabetical {
                 switch (lhs.release, rhs.release) {

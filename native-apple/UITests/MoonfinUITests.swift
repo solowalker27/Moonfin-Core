@@ -1312,6 +1312,7 @@ final class MoonfinUITests: XCTestCase {
         }
         let stock = try JSONDecoder().decode(Stock.self, from: Data(configuration.utf8))
         let titles = Dictionary(uniqueKeysWithValues: stock.authorized.map { ($0.name, $0.id) })
+        let verifiesPreference = env["MOONFIN_TV_PERSON_SORT_PREFERENCE"] == "1"
         let app = XCUIApplication()
         let remote = XCUIRemote.shared
         continueAfterFailure = false
@@ -1345,43 +1346,51 @@ final class MoonfinUITests: XCTestCase {
                           app.debugDescription)
         }
 
-        let home = element("Home", in: app)
-        let libraries = element("Libraries", in: app)
-        XCTAssertTrue(libraries.waitForExistence(timeout: 8))
-        for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
-        if !libraries.hasFocus { remote.press(.right) }
-        expectFocus(libraries)
-        let libraryCell = app.cells["Filmography Movies"].firstMatch
-        let library = element("catalog.library." + stock.library, in: app)
-        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
-        for _ in 0..<8 where !focused(library) && !focused(libraryCell) { remote.press(.down) }
-        XCTAssertTrue(focused(library) || focused(libraryCell), app.debugDescription)
-        remote.press(.select)
-        let origin = app.buttons["catalog.item." + stock.origin].firstMatch
-        XCTAssertTrue(origin.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<8 where !focused(origin) { remote.press(.down) }
-        expectFocus(origin)
-        remote.press(.select)
+        func openOrigin() {
+            let home = element("Home", in: app)
+            let libraries = element("Libraries", in: app)
+            XCTAssertTrue(libraries.waitForExistence(timeout: 8))
+            for _ in 0..<6 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+            if !libraries.hasFocus { remote.press(.right) }
+            expectFocus(libraries)
+            let libraryCell = app.cells["Filmography Movies"].firstMatch
+            let library = element("catalog.library." + stock.library, in: app)
+            if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+            for _ in 0..<8 where !focused(library) && !focused(libraryCell) { remote.press(.down) }
+            XCTAssertTrue(focused(library) || focused(libraryCell), app.debugDescription)
+            remote.press(.select)
+            let origin = app.buttons["catalog.item." + stock.origin].firstMatch
+            XCTAssertTrue(origin.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<8 where !focused(origin) { remote.press(.down) }
+            expectFocus(origin)
+            remote.press(.select)
+        }
+        openOrigin()
         let person = app.buttons["catalog.item." + stock.person].firstMatch
         let other = app.buttons["catalog.item." + stock.other].firstMatch
-        XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
-        for _ in 0..<12 where !focused(person) && !focused(other) { remote.press(.down) }
-        if focused(other) { remote.press(person.frame.midX > other.frame.midX ? .right : .left) }
-        expectFocus(person)
-        remote.press(.select)
+        func openPrimaryPerson() {
+            XCTAssertTrue(person.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<12 where !focused(person) && !focused(other) { remote.press(.down) }
+            if focused(other) { remote.press(person.frame.midX > other.frame.midX ? .right : .left) }
+            expectFocus(person)
+            remote.press(.select)
+        }
+        openPrimaryPerson()
 
-        let retry = app.buttons["Try Again"].firstMatch
-        XCTAssertTrue(retry.waitForExistence(timeout: 8), app.debugDescription)
-        let refused = try await fixture()
-        XCTAssertEqual(refused.refusedPersonReads, 1)
-        XCTAssertTrue(refused.filmography.isEmpty)
-        XCTAssertTrue(refused.scopeReads.isEmpty)
-        XCTAssertFalse(app.staticTexts["Appearances"].exists)
-        XCTAssertFalse(try credit("Amber Credits").exists)
-        _ = try await fixture("release", method: "POST")
-        for _ in 0..<8 where !focused(retry) { remote.press(.down) }
-        expectFocus(retry)
-        remote.press(.select)
+        if !verifiesPreference {
+            let retry = app.buttons["Try Again"].firstMatch
+            XCTAssertTrue(retry.waitForExistence(timeout: 8), app.debugDescription)
+            let refused = try await fixture()
+            XCTAssertEqual(refused.refusedPersonReads, 1)
+            XCTAssertTrue(refused.filmography.isEmpty)
+            XCTAssertTrue(refused.scopeReads.isEmpty)
+            XCTAssertFalse(app.staticTexts["Appearances"].exists)
+            XCTAssertFalse(try credit("Amber Credits").exists)
+            _ = try await fixture("release", method: "POST")
+            for _ in 0..<8 where !focused(retry) { remote.press(.down) }
+            expectFocus(retry)
+            remote.press(.select)
+        }
 
         let categories = ["movies", "series", "guestAppearances", "musicVideos"]
         let categoryButtons = categories.map { app.buttons["detail.person.category." + $0].firstMatch }
@@ -1419,6 +1428,75 @@ final class MoonfinUITests: XCTestCase {
             expectFocus(sort)
         }
 
+        func guestDetailsAndCastBack() throws {
+            activateToolbar(categoryButtons[2])
+            let guest = try credit("Guest Visit Episode")
+            XCTAssertTrue(guest.waitForExistence(timeout: 8))
+            XCTAssertTrue(app.staticTexts["Episode Guest"].exists)
+            XCTAssertFalse(try credit("Regular Episode").exists)
+            for _ in 0..<5 where !focused(guest) { remote.press(.down) }
+            expectFocus(guest)
+            remote.press(.select)
+
+            let guestPlot = app.staticTexts["The exact episode Guest Visit Episode."].firstMatch
+            XCTAssertTrue(guestPlot.waitForExistence(timeout: 8), app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(guestPlot.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(guest)
+            XCTAssertFalse(try credit("Beacon Series").exists)
+            XCTAssertEqual(sort.value as? String, "Release Order (Ascending)")
+            remote.press(.menu)
+            expectFocus(person)
+            XCTAssertFalse(focused(other))
+        }
+
+        if verifiesPreference {
+            let alphabetical = ["Amber Credits", "Brisk Credits", "Cinder Credits"]
+            let ascending = ["Amber Credits", "Cinder Credits", "Brisk Credits"]
+            try order(alphabetical)
+            XCTAssertEqual(sort.value as? String, "Alphabetical")
+            chooseSort("Release Order (Ascending)")
+            try order(ascending)
+            try guestDetailsAndCastBack()
+
+            remote.press(.select)
+            try order(ascending)
+            XCTAssertEqual(sort.value as? String, "Release Order (Ascending)")
+            remote.press(.menu)
+            expectFocus(person)
+
+            remote.press(other.frame.midX < person.frame.midX ? .left : .right)
+            expectFocus(other)
+            remote.press(.select)
+            try order(ascending)
+            XCTAssertTrue(app.staticTexts["Other Role"].exists)
+            XCTAssertFalse(app.staticTexts["Archive Guide"].exists)
+            XCTAssertEqual(sort.value as? String, "Release Order (Ascending)")
+
+            app.terminate()
+            app.launch()
+            openOrigin()
+            openPrimaryPerson()
+            try order(ascending)
+            XCTAssertEqual(sort.value as? String, "Release Order (Ascending)")
+            chooseSort("Alphabetical")
+            try order(alphabetical)
+            XCTAssertEqual(sort.value as? String, "Alphabetical")
+
+            let final = try await fixture()
+            XCTAssertEqual(final.refusedPersonReads, 0)
+            XCTAssertEqual(final.filmography.map { $0.query["personids"] },
+                           [stock.person, stock.person, stock.other, stock.person])
+            XCTAssertTrue(final.filmography.allSatisfy { $0.authorized && $0.status == 200 })
+            XCTAssertEqual(final.scopeReads,
+                           ["person", "filmography", "person", "filmography",
+                            "other person", "filmography", "person", "filmography"])
+            XCTAssertTrue(final.detailIDs.contains(try XCTUnwrap(titles["Guest Visit Episode"])))
+            XCTAssertEqual(final.wrongScope, 0)
+            XCTAssertTrue(final.writes.isEmpty && final.playback.isEmpty)
+            return
+        }
+
         try order(["Amber Credits", "Brisk Credits", "Cinder Credits"])
         XCTAssertTrue(app.staticTexts["Archive Guide"].exists)
         XCTAssertFalse(app.staticTexts["Other Role"].exists)
@@ -1435,25 +1513,7 @@ final class MoonfinUITests: XCTestCase {
         activateToolbar(categoryButtons[3])
         XCTAssertTrue(try credit("Echo Music Video").waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Lead Performer"].exists)
-        activateToolbar(categoryButtons[2])
-        let guest = try credit("Guest Visit Episode")
-        XCTAssertTrue(guest.waitForExistence(timeout: 8))
-        XCTAssertTrue(app.staticTexts["Episode Guest"].exists)
-        XCTAssertFalse(try credit("Regular Episode").exists)
-        for _ in 0..<5 where !focused(guest) { remote.press(.down) }
-        expectFocus(guest)
-        remote.press(.select)
-
-        let guestPlot = app.staticTexts["The exact episode Guest Visit Episode."].firstMatch
-        XCTAssertTrue(guestPlot.waitForExistence(timeout: 8), app.debugDescription)
-        remote.press(.menu)
-        XCTAssertTrue(guestPlot.waitForNonExistence(timeout: 8), app.debugDescription)
-        expectFocus(guest)
-        XCTAssertFalse(try credit("Beacon Series").exists)
-        XCTAssertEqual(sort.value as? String, "Release Order (Ascending)")
-        remote.press(.menu)
-        expectFocus(person)
-        XCTAssertFalse(focused(other))
+        try guestDetailsAndCastBack()
 
         let final = try await fixture()
         let page = try XCTUnwrap(final.filmography.first)

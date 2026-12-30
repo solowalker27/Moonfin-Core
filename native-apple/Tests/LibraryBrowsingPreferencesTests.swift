@@ -3,6 +3,54 @@ import XCTest
 @testable import MoonfinNative
 
 final class LibraryBrowsingPreferencesTests: XCTestCase {
+    func testPersonSortPersistsByExactJellyfinAccountAndDefaultsWithoutWritingPeers() throws {
+        func profile(_ host: String, user: String, kind: ServerKind = .jellyfin,
+                     token: String = "fixture-token") throws -> ServerSession {
+            ServerSession(baseURL: try XCTUnwrap(URL(string: "https://" + host)), serverName: "Fixture",
+                          kind: kind, userID: user, userName: "Viewer", token: token, deviceID: "sim")
+        }
+
+        let owner = try profile("media.example", user: "viewer")
+        let refreshedOwner = try profile("media.example", user: "viewer", token: "refreshed-fixture-token")
+        let peer = try profile("media.example", user: "peer")
+        let otherServer = try profile("other.example", user: "viewer")
+        let otherProvider = try profile("media.example", user: "viewer", kind: .emby)
+        let corrupt = try profile("media.example", user: "corrupt")
+
+        let initial = try JSONEncoder().encode([corrupt.accountID: "unknown-future-order"])
+        var settings = PersonFilmographySortPreferences(data: initial)
+        XCTAssertEqual(settings.order(for: owner), .alphabetical)
+        XCTAssertEqual(settings.order(for: peer), .alphabetical)
+        XCTAssertEqual(settings.order(for: otherServer), .alphabetical)
+        XCTAssertEqual(settings.order(for: otherProvider), .alphabetical)
+        XCTAssertEqual(settings.order(for: corrupt), .alphabetical)
+
+        settings.set(.oldestFirst, for: owner)
+        let ownerOnly = try JSONDecoder().decode([String: String].self, from: settings.data)
+        XCTAssertEqual(ownerOnly, [
+            owner.accountID: "releaseDateAsc", corrupt.accountID: "unknown-future-order",
+        ])
+        XCTAssertEqual(settings.order(for: refreshedOwner), .oldestFirst)
+        XCTAssertEqual(settings.order(for: peer), .alphabetical)
+        XCTAssertEqual(settings.order(for: otherServer), .alphabetical)
+
+        settings.set(.newestFirst, for: peer)
+        settings.set(.newestFirst, for: otherProvider)
+        var reopened = PersonFilmographySortPreferences(data: settings.data)
+        XCTAssertEqual(reopened.order(for: owner), .oldestFirst)
+        XCTAssertEqual(reopened.order(for: peer), .newestFirst)
+        XCTAssertEqual(reopened.order(for: otherServer), .alphabetical)
+        XCTAssertEqual(reopened.order(for: otherProvider), .alphabetical)
+        XCTAssertEqual(reopened.order(for: corrupt), .alphabetical)
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: reopened.data)[peer.accountID],
+                       "releaseDateDesc")
+        reopened.set(.alphabetical, for: owner)
+        let reset = PersonFilmographySortPreferences(data: reopened.data)
+        XCTAssertEqual(reset.order(for: owner), .alphabetical)
+        XCTAssertEqual(reset.order(for: peer), .newestFirst)
+        XCTAssertEqual(PersonFilmographySortPreferences(data: Data([0xff])).order(for: owner), .alphabetical)
+    }
+
     func testCollectionDefaultMigratesLegacyChoicesAndKeepsExplicitOverrides() throws {
         let movies = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "movies", genreID: nil)
         let series = LibraryBrowsingPreferences.Scope(accountID: "owner", libraryID: "series", genreID: nil)
