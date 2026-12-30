@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**90 of 119 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**91 of 119 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 22 | 1 | 3 | 2 |
-| iPhone and shared catalog | 29 | 1 | 3 | 1 |
+| iPhone and shared catalog | 30 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 0 | 3 | 1 |
 | iPad | 5 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **90** | **3** | **19** | **7** |
+| **Total** | **91** | **2** | **19** | **7** |
 
-**Active work** covers local-first iPhone Next Up, Moonbase People sort, and adaptive iPad Search Quick Look.
+**Active work** covers local-first iPhone Next Up and adaptive iPad Search Quick Look. Native Apple TV People sort import is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -85,7 +85,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **People sort across visits** | iPhone and Apple TV retain local Jellyfin People sorting per server and viewer, with Alphabetical as the default. |
 | Complete | **Playlist filters, sort and playback** | iPhone Jellyfin owned playlists sort and filter exact occurrences, which drive Play All, Shuffle and row Play. |
 | Complete | **Private playlist drag** | iPhone Jellyfin Details and Edit offer native drag for fully visible private playlists in original order, with exact single-move verification. |
-| In progress | **People sort with Moonbase** | Import or publish the verified owned Global People sort on iPhone while preserving device overrides. |
+| Complete | **People sort with Moonbase** | iPhone can import or publish the owned Moonbase Global People sort and preserves existing device overrides. |
 | Planned | **Remaining catalog and title actions** | Finish native second-device People sort consumption, reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -239,7 +239,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
-- iPhone and Apple TV Jellyfin People filmography shows typed credits, exact roles and per-viewer local sorting with native return focus.
+- iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone can import and publish Moonbase Global People sort.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
