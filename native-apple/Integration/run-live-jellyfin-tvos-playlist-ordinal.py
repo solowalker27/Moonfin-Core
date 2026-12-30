@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify Siri Remote playback from one exact retained stock Jellyfin playlist occurrence."""
+"""Verify Siri Remote playback from selected or shuffled stock Jellyfin playlist occurrences."""
 
 import argparse
 from contextlib import ExitStack
@@ -20,6 +20,7 @@ ALBUM = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-album-br
 PLAYLIST = ORDINAL["PLAYLIST"]
 SEED = ALBUM["SEED"]
 TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVRetainsTheExactSelectedPlaylistOccurrence"
+SHUFFLE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVShuffleRetainsEveryVerifiedMusicPlaylistOccurrence"
 
 
 class PlaylistOrdinalRelay(ORDINAL["OrdinalRelay"]):
@@ -33,6 +34,7 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--shuffle", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
@@ -88,7 +90,7 @@ def main():
                 "-scheme", "MoonfinNativeTV", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + SEED, "-only-testing:" + TEST,
+                "-only-testing:" + SEED, "-only-testing:" + (SHUFFLE if args.shuffle else TEST),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")

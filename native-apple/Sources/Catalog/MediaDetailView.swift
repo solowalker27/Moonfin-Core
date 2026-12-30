@@ -2030,17 +2030,11 @@ struct MediaDetailView: View {
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
-                guard let entries = try await LibraryListsClient(server: server)
-                    .ownedPrivateMusicPlaylistEntries(in: playlist, whileCurrent: isCurrent) else {
+                guard let entries = try await verifiedMusicPlaylistRows(in: playlist, displayed: displayed, server: server,
+                                                                       whileCurrent: isCurrent) else {
                     throw MediaServerError.invalidResponse
                 }
-                try Task.checkCancellation()
                 guard isCurrent() else { return }
-                guard ContainerPlaybackPlanner.matchesPlaylistRows(entries, displayed: displayed),
-                      ContainerPlaybackPlanner.matchesPlaylistRows(children, displayed: displayed) else {
-                    await load()
-                    throw MediaServerError.invalidResponse
-                }
                 let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: scope.session, profileRevision: scope.profileRevision)
                 let queue = entries.map(catalog.resolved)
                 guard let plan = ContainerPlaybackPlanner.playlistRow(in: shuffles ? queue.shuffled() : queue, at: index,
@@ -2052,6 +2046,24 @@ struct MediaDetailView: View {
                 message = error.localizedDescription
             }
         }
+    }
+    #endif
+
+    #if os(iOS) || os(tvOS)
+    @MainActor
+    private func verifiedMusicPlaylistRows(in playlist: MediaItem, displayed: [MediaItem], server: MediaServer,
+                                           whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem]? {
+        let entries = try await LibraryListsClient(server: server)
+            .ownedPrivateMusicPlaylistEntries(in: playlist, whileCurrent: whileCurrent)
+        try Task.checkCancellation()
+        guard whileCurrent() else { throw CancellationError() }
+        guard let entries else { return nil }
+        guard ContainerPlaybackPlanner.matchesPlaylistRows(entries, displayed: displayed),
+              ContainerPlaybackPlanner.matchesPlaylistRows(children, displayed: displayed) else {
+            await load()
+            throw MediaServerError.invalidResponse
+        }
+        return entries
     }
     #endif
 
@@ -2104,6 +2116,38 @@ struct MediaDetailView: View {
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
+                #if os(tvOS)
+                if shuffle, offersJellyfinTVPlaylistShuffle, let scope = editPlaylistRemovalScope,
+                   let server = catalog.server, server.session == scope.session, syncPlay?.group == nil,
+                   loadedChildren.count > 1, loadedChildren.allSatisfy({
+                       $0.type == "Audio" && !$0.isAudiobook && $0.locationType == "FileSystem"
+                   }) {
+                    @MainActor func shuffleIsCurrent() -> Bool {
+                        editPlaylistRemovalScope == scope && !tvPlaybackIsPresented && syncPlay?.group == nil
+                            && kidsModePolicy.allows(.play) && kidsModePolicy.allows(.shuffle)
+                    }
+                    let owned = approvedPlaylistRename == scope
+                    do {
+                        let entries = try await verifiedMusicPlaylistRows(in: container, displayed: loadedChildren, server: server,
+                                                                          whileCurrent: shuffleIsCurrent)
+                        guard shuffleIsCurrent() else { return }
+                        if let entries {
+                            let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: scope.session, profileRevision: scope.profileRevision)
+                            let queue = entries.map(catalog.resolved).shuffled()
+                            if let plan = ContainerPlaybackPlanner.playlistRow(in: queue, at: 0, musicPlaylistScope: owner) {
+                                onReady(plan)
+                            }
+                            return
+                        }
+                        if owned {
+                            await refreshPlaylistRenameAvailability()
+                            throw MediaServerError.invalidResponse
+                        }
+                    } catch where !shuffleIsCurrent() {
+                        return
+                    }
+                }
+                #endif
                 #if os(iOS) || os(tvOS)
                 #if os(iOS)
                 let supportsMusicPlaylistBrowsing = UIDevice.current.userInterfaceIdiom == .phone
