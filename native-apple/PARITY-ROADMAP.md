@@ -13,7 +13,7 @@ The planning baseline is SwiftUI commit `baf65f62d`. The Flutter functional refe
 | Work now | Status | Next checkpoint |
 | --- | --- | --- |
 | Jellyfin Apple TV Search copy comparison | Catalog workstream. Audit the signed iPhone file and viewer facts in the native Siri chooser. | Verify useful per-copy details and exact focus through delayed or unavailable responses. |
-| Jellyfin iPhone play from a selected music playlist entry | Music workstream. Audit the pinned indexed Play action and the authorized retained playlist queue. | Confirm that a repeated song opens the exact chosen entry with the expected preceding and upcoming tracks. |
+| Jellyfin Apple TV play from a selected music playlist entry | Music workstream. Audit exact Siri row Play and the retained Now Playing queue. | Check the exact duplicate entry and the original session across Menu and reopen. |
 | Jellyfin iPhone selected picture subtitle on HLS Episode steps | Playback workstream. Audit an active exact embedded PGS subtitle through a manual episode change. | Confirm authorized stock picture cues, original EDL, and safe missing or ambiguous matches. |
 | iPad playback controls | Paired focused checks passed on the branch | Maintain targeted checks on affected shared playback code. Run the broad iPad checkpoint in its platform milestone. |
 
@@ -21,6 +21,7 @@ At the start of each slice, add its scope, owner and acceptance checks to the ac
 
 ## Completed slices
 
+- Jellyfin iPhone Play from a selected private music playlist entry, `b393551fe`. One focused signed stock check verified the second occurrence of a repeated song with its exact previous and upcoming entries. A real queue change invalidated the stale action before playback started. Normal tap still opened Details. Browsing and reopening reused the same session, and Stop ended it once. Dedicated resources were retired.
 - Jellyfin iPhone Search copy comparison, `f78700946`. Two focused signed stock checks verified exact per-copy video, audio, file size, and watch state across two ordinary Jellyfin viewers. Series showed only the watch state Jellyfin supplied. A delayed response stayed with its old chooser, revoked access showed Unavailable, and linked confirmation remained explicit. Dedicated resources were retired.
 - Jellyfin Apple TV selected primary SubRip on manual HLS episode steps, `291dfaaf9`. Two focused signed stock checks verified visible reindexed captions in both directions, exact audible AAC and EDL, and old Stop and encoder release before the successor. An ambiguous track stayed Off with no sidecar read. Native Close restored Play focus. Dedicated resources were retired.
 
