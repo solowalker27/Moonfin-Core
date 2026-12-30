@@ -16213,6 +16213,193 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertEqual(reopened.wrongViewer, 0)
     }
 
+    // Pinned long Jellyfin filter groups provide local accent-insensitive search over authorized facets.
+    @MainActor
+    func testAppleTVJellyfinSearchesLongTagAndGenreFacetsWithinTheExactLibrary() async throws {
+        struct Receipt: Decodable {
+            struct Page: Decodable {
+                let parent: String
+                let years: String
+                let tags: String
+                let genres: String
+                let sortby: String
+                let sortorder: String
+                let startindex: String
+            }
+            struct Facet: Decodable { let parent: String; let types: String }
+            let pages: [Page]
+            let facets: [Facet]
+            let facetWrites: [String]
+            let wrongViewer: Int
+            let serverSearches: Int
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"], let url = URL(string: address), url.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let libraryID = env["MOONFIN_BROWSE_SEARCH_TV_CLEAR_SELECTED"],
+              let firstID = env["MOONFIN_BROWSE_SEARCH_TV_CLEAR_FIRST"], let neighborID = env["MOONFIN_BROWSE_SEARCH_TV_CLEAR_NEIGHBOR"],
+              let independentID = env["MOONFIN_BROWSE_SEARCH_TV_CLEAR_INDEPENDENT"], let tag = env["MOONFIN_BROWSE_SEARCH_TV_CLEAR_TAG"],
+              let genre = env["MOONFIN_BROWSE_SEARCH_TV_CLEAR_GENRE"], let decoyID = env["MOONFIN_BROWSE_SEARCH_TV_CLEAR_DECOY"] else {
+            throw XCTSkip("Use the isolated stock Apple TV Jellyfin facet search fixture.")
+        }
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        continueAfterFailure = false
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            control.exists && (control.hasFocus
+                || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || (!control.identifier.isEmpty && app.cells.containing(control.elementType, identifier: control.identifier)
+                    .allElementsBoundByIndex.contains(where: \.hasFocus)))
+        }
+        func expectFocus(_ control: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(control) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 8), .completed, app.debugDescription, file: file, line: line)
+        }
+        func menuRow(_ name: String) -> XCUIElement {
+            app.cells.containing(NSPredicate(format: "label == %@", name)).firstMatch
+        }
+        func menuChoose(_ name: String) {
+            let label = NSPredicate(format: "label == %@", name)
+            func menuItemFocused() -> Bool {
+                let rows = app.cells.containing(label).allElementsBoundByAccessibilityElement
+                if rows.contains(where: { $0.exists && $0.hasFocus }) { return true }
+                return app.descendants(matching: .other).matching(label).allElementsBoundByAccessibilityElement
+                    .contains(where: { $0.exists && $0.hasFocus })
+            }
+            for _ in 0..<24 where !menuItemFocused() { remote.press(.down) }
+            XCTAssertTrue(menuItemFocused(), app.debugDescription)
+            remote.press(.select)
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        let libraries = element("Libraries", in: app)
+        let home = element("Home", in: app)
+        XCTAssertTrue(libraries.waitForExistence(timeout: 8))
+        for _ in 0..<5 where !home.hasFocus && !libraries.hasFocus { remote.press(.up) }
+        if !libraries.hasFocus { remote.press(.right) }
+        expectFocus(libraries)
+        let library = app.cells["Filter Archive"].firstMatch
+        let libraryLink = element("catalog.library.\(libraryID)", in: app)
+        if !library.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(libraryLink.waitForExistence(timeout: 8))
+        for _ in 0..<8 where !focused(library) && !focused(libraryLink) { remote.press(.down) }
+        XCTAssertTrue(focused(library) || focused(libraryLink), app.debugDescription)
+        remote.press(.select)
+
+        let first = element("catalog.item.\(firstID)", in: app)
+        let neighbor = element("catalog.item.\(neighborID)", in: app)
+        let independent = element("catalog.item.\(independentID)", in: app)
+        let options = element("catalog.view-options", in: app)
+        let genres = element("catalog.genres", in: app)
+        let alphabet = element("catalog.alphabet.jump", in: app)
+        let sort = menuRow("Sort By")
+        func openOptions() {
+            for _ in 0..<6 where !focused(options) && !focused(genres) && !focused(alphabet) { remote.press(.up) }
+            if focused(alphabet) { remote.press(.left) }
+            if focused(genres) { remote.press(.right) }
+            expectFocus(options)
+            remote.press(.select)
+            XCTAssertTrue(sort.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        let query = app.textFields["catalog.library.facet-query"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        func openFacet(_ name: String) {
+            openOptions()
+            menuChoose(name)
+            menuChoose("Search")
+            XCTAssertTrue(app.navigationBars[name].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(query.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func enter(_ value: String) {
+            for _ in 0..<6 where !focused(query) { remote.press(.up) }
+            expectFocus(query)
+            remote.press(.select)
+            XCTAssertTrue(keyboard.waitForExistence(timeout: 8), app.debugDescription)
+            query.typeText(value)
+            remote.press(.menu)
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(query.value as? String, value)
+        }
+        func dismissFacet() {
+            remote.press(.menu)
+            XCTAssertTrue(query.waitForNonExistence(timeout: 8), app.debugDescription)
+            expectFocus(options)
+        }
+        func option(_ name: String) -> XCUIElement {
+            element("catalog.library.facet-option.\(name)", in: app)
+        }
+        func select(_ name: String) {
+            let row = option(name)
+            XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(row.isSelected)
+            for _ in 0..<5 where !focused(row) { remote.press(.down) }
+            expectFocus(row)
+            remote.press(.select)
+            XCTAssertTrue(row.isSelected, app.debugDescription)
+        }
+
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(neighbor.exists && independent.exists)
+        let initial = try await receipt()
+        XCTAssertTrue(initial.pages.allSatisfy { $0.parent == "selected" && $0.years == "2024" })
+        openFacet("Tags")
+        XCTAssertTrue(option("Collection 00").exists)
+        enter("CiNeMa")
+        XCTAssertTrue(option(tag).exists)
+        XCTAssertFalse(option("Collection 00").exists)
+        XCTAssertFalse(option("Cinéma Outside").exists)
+        dismissFacet()
+        let cancelled = try await receipt()
+        XCTAssertEqual(cancelled.pages.count, initial.pages.count)
+
+        openFacet("Tags")
+        enter("cinema")
+        select(tag)
+        dismissFacet()
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 8))
+        XCTAssertTrue(independent.waitForNonExistence(timeout: 8))
+        let tagged = try await receipt()
+        XCTAssertEqual(tagged.pages.last?.tags, tag)
+        XCTAssertEqual(tagged.pages.last?.genres, "")
+        XCTAssertEqual(tagged.pages.last?.years, "2024")
+
+        openFacet("Genres")
+        XCTAssertTrue(option("Drama Group 00").exists)
+        enter("mystere")
+        XCTAssertFalse(option("Drama Group 00").exists)
+        XCTAssertFalse(option("Mystère Outside").exists)
+        select(genre)
+        dismissFacet()
+        XCTAssertTrue(first.waitForExistence(timeout: 8))
+        XCTAssertTrue(neighbor.waitForNonExistence(timeout: 8))
+        XCTAssertFalse(independent.exists)
+        XCTAssertFalse(element("catalog.item.\(decoyID)", in: app).exists)
+
+        openFacet("Tags")
+        enter("cinema")
+        XCTAssertTrue(option(tag).isSelected, app.debugDescription)
+        dismissFacet()
+        let final = try await receipt()
+        XCTAssertEqual(final.pages.count, initial.pages.count + 2)
+        XCTAssertEqual(final.pages.last?.tags, tag)
+        XCTAssertEqual(final.pages.last?.genres, genre)
+        XCTAssertTrue(final.pages.allSatisfy { $0.parent == "selected" && $0.years == "2024"
+            && $0.sortby == "SortName" && $0.sortorder == "Ascending" && $0.startindex == "0" })
+        XCTAssertFalse(final.facets.isEmpty)
+        XCTAssertTrue(final.facets.allSatisfy { $0.parent == "selected" && $0.types == "Movie" })
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertEqual(final.serverSearches, 0)
+        XCTAssertTrue(final.facetWrites.isEmpty)
+    }
+
     // library_browse_search_test.dart and library_browse_screen.dart's TV letter selection and grid Back.
     func testAppleTVJellyfinAlphabetJumpsToAFilteredTitleAndReturnsToTheIndex() throws {
         let fixture = ProcessInfo.processInfo.environment

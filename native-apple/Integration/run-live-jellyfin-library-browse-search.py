@@ -132,6 +132,8 @@ TV_LETTER_INDEX_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                         "testSeedAppleTVJellyfinLetterIndexViewer")
 TV_CLEAR_FILTERS_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                          "testAppleTVJellyfinClearFiltersRecoversAnEmptyLibraryAndRestoresItsAlphabet")
+TV_FACET_SEARCH_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
+                        "testAppleTVJellyfinSearchesLongTagAndGenreFacetsWithinTheExactLibrary")
 TV_CLEAR_FILTERS_SEED = ("MoonfinNativeTVTests/LiveTVChannelPickerTests/"
                          "testSeedAppleTVJellyfinClearFiltersViewer")
 USERNAME = "library-viewer"
@@ -468,6 +470,56 @@ def arrange_tv_clear_filters(root, administrator, viewer, viewer_id):
                             TAGGED=titles[tagged], LAST=titles[last], DECOY=other[0]["Id"], TAG=tag)
         time.sleep(1)
     raise RuntimeError("Stock Jellyfin did not expose the scoped Year and Tags combination.")
+
+
+def arrange_tv_facet_search(root, administrator, viewer, viewer_id):
+    template = create_template(root)
+    tag, genre = "Cinéma Archive", "Mystère Branch"
+    records = {
+        "FIRST": ("Amber Vault", 2024, [tag], [genre]),
+        "NEIGHBOR": ("Birch Vault", 2024, [tag], ["Known Drama"]),
+        "INDEPENDENT": ("Cedar Vault", 2024, ["Ordinary Archive"], [genre]),
+        "TAGGED": ("Larch IMAX", 2025, [tag], [genre]),
+        "LAST": ("Zinnia Archive", 2025, [f"Collection {i:02d}" for i in range(12)],
+                 [f"Drama Group {i:02d}" for i in range(12)]),
+    }
+    outside_name, selected_name = "Other Filter Archive", "Filter Archive"
+    decoy = ("Outside Matinee", 2024, ["Cinéma Outside"], ["Mystère Outside"])
+    for library, location, movies in ((selected_name, "selected", records.values()), (outside_name, "outside", [decoy])):
+        for name, year, tags, genres in movies:
+            entry = root / "media" / location / f"{name} ({year})"
+            entry.mkdir(parents=True)
+            os.link(template, entry / f"{entry.name}.mp4")
+            xml = "".join(f"<tag>{value}</tag>" for value in tags)
+            xml += "".join(f"<genre>{value}</genre>" for value in genres)
+            (entry / f"{entry.name}.nfo").write_text(f"<movie><title>{name}</title>{xml}<year>{year}</year></movie>\n")
+        administrator.add_library(library, "movies", "/media/" + location)
+    administrator.request("/Library/Refresh", "POST")
+    status = {}
+
+    def names(library, **filters):
+        query = urlencode(dict(ParentId=library, Recursive="true", IncludeItemTypes="Movie", **filters))
+        return {row["Name"]: row["Id"] for row in viewer.request(f"/Users/{viewer_id}/Items?{query}")["Items"]}
+
+    for _ in range(50):
+        views = {item["Name"]: item["Id"] for item in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+        if selected_name in views and outside_name in views:
+            selected, outside = views[selected_name], views[outside_name]
+            titles, decoys = names(selected), names(outside)
+            query = urlencode(dict(UserId=viewer_id, ParentId=selected, IncludeItemTypes="Movie"))
+            facets = viewer.request("/Items/Filters?" + query)
+            tags, genres = facets.get("Tags") or [], facets.get("Genres") or []
+            status = dict(tags=len(tags), genres=len(genres), titles=sorted(titles))
+            if ({record[0] for record in records.values()} == titles.keys() and decoy[0] in decoys
+                    and len(tags) >= 10 and len(genres) >= 10 and tag in tags and genre in genres
+                    and decoy[2][0] not in tags and decoy[3][0] not in genres):
+                with_tag = names(selected, Years="2024", Tags=tag)
+                combined = names(selected, Years="2024", Tags=tag, Genres=genre)
+                if set(with_tag) == {records["FIRST"][0], records["NEIGHBOR"][0]} and set(combined) == {records["FIRST"][0]}:
+                    return dict(SELECTED=selected, OUTSIDE=outside, DECOY=decoys[decoy[0]], TAG=tag, GENRE=genre,
+                                **{key: titles[record[0]] for key, record in records.items()})
+        time.sleep(1)
+    raise RuntimeError(f"Stock Jellyfin did not expose the exact long scoped facets: {status}")
 
 
 PLAYLIST_CHAPTER_TICKS = 640_000_000
@@ -1603,6 +1655,31 @@ class FilterRelay(FolderRelay):
     captured_keys = FolderRelay.captured_keys + ("filters", "hassubtitles", "tags", "years")
 
 
+class TVFacetSearchRelay(FilterRelay):
+    captured_keys = FilterRelay.captured_keys + ("genres",)
+
+    def catalog_rejection(self, path, query):
+        if path in ("/Items/Filters", "/Items/Filters2"):
+            server = self.server
+            with server.lock:
+                scoped = self.is_viewer(f"/Users/{server.viewer_id}/Items") and query.get("userid") == server.viewer_id
+                parent = server.known_parents.get(query.get("parentid"))
+                if not scoped or parent != "selected" or query.get("includeitemtypes") != "Movie":
+                    server.receipt["wrongViewer"] += 1
+                    return 403
+                server.receipt["facets"].append({"parent": parent, "types": query["includeitemtypes"]})
+        return super().catalog_rejection(path, query)
+
+    def request_rejection(self, path, query, body):
+        if self.command in ("POST", "DELETE", "PUT") and (
+                path.startswith(("/Sessions/Playing", "/UserPlayedItems/", "/UserFavoriteItems/", "/Items/"))
+                or path.endswith("/PlaybackInfo")):
+            with self.server.lock:
+                self.server.receipt["facetWrites"].append(self.command)
+            return 403
+        return super().request_rejection(path, query, body)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="A dedicated booted simulator identifier.")
@@ -1617,6 +1694,7 @@ def main():
     mode.add_argument("--clear-filters", action="store_true", help="Exercise clearing a stock library's combined filters.")
     mode.add_argument("--tv-letter-index", action="store_true", help="Exercise Apple TV letter jumps and Back.")
     mode.add_argument("--tv-clear-filters", action="store_true", help="Exercise Apple TV scoped Clear Filters.")
+    mode.add_argument("--tv-facet-search", action="store_true", help="Search long stock Jellyfin Tags and Genres on Apple TV.")
     mode.add_argument("--tv-library-search", action="store_true", help="Exercise Apple TV selected-library search.")
     mode.add_argument("--tv-folders", action="store_true", help="Exercise Apple TV direct stock folder browsing.")
     mode.add_argument("--tv-folder-view", action="store_true", help="Exercise saved Apple TV Movies Folder View.")
@@ -1675,6 +1753,7 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
+    options.tv_clear_filters = options.tv_clear_filters or options.tv_facet_search
     tv_library_collections = options.tv_library_collections or options.tv_library_collection_default or options.tv_genre_collections
     collection_default = options.iphone_library_collection_default or options.tv_library_collection_default
     genre_collections = options.iphone_genre_collections or options.tv_genre_collections
@@ -1713,6 +1792,8 @@ def main():
         fixture, test, handler = "tv-letter-index", TV_LETTER_INDEX_TEST, TVAlphabetRelay
     elif options.tv_library_search:
         fixture, test, handler = "tv-library-search", TV_LIBRARY_SEARCH_TEST, TVAlphabetRelay
+    elif options.tv_facet_search:
+        fixture, test, handler = "tv-facet-search", TV_FACET_SEARCH_TEST, TVFacetSearchRelay
     elif options.tv_clear_filters:
         fixture, test, handler = "tv-clear-filters", TV_CLEAR_FILTERS_TEST, FilterRelay
     elif options.clear_filters:
@@ -1991,6 +2072,9 @@ def main():
                     if initial_state != dict(ownerTarget=False, ownerSibling=True, ownerOutside=False,
                                               peerTarget=False, peerSibling=False):
                         raise RuntimeError("Stock Jellyfin did not provide the exact initial viewer and sibling states.")
+            elif options.tv_facet_search:
+                filter_ids = arrange_tv_facet_search(root, administrator, viewer, viewer_id)
+                fixture_values = {"TV_CLEAR_" + key: value for key, value in filter_ids.items()}
             elif options.tv_clear_filters:
                 filter_ids = arrange_tv_clear_filters(root, administrator, viewer, viewer_id)
                 fixture_values = {"TV_CLEAR_" + key: value for key, value in filter_ids.items()}
@@ -2020,6 +2104,8 @@ def main():
                 relay.tracks_folder_navigation_writes = options.tv_folders
                 if options.tv_folders:
                     relay.receipt["folderNavigationWrites"] = []
+                if options.tv_facet_search:
+                    relay.receipt.update(facets=[], facetWrites=[])
                 if options.tv_letter_index or options.tv_library_search:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["letterPages"] = []

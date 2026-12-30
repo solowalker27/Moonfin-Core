@@ -791,6 +791,7 @@ struct LibraryItemsView: View {
     #elseif os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @Environment(\.tvJellyfinFolderNavigation) private var folderNavigation
+    @State private var tvFacetSearch: TVFacetSearch?
     private enum BrowseFocus: Hashable {
         case alphabet
         case genreLibraryScope
@@ -805,6 +806,60 @@ struct LibraryItemsView: View {
     @State private var moviePlaylistReturn: MoviePlaylistSelection?
     @State private var seriesPlaylistReturn: SeriesPlaylistSelection?
     @State private var deferredTVLetter: (letter: String, query: Query)?
+    #endif
+
+    #if os(tvOS)
+    private struct TVFacetSearch: Identifiable {
+        let id = UUID()
+        let kind: TVLibraryFacetKind
+        let session: ServerSession
+        let revision: UUID
+        let libraryID: String
+    }
+
+    private func permitsTVFacetSearch(_ request: TVFacetSearch) -> Bool {
+        searchScope?.profileRevision == request.revision
+            && catalog.server?.session == request.session
+            && library?.id == request.libraryID
+            && folderMode?.folderView == false
+            && folderMode?.kind.titleItemType != nil
+    }
+
+    @ViewBuilder
+    private func localTVFacetMenu(_ kind: TVLibraryFacetKind, facets: LibraryBrowseFacets.Values) -> some View {
+        let choices = kind.values(in: facets)
+        let keyPath = (\LibraryBrowsingPreferences.Options.filters).appending(path: kind.filter)
+        let selection = option(keyPath)
+        let request = searchScope.flatMap { scope in
+            catalog.server.map { TVFacetSearch(kind: kind, session: $0.session, revision: scope.profileRevision,
+                                              libraryID: library?.id ?? "") }
+        }
+        let search = request.flatMap { request -> (() -> Void)? in
+            guard choices.count >= 10, permitsTVFacetSearch(request) else { return nil }
+            return {
+                if permitsTVFacetSearch(request) { tvFacetSearch = request }
+            }
+        }
+        LibraryFacetFilterMenu(title: kind.title, choices: choices, selection: selection, search: search) { $0 }
+    }
+
+    @ViewBuilder
+    private func tvFacetSearchPicker(_ request: TVFacetSearch) -> some View {
+        if permitsTVFacetSearch(request) {
+            let current = request.kind.values(in: facetOptions.choices(for: facetSources))
+            TVLibraryFacetPicker(kind: request.kind, choices: current, selected: options.filters[keyPath: request.kind.filter]) { value in
+                guard permitsTVFacetSearch(request) else { return }
+                let selected = options.filters[keyPath: request.kind.filter]
+                guard selected.contains(value) || request.kind.values(in: facetOptions.choices(for: facetSources)).contains(value) else { return }
+                updateOptions {
+                    if selected.contains(value) { $0.filters[keyPath: request.kind.filter].remove(value) }
+                    else { $0.filters[keyPath: request.kind.filter].insert(value) }
+                }
+            }
+        } else {
+            ContentUnavailableView("Library Unavailable", systemImage: "lock")
+        }
+    }
     #endif
 
     private struct TitleCardSelection: Equatable {
@@ -1230,6 +1285,9 @@ struct LibraryItemsView: View {
         }
         .onChange(of: accounts?.activeProfileRevision) { _, _ in
             searchText = ""
+            #if os(tvOS)
+            tvFacetSearch = nil
+            #endif
             #if os(iOS)
             selectedLibraryCategory = nil
             #endif
@@ -1272,6 +1330,9 @@ struct LibraryItemsView: View {
             }
         }
         .sheet(item: $seriesPlaylist, onDismiss: restoreSeriesPlaylistFocus, content: seriesPlaylistPicker)
+        .sheet(item: $tvFacetSearch, onDismiss: {
+            if searchScope != nil { browseFocus = .options }
+        }, content: tvFacetSearchPicker)
         .onDisappear { cardMutationTask?.cancel() }
         .task(id: tvPlaybackIsPresented) {
             if let selection = seriesPlaybackReturn {
@@ -1363,12 +1424,20 @@ struct LibraryItemsView: View {
             let facets = facetOptions.choices(for: facetSources)
             LibraryFacetFilterMenu(title: "Years", choices: facets.years, selection: option(\.filters.years)) { String($0) }
             if !kidsModePolicy.enabled {
+                #if os(tvOS)
+                localTVFacetMenu(.genres, facets: facets)
+                #else
                 LibraryFacetFilterMenu(title: "Genres", choices: facets.genres,
                                        selection: option(\.filters.genres)) { $0 }
+                #endif
                 LibraryRatingFilterMenu(contentRatings: facets.contentRatings, myRatings: myRatingOptions,
                                         filters: option(\.filters))
+                #if os(tvOS)
+                localTVFacetMenu(.tags, facets: facets)
+                #else
                 LibraryFacetFilterMenu(title: "Tags", choices: facets.tags,
                                        selection: option(\.filters.tags)) { $0 }
+                #endif
                 LibraryLanguageFilterMenu(title: "Audio Language", choices: facets.audioLanguages,
                                           selection: option(\.filters.audioLanguages))
                 LibraryLanguageFilterMenu(title: "Subtitle Language", choices: facets.subtitleLanguages,

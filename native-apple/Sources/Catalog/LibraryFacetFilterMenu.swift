@@ -22,12 +22,14 @@ struct LibraryFacetFilterMenu<Value: Comparable & Hashable>: View {
     let title: String
     let choices: [Value]
     @Binding var selection: Set<Value>
+    var search: (() -> Void)? = nil
     let label: (Value) -> String
 
     var body: some View {
         let available = choices + selection.subtracting(choices).sorted()
         if !available.isEmpty {
             Menu(title) {
+                if let search { Button("Search", systemImage: "magnifyingglass", action: search) }
                 ForEach(available, id: \.self) { value in
                     Toggle(label(value), isOn: Binding(get: { selection.contains(value) }, set: { enabled in
                         if enabled { selection.insert(value) } else { selection.remove(value) }
@@ -130,3 +132,82 @@ private struct LibraryChoiceFilterMenu<Choice: Identifiable & Equatable>: View {
         }
     }
 }
+
+#if os(tvOS)
+enum TVLibraryFacetKind: Equatable {
+    case tags
+    case genres
+
+    var title: String {
+        switch self {
+        case .tags: "Tags"
+        case .genres: "Genres"
+        }
+    }
+
+    var filter: WritableKeyPath<LibraryBrowseFilters, Set<String>> {
+        switch self {
+        case .tags: \.tags
+        case .genres: \.genres
+        }
+    }
+
+    func values(in facets: LibraryBrowseFacets.Values) -> [String] {
+        switch self {
+        case .tags: facets.tags
+        case .genres: facets.genres
+        }
+    }
+}
+
+struct TVLibraryFacetPicker: View {
+    let kind: TVLibraryFacetKind
+    let choices: [String]
+    let selected: Set<String>
+    let toggle: (String) -> Void
+
+    @Environment(\.locale) private var locale
+    @State private var query = ""
+
+    private var matches: [String] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let available = choices + selected.subtracting(choices).sorted()
+        guard !trimmed.isEmpty else { return available }
+        return available.filter {
+            $0.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive], locale: locale) != nil
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading) {
+                TextField("Search", text: $query)
+                    .accessibilityIdentifier("catalog.library.facet-query")
+                    .frame(maxWidth: 460)
+                    .padding(.horizontal, CatalogLayout.inset)
+                    .focusSection()
+                if matches.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else {
+                    List(matches, id: \.self) { value in
+                        Button {
+                            toggle(value)
+                        } label: {
+                            if selected.contains(value) {
+                                Label(value, systemImage: "checkmark")
+                            } else {
+                                Text(value)
+                            }
+                        }
+                        .accessibilityLabel(value)
+                        .accessibilityAddTraits(selected.contains(value) ? .isSelected : [])
+                        .accessibilityIdentifier("catalog.library.facet-option.\(value)")
+                    }
+                    .focusSection()
+                }
+            }
+            .navigationTitle(kind == .tags ? Text("Tags") : Text("Genres"))
+        }
+    }
+}
+#endif
