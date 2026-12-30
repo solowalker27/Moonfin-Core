@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**104 of 132 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**104 of 134 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 25 | 0 | 3 | 2 |
-| iPhone and shared catalog | 34 | 0 | 3 | 1 |
+| iPhone and shared catalog | 34 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 28 | 0 | 3 | 1 |
+| Apple TV | 28 | 1 | 3 | 1 |
 | iPad | 9 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **104** | **1** | **19** | **8** |
+| **Total** | **104** | **3** | **19** | **8** |
 
-**Active work** covers iPad saved Episode Details. The next Watch Together recovery and Discover workflows are being audited.
+**Active work** covers iPhone Watch Together reconnect after an occurrence change, Apple TV Calendar library settings, and iPad saved Episode Details.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -101,8 +101,9 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Sort Seerr Requests** | iPhone offers Newest and Last Modified, preserving the authorized requester, status, exact paging and Details Back. |
 | Complete | **Calendar Countdown Go to Series** | An eligible iPhone Jellyfin Countdown episode opens its exact authorized parent Series and returns to the same release. |
 | Complete | **Open Seerr Issues from Issue Updates** | iPhone opens the current authorized Issues list from the exact Jellyfin companion destination. |
-| Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
+| Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
+| In progress | **Watch Together reconnect after an occurrence change** | Recover a paused iPhone Jellyfin guest onto the newly authorized exact item after a confirmed predecessor Stop. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
 
@@ -152,6 +153,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Search long library filters** | Apple TV searches long Jellyfin Genre and Tag lists with Siri Remote, preserves other filters and restores View Options focus. |
 | Complete | **Import People sort on Apple TV** | Siri Remote can import the exact owned Moonbase TV sort or its inherited Global value for the current viewer. |
 | Complete | **Sort Seerr Requests with Siri** | Apple TV switches between Newest and Last Modified with exact requester, status, paging and Menu focus. |
+| In progress | **Calendar library settings** | Save the viewer’s authorized Jellyfin library selection on Apple TV across Agenda, Countdown and Month. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
