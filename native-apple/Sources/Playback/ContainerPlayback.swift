@@ -53,12 +53,21 @@ enum ContainerPlaybackPlanner {
         item.isPlayable && (item.type != "Episode" || EpisodeQueuePlanner.isEligible(item, now: now))
     }
 
-    static func playlistRow(in entries: [MediaItem], at index: Int, now: Date = .now) -> ContainerPlaybackPlan? {
+    static func matchesPlaylistRows(_ fresh: [MediaItem], displayed: [MediaItem]) -> Bool {
+        // Jellyfin can repeat both a media ID and its playlist entry ID. Compare every ordinal in the snapshot.
+        fresh.count == displayed.count && zip(fresh, displayed).allSatisfy { fresh, shown in
+            fresh.id.caseInsensitiveCompare(shown.id) == .orderedSame && fresh.type == shown.type
+                && fresh.playlistEntryID == shown.playlistEntryID
+        }
+    }
+
+    static func playlistRow(in entries: [MediaItem], at index: Int, now: Date = .now,
+                            musicPlaylistScope: ContainerPlaybackPlan.MusicPlaylistScope? = nil) -> ContainerPlaybackPlan? {
         guard entries.indices.contains(index), isPlayablePlaylistEntry(entries[index], now: now) else { return nil }
         return ContainerPlaybackPlan(kind: .playlist, first: entries[index],
                                      preceding: entries.prefix(index).filter { isPlayablePlaylistEntry($0, now: now) },
                                      upcoming: entries.dropFirst(index + 1).filter { isPlayablePlaylistEntry($0, now: now) },
-                                     resumeTicks: 0)
+                                     resumeTicks: 0, musicPlaylistScope: musicPlaylistScope)
     }
 
     static func plan(

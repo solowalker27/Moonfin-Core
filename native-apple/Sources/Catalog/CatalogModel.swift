@@ -431,12 +431,7 @@ final class CatalogModel {
         try Task.checkCancellation()
         guard self.server?.session == server.session else { return nil }
         let ordered = policy.visibleItems(page.items)
-        // The stock playlist can repeat a media ID and its occurrence key, so validate the sequence
-        // before starting at the exact ordinal the viewer selected.
-        guard ordered.count == displayed.count, zip(ordered, displayed).allSatisfy({ fresh, shown in
-            fresh.id.caseInsensitiveCompare(shown.id) == .orderedSame && fresh.type == shown.type
-                && fresh.playlistEntryID == shown.playlistEntryID
-        }) else { return nil }
+        guard ContainerPlaybackPlanner.matchesPlaylistRows(ordered, displayed: displayed) else { return nil }
         return ContainerPlaybackPlanner.playlistRow(in: ordered.map(resolved), at: index)
     }
 

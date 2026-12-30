@@ -1938,10 +1938,65 @@ struct MediaDetailView: View {
         } else {
             playlistTitleButton(child)
         }
+        #elseif os(iOS)
+        let title = playlistTitleButton(child).accessibilityIdentifier("detail.playlist.track.\(index)")
+        if let scope = musicPlaylistRowPlaybackScope {
+            let displayed = children
+            title.contextMenu {
+                Button("Play", systemImage: "play.fill") {
+                    playMusicPlaylistRow(at: index, displayed: displayed, scope: scope)
+                }
+                .disabled(playbackPreparation != nil)
+                .accessibilityIdentifier("detail.playlist.track.play")
+            }
+        } else {
+            title
+        }
         #else
         playlistTitleButton(child)
         #endif
     }
+
+    #if os(iOS)
+    private var musicPlaylistRowPlaybackScope: PlaylistEntryRemoval.Scope? {
+        // The existing rename preflight establishes private ownership. Play still checks again on selection.
+        guard let scope = playlistRemovalScope, approvedPlaylistRename == scope, playContainer != nil,
+              kidsModePolicy.allows(.play), syncPlay?.group == nil, !children.isEmpty,
+              children.allSatisfy({ $0.type == "Audio" && !$0.isAudiobook }) else { return nil }
+        return scope
+    }
+
+    private func playMusicPlaylistRow(at index: Int, displayed: [MediaItem], scope: PlaylistEntryRemoval.Scope) {
+        @MainActor func isCurrent() -> Bool { musicPlaylistRowPlaybackScope == scope }
+        guard playbackPreparation == nil, displayed.indices.contains(index), isCurrent(),
+              let playContainer, let server = catalog.server, server.session == scope.session else { return }
+        let playlist = current
+        playbackPreparation = Task {
+            defer { playbackPreparation = nil }
+            do {
+                guard let entries = try await LibraryListsClient(server: server)
+                    .ownedPrivateMusicPlaylistEntries(in: playlist, whileCurrent: isCurrent) else {
+                    throw MediaServerError.invalidResponse
+                }
+                try Task.checkCancellation()
+                guard isCurrent() else { return }
+                guard ContainerPlaybackPlanner.matchesPlaylistRows(entries, displayed: displayed),
+                      ContainerPlaybackPlanner.matchesPlaylistRows(children, displayed: displayed) else {
+                    await load()
+                    throw MediaServerError.invalidResponse
+                }
+                let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: scope.session, profileRevision: scope.profileRevision)
+                guard let plan = ContainerPlaybackPlanner.playlistRow(in: entries.map(catalog.resolved), at: index,
+                                                                      musicPlaylistScope: owner) else { return }
+                playContainer(plan)
+            } catch where Task.isCancelled || !isCurrent() {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+    #endif
 
     private func playlistTitleButton(_ child: MediaItem) -> some View {
         Button {
