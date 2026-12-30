@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**34 of 63 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**34 of 64 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 5 | 0 | 3 | 2 |
+| iPhone and shared playback | 5 | 1 | 3 | 2 |
 | iPhone and shared catalog | 9 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 10 | 2 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **34** | **2** | **20** | **7** |
+| **Total** | **34** | **3** | **20** | **7** |
 
-**Active work** covers Apple TV Calendar Agenda and private music playlist Shuffle.
+**Active work** covers iPhone hold-to-fast-forward, Apple TV Calendar Agenda and Apple TV private music playlist Shuffle.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -34,6 +34,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
+| In progress | **Hold to fast-forward** | Add temporary 2× playback while holding the iPhone picture, with the selected speed restored on release. |
 | Complete | **Eligible episode and quality handoffs** | Exact audio and caption choices across covered Direct Play and HLS paths, including eligible manual PGS carry and safe fallback for ambiguous tracks. |
 | Complete | **Guide and recording workflows** | Channel favorites, Guide preview and Watch Live, one-time and series scheduling, and exact saved recording Details and playback. |
 | Complete | **Download and offline foundations** | Original and preset transfers, Smart Downloads, followed series, saved-file management, text and eligible PGS playback, and offline progress sync. |
