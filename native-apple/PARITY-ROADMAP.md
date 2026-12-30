@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**99 of 128 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**100 of 128 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 24 | 1 | 3 | 2 |
-| iPhone and shared catalog | 31 | 1 | 3 | 1 |
+| iPhone and shared catalog | 32 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 0 | 3 | 1 |
 | iPad | 8 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **99** | **3** | **19** | **7** |
+| **Total** | **100** | **2** | **19** | **7** |
 
-**Active work** covers iPhone download policy, Calendar Countdown’s Go to Series, and iPad Search keyboard Back.
+**Active work** covers iPhone download policy and iPad Search keyboard Back. iPad Agenda reminders are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -99,7 +99,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Standalone songs while browsing** | iPhone retains the exact authorized Music-library song with native reopening and Stop. |
 | Complete | **Lyrics across song changes** | iPhone Lyrics stays open as a Jellyfin album advances, clears the old lines and shows the current song’s lyrics. |
 | Complete | **Sort Seerr Requests** | iPhone offers Newest and Last Modified, preserving the authorized requester, status, exact paging and Details Back. |
-| In progress | **Calendar Countdown Go to Series** | Open the exact authorized local parent Series from an eligible iPhone Jellyfin Countdown episode. |
+| Complete | **Calendar Countdown Go to Series** | An eligible iPhone Jellyfin Countdown episode opens its exact authorized parent Series and returns to the same release. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -255,7 +255,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
-- iPhone Agenda adds and removes reminders directly on eligible release rows.
+- iPhone Agenda offers inline reminders, and eligible Countdown episodes can open the exact local parent Series.
 - Apple TV Agenda offers Go to Series with exact authorization and Siri return focus.
 
 ### Music and shared playback
