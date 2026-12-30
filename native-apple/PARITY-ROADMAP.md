@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**94 of 123 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**95 of 123 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 23 | 1 | 3 | 2 |
 | iPhone and shared catalog | 30 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 26 | 1 | 3 | 1 |
+| Apple TV | 27 | 0 | 3 | 1 |
 | iPad | 7 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **94** | **3** | **19** | **7** |
+| **Total** | **95** | **2** | **19** | **7** |
 
-**Active work** covers iPhone in-player DVR edits, Apple TV People sort import, and the iPad Guide programme preview.
+**Active work** covers iPhone in-player DVR edits and the iPad Guide programme preview. The next Jellyfin Discover workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -87,7 +87,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Playlist filters, sort and playback** | iPhone Jellyfin owned playlists sort and filter exact occurrences, which drive Play All, Shuffle and row Play. |
 | Complete | **Private playlist drag** | iPhone Jellyfin Details and Edit offer native drag for fully visible private playlists in original order, with exact single-move verification. |
 | Complete | **People sort with Moonbase** | iPhone can import or publish the owned Moonbase Global People sort and preserves existing device overrides. |
-| Planned | **Remaining catalog and title actions** | Finish native second-device People sort consumption, reviews and remaining title or discovery actions. |
+| Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
@@ -145,7 +145,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Folder ancestry navigation** | Siri Remote jumps to exact ancestors in local Jellyfin Libraries and restores child focus and library state. |
 | Complete | **People filmography on Siri Remote** | Apple TV local Jellyfin Cast opens typed credits with exact roles and sorting, and Menu restores the exact credit and Cast focus. |
 | Complete | **Search long library filters** | Apple TV searches long Jellyfin Genre and Tag lists with Siri Remote, preserves other filters and restores View Options focus. |
-| In progress | **Import People sort on Apple TV** | Apply the exact owned Moonbase TV sort or its inherited Global value through Siri Remote. |
+| Complete | **Import People sort on Apple TV** | Siri Remote can import the exact owned Moonbase TV sort or its inherited Global value for the current viewer. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -243,7 +243,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
-- iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone can import and publish Moonbase Global People sort.
+- iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
