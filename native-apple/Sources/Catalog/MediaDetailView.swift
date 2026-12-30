@@ -111,6 +111,7 @@ struct MediaDetailView: View {
     @State private var tvHomePlaybackPresented = false
     @State private var tvAlternateChapterPlayback: PreplaySubtitleScope?
     @State private var lastTVContainerPlaybackAction: TVPlaybackAction? = .primary
+    @State private var tvStandaloneSongScope: ContainerPlaybackPlan.MusicBrowsingScope?
     @State private var collectionOffersResume = false
     @State private var showsCollectionPlaylist = false
     @State private var collectionPlaylistSort: JellyfinCollectionPlaylistSort = .automatic
@@ -1551,7 +1552,7 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var mediaPlaybackAction: some View {
         if current.isPlayable {
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             let isPreparing = standaloneSongScope != nil && playbackPreparation != nil
             #else
             let isPreparing = false
@@ -1618,10 +1619,12 @@ struct MediaDetailView: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var standaloneSongScope: ContainerPlaybackPlan.MusicBrowsingScope? {
-        guard UIDevice.current.userInterfaceIdiom == .phone, quickLookActions == nil,
-              playContainer != nil, !kidsModePolicy.enabled, syncPlay?.group == nil,
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard quickLookActions == nil, playContainer != nil, !kidsModePolicy.enabled, syncPlay?.group == nil,
               item.type == "Audio", current.type == "Audio", current.mediaType == "Audio", !current.isAudiobook,
               current.id.caseInsensitiveCompare(item.id) == .orderedSame,
               let session = catalog.server?.session, session.kind == .jellyfin,
@@ -1630,14 +1633,20 @@ struct MediaDetailView: View {
     }
 
     private func prepareStandaloneSong(in scope: ContainerPlaybackPlan.MusicBrowsingScope, selected: MediaItem) {
-        guard playbackPreparation == nil, standaloneSongScope == scope, let server = catalog.server,
-              let playContainer else { return }
+        @MainActor func isCurrent() -> Bool {
+            #if os(tvOS)
+            guard !tvPlaybackIsPresented else { return false }
+            #endif
+            return standaloneSongScope == scope
+        }
+
+        guard playbackPreparation == nil, isCurrent(), let server = catalog.server, let playContainer else { return }
 
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
                 var fresh = try await server.item(selected.id)
-                guard !Task.isCancelled, standaloneSongScope == scope else { return }
+                guard !Task.isCancelled, isCurrent() else { return }
                 guard fresh.id.caseInsensitiveCompare(selected.id) == .orderedSame, fresh.type == selected.type else {
                     throw MediaServerError.invalidResponse
                 }
@@ -1649,7 +1658,7 @@ struct MediaDetailView: View {
                 }
 
                 let views = try? await server.page(.libraries)
-                guard !Task.isCancelled, standaloneSongScope == scope else { return }
+                guard !Task.isCancelled, isCurrent() else { return }
                 let musicIDs = Set(views?.items.filter {
                     ($0.type == "CollectionFolder" || $0.type == "UserView") && $0.collectionType?.lowercased() == "music"
                 }.map(\.id) ?? [])
@@ -1657,7 +1666,7 @@ struct MediaDetailView: View {
                                                        userID: scope.owner.userID, itemID: fresh.id,
                                                        sourceID: nil, serverKind: scope.owner.kind)
                 let isMusic = await ancestry.isInMusicLibrary(visibleMusicLibraryIDs: musicIDs)
-                guard !Task.isCancelled, standaloneSongScope == scope else { return }
+                guard !Task.isCancelled, isCurrent() else { return }
                 guard isMusic else {
                     play(selected)
                     return
@@ -1666,9 +1675,13 @@ struct MediaDetailView: View {
                     fresh.preferredMediaSourceID = source
                     fresh.preferredTrackSelection = selected.preferredTrackSelection
                 }
+                #if os(tvOS)
+                tvStandaloneSongScope = scope
+                lastTVContainerPlaybackAction = .primary
+                #endif
                 playContainer(ContainerPlaybackPlan(kind: .song, first: fresh, upcoming: [],
                                                    resumeTicks: fresh.userData?.positionTicks ?? 0, musicBrowsingScope: scope))
-            } catch where Task.isCancelled || standaloneSongScope != scope {
+            } catch where Task.isCancelled || !isCurrent() {
                 return
             } catch {
                 message = error.localizedDescription
@@ -1680,7 +1693,7 @@ struct MediaDetailView: View {
     private func startPrimaryPlayback() {
         homePlaybackIntent?.cancel(for: item.id)
         guard kidsModePolicy.allows(current), kidsModePolicy.allows(.play) else { return }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let scope = standaloneSongScope {
             prepareStandaloneSong(in: scope, selected: itemForPlayback)
             return
@@ -1833,6 +1846,7 @@ struct MediaDetailView: View {
 
     private var restoresTVContainerPlaybackFocus: Bool {
         isJellyfinTVPlaylist || containerPlaybackKind == .collection || artistMusicBrowsingScope != nil
+            || (tvStandaloneSongScope != nil && standaloneSongScope == tvStandaloneSongScope)
     }
 
     private func playlistRowFocus(_ row: MediaItem, at index: Int) -> TVPlaybackAction {
