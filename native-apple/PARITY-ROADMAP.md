@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**76 of 105 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**77 of 105 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 18 | 1 | 3 | 2 |
+| iPhone and shared playback | 19 | 0 | 3 | 2 |
 | iPhone and shared catalog | 24 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 24 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **76** | **3** | **19** | **7** |
+| **Total** | **77** | **2** | **19** | **7** |
 
-**Active work** covers iPhone automatic Credits with Next Up, accepting a Moonbase Home order after local edits, and Apple TV People filmography.
+**Active work** covers accepting a Moonbase Home order after local edits and Apple TV People filmography. The next Jellyfin iPhone playback-controls gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -51,7 +51,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **WebVTT with explicit AAC in Episode Details** | Eligible iPhone Jellyfin episodes Direct Play with the exact AAC and external WebVTT choices and use the selected indices for authorized fallback. |
 | Complete | **SubRip selected in Episode Details** | Compatible iPhone Jellyfin episodes Direct Play with external SubRip and Automatic or eligible explicit AAC, with exact authorized fallback. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
-| In progress | **Next Up after automatic Credits** | Keep the early Next Up offer after an eligible iPhone Jellyfin automatic Credits skip reaches a playable post-credits scene. |
+| Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
@@ -206,7 +206,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
 - Optional iPhone left-side brightness swipe with an indicator and scoped restoration logic. Physical brightness verification remains open.
-- Next Up timing, Still Watching, Cinema Mode, playback speed, marker actions and eligible queue editing.
+- Next Up timing, Still Watching, Cinema Mode, playback speed, marker actions and eligible queue editing. iPhone can show Next Up after automatic Credits.
 - Guide favorites, channel preview, Watch Live, future or current recordings, series modes and exact recording actions.
 - Growing-recording playback and completion on covered routes, including native Apple TV continuation.
 - Original, preset, smart and followed downloads, transfer recovery, offline progress and eligible local text or PGS.
