@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**83 of 112 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**84 of 112 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 20 | 1 | 3 | 2 |
-| iPhone and shared catalog | 27 | 1 | 3 | 1 |
+| iPhone and shared catalog | 28 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 0 | 3 | 1 |
 | iPad | 2 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **83** | **3** | **19** | **7** |
+| **Total** | **84** | **2** | **19** | **7** |
 
-**Active work** covers iPhone playlist filtering and playback, matching Original downloads from Movie Details, and an adaptive iPad Calendar layout.
+**Active work** covers matching Original downloads from iPhone Movie Details and the adaptive iPad Calendar layout. Native playlist drag is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -81,8 +81,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
 | Complete | **Private playlist moves in Details** | Eligible iPhone Jellyfin owned playlists support exact Move Up and Move Down in Details and Edit with visibility and stale-order checks. |
 | Complete | **People sort across visits** | iPhone and Apple TV retain local Jellyfin People sorting per server and viewer, with Alphabetical as the default. |
-| In progress | **Playlist filters, sort and playback** | Apply viewer-scoped filters and sort to iPhone Jellyfin owned playlist rows, then play the same exact ordered occurrences. |
-| Planned | **Remaining catalog and title actions** | Finish playlist drag and filters, cross-device People sort, reviews and remaining title or discovery actions. |
+| Complete | **Playlist filters, sort and playback** | iPhone Jellyfin owned playlists sort and filter exact occurrences, which drive Play All, Shuffle and row Play. |
+| Planned | **Remaining catalog and title actions** | Finish playlist drag, cross-device People sort, reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
@@ -230,7 +230,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
 - Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
-- Private playlist edits include exact adjacent iPhone moves in Details and Edit, ordered Series additions and authorized collection actions.
+- Private playlist edits include exact adjacent iPhone moves in Details and Edit. iPhone can sort and filter exact playlist occurrences before Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
 - iPhone and Apple TV Jellyfin People filmography shows typed credits, exact roles and per-viewer local sorting with native return focus.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
