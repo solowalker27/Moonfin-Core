@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the native Apple TV Search category row and exact stock Jellyfin result focus."""
+"""Exercise native Search and exact stock Jellyfin result navigation on Apple TV or iPad."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -33,6 +33,8 @@ UI_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
            "testStockJellyfinAppleTVSearchFiltersByCategoryAndRestoresExactResultFocus")
 KEYBOARD_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                  "testStockJellyfinAppleTVKeyboardBackPreservesNewerRemoteSearch")
+IPAD_QUICK_LOOK_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                        "testStockJellyfinIPadSearchMovieQuickLookAdaptsAcrossRotation")
 KEYBOARD_DEVICE = "moonfin-stock-search-categories-tv"
 KEYBOARD_INPUT = "fixture-keyboard-search"
 KEYBOARD_TERMS = {"station", "aperture", "obsolete snapshot", "detached query"}
@@ -129,6 +131,14 @@ class SearchCategoriesRelay(LibraryRelay):
                 receipt["unexpectedWrites"].append(path)
 
 
+class IPadQuickLookRelay(SearchCategoriesRelay):
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if path.startswith(("/Sessions/Playing", "/Videos/", "/Audio/")) or path.endswith("/PlaybackInfo"):
+            with self.server.lock:
+                self.server.receipt["playbackRequests"].append(path)
+
+
 class SearchKeyboardRelay(SearchCategoriesRelay):
     protocol_version = "HTTP/1.1"
     events = ReceiverFixture.events
@@ -208,21 +218,36 @@ class SearchKeyboardRelay(SearchCategoriesRelay):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="Exact dedicated Apple TV simulator ID.")
+    parser.add_argument("device", help="Exact dedicated Apple TV or iPad simulator ID.")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--keyboard-back", action="store_true", help="Check native keyboard Back and newer remote input.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--keyboard-back", action="store_true", help="Check native keyboard Back and newer remote input.")
+    modes.add_argument("--ipad-quick-look", action="store_true", help="Check the exact iPad Movie preview across orientations.")
     args = parser.parse_args()
-    handler = SearchKeyboardRelay if args.keyboard_back else SearchCategoriesRelay
-    with TemporaryDirectory(prefix="moonfin-stock-search-categories-") as temporary:
+    if args.ipad_quick_look:
+        handler = IPadQuickLookRelay
+        scope = "stock-ipados-search-quick-look"
+        temporary_prefix = "moonfin-stock-ipad-search-quick-look-"
+        prefix = "TEST_RUNNER_MOONFIN_IPAD_SEARCH_QUICK_LOOK_"
+        scheme = "MoonfinNative"
+        selectors = [IPAD_QUICK_LOOK_TEST]
+    else:
+        handler = SearchKeyboardRelay if args.keyboard_back else SearchCategoriesRelay
+        scope = "stock-tvos-search-categories"
+        temporary_prefix = "moonfin-stock-search-categories-"
+        prefix = "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_"
+        scheme = "MoonfinNativeTV"
+        selectors = [HOST_TEST, KEYBOARD_TEST if args.keyboard_back else UI_TEST]
+    with TemporaryDirectory(prefix=temporary_prefix) as temporary:
         root = Path(temporary)
         for part in ("media", "config", "cache"):
             (root / part).mkdir()
         write_media(root)
         container = subprocess.check_output([
             "docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
-            "--label", "org.moonfin.fixture=stock-tvos-search-categories",
+            "--label", "org.moonfin.fixture=" + scope,
             "--mount", f"type=bind,source={root / 'media'},target=/media,readonly",
             "--mount", f"type=bind,source={root / 'config'},target=/config",
             "--mount", f"type=bind,source={root / 'cache'},target=/cache", IMAGE,
@@ -241,6 +266,10 @@ def main():
                 relay.released = Event()
                 relay.receipt = {"heldPeople": 0, "peopleAnswers": 0, "exactTitleAnswers": 0,
                                  "details": [], "unexpectedWrites": [], "invalid": []}
+                if args.ipad_quick_look:
+                    relay.released.set()
+                    relay.receipt.update(playbackRequests=[], fixtureContainer=container,
+                                         fixtureStockPort=urlsplit(address).port, fixtureRelayPort=relay.server_port)
                 if args.keyboard_back:
                     relay.released.set()
                     relay.pending = Queue()
@@ -248,26 +277,26 @@ def main():
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
                 environment = dict(os.environ, **{
-                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_URL": f"http://127.0.0.1:{relay.server_port}",
-                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_USERNAME": USERNAME,
-                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_PASSWORD": password,
-                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_VIEWER": stock["viewer"],
-                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_KEY": relay.fixture_key,
-                    "TEST_RUNNER_MOONFIN_TV_SEARCH_CATEGORIES_STOCK": json.dumps(stock),
+                    prefix + "URL": f"http://127.0.0.1:{relay.server_port}",
+                    prefix + "USERNAME": USERNAME,
+                    prefix + "PASSWORD": password,
+                    prefix + "VIEWER": stock["viewer"],
+                    prefix + "KEY": relay.fixture_key,
+                    prefix + "STOCK": json.dumps(stock),
                 })
                 try:
                     result = subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNativeTV",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data.resolve()),
                         "-resultBundlePath", str(args.result_bundle.resolve()), "-parallel-testing-enabled", "NO", "-jobs", "3",
-                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO", "-only-testing:" + HOST_TEST,
-                        "-only-testing:" + (KEYBOARD_TEST if args.keyboard_back else UI_TEST),
+                        "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
+                        *("-only-testing:" + selector for selector in selectors),
                     ], env=environment).returncode
                     if result == 0:
                         summary = json.loads(subprocess.check_output([
                             "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(args.result_bundle.resolve()),
                         ]))
-                        assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+                        assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(selectors), 0, 0)
                 finally:
                     with relay.lock:
                         args.receipt.write_text(json.dumps({"stock": stock, **relay.receipt}, indent=2) + "\n")

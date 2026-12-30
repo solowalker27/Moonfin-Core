@@ -3000,6 +3000,153 @@ final class FederatedSearchUITests: XCTestCase {
         try verifyAuthenticatedRating(in: [("modern", "Modern"), ("frost", "Frost")], showsExtras: true)
     }
 
+    // Flutter QuickLookFrame recomputes its placement without opening another title route.
+    @MainActor
+    func testStockJellyfinIPadSearchMovieQuickLookAdaptsAcrossRotation() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let profile = "MOONFIN_IPAD_SEARCH_QUICK_LOOK_"
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let rawURL = env[profile + "URL"], let url = URL(string: rawURL), url.host() == "127.0.0.1",
+              let key = env[profile + "KEY"], let raw = env[profile + "STOCK"],
+              let username = env[profile + "USERNAME"], let password = env[profile + "PASSWORD"] else {
+            throw XCTSkip("Run the stock Jellyfin Search Quick Look fixture on the dedicated iPad.")
+        }
+        struct Stock: Decodable {
+            let term: String
+            let movie: String
+            let series: String
+            let synopsis: String
+        }
+        struct Receipt: Decodable {
+            let exactTitleAnswers: Int
+            let details: [String]
+            let unexpectedWrites: [String]
+            let invalid: [String]
+            let playbackRequests: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        device.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 12), .completed, app.debugDescription, file: file, line: line)
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func record(_ label: String, panel: XCUIElement) {
+            let text = "\(label) app: \(app.frame), panel: \(panel.frame)"
+            print(text)
+            let attachment = XCTAttachment(string: text)
+            attachment.name = label
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], rawURL), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            scrollTo(field, in: app)
+            tap(field)
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"]
+        scrollTo(signIn, in: app)
+        tap(signIn)
+        XCTAssertTrue(app.textFields["login.address"].waitForNonExistence(timeout: 12))
+        let notNow = app.sheets["Save Password?"].buttons["Not Now"]
+        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        tap(app.cells["gearshape"].firstMatch)
+        let style = app.descendants(matching: .any)["settings.detailStyle"].firstMatch
+        scrollTo(style, in: app)
+        tap(style)
+        let quickLookStyle = app.buttons["settings.detailStyle.style.quickLook"]
+        scrollTo(quickLookStyle, in: app)
+        tap(quickLookStyle)
+        tap(app.cells["magnifyingglass"].firstMatch)
+        let searchBar = app.navigationBars["Search"]
+        let field = app.searchFields.firstMatch
+        tap(field)
+        field.typeText(stock.term)
+        let result = app.buttons["catalog.item." + stock.movie].firstMatch
+        let otherResult = app.buttons["catalog.item." + stock.series].firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(otherResult.waitForExistence(timeout: 10), app.debugDescription)
+        dismissSearchKeyboard(in: app)
+        tapSearchCategory("Movies", in: app)
+        let category = app.descendants(matching: .any)["catalog.search.category"].firstMatch
+        XCTAssertEqual(category.value as? String, "Movies")
+        XCTAssertFalse(otherResult.exists)
+        let before = try await receipt()
+        XCTAssertGreaterThan(before.exactTitleAnswers, 0)
+
+        let drawer = app.descendants(matching: .any)["detail.quickLook.drawer"].firstMatch
+        let sheet = app.descendants(matching: .any)["detail.quickLook.sheet"].firstMatch
+        let synopsis = app.staticTexts[stock.synopsis].firstMatch
+        let full = app.buttons["detail.quickLook.fullDetails"].firstMatch
+        let details = app.navigationBars["Details"]
+        tap(result)
+        until { drawer.exists && full.isHittable && synopsis.exists }
+        XCTAssertFalse(sheet.exists || details.exists || result.isHittable)
+        XCTAssertEqual(drawer.frame.maxX, app.frame.maxX, accuracy: 2)
+        XCTAssertEqual(drawer.frame.width, min(620, max(420, app.frame.width * 0.5)), accuracy: 2)
+        record("IPad Quick Look landscape", panel: drawer)
+
+        device.orientation = .portrait
+        until { app.frame.width < app.frame.height && sheet.exists && !drawer.exists && full.isHittable && synopsis.exists }
+        XCTAssertFalse(details.exists || result.isHittable)
+        record("IPad Quick Look portrait", panel: sheet)
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height && drawer.exists && !sheet.exists && full.isHittable && synopsis.exists }
+        XCTAssertFalse(details.exists || result.isHittable)
+        XCTAssertEqual(drawer.frame.maxX, app.frame.maxX, accuracy: 2)
+        record("IPad Quick Look landscape restored", panel: drawer)
+
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.55)).tap()
+        until { !drawer.exists && result.isHittable && searchBar.exists }
+        XCTAssertEqual(field.value as? String, stock.term)
+        XCTAssertEqual(category.value as? String, "Movies")
+        XCTAssertFalse(otherResult.exists)
+
+        tap(result)
+        until { drawer.exists && synopsis.exists }
+        device.orientation = .portrait
+        until { app.frame.width < app.frame.height && sheet.exists && !drawer.exists && full.isHittable && synopsis.exists }
+        tap(full)
+        until { details.exists && !sheet.exists && !drawer.exists }
+        XCTAssertTrue(app.staticTexts["Quartz Aperture"].exists || synopsis.exists)
+        tap(details.buttons["BackButton"].firstMatch)
+        until { searchBar.exists && result.exists && !sheet.exists && !drawer.exists }
+        XCTAssertEqual(field.value as? String, stock.term)
+        XCTAssertEqual(category.value as? String, "Movies")
+        XCTAssertFalse(otherResult.exists)
+
+        let final = try await receipt()
+        let opened = final.details.dropFirst(before.details.count)
+        XCTAssertFalse(opened.isEmpty)
+        XCTAssertEqual(Set(opened), [stock.movie])
+        XCTAssertTrue(final.invalid.isEmpty)
+        XCTAssertTrue(final.unexpectedWrites.isEmpty)
+        XCTAssertTrue(final.playbackRequests.isEmpty)
+    }
+
     @MainActor
     func testSpotlightAndQuickLookKeepAuthenticatedRatingsAndFavorites() throws {
         try verifyAuthenticatedRating(in: [("spotlight", "Spotlight"), ("quickLook", "Quick Look")], showsExtras: true)
