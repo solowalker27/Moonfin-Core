@@ -1438,9 +1438,12 @@ struct MediaDetailView: View {
         #endif
     }
 
-    #if os(iOS)
+    #if os(iOS) || os(tvOS)
     private var artistMusicBrowsingScope: ContainerPlaybackPlan.MusicBrowsingScope? {
-        guard UIDevice.current.userInterfaceIdiom == .phone, item.type == "MusicArtist", current.type == "MusicArtist",
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard item.type == "MusicArtist", current.type == "MusicArtist",
               current.id.caseInsensitiveCompare(item.id) == .orderedSame, playContainer != nil,
               let session = catalog.server?.session, session.kind == .jellyfin,
               let accounts, accounts.active == session, kidsModePolicy.allows(.play), syncPlay?.group == nil else { return nil }
@@ -1448,11 +1451,17 @@ struct MediaDetailView: View {
     }
 
     private func prepareArtistPlayback(in scope: ContainerPlaybackPlan.MusicBrowsingScope) {
-        guard playbackPreparation == nil, artistMusicBrowsingScope == scope, let server = catalog.server,
-              let playContainer else { return }
+        @MainActor func isCurrent() -> Bool {
+            #if os(tvOS)
+            guard !tvPlaybackIsPresented else { return false }
+            #endif
+            return artistMusicBrowsingScope == scope
+        }
 
-        @MainActor func isCurrent() -> Bool { artistMusicBrowsingScope == scope }
-
+        guard playbackPreparation == nil, isCurrent(), let server = catalog.server, let playContainer else { return }
+        #if os(tvOS)
+        lastTVContainerPlaybackAction = .primary
+        #endif
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
@@ -1473,7 +1482,7 @@ struct MediaDetailView: View {
     #endif
 
     private func loadCatalogDetails() async throws -> MediaItem {
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         let scope = artistMusicBrowsingScope
         do {
             return try await catalog.details(for: item)
@@ -1517,7 +1526,7 @@ struct MediaDetailView: View {
             .focused($tvPlaybackActionFocus, equals: .primary)
             #endif
         }
-        #if os(iOS)
+        #if os(iOS) || os(tvOS)
         if let scope = artistMusicBrowsingScope {
             Button {
                 prepareArtistPlayback(in: scope)
@@ -1531,6 +1540,9 @@ struct MediaDetailView: View {
             .buttonStyle(.borderedProminent)
             .disabled(playbackPreparation != nil)
             .accessibilityIdentifier("detail.artist.play")
+            #if os(tvOS)
+            .focused($tvPlaybackActionFocus, equals: .primary)
+            #endif
         }
         #endif
     }
@@ -1684,7 +1696,7 @@ struct MediaDetailView: View {
     }
 
     private var restoresTVContainerPlaybackFocus: Bool {
-        isJellyfinTVPlaylist || containerPlaybackKind == .collection
+        isJellyfinTVPlaylist || containerPlaybackKind == .collection || artistMusicBrowsingScope != nil
     }
 
     private func playlistRowFocus(_ row: MediaItem, at index: Int) -> TVPlaybackAction {

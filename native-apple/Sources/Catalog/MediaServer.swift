@@ -851,7 +851,7 @@ class ServerRedirects: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
         completionHandler(redirected)
     }
 }
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 extension MediaServer {
     func jellyfinMusicArtist(_ artistID: String) async throws -> MediaItem {
         guard session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty, !artistID.isEmpty else {
