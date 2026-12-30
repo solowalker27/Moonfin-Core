@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**97 of 125 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**98 of 125 work packages complete. 27 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 24 | 0 | 3 | 2 |
-| iPhone and shared catalog | 30 | 1 | 3 | 1 |
+| iPhone and shared catalog | 31 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 27 | 0 | 3 | 1 |
 | iPad | 8 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **97** | **2** | **19** | **7** |
+| **Total** | **98** | **1** | **19** | **7** |
 
-**Active work** covers iPhone Seerr Request sorting and iPad Search keyboard Back. Download preference sync is being audited.
+**Active work** covers iPad Search keyboard Back. Jellyfin download preference sync and Apple TV Requests sorting are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -97,7 +97,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Artist Shuffle** | iPhone shuffles the exact authorized credited tracks and keeps the chosen order while browsing. |
 | Complete | **Standalone songs while browsing** | iPhone retains the exact authorized Music-library song with native reopening and Stop. |
 | Complete | **Lyrics across song changes** | iPhone Lyrics stays open as a Jellyfin album advances, clears the old lines and shows the current song’s lyrics. |
-| In progress | **Sort Seerr Requests** | Offer Newest and Last Modified on iPhone, preserving the authorized requester, status and pagination. |
+| Complete | **Sort Seerr Requests** | iPhone offers Newest and Last Modified, preserving the authorized requester, status, exact paging and Details Back. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -248,7 +248,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
-- Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
+- Discover and Requests foundations, including watchlists, issues and Calendar filters. iPhone sorts Seerr Requests by Newest or Last Modified.
 - Jellyfin-connected Seerr Movie and TV Show shortcuts on iPhone and Apple TV include availability and alphabet filtering.
 - Configured Discover shelves on iPhone and Apple TV continue in place and preserve loaded cards in See All.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
