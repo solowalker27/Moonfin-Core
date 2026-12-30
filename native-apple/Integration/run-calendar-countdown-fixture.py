@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """Serve a Jellyfin and Moonbase release calendar countdown fixture on loopback."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 import argparse
 import json
 
 NOW = datetime.now(timezone.utc)
+LOCAL_TODAY = NOW.astimezone().date()
 
 def airing(days):
     return (NOW + timedelta(days=days)).replace(microsecond=0).isoformat()
@@ -22,10 +24,59 @@ EPISODES = [
 ]
 FILMS = []
 PROGRESS = []
+AGENDA = False
+TRACE = None
 
+
+
+def agenda_episode(identifier, series, title, days, season=2):
+    return {
+        "id": identifier,
+        "series": {"title": series, "tvdbId": 1000 + identifier},
+        "title": title,
+        "seasonNumber": season,
+        "episodeNumber": 3,
+        "airDate": (LOCAL_TODAY + timedelta(days=days)).isoformat(),
+    }
+
+
+def verify_agenda_requests(path):
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    sources = [event for event in events if event["path"] in (
+        "/Moonfin/Seerr/Sonarr/Calendar", "/Moonfin/Seerr/Radarr/Calendar"
+    )]
+    counts = {source: sum(event["path"] == source for event in sources) for source in
+              ("/Moonfin/Seerr/Sonarr/Calendar", "/Moonfin/Seerr/Radarr/Calendar")}
+    if set(counts.values()) != {1}:
+        raise ValueError(f"Expected one authorized calendar read per source, received {counts}.")
+    for event in sources:
+        query = event["query"]
+        start = date.fromisoformat(query["start"][0])
+        end = date.fromisoformat(query["end"][0])
+        if (event["method"] != "GET" or not event["viewer"] or query != sources[0]["query"]
+                or set(query) != {"start", "end"} or (end - start).days != 86):
+            raise ValueError("Agenda calendar reads must share the same advertised authorized range.")
+    if any(event["method"] != "GET" and event["path"] != "/Users/AuthenticateByName" for event in events):
+        raise ValueError("Agenda browsing must leave provider state unchanged.")
+    if any("PlaybackInfo" in event["path"] or event["path"].startswith("/Sessions/Playing") for event in events):
+        raise ValueError("Agenda browsing must not start playback.")
+    print(f"One authenticated GET per Calendar source with padded bounds {start} through {end}.")
+    print("Mode changes and Details Back reused that range. No provider mutation or playback requests.")
 
 
 class Fixture(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        url = urlsplit(self.path)
+        self.record(url.path, parse_qs(url.query))
+        super().log_request(code, size)
+
+    def record(self, path, query=None):
+        if TRACE is not None:
+            event = {"method": self.command, "path": path, "query": query or {},
+                     "viewer": 'Token="fixture-token"' in self.headers.get("Authorization", "")}
+            with TRACE.open("a", encoding="utf-8") as output:
+                output.write(json.dumps(event, sort_keys=True) + "\n")
+
     def send(self, value, status=200):
         payload = json.dumps(value).encode()
         self.send_response(status)
@@ -35,7 +86,8 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_POST(self):
-        if urlsplit(self.path).path == "/Users/AuthenticateByName":
+        path = urlsplit(self.path).path
+        if path == "/Users/AuthenticateByName":
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if body == {"Username": "viewer", "Pw": ""}:
                 self.send({"User": {"Id": "viewer", "Name": "Fixture Viewer"}, "AccessToken": "fixture-token"})
@@ -57,7 +109,9 @@ class Fixture(BaseHTTPRequestHandler):
             self.send({"enabled": True, "authenticated": True, "seerrUserId": 42})
             return
         if path == "/Moonfin/Ping":
-            self.send({"installed": True, "calendarAvailable": True, "calendarDaysBack": 7, "calendarDaysAhead": 15})
+            days_back, days_ahead = (40, 43) if AGENDA else (7, 15)
+            self.send({"installed": True, "calendarAvailable": True,
+                       "calendarDaysBack": days_back, "calendarDaysAhead": days_ahead})
         elif path == "/Moonfin/Seerr/Sonarr/Calendar":
             self.send(EPISODES)
         elif path == "/Moonfin/Seerr/Radarr/Calendar":
@@ -77,12 +131,33 @@ class Fixture(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--home-see-all", action="store_true", help="Populate both Upcoming shelves for Home card tests.")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--home-see-all", action="store_true", help="Populate both Upcoming shelves for Home card tests.")
+    modes.add_argument("--agenda", action="store_true", help="Populate both Agenda periods across calendar months.")
+    modes.add_argument("--verify-agenda-trace", type=Path, help="Verify a captured Agenda scenario request trace.")
+    parser.add_argument("--trace", type=Path, help="Record sanitized fixture requests.")
     options = parser.parse_args()
+    if options.verify_agenda_trace:
+        verify_agenda_requests(options.verify_agenda_trace)
+        raise SystemExit(0)
+    TRACE = options.trace
     variable = "MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL"
     if options.home_see_all:
         FILMS = [{"id": 51, "tmdbId": 151, "title": "Midweek Movie", "digitalRelease": airing(2)}]
         variable = "MOONFIN_CALENDAR_HOME_CARDS_FIXTURE_URL"
+    if options.agenda:
+        AGENDA = True
+        EPISODES = [
+            agenda_episode(71, "Today Agenda Series", "Today Agenda Episode", 0),
+            agenda_episode(73, "Recent Agenda Series", "Recent Agenda Episode", -1),
+            agenda_episode(74, "Earlier Agenda Series", "Earlier Agenda Episode", -34),
+            agenda_episode(75, "Out of Range Future Series", "Out of Range Future Episode", 50),
+            agenda_episode(76, "Out of Range Past Series", "Out of Range Past Episode", -50),
+            agenda_episode(77, "Agenda Specials Series", "Agenda Special Episode", 1, season=0),
+        ]
+        FILMS = [{"id": 72, "tmdbId": 72, "title": "Later Agenda Movie",
+                  "digitalRelease": (LOCAL_TODAY + timedelta(days=34)).isoformat()}]
+        variable = "MOONFIN_CALENDAR_AGENDA_FIXTURE_URL"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"{variable}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

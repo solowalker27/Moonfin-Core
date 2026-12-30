@@ -15,6 +15,9 @@ struct ReleaseCalendarView: View {
     @State private var filter = ReleaseCalendarFilter()
     @State private var selectedDay: Date?
     @State private var localDisplay: ReleaseCalendarDisplay?
+    @State private var agendaPeriod = ReleaseCalendarAgendaPeriod.upcoming
+    @State private var agendaDay = Date.now
+    @State private var loadedAgendaQuery: Query?
     @AppStorage("calendarDisplay") private var savedDisplay = ReleaseCalendarDisplay.agenda
     @State private var loading = false
     @State private var error: String?
@@ -40,6 +43,13 @@ struct ReleaseCalendarView: View {
     private var window: ReleaseCalendarWindow { ReleaseCalendarWindow(monthContaining: month, calendar: calendar) }
     private var display: ReleaseCalendarDisplay { opensFullMonth ? (localDisplay ?? .month) : savedDisplay }
     private var showingMonth: Bool { display == .month }
+    private var showsAgendaPeriods: Bool {
+        #if os(iOS)
+        display == .agenda && UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin
+        #else
+        false
+        #endif
+    }
 
     private var displayedDay: Date? {
         if let selectedDay { return selectedDay }
@@ -69,9 +79,15 @@ struct ReleaseCalendarView: View {
     }
 
     private var query: Query {
-        guard display == .countdown else { return Query(window: window, unmonitored: includeUnmonitored, retry: retry) }
-        return Query(window: .countdown(containing: .now, calendar: calendar, configuration: availability.countdown),
-                     unmonitored: includeUnmonitored, retry: retry)
+        let dateRange: ReleaseCalendarWindow
+        if showsAgendaPeriods || display == .countdown {
+            dateRange = .configuredRange(containing: showsAgendaPeriods ? agendaDay : .now,
+                                         calendar: calendar, configuration: availability.countdown)
+        } else {
+            dateRange = window
+        }
+        return Query(window: dateRange, unmonitored: includeUnmonitored, retry: retry,
+                     agendaOwner: showsAgendaPeriods ? client.server.session : nil)
     }
     private var progressQuery: ProgressQuery { ProgressQuery(enabled: effectiveFilter.requiresProgress, revision: entriesRevision) }
 
@@ -82,6 +98,9 @@ struct ReleaseCalendarView: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: display == .countdown ? 20 : 60)) { context in
             releaseList(now: context.date)
+                .onChange(of: showsAgendaPeriods ? calendar.startOfDay(for: context.date) : nil) { _, day in
+                    if let day { agendaDay = day }
+                }
         }
         .navigationTitle("Release Calendar")
         .toolbar {
@@ -89,10 +108,12 @@ struct ReleaseCalendarView: View {
                 Button("Today", systemImage: "calendar") {
                     month = .now
                     selectedDay = calendar.startOfDay(for: .now)
+                    if showsAgendaPeriods { agendaPeriod = .upcoming }
                 }
                 Menu("Calendar Layout") {
                     ForEach(ReleaseCalendarDisplay.allCases) { choice in
                         Button {
+                            if choice == .agenda { agendaDay = .now }
                             if opensFullMonth {
                                 localDisplay = choice
                             } else {
@@ -159,14 +180,22 @@ struct ReleaseCalendarView: View {
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
-        .refreshable { await load() }
+        .refreshable { await load(force: true) }
         #endif
     }
 
     private func releaseList(now: Date) -> some View {
         let byDay = byDay
         return List {
-            if display != .countdown {
+            if showsAgendaPeriods {
+                Picker("Release Period", selection: $agendaPeriod) {
+                    ForEach(ReleaseCalendarAgendaPeriod.allCases, id: \.self) { period in
+                        Text(agendaTitle(period)).tag(period)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("calendar.agenda.period")
+            } else if display != .countdown {
                 monthNavigation(byDay: byDay, now: now)
             }
             if loading {
@@ -210,17 +239,39 @@ struct ReleaseCalendarView: View {
 
     @ViewBuilder
     private func agendaSections(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> some View {
-        let days = showingMonth ? displayedDay.map { [$0] } ?? [] : byDay.keys.sorted()
+        let days = agendaDays(byDay: byDay, now: now)
         if days.isEmpty || days.allSatisfy({ byDay[$0]?.isEmpty ?? true }) {
-            ContentUnavailableView("No Releases", systemImage: "calendar",
-                                   description: Text("Choose another day or adjust the filters."))
+            if showsAgendaPeriods {
+                let title = agendaPeriod == .upcoming ? LocalizedStringKey("Nothing coming up") :
+                    LocalizedStringKey("Nothing aired recently")
+                ContentUnavailableView(title, systemImage: "calendar")
+            } else {
+                ContentUnavailableView("No Releases", systemImage: "calendar",
+                                       description: Text("Choose another day or adjust the filters."))
+            }
         } else {
             ForEach(days, id: \.self) { day in
+                let entries = byDay[day] ?? []
                 Section(day.formatted(.dateTime.weekday(.wide).month().day())) {
-                    ForEach(byDay[day] ?? []) { releaseLink($0, now: now) }
+                    ForEach(showsAgendaPeriods ? agendaPeriod.orderedEntries(entries) : entries) {
+                        releaseLink($0, now: now)
+                    }
                 }
             }
         }
+    }
+
+    private func agendaTitle(_ period: ReleaseCalendarAgendaPeriod) -> LocalizedStringKey {
+        switch period {
+        case .upcoming: LocalizedStringKey("Upcoming")
+        case .recent: LocalizedStringKey("Recently aired")
+        }
+    }
+
+    private func agendaDays(byDay: [Date: [ReleaseCalendarEntry]], now: Date) -> [Date] {
+        if showingMonth { return displayedDay.map { [$0] } ?? [] }
+        if showsAgendaPeriods { return agendaPeriod.orderedDays(Array(byDay.keys), now: now, calendar: calendar) }
+        return byDay.keys.sorted()
     }
 
     @ViewBuilder
@@ -351,6 +402,7 @@ struct ReleaseCalendarView: View {
         let window: ReleaseCalendarWindow
         let unmonitored: Bool
         let retry: Int
+        let agendaOwner: ServerSession?
     }
 
     private struct ProgressQuery: Equatable {
@@ -443,8 +495,10 @@ struct ReleaseCalendarView: View {
         })
     }
 
-    private func load() async {
+    private func load(force: Bool = false) async {
         let query = query
+        guard force || loadedAgendaQuery != query else { return }
+        loadedAgendaQuery = nil
         let request = UUID()
         loadRequest = request
         loading = true
@@ -453,9 +507,10 @@ struct ReleaseCalendarView: View {
         do {
             let result = try await client.load(window: query.window, includeUnmonitored: query.unmonitored)
             try Task.checkCancellation()
-            guard loadRequest == request else { return }
+            guard loadRequest == request, query.agendaOwner == nil || query == self.query else { return }
             entries = result
             entriesRevision += 1
+            if query.agendaOwner != nil { loadedAgendaQuery = query }
         } catch where !Task.isCancelled && loadRequest == request {
             self.error = error.localizedDescription
         } catch {}

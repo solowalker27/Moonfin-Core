@@ -64,6 +64,39 @@ final class ReleaseCalendarCountdownTests: XCTestCase {
         XCTAssertEqual(query.url?.query, "start=2026-11-27&end=2026-12-12")
     }
 
+    // Flutter CalendarController keeps the whole local day in Upcoming.
+    func testAgendaSeparatesLocalDaysAndReversesRecentRows() {
+        var local = calendar
+        local.timeZone = TimeZone(secondsFromGMT: -8 * 3600)!
+        let now = date("2026-12-01T03:00:00Z")
+        let earlier = release("earlier", "2026-11-02T21:00:00Z")
+        let recentFirst = release("recent-first", "2026-11-29T08:00:00Z")
+        let recentLast = release("recent-last", "2026-11-29T23:00:00Z")
+        let todayMorning = release("today-morning", "2026-11-30T15:00:00Z")
+        let todayNight = release("today-night", "2026-12-01T05:00:00Z")
+        let future = release("future", "2026-12-14T15:00:00Z")
+        let groups = Dictionary(grouping: [earlier, recentFirst, recentLast, todayMorning, todayNight, future]) {
+            local.startOfDay(for: $0.date)
+        }
+        let upcoming = ReleaseCalendarAgendaPeriod.upcoming
+        let recent = ReleaseCalendarAgendaPeriod.recent
+        let days = Array(groups.keys)
+        let upcomingDays = upcoming.orderedDays(days, now: now, calendar: local)
+        let recentDays = recent.orderedDays(days, now: now, calendar: local)
+        XCTAssertEqual(upcomingDays, [local.startOfDay(for: todayMorning.date), local.startOfDay(for: future.date)])
+        XCTAssertEqual(recentDays, [local.startOfDay(for: recentFirst.date), local.startOfDay(for: earlier.date)])
+        XCTAssertEqual(upcomingDays.flatMap { upcoming.orderedEntries(groups[$0] ?? []).map(\.id) },
+                       [todayMorning.id, todayNight.id, future.id])
+        XCTAssertEqual(recentDays.flatMap { recent.orderedEntries(groups[$0] ?? []).map(\.id) },
+                       [recentLast.id, recentFirst.id, earlier.id])
+
+        let localMidnight = date("2026-12-01T08:00:00Z")
+        XCTAssertEqual(upcoming.orderedDays(days, now: localMidnight, calendar: local),
+                       [local.startOfDay(for: future.date)])
+        XCTAssertEqual(recent.orderedDays(days, now: localMidnight, calendar: local).first,
+                       local.startOfDay(for: todayNight.date))
+    }
+
     private func release(_ id: String, _ timestamp: String, timed: Bool = true, playable: Bool = false) -> ReleaseCalendarEntry {
         ReleaseCalendarEntry(id: id, title: id, date: date(timestamp), hasTime: timed,
                              release: timed ? .airing : .digital, playableID: playable ? "file-\(id)" : nil)

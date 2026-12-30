@@ -13,6 +13,22 @@ enum ReleaseCalendarDisplay: String, CaseIterable, Identifiable {
     }
 }
 
+enum ReleaseCalendarAgendaPeriod: CaseIterable, Hashable {
+    case upcoming, recent
+
+    func orderedDays(_ days: [Date], now: Date, calendar: Calendar) -> [Date] {
+        let today = calendar.startOfDay(for: now)
+        switch self {
+        case .upcoming: return days.filter { $0 >= today }.sorted()
+        case .recent: return days.filter { $0 < today }.sorted(by: >)
+        }
+    }
+
+    func orderedEntries(_ entries: [ReleaseCalendarEntry]) -> [ReleaseCalendarEntry] {
+        self == .recent ? Array(entries.reversed()) : entries
+    }
+}
+
 struct ReleaseCalendarCountdownConfiguration: Decodable, Equatable, Sendable {
     let daysBack: Int
     let daysAhead: Int
@@ -63,6 +79,10 @@ struct ReleaseCalendarCountdown {
 
 extension ReleaseCalendarWindow {
     static func countdown(containing now: Date, calendar: Calendar, configuration: ReleaseCalendarCountdownConfiguration) -> Self {
+        configuredRange(containing: now, calendar: calendar, configuration: configuration)
+    }
+
+    static func configuredRange(containing now: Date, calendar: Calendar, configuration: ReleaseCalendarCountdownConfiguration) -> Self {
         let day = calendar.startOfDay(for: now)
         let start = calendar.date(byAdding: .day, value: -configuration.daysBack, to: day) ?? day
         let last = calendar.date(byAdding: .day, value: configuration.daysAhead, to: day) ?? day
