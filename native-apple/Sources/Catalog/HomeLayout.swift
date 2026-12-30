@@ -686,15 +686,11 @@ struct HomeLayout {
     }
 
     mutating func applyMoonbasePeerOrder(_ order: MoonbasePeerHomeOrder, endpoint: URL, defaults: [String], accountID: String) -> Bool {
+        guard allowsPeerHomeOrder(accountID: accountID),
+              canUseMoonbasePeerOrder(order, defaults: defaults, accountID: accountID) else { return false }
         let available = Set(defaults.filter { isEnabled(row: $0, accountID: accountID) })
         let received = Set(order.rows)
-        guard allowsPeerHomeOrder(accountID: accountID), order.rows.count > 1,
-              received.count == order.rows.count, received.isSubset(of: available) else { return false }
         let localMode = mergesContinueWatchingAndNextUp(accountID: accountID)
-        let includesActivity = received.contains(Self.resume) || received.contains(Self.nextUp)
-        if includesActivity {
-            guard order.activityMerged == localMode, !localMode || !received.contains(Self.nextUp) else { return false }
-        }
         if let previous = accounts[accountID]?.peerOrder, previous.endpoint == endpoint,
            !Set(previous.rowsForActivityMode(localMode)).intersection(available).isSubset(of: received) { return false }
 
@@ -702,6 +698,25 @@ struct HomeLayout {
         accounts[accountID, default: AccountLayout()].peerOrder = PeerOrder(endpoint: endpoint, rows: order.rows,
                                                                           activityMerged: order.activityMerged)
         return rows(defaults: defaults, accountID: accountID, moonbaseOrderEndpoint: endpoint) != before
+    }
+
+    mutating func adoptMoonbasePeerOrder(_ order: MoonbasePeerHomeOrder, endpoint: URL, defaults: [String], accountID: String) -> Bool {
+        guard !allowsPeerHomeOrder(accountID: accountID),
+              canUseMoonbasePeerOrder(order, defaults: defaults, accountID: accountID) else { return false }
+        let local = mergedOrder(defaults, accountID: accountID, moonbaseOrderEndpoint: endpoint)
+        let adopted = Self.replacingParticipatingSlots(in: local, with: order.rows)
+        guard adopted != local else { return false }
+        accounts[accountID]?.order = adopted
+        return true
+    }
+
+    private func canUseMoonbasePeerOrder(_ order: MoonbasePeerHomeOrder, defaults: [String], accountID: String) -> Bool {
+        let available = Set(defaults.filter { isEnabled(row: $0, accountID: accountID) })
+        let received = Set(order.rows)
+        guard order.rows.count > 1, received.count == order.rows.count, received.isSubset(of: available) else { return false }
+        guard received.contains(Self.resume) || received.contains(Self.nextUp) else { return true }
+        let localMode = mergesContinueWatchingAndNextUp(accountID: accountID)
+        return order.activityMerged == localMode && (!localMode || !received.contains(Self.nextUp))
     }
 
     mutating func move(row: String, aheadOf other: String?, defaults: [String], accountID: String,
@@ -748,12 +763,17 @@ struct HomeLayout {
 
     private func mergedOrder(_ defaults: [String], accountID: String, moonbaseOrderEndpoint: URL?) -> [String] {
         var seen = Set<String>()
-        var result = ((accounts[accountID]?.order ?? []) + defaults).filter { seen.insert($0).inserted }
+        let result = ((accounts[accountID]?.order ?? []) + defaults).filter { seen.insert($0).inserted }
         guard allowsPeerHomeOrder(accountID: accountID), let peer = accounts[accountID]?.peerOrder,
               peer.endpoint == moonbaseOrderEndpoint else { return result }
 
         let ordered = peer.rowsForActivityMode(mergesContinueWatchingAndNextUp(accountID: accountID))
             .filter { seen.contains($0) && isEnabled(row: $0, accountID: accountID) }
+        return Self.replacingParticipatingSlots(in: result, with: ordered)
+    }
+
+    private static func replacingParticipatingSlots(in rows: [String], with ordered: [String]) -> [String] {
+        var result = rows
         let participants = Set(ordered)
         let slots = result.indices.filter { participants.contains(result[$0]) }
         for (slot, row) in zip(slots, ordered) { result[slot] = row }

@@ -121,9 +121,14 @@ struct MoonbaseHomeOrderEntry: Equatable {
     }
 }
 
-struct MoonbasePeerHomeOrder {
+struct MoonbasePeerHomeOrder: Equatable {
     let rows: [String]
     var activityMerged: Bool? = nil
+}
+
+struct MoonbaseHomeOrderReview: Equatable {
+    fileprivate let snapshot: MoonbaseHomeLayoutSnapshot
+    let order: MoonbasePeerHomeOrder
 }
 
 struct MoonbaseHomeSections: Equatable, Sendable {
@@ -887,16 +892,16 @@ struct MoonbaseHomeSettingsClient {
 
     @MainActor
     func readBuiltinHomeVisibility(available: Set<String>, canSync: () -> Bool) async throws -> [String: Bool]? {
-        let initial = try await ownedBuiltinHomeLayout(canSync: canSync)
-        return try initial?.sections?.builtinVisibility(available: available)
+        let owned = try await ownedMobileHomeLayout(canSync: canSync)
+        return try owned?.snapshot.sections?.builtinVisibility(available: available)
     }
 
     @MainActor
     func prepareBuiltinVisibility(_ edited: [String: Bool], canSync: () -> Bool) async throws -> MoonbaseShelfVisibilityPreview? {
-        guard let snapshot = try await ownedBuiltinHomeLayout(canSync: canSync), let sections = snapshot.sections else { return nil }
+        guard let owned = try await ownedMobileHomeLayout(canSync: canSync), let sections = owned.snapshot.sections else { return nil }
         let saved = try sections.builtinVisibility(available: Set(edited.keys))
         let changes = edited.filter { row, enabled in saved[row].map { $0 != enabled } == true }
-        return .init(snapshot: snapshot, requested: edited, changes: changes)
+        return .init(snapshot: owned.snapshot, requested: edited, changes: changes)
     }
 
     @MainActor
@@ -910,7 +915,21 @@ struct MoonbaseHomeSettingsClient {
     }
 
     @MainActor
-    private func ownedBuiltinHomeLayout(canSync: () -> Bool) async throws -> MoonbaseHomeLayoutSnapshot? {
+    func reviewOwnedHomeOrder(layout: HomeLayout, defaults: [String], canSync: () -> Bool) async throws -> MoonbaseHomeOrderReview? {
+        let accountID = server.session.accountID
+        guard !layout.allowsPeerHomeOrder(accountID: accountID),
+              let owned = try await ownedMobileHomeLayout(canSync: canSync), let sections = owned.snapshot.sections else { return nil }
+        let linked = layout.linkedExternalRowOrder(accountID: accountID, companionURL: companion?.baseURL)
+        let available = Set(defaults.filter { layout.isEnabled(row: $0, accountID: accountID) })
+        let localMode = layout.mergesContinueWatchingAndNextUp(accountID: accountID)
+        let verifiedMode = owned.activityMerged == localMode ? owned.activityMerged : nil
+        guard let order = try sections.peerMixedOrder(available: available, linked: linked, activityMerged: verifiedMode,
+                                                      allowsBuiltinOnly: true) else { return nil }
+        return .init(snapshot: owned.snapshot, order: order)
+    }
+
+    @MainActor
+    private func ownedMobileHomeLayout(canSync: () -> Bool) async throws -> (snapshot: MoonbaseHomeLayoutSnapshot, activityMerged: Bool?)? {
         func checkScope() throws {
             try Task.checkCancellation()
             guard canSync() else { throw CancellationError() }
@@ -927,7 +946,9 @@ struct MoonbaseHomeSettingsClient {
         let current = try await snapshot(.mobile)
         try checkScope()
         guard let current, initial.matchesRevision(of: current) else { throw MoonbaseHomeSyncError.changed }
-        return initial
+        let mode = initial.activityMerged == resolved.activityMerged && initial.activityMerged == current.activityMerged
+            ? initial.activityMerged : nil
+        return (initial, mode)
     }
 
     @MainActor

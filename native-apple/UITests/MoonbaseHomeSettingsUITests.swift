@@ -1698,6 +1698,144 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinCanAdoptOwnedMoonbaseOrderAfterMovingALocalShelf() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1",
+              let password = environment["MOONFIN_FAVORITE_HOME_ORDER_PASSWORD"],
+              let key = environment["MOONFIN_FAVORITE_HOME_ORDER_KEY"] else {
+            throw XCTSkip("Run the installed Moonbase local order conflict workflow.")
+        }
+        struct State: Decodable {
+            let attempts: Int
+            let writes: Int
+            let raced: Bool
+            let ownerOrder: [String]
+            let preserved: Bool
+            let peerUnchanged: Bool
+            let activityMutations: Int
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func fixture(_ path: String, method: String = "GET") async throws -> State {
+            var request = URLRequest(url: base.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Favorite-Order-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(State.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "favorite-order-viewer"),
+                               (app.secureTextFields["login.password"], password)] {
+            tapLoginControl(field, in: app)
+            field.typeText(value)
+        }
+        tapLoginControl(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        if app.buttons["Not Now"].waitForExistence(timeout: 2) { tapHomeSyncControl(app.buttons["Not Now"], in: app) }
+
+        let form = app.navigationBars["Edit Home"]
+        let manage = app.buttons["home.layout-order.manage"]
+        let pane = app.navigationBars["Home Order Sync"]
+        let back = pane.buttons.firstMatch
+        let sync = app.buttons["home.external-rows.sync"]
+        let adopt = app.buttons["home.layout-order.adopt"]
+        let confirmation = app.alerts["Use Moonbase Home Order?"]
+        let failure = app.alerts["Couldn’t Use Moonbase Home Order"]
+        let defaultLocalOrder = ["Next Up", "Continue Watching", "Favorite Movies", "Favorite Shows", "Genres"]
+        let importedOrder = ["Next Up", "Continue Watching", "Favorite Shows", "Genres", "Favorite Movies"]
+
+        func openEditor() {
+            tapHomeSyncControl(app.buttons["home.options"], in: app)
+            tapHomeSyncControl(app.buttons["Edit Home"], in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func openPane(fromBottom: Bool = false) {
+            revealHomeSyncControl(manage, in: app, towardTop: fromBottom)
+            for _ in 0..<3 where !pane.exists {
+                manage.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.58)).tap()
+                if pane.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(pane.exists, app.debugDescription)
+        }
+
+        func verifyHome(_ expected: [String]) {
+            tapHomeSyncControl(back, in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+            tapHomeSyncControl(form.buttons["Done"], in: app)
+            assertHomeSyncShelfOrder(expected, in: app, fromFeatured: true)
+        }
+
+        openEditor()
+        for id in ["supplement:favoriteMovies", "supplement:favoriteShows", "builtin:genres"] {
+            let row = app.switches["home.row." + id]
+            tapHomeSyncControl(row, in: app, scroll: true)
+            XCTAssertEqual(row.value as? String, "1")
+        }
+        let nextUp = app.cells.containing(.switch, identifier: "home.row.builtin:next").buttons["Move Up"].firstMatch
+        tapHomeSyncControl(nextUp, in: app, scroll: true, towardTop: true)
+        openPane(fromBottom: true)
+
+        tapHomeSyncControl(adopt, in: app)
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let inherited = try await fixture("state")
+        XCTAssertTrue(inherited.ownerOrder.isEmpty)
+        XCTAssertEqual(inherited.attempts, 0)
+        tapHomeSyncControl(failure.buttons["OK"], in: app)
+        _ = try await fixture("own-mobile-layout", method: "POST")
+        tapHomeSyncControl(sync, in: app)
+        XCTAssertTrue(app.staticTexts["External rows are up to date."].waitForExistence(timeout: 8), app.debugDescription)
+        verifyHome(defaultLocalOrder)
+
+        openEditor()
+        openPane()
+        tapHomeSyncControl(adopt, in: app)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let preview = confirmation.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n")
+        let previewPositions = try ["Favorite Shows", "Genres", "Favorite Movies"].map { try XCTUnwrap(preview.range(of: $0)?.lowerBound) }
+        XCTAssertEqual(previewPositions, previewPositions.sorted())
+        XCTAssertFalse(preview.contains("Next Up"))
+        XCTAssertFalse(preview.contains("Continue Watching"))
+        tapHomeSyncControl(confirmation.buttons["Cancel"], in: app)
+        let cancelled = try await fixture("state")
+        XCTAssertEqual(cancelled.attempts, 0)
+        XCTAssertTrue(cancelled.preserved)
+
+        tapHomeSyncControl(adopt, in: app)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await fixture("race", method: "POST")
+        tapHomeSyncControl(confirmation.buttons["Use Order"], in: app)
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await fixture("state")
+        XCTAssertTrue(stale.raced)
+        XCTAssertEqual(stale.attempts, 0)
+        tapHomeSyncControl(failure.buttons["OK"], in: app)
+        verifyHome(defaultLocalOrder)
+
+        _ = try await fixture("restore-order", method: "POST")
+        openEditor()
+        openPane()
+        tapHomeSyncControl(adopt, in: app)
+        tapHomeSyncControl(confirmation.buttons["Use Order"], in: app)
+        XCTAssertTrue(app.staticTexts["Moonbase Home order applied."].waitForExistence(timeout: 8), app.debugDescription)
+        let final = try await fixture("state")
+        XCTAssertEqual(final.attempts, 0)
+        XCTAssertEqual(final.writes, 0)
+        XCTAssertEqual(final.activityMutations, 0)
+        XCTAssertEqual(final.ownerOrder, ["favoriteseries", "genres", "favoritemovies"])
+        XCTAssertTrue(final.preserved && final.peerUnchanged)
+        verifyHome(importedOrder)
+    }
+
+    @MainActor
     private func checkJellyfinHomeOrder(builtinsOnly: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],

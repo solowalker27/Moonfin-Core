@@ -27,6 +27,11 @@ struct ExternalHomeRowsEditor: View {
         let startingLayout: Data
     }
 
+    private struct HomeOrderAdoption {
+        let review: MoonbaseHomeOrderReview
+        let startingLayout: Data
+    }
+
     let accountID: String
     let feature: ExternalHomeRowsFeature?
     let homeOrderDefaults: [String]
@@ -45,6 +50,8 @@ struct ExternalHomeRowsEditor: View {
     @State private var orderError: String?
     @State private var mixedOrderConfirmation: MixedOrderPreview?
     @State private var mixedOrderError: String?
+    @State private var homeOrderAdoption: HomeOrderAdoption?
+    @State private var homeOrderAdoptionError: String?
 
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
     private var rows: [ExternalHomeRow] { layout.externalRows(accountID: accountID) }
@@ -68,6 +75,12 @@ struct ExternalHomeRowsEditor: View {
                             syncTask = Task { await synchronize(using: feature) }
                         }
                         .accessibilityIdentifier("home.external-rows.sync")
+                        if feature.supportsBuiltinHomeOrder && !layout.allowsPeerHomeOrder(accountID: accountID) {
+                            Button("Use Moonbase Home Order", systemImage: "arrow.down.circle") {
+                                syncTask = Task { await prepareHomeOrderAdoption(using: feature) }
+                            }
+                            .accessibilityIdentifier("home.layout-order.adopt")
+                        }
                         if feature.supportsBuiltinHomeOrder && !availableVisibilityRows.isEmpty {
                             Button("Import Shelf Visibility", systemImage: "eye") {
                                 syncTask = Task { await importShelfVisibility(using: feature) }
@@ -135,6 +148,23 @@ struct ExternalHomeRowsEditor: View {
             Button("OK", role: .cancel) { syncError = nil }
         } message: {
             Text(syncError ?? "")
+        }
+        .alert("Use Moonbase Home Order?", isPresented: Binding(get: { homeOrderAdoption != nil }, set: {
+            if !$0 { homeOrderAdoption = nil }
+        }), presenting: homeOrderAdoption) { confirmation in
+            Button("Cancel", role: .cancel) {}
+            if let feature {
+                Button("Use Order") { syncTask = Task { await adoptHomeOrder(confirmation, using: feature) } }
+            }
+        } message: { confirmation in
+            Text(homeOrderPreview(confirmation.review.order))
+        }
+        .alert("Couldn’t Use Moonbase Home Order", isPresented: Binding(get: { homeOrderAdoptionError != nil }, set: {
+            if !$0 { homeOrderAdoptionError = nil }
+        })) {
+            Button("OK", role: .cancel) { homeOrderAdoptionError = nil }
+        } message: {
+            Text(homeOrderAdoptionError ?? "")
         }
         .alert("Couldn’t Import Shelf Visibility", isPresented: Binding(get: { shelfVisibilityError != nil }, set: {
             if !$0 { shelfVisibilityError = nil }
@@ -251,6 +281,66 @@ struct ExternalHomeRowsEditor: View {
     private var editedShelfVisibility: [String: Bool] {
         let available = availableVisibilityRows
         return layout.editedShelfVisibility(accountID: accountID).filter { available.contains($0.key) }
+    }
+
+    private func homeOrderPreview(_ order: MoonbasePeerHomeOrder) -> String {
+        order.rows.compactMap { id in
+            if let builtin = MoonbaseHomeOrderBuiltin.allCases.first(where: { $0.homeRowID == id }) {
+                return builtin == .resume && order.activityMerged == true ? String(localized: CombinedHomeActivity.title) : builtin.title
+            }
+            return rows.first(where: { $0.chart.homeRowID == id })?.title
+        }.joined(separator: "\n")
+    }
+
+    private func prepareHomeOrderAdoption(using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        let starting = layoutData
+        guard feature.supportsBuiltinHomeOrder, isCurrent(starting, using: feature) else { return }
+        syncResult = nil
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            var candidate = HomeLayout(data: starting)
+            let review = try await client.reviewOwnedHomeOrder(layout: candidate, defaults: syncOrderDefaults(using: feature)) {
+                isCurrent(starting, using: feature)
+            }
+            guard isCurrent(starting, using: feature) else { return }
+            guard let review else {
+                homeOrderAdoptionError = String(localized: "Moonbase has no eligible Home order saved for this mobile profile.")
+                return
+            }
+            guard candidate.adoptMoonbasePeerOrder(review.order, endpoint: feature.orderEndpoint, defaults: homeOrderDefaults,
+                                                  accountID: accountID) else {
+                syncResult = String(localized: "Moonbase Home order is already in use.")
+                return
+            }
+            homeOrderAdoption = HomeOrderAdoption(review: review, startingLayout: starting)
+        } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
+            homeOrderAdoptionError = error.localizedDescription
+        } catch {}
+    }
+
+    private func adoptHomeOrder(_ confirmation: HomeOrderAdoption, using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        let starting = confirmation.startingLayout
+        guard feature.supportsBuiltinHomeOrder, isCurrent(starting, using: feature) else { return }
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            var candidate = HomeLayout(data: starting)
+            let review = try await client.reviewOwnedHomeOrder(layout: candidate, defaults: syncOrderDefaults(using: feature)) {
+                isCurrent(starting, using: feature)
+            }
+            guard isCurrent(starting, using: feature) else { return }
+            guard review == confirmation.review else {
+                homeOrderAdoptionError = String(localized: "The server’s Home layout changed. Review its latest order.")
+                return
+            }
+            guard candidate.adoptMoonbasePeerOrder(confirmation.review.order, endpoint: feature.orderEndpoint, defaults: homeOrderDefaults,
+                                                  accountID: accountID) else { return }
+            layoutData = candidate.data
+            syncResult = String(localized: "Moonbase Home order applied.")
+        } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
+            homeOrderAdoptionError = error.localizedDescription
+        } catch {}
     }
 
     private func importShelfVisibility(using feature: ExternalHomeRowsFeature) async {

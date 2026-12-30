@@ -33,6 +33,8 @@ PUBLISH_VISIBILITY_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
                            "testJellyfinHomeVisibilityPublishesOnlyConfirmedOwnedShelfEdits")
 ACTIVITY_ORDER_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
                        "testJellyfinBuiltinHomeActivityOrderRequiresTheExactOwnedPair")
+ADOPT_ORDER_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
+                    "testJellyfinCanAdoptOwnedMoonbaseOrderAfterMovingALocalShelf")
 CONFIG = "/Plugins/8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b/Configuration"
 RAW = "/Moonfin/Settings"
 MOBILE = RAW + "/Profile/mobile"
@@ -107,7 +109,7 @@ def row_id(row):
     return row.get("pluginSection") or row["type"]
 
 
-def bootstrap(address, builtins_only, visibility=False, activity_order=False):
+def bootstrap(address, builtins_only, visibility=False, activity_order=False, adopt_order=False):
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     config = admin.request(CONFIG)
@@ -186,7 +188,7 @@ def bootstrap(address, builtins_only, visibility=False, activity_order=False):
         rows[2]["enabled"] = None
         rows.append({"type": "recentlyreleased", "order": 39, "enabled": False})
     global_fields = {"hideHomeUnwatchedCount": False}
-    if activity_order:
+    if activity_order and not adopt_order:
         rows = SPLIT_ACTIVITY
         global_fields[ACTIVITY_MODE] = False
     if builtins_only:
@@ -196,7 +198,7 @@ def bootstrap(address, builtins_only, visibility=False, activity_order=False):
     mobile = {"mediaBarItemCount": 4}
     if not builtins_only:
         mobile["homeSections"] = rows
-    if activity_order:
+    if activity_order and not adopt_order:
         mobile["homeSections"] = rows
     publish(owner, "mobile", mobile)
     publish(peer, "mobile", {"mediaBarItemCount": 2, "homeSections": [{"type": "genres", "order": 2, "enabled": True}]})
@@ -208,7 +210,7 @@ def bootstrap(address, builtins_only, visibility=False, activity_order=False):
     if visibility:
         assert layout[0]["enabled"] is False and layout[2].get("enabled") is None and layout[4]["enabled"] is True
     assert initial["mobile"]["mediaBarItemCount"] == 4 and initial["tv"]["mediaBarItemCount"] == 7
-    if activity_order:
+    if activity_order and not adopt_order:
         assert initial["mobile"].get(ACTIVITY_MODE) is None
         assert owner.request(RAW + "/Resolved/mobile")[ACTIVITY_MODE] is False
     elif builtins_only:
@@ -259,6 +261,8 @@ class Relay(BROWSE["LibraryRelay"]):
                     publish(server.owner, "mobile", {"homeSections": server.original_layout})
                 elif route.path == "/fixture/restore-visibility" and self.command == "POST" and server.visibility:
                     publish(server.owner, "mobile", {"homeSections": server.original_layout})
+                elif route.path == "/fixture/restore-order" and self.command == "POST" and server.adopt_order:
+                    publish(server.owner, "mobile", {"homeSections": server.original_layout})
                 elif route.path == "/fixture/restore-and-lose-receipt" and self.command == "POST":
                     publish(server.owner, "mobile", {"homeSections": server.original_layout})
                     server.lose_receipt = True
@@ -287,7 +291,7 @@ class Relay(BROWSE["LibraryRelay"]):
         viewer_path = f"/Users/{server.viewer_id}/Items"
         if path.startswith("/Moonfin/") and not self.is_viewer(viewer_path):
             return 401
-        if server.visibility and self.command == "POST" and path.startswith(RAW):
+        if (server.visibility or server.adopt_order) and self.command == "POST" and path.startswith(RAW):
             with server.lock:
                 server.attempts += 1
             return 422
@@ -310,7 +314,7 @@ class Relay(BROWSE["LibraryRelay"]):
             if self.command == "GET" and status == 200 and path == f"/Users/{server.viewer_id}/Items" and self.is_viewer(path):
                 if query.get("isfavorite", "").lower() == "true" or "IsFavorite" in query.get("filters", "").split(","):
                     server.stock_types.add(query.get("includeitemtypes"))
-            if server.activity_order and self.is_viewer(f"/Users/{server.viewer_id}/Items"):
+            if (server.activity_order or server.adopt_order) and self.is_viewer(f"/Users/{server.viewer_id}/Items"):
                 if self.command == "GET" and status == 200:
                     if path == "/UserItems/Resume":
                         server.activity_shelves.add("Resume")
@@ -345,12 +349,13 @@ def jellyfin(archive, builtins_only, activity_order=False):
 def signed_case(address, stock, options):
     owner, owner_id, password, peer, selected, baseline = stock
     with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
-        builtins_only = options.builtins_only or options.visibility or options.publish_visibility or options.activity_order
+        builtins_only = options.builtins_only or options.visibility or options.publish_visibility or options.activity_order or options.adopt_order
         relay.upstream = urlsplit(address)
         relay.owner, relay.viewer_id = owner, owner_id
         relay.builtins_only, relay.visibility = builtins_only, options.visibility
         relay.publish_visibility = options.publish_visibility
         relay.activity_order = options.activity_order
+        relay.adopt_order = options.adopt_order
         relay.original_layout = baseline["global" if builtins_only else "mobile"]["homeSections"]
         relay.expected_layout = deepcopy(relay.original_layout)
         if options.activity_order:
@@ -358,7 +363,7 @@ def signed_case(address, stock, options):
         elif options.publish_visibility:
             relay.expected_layout[0]["enabled"] = True
             relay.expected_layout[4]["enabled"] = False
-        elif not options.visibility:
+        elif not options.visibility and not options.adopt_order:
             earlier, later = 0, 2
             relay.expected_layout[earlier], relay.expected_layout[later] = relay.expected_layout[later], relay.expected_layout[earlier]
             relay.expected_layout[earlier]["order"], relay.expected_layout[later]["order"] = 5, 15
@@ -394,6 +399,9 @@ def signed_case(address, stock, options):
                                activityShelves=sorted(relay.activity_shelves), activityMutations=relay.activity_mutations,
                                visibility={row_id(row): row.get("enabled") for row in sections},
                                movieBookmark=owner.request(f"/Users/{owner_id}/Items/{selected['Movie']}")["UserData"]["PlaybackPositionTicks"])
+            if options.adopt_order:
+                receipt.update(activityShelves=sorted(relay.activity_shelves), activityMutations=relay.activity_mutations,
+                               movieBookmark=owner.request(f"/Users/{owner_id}/Items/{selected['Movie']}")["UserData"]["PlaybackPositionTicks"])
             return receipt
 
         relay.state = state
@@ -405,7 +413,9 @@ def signed_case(address, stock, options):
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_PASSWORD": password,
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_KEY": relay.fixture_key,
             })
-            if options.activity_order:
+            if options.adopt_order:
+                test = ADOPT_ORDER_TEST
+            elif options.activity_order:
                 test = ACTIVITY_ORDER_TEST
             elif options.publish_visibility:
                 test = PUBLISH_VISIBILITY_TEST
@@ -436,6 +446,11 @@ def signed_case(address, stock, options):
                 assert final["visibility"]["resume"] is True and final["visibility"]["nextup"] is False
                 assert final["activityShelves"] == ["NextUp", "Resume"] and final["activityMutations"] == 0
                 assert final["movieBookmark"] == ACTIVITY_BOOKMARK
+            elif options.adopt_order:
+                assert final["writes"] == final["attempts"] == final["activityMutations"] == 0
+                assert final["preserved"] and final["peerUnchanged"] and final["raced"]
+                assert final["ownerOrder"] == ["favoriteseries", "genres", "favoritemovies"]
+                assert final["activityShelves"] == ["NextUp", "Resume"] and final["movieBookmark"] == ACTIVITY_BOOKMARK
             else:
                 wanted = ["genres", "favoriteseries", "favoritemovies"] if builtins_only else EXPECTED
                 assert final["writes"] == final["attempts"] == 1 and final["ownerOrder"] == wanted and final["preserved"]
@@ -456,15 +471,17 @@ def main():
     order_mode.add_argument("--visibility", action="store_true")
     order_mode.add_argument("--publish-visibility", action="store_true")
     order_mode.add_argument("--activity-order", action="store_true")
+    order_mode.add_argument("--adopt-order", action="store_true")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     options = parser.parse_args()
     if not options.probe and not all((options.device, options.derived_data, options.result_bundle)):
         parser.error("For the signed case provide the dedicated device and build/result paths.")
-    builtins_only = options.builtins_only or options.visibility or options.publish_visibility or options.activity_order
-    with jellyfin(options.moonbase_archive, builtins_only, options.activity_order) as address:
+    activity_fixtures = options.activity_order or options.adopt_order
+    builtins_only = options.builtins_only or options.visibility or options.publish_visibility or activity_fixtures
+    with jellyfin(options.moonbase_archive, builtins_only, activity_fixtures) as address:
         stock = bootstrap(address, builtins_only, visibility=options.visibility or options.publish_visibility,
-                          activity_order=options.activity_order)
+                          activity_order=activity_fixtures, adopt_order=options.adopt_order)
         if not options.probe:
             signed_case(address, stock, options)
 
