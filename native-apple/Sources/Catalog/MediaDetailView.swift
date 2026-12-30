@@ -1630,30 +1630,58 @@ struct MediaDetailView: View {
         return lastTVContainerPlaybackAction
     }
 
-    private func playPlaylistRow(_ item: MediaItem, at index: Int) {
+    private func playPlaylistRow(_ item: MediaItem, at index: Int, displayed: [MediaItem]) {
         guard isJellyfinTVPlaylist, !tvPlaybackIsPresented, playbackPreparation == nil,
-              let accounts, let session = catalog.server?.session, accounts.active == session,
+              let accounts, let server = catalog.server, accounts.active == server.session,
               kidsModePolicy.allows(.play), let playContainer else { return }
-        let displayed = children
+        let session = server.session
         let focus = playlistRowFocus(item, at: index)
-        guard displayed.indices.contains(index), playlistRowFocus(displayed[index], at: index) == focus else { return }
+        guard displayed.indices.contains(index), playlistRowFocus(displayed[index], at: index) == focus,
+              ContainerPlaybackPlanner.matchesPlaylistRows(children, displayed: displayed) else { return }
         let playlist = current
         let revision = accounts.activeProfileRevision
+        @MainActor func isCurrent() -> Bool {
+            accounts.active == session && accounts.activeProfileRevision == revision && catalog.server?.session == session
+                && current.id == playlist.id && !tvPlaybackIsPresented && kidsModePolicy.allows(.play)
+        }
         playbackPreparation = Task {
             defer { playbackPreparation = nil }
             do {
-                let result = try await catalog.jellyfinPlaylistRowPlayback(for: playlist, displayed: displayed, index: index,
+                var result: ContainerPlaybackPlan?
+                if let scope = editPlaylistRemovalScope, syncPlay?.group == nil,
+                   displayed.allSatisfy({ $0.type == "Audio" && !$0.isAudiobook && $0.locationType == "FileSystem" }) {
+                    @MainActor func musicIsCurrent() -> Bool { isCurrent() && editPlaylistRemovalScope == scope && syncPlay?.group == nil }
+                    let owned = approvedPlaylistRename == scope
+                    let entries = try await LibraryListsClient(server: server)
+                        .ownedPrivateMusicPlaylistEntries(in: playlist, whileCurrent: musicIsCurrent)
+                    try Task.checkCancellation()
+                    guard musicIsCurrent() else { return }
+                    if let entries {
+                        guard ContainerPlaybackPlanner.matchesPlaylistRows(entries, displayed: displayed),
+                              ContainerPlaybackPlanner.matchesPlaylistRows(children, displayed: displayed) else {
+                            await load()
+                            return
+                        }
+                        let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: session, profileRevision: revision)
+                        result = ContainerPlaybackPlanner.playlistRow(in: entries.map(catalog.resolved), at: index,
+                                                                      musicPlaylistScope: owner)
+                    } else if owned {
+                        await refreshPlaylistRenameAvailability()
+                        return
+                    }
+                }
+                if result == nil {
+                    result = try await catalog.jellyfinPlaylistRowPlayback(for: playlist, displayed: displayed, index: index,
                                                                            policy: kidsModePolicy)
-                guard !Task.isCancelled, accounts.active == session, accounts.activeProfileRevision == revision,
-                      catalog.server?.session == session, current.id == playlist.id, !tvPlaybackIsPresented,
-                      kidsModePolicy.allows(.play) else { return }
+                }
+                guard !Task.isCancelled, isCurrent() else { return }
                 guard let result else {
                     await load()
                     return
                 }
                 lastTVContainerPlaybackAction = focus
                 playContainer(result)
-            } catch where Task.isCancelled || accounts.active != session || accounts.activeProfileRevision != revision {
+            } catch where Task.isCancelled || !isCurrent() {
             } catch {
                 message = error.localizedDescription
             }
@@ -1923,16 +1951,18 @@ struct MediaDetailView: View {
         #if os(tvOS)
         if isJellyfinTVPlaylist, playContainer != nil, kidsModePolicy.allows(.play),
            ContainerPlaybackPlanner.isPlayablePlaylistEntry(child) {
+            let displayed = children
             Button {
-                playPlaylistRow(child, at: index)
+                playPlaylistRow(child, at: index, displayed: displayed)
             } label: {
                 Label(child.name, systemImage: "play.fill")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.bordered)
             .focused($tvPlaybackActionFocus, equals: playlistRowFocus(child, at: index))
+            .accessibilityIdentifier("detail.playlist.track.\(index)")
             .contextMenu {
-                Button("Play", systemImage: "play.fill") { playPlaylistRow(child, at: index) }
+                Button("Play", systemImage: "play.fill") { playPlaylistRow(child, at: index, displayed: displayed) }
                 Button("View Details", systemImage: "info.circle") { open(catalog.resolved(child)) }
             }
         } else {

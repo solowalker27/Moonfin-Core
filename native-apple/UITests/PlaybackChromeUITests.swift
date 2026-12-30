@@ -4452,6 +4452,298 @@ extension XCUIApplication {
 }
 @MainActor
 final class TVJellyfinAlbumBrowsingUITests: XCTestCase {
+    func testAppleTVRetainsTheExactSelectedPlaylistOccurrence() async throws {
+        struct Receipt: Decodable {
+            struct Occurrence: Decodable, Equatable {
+                let id: String
+                let title: String
+                let entry: String
+            }
+
+            struct List: Decodable {
+                let id: String
+                let title: String
+                let occurrences: [Occurrence]
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let muted: Bool?
+                let volume: Int?
+            }
+
+            struct Read: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let exactViewer: Bool
+                let start: String?
+            }
+
+            let playlist: String
+            let playlistTitle: String
+            let playlistLibrary: String
+            let original: [Occurrence]
+            let updated: [Occurrence]
+            let mixed: List
+            let stockToneHz: Int
+            let playlistReads: [Read]
+            let events: [Event]
+            let unexpectedWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var negotiations: [Event] { events.filter { $0.path.hasSuffix("/PlaybackInfo") } }
+            var orderedReads: [Read] { playlistReads.filter { $0.path == "/Playlists/\(playlist)/Items" && $0.start != nil } }
+
+            func playingProgress(_ session: String) -> [Event] {
+                events.filter { $0.path == "/Sessions/Playing/Progress" && $0.session == session
+                    && $0.authorized && $0.status == 204 && $0.paused == false && $0.muted == false && ($0.volume ?? 0) > 0 }
+            }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_TV_PLAYLIST_ORDINAL_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let user = env["MOONFIN_TV_PLAYLIST_ORDINAL_USER"], let key = env["MOONFIN_TV_PLAYLIST_ORDINAL_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Apple TV playlist occurrence fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(appendSuffix: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: appendSuffix ? "fixture/append-suffix" : "fixture/state"))
+            request.httpMethod = appendSuffix ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observe(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(20)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let fixture = try await state()
+        XCTAssertEqual(fixture.original.count, 3)
+        XCTAssertEqual(fixture.original[0], fixture.original[1])
+        XCTAssertLessThanOrEqual(abs(fixture.stockToneHz - 433), 2)
+
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(user)", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ control: XCUIElement) -> Bool {
+            guard control.exists else { return false }
+            if control.elementType == .cell { return control.hasFocus }
+            return control.hasFocus || control.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus)
+                || app.cells.containing(control.elementType, identifier: control.identifier).allElementsBoundByIndex.contains(where: \.hasFocus)
+        }
+
+        func focus(_ control: XCUIElement, moves: [XCUIRemote.Button], file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(control.waitForExistence(timeout: 10), app.debugDescription, file: file, line: line)
+            for move in moves where !focused(control) { remote.press(move) }
+            XCTAssertTrue(focused(control), app.debugDescription, file: file, line: line)
+        }
+
+        func choose(_ control: XCUIElement, moves: [XCUIRemote.Button], file: StaticString = #filePath, line: UInt = #line) {
+            focus(control, moves: moves, file: file, line: line)
+            remote.press(.select)
+        }
+
+        func chooseTab(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
+            let tabs = app.tabBars.buttons
+            let target = tabs[label].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 10), app.debugDescription, file: file, line: line)
+            for _ in 0..<6 where !tabs.allElementsBoundByIndex.contains(where: focused) { remote.press(.up) }
+            for _ in 0..<6 where !focused(target) {
+                guard let prior = tabs.allElementsBoundByIndex.first(where: focused) else { break }
+                remote.press(prior.frame.midX < target.frame.midX ? .right : .left)
+            }
+            choose(target, moves: [], file: file, line: line)
+        }
+
+        let first = app.buttons["detail.playlist.track.0"].firstMatch
+        let second = app.buttons["detail.playlist.track.1"].firstMatch
+        let fourth = app.buttons["detail.playlist.track.3"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let home = app.navigationBars["Home"].firstMatch
+        let libraries = app.navigationBars["Libraries"].firstMatch
+        let queue = app.buttons["playback.queue"].firstMatch
+        let queueBar = app.navigationBars["Playback Queue"].firstMatch
+        let close = app.buttons["playback-close"].firstMatch
+        let nowPlayingTab = app.tabBars.buttons["Now Playing"].firstMatch
+        let nowPlaying = app.buttons["playback.tv.album.reopen"].firstMatch
+
+        func focusTrack(at index: Int, file: StaticString = #filePath, line: UInt = #line) {
+            let rows = (0..<4).map { app.buttons["detail.playlist.track.\($0)"].firstMatch }
+            let target = rows[index]
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            for _ in 0..<9 where !focused(target) {
+                if let current = rows.firstIndex(where: focused) {
+                    remote.press(current < index ? .down : .up)
+                } else {
+                    remote.press(.down)
+                }
+            }
+            focus(target, moves: [], file: file, line: line)
+        }
+
+        func openSecondMenu() {
+            focusTrack(at: 1)
+            remote.press(.select, forDuration: 1)
+            XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "View Details").firstMatch
+                .waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func chooseMenu(_ label: String) {
+            let row = app.cells.containing(.other, identifier: label).firstMatch
+            choose(row, moves: [.down, .down, .up, .up, .down])
+        }
+
+        func choosePlayerAction(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let controls = [app.buttons["playback.information.open"].firstMatch,
+                            app.buttons["playback.lyrics"].firstMatch, queue, close]
+            for move in [XCUIRemote.Button.up, .up, .up, .down, .up] where !controls.contains(where: focused) {
+                remote.press(move)
+            }
+            for _ in 0..<4 where !focused(target) {
+                guard let prior = controls.first(where: focused) else { break }
+                remote.press(prior.frame.midX < target.frame.midX ? .right : .left)
+            }
+            choose(target, moves: [], file: file, line: line)
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        XCTAssertFalse(nowPlayingTab.exists, app.debugDescription)
+        chooseTab("Libraries")
+        let playlistLibrary = app.cells.containing(.button, identifier: "catalog.library." + fixture.playlistLibrary).firstMatch
+        choose(playlistLibrary, moves: Array(repeating: .down, count: 8))
+        let musicCard = app.buttons["catalog.item." + fixture.playlist].firstMatch
+        choose(musicCard, moves: [.down, .down, .left, .down, .left, .down])
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+
+        openSecondMenu()
+        chooseMenu("View Details")
+        XCTAssertTrue(app.buttons["detail.play"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        let ordinaryDetails = try await state()
+        XCTAssertTrue(ordinaryDetails.events.isEmpty)
+        remote.press(.menu)
+
+        openSecondMenu()
+        let changed = try await state(appendSuffix: true)
+        let tracks = changed.updated
+        XCTAssertEqual(tracks.count, 4)
+        XCTAssertEqual(Array(tracks.prefix(3)), fixture.original)
+        XCTAssertTrue(changed.events.isEmpty)
+        chooseMenu("Play")
+        XCTAssertTrue(fourth.waitForExistence(timeout: 10), app.debugDescription)
+        let declined = try await state()
+        XCTAssertEqual(declined.orderedReads.map(\.start), ["0"])
+        XCTAssertTrue(declined.events.isEmpty)
+        XCTAssertFalse(close.exists || nowPlayingTab.exists, app.debugDescription)
+
+        focusTrack(at: 1)
+        remote.press(.select)
+        let started = try await observe("Short Select starts the exact second occurrence once at positive gain.") {
+            guard let session = $0.starts.first?.session else { return false }
+            return $0.starts.count == 1 && $0.starts.first?.item == tracks[1].id && !$0.playingProgress(session).isEmpty
+        }
+        let session = try XCTUnwrap(started.starts.first?.session)
+        XCTAssertEqual(started.starts.first?.ticks, 0)
+        XCTAssertEqual(started.orderedReads.map(\.start), ["0", "0"])
+        XCTAssertTrue(started.orderedReads.allSatisfy { $0.authorized && $0.exactViewer && $0.status == 200 })
+
+        func checkQueue() {
+            choosePlayerAction(queue)
+            XCTAssertTrue(queueBar.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.buttons["Previous: " + tracks[0].title].exists, app.debugDescription)
+            XCTAssertFalse(app.buttons["playback.queue.item." + tracks[0].id].exists, app.debugDescription)
+            let beta = app.buttons["playback.queue.item." + tracks[2].id].firstMatch
+            let gamma = app.buttons["playback.queue.item." + tracks[3].id].firstMatch
+            XCTAssertTrue(beta.exists && gamma.exists, app.debugDescription)
+            XCTAssertLessThan(beta.frame.minY, gamma.frame.minY, app.debugDescription)
+            remote.press(.menu)
+            XCTAssertTrue(queueBar.waitForNonExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(close.exists && !nowPlayingTab.exists, app.debugDescription)
+        }
+
+        checkQueue()
+        remote.press(.menu)
+        XCTAssertTrue(second.waitForExistence(timeout: 8), app.debugDescription)
+        let restored = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(second) }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 8), .completed, app.debugDescription)
+        XCTAssertFalse(close.exists, app.debugDescription)
+        let atMenu = try await state()
+        let position = atMenu.playingProgress(session).compactMap(\.ticks).max() ?? 0
+        XCTAssertTrue(atMenu.stops.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(musicCard.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(libraries.waitForExistence(timeout: 8), app.debugDescription)
+        chooseTab("Home")
+        XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.down)
+        let browsing = try await observe("The selected occurrence continues in the exact original session while browsing.") {
+            $0.playingProgress(session).contains { $0.item == tracks[1].id && ($0.ticks ?? 0) > position + 5_000_000 }
+        }
+        XCTAssertEqual(browsing.starts.count, 1)
+        XCTAssertTrue(browsing.stops.isEmpty)
+        chooseTab("Now Playing")
+        XCTAssertTrue(nowPlaying.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(nowPlaying.value as? String, tracks[1].title)
+        choose(nowPlaying, moves: [.down, .down, .right, .up])
+        checkQueue()
+        let reopened = try await state()
+        XCTAssertEqual(reopened.starts.map(\.session), [session])
+        XCTAssertEqual(reopened.negotiations.count, 1)
+        XCTAssertEqual(reopened.orderedReads.count, 2)
+        choosePlayerAction(close)
+        let stopped = try await observe("Explicit Close retires only the selected exact session.") {
+            $0.stops.count == 1 && $0.stops.first?.session == session && $0.stops.first?.status == 204
+        }
+        XCTAssertEqual(stopped.stops.first?.item, tracks[1].id)
+        XCTAssertGreaterThan(stopped.stops.first?.ticks ?? 0, position)
+        XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(nowPlayingTab.waitForNonExistence(timeout: 8), app.debugDescription)
+
+        chooseTab("Libraries")
+        choose(playlistLibrary, moves: Array(repeating: .down, count: 8))
+        let mixedCard = app.buttons["catalog.item." + fixture.mixed.id].firstMatch
+        choose(mixedCard, moves: [.down, .right, .down, .right, .down])
+        focusTrack(at: 0)
+        remote.press(.select)
+        let mixed = try await observe("The existing mixed playlist row still plays its ordinary exact Audio item.") {
+            $0.starts.count == 2 && $0.starts.last?.item == fixture.mixed.occurrences.first?.id
+        }
+        let mixedSession = try XCTUnwrap(mixed.starts.last?.session)
+        XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(first.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(nowPlayingTab.exists || close.exists, app.debugDescription)
+        let finished = try await observe("Ordinary mixed Menu still retires its one exact session.") {
+            $0.stops.map(\.session) == [session, mixedSession] && $0.stops.last?.status == 204
+        }
+        XCTAssertEqual(finished.negotiations.count, 2)
+        XCTAssertTrue(finished.events.allSatisfy { $0.authorized && (200...299).contains($0.status) })
+        XCTAssertTrue(finished.unexpectedWrites.isEmpty)
+    }
+
     func testAppleTVReopensTheSamePrivateMusicPlaylistWithItsRepeatedOccurrence() async throws {
         struct Receipt: Decodable {
             struct Playlist: Decodable {
