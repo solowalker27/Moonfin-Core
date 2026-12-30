@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**49 of 78 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**50 of 79 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 8 | 0 | 3 | 2 |
-| iPhone and shared catalog | 14 | 1 | 4 | 1 |
+| iPhone and shared catalog | 15 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 17 | 1 | 3 | 1 |
+| Apple TV | 17 | 2 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **49** | **2** | **20** | **7** |
+| **Total** | **50** | **2** | **20** | **7** |
 
-**Active work** covers iPhone standalone song playback while browsing and Apple TV Discover shelf continuation. iPhone playback recovery is being audited.
+**Active work** covers Apple TV standalone songs while browsing and Discover shelf continuation. iPhone playback recovery is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -66,7 +66,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover Browse filters** | iPhone Seerr Movie and TV Show shortcuts offer status and alphabet filters while preserving the server filters. |
 | Complete | **Discover shelf continuation** | Configured iPhone Discover rails load later pages in place and share that snapshot with See All. |
 | Complete | **Artist Shuffle** | iPhone shuffles the exact authorized credited tracks and keeps the chosen order while browsing. |
-| In progress | **Standalone songs while browsing** | Verify the exact authorized Music-library song, retained iPhone session, and native mini-player Stop. |
+| Complete | **Standalone songs while browsing** | iPhone retains the exact authorized Music-library song with native reopening and Stop. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -96,6 +96,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Active tracks in Playback Info** | The supported native TV Info tab marks exact selected audio and SubRip and preserves Siri transport on return. |
 | Complete | **Guide, DVR and audiobook playback** | Siri browsing and actions for covered guide and recordings routes, with verified audiobook chapter and next-file controls. |
 | Complete | **Album and private playlist browsing** | Menu back to browsing, continued audio, and Now Playing reopening for eligible album and Play All routes. |
+| In progress | **Standalone songs while browsing** | Verify exact authorized Music-library song retention and Siri Now Playing from a normal Apple TV title. |
 | Complete | **Playback from a private playlist row** | Exact selected music occurrence and surrounding queue, with stale-order protection and Siri Menu or Now Playing. |
 | Complete | **Jellyfin Watch Together on Siri Remote** | Group directory, Ignore Wait, exact group queue, room transport and album Create and Join on covered routes. |
 | Complete | **Top Shelf foundation** | Simulator-verified extension, viewer-scoped Latest Media and exact warm and cold title links. |
@@ -205,6 +206,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 ### Music and shared playback
 
 - Native iPhone mini-player continues the same album while browsing and in the background.
+- An authorized standalone Jellyfin song keeps playing while browsing on iPhone.
 - Expanded and inline iPhone artwork, Play/Pause, Next and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
