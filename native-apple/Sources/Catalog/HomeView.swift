@@ -398,6 +398,17 @@ struct HomeView: View {
         #endif
     }
     private var layout: HomeLayout { HomeLayout(data: layoutData) }
+
+    private var cardPresentation: HomeCardPresentation? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let owner = catalog.server?.session, owner.kind == .jellyfin, !owner.token.isEmpty,
+              owner == accounts.active else { return nil }
+        return layout.cardPresentation(accountID: owner.accountID)
+        #else
+        return nil
+        #endif
+    }
     private var mediaBarMode: NativeMediaBarMode { NativeMediaBarPreferences(data: mediaBarData).mode(for: accountID) }
     private var mediaBarHeight: CGFloat? { mediaBarMode.cardHeight(relativeTo: heroHeight) }
     private var featuredSourceSettings: NativeMediaBarSourceSettings? {
@@ -1648,6 +1659,7 @@ struct HomeView: View {
                         #endif
                     }
                     .padding(.vertical, 8)
+                    .environment(\.homeCardPresentation, cardPresentation)
                     #if os(iOS)
                     .scrollTargetLayout()
                     #elseif os(tvOS)

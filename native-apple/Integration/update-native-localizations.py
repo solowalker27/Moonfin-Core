@@ -83,6 +83,19 @@ TRANSLATION_KEYS = {
     "Both": "settingsBoth",
     "Zoom Mode": "playerZoomMode",
     "Zoom to Fill": "autoCrop",
+    "Hide Media Description": "hideHomeMediaDescription",
+    "Hide Watch Progress": "hideHomeWatchProgress",
+}
+# These pinned Home translations name a different screen. Fall back to the development language
+# until each translation is corrected upstream.
+WRONG_CONTEXT_TRANSLATIONS = {
+    "Hide Media Description": {
+        "Hide Media Description on Details Page",
+        "Medienbeschreibung auf der Detailseite ausblenden",
+        "Verberg de mediabeschrijving op de detailpagina",
+        "Ascunde descrierea media din pagina de detalii",
+        "在详情页隐藏媒体描述",
+    },
 }
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),
@@ -136,6 +149,8 @@ def locale_identifier(flutter):
 
 def format_translation(value, text):
     if not isinstance(text, str) or not text.strip():
+        return None
+    if text in WRONG_CONTEXT_TRANSLATIONS.get(value, ()):
         return None
     if value in INTERPOLATED_TRANSLATION_KEYS:
         _, placeholders = INTERPOLATED_TRANSLATION_KEYS[value]

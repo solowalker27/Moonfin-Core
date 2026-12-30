@@ -10,6 +10,7 @@ struct MoonfinSettingsView: View {
     @Environment(\.locale) private var locale
     @AppStorage("appearance") private var appearance = Appearance.system
     @AppStorage(NativeHomeRowsStyle.storageKey) private var homeRowsStyle = NativeHomeRowsStyle.classic
+    @AppStorage(HomeLayout.storageKey) private var homeLayoutData = Data()
     @AppStorage(PlaybackNextUpDisplay.replaceCreditsStorageKey) private var replacesCreditsWithNextUp = false
     @AppStorage(PlaybackMarkerPreferences.storageKey) private var mediaSegmentActions = PlaybackMarkerPreferences.defaultValue
     @AppStorage(PlaybackMarkerCountdownStyle.storageKey) private var markerCountdownStyle = PlaybackMarkerCountdownStyle.defaultValue
@@ -1402,8 +1403,30 @@ struct MoonfinSettingsView: View {
     @ViewBuilder private var homeRowsSettings: some View {
         List {
             NativeHomeRowsChoices(selection: $homeRowsStyle, accessibilityPrefix: "settings.homeRows.style")
+            if isPhone, let owner = accounts.active, owner.kind == .jellyfin, !owner.token.isEmpty {
+                let revision = accounts.activeProfileRevision
+                Toggle("Hide Media Description", isOn: homeCardPresentation(\.hidesDescription, owner: owner, revision: revision))
+                    .accessibilityIdentifier("settings.homeRows.hideDescription")
+                Toggle("Hide Watch Progress", isOn: homeCardPresentation(\.hidesWatchProgress, owner: owner, revision: revision))
+                    .accessibilityIdentifier("settings.homeRows.hideWatchProgress")
+            }
         }
         .navigationTitle("Home Rows")
+    }
+
+    private func homeCardPresentation(_ key: WritableKeyPath<HomeCardPresentation, Bool>,
+                                      owner: ServerSession, revision: UUID) -> Binding<Bool> {
+        Binding {
+            guard accounts.activeProfileRevision == revision, accounts.active == owner else { return false }
+            return HomeLayout(data: homeLayoutData).cardPresentation(accountID: owner.accountID)[keyPath: key]
+        } set: { value in
+            guard accounts.activeProfileRevision == revision, accounts.active == owner else { return }
+            var layout = HomeLayout(data: homeLayoutData)
+            var presentation = layout.cardPresentation(accountID: owner.accountID)
+            presentation[keyPath: key] = value
+            layout.setCardPresentation(presentation, accountID: owner.accountID)
+            homeLayoutData = layout.data
+        }
     }
 
     @ViewBuilder private var detailStyleSettings: some View {

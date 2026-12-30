@@ -33,12 +33,15 @@ NEXT_UP_HOSTED_TEST = ("MoonfinNativeTests/HomeNextUpShelfLiveTests/"
                        "testStockJellyfinRetainedNextUpKeepsItsCutoffAndDoesNotCrossWindowChanges")
 ACTIVITY_ACTION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                         "testStockJellyfinHomeContextResumesAndPlaysThroughExactDetails")
+HOME_PRESENTATION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
+                          "testStockJellyfinHomeDescriptionAndProgressStayIndependentAndViewerScoped")
+HOME_PRESENTATION_PLOT = "The lighthouse lamp paints one stripe across the water."
 USERNAME = "home-viewer"
 SERIES = "Home Next Up Series"
 TITLES = ("Home Original Bookmark", "Home Replacement Bookmark", "Home Unaffected Movie")
 
 
-def arrange_movies(root, administrator, viewer, viewer_id, *, separate_library=False):
+def arrange_movies(root, administrator, viewer, viewer_id, *, separate_library=False, home_presentation=False):
     template = root / "template.mp4"
     subprocess.run([
         "ffmpeg", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -54,7 +57,8 @@ def arrange_movies(root, administrator, viewer, viewer_id, *, separate_library=F
         directory.mkdir()
         stem = directory / directory.name
         shutil.copyfile(template, stem.with_suffix(".mp4"))
-        stem.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><year>2025</year></movie>\n")
+        plot = f"<plot>{HOME_PRESENTATION_PLOT}</plot>" if home_presentation and title == TITLES[0] else ""
+        stem.with_suffix(".nfo").write_text(f"<movie><title>{title}</title><year>2025</year>{plot}</movie>\n")
 
     options = administrator.request("/System/Configuration")
     options["MinResumeDurationSeconds"] = 0
@@ -110,7 +114,10 @@ class Fixture:
         self.next_up_status = None
         self.key = secrets.token_urlsafe(24)
         self.lock = Lock()
-        self.app_tokens = set()
+        self.app_tokens = {}
+        self.presentation_peer = None
+        self.presentation_writes = []
+        self.presentation_playback = []
         self.playing = None
         self.mode = "live"
         self.transport_down = False
@@ -125,6 +132,20 @@ class Fixture:
         if self.episodes:
             self.viewer.request("/UserPlayedItems/" + self.episodes[0]["Id"], "POST")
             self.require_next_up([self.episodes[1]["Id"]])
+
+    def presentation_receipt(self):
+        peer, peer_id = self.presentation_peer
+        bookmark_path = f"/UserItems/{self.old['Id']}/UserData"
+
+        def status(client):
+            data = client.request(bookmark_path)
+            return {"bookmark": data["PlaybackPositionTicks"], "played": data["Played"]}
+
+        users = {self.viewer_id: "viewer", peer_id: "peer"}
+        with self.lock:
+            return {"viewer": status(self.viewer), "peer": status(peer),
+                    "signedIn": sorted({users[user] for user in self.app_tokens.values()}),
+                    "writes": list(self.presentation_writes), "playback": list(self.presentation_playback)}
 
     def require_next_up(self, expected):
         query = urlencode({"UserId": self.viewer_id, "Limit": "18"})
@@ -218,7 +239,7 @@ class Relay(BaseHTTPRequestHandler):
         route = urlsplit(self.path)
         if route.path.startswith("/fixture/"):
             action = route.path.removeprefix("/fixture/")
-            method = "GET" if action in {"state", "transport-check", "playing"} else "POST"
+            method = "GET" if action in {"state", "transport-check", "playing", "home-presentation"} else "POST"
             actions = {"state", "fail", "recover", "deny", "restore", "empty",
                        "transport-down", "transport-check", "probe-503", "probe-403", "probe-healthy",
                        "hold-resume", "release-resume"}
@@ -226,6 +247,8 @@ class Relay(BaseHTTPRequestHandler):
                 actions.update({"next-fail", "next-deny", "next-restore", "next-recover", "next-empty"})
             if self.fixture.playing is not None:
                 actions.add("playing")
+            if self.fixture.presentation_peer is not None:
+                actions.add("home-presentation")
             if (self.headers.get("X-Moonfin-Fixture-Key") != self.fixture.key or self.command != method
                     or action not in actions):
                 return self.reply(404)
@@ -235,7 +258,12 @@ class Relay(BaseHTTPRequestHandler):
                         self.fixture.counts["fixtureDrops"] += 1
                         return self.drop_transport()
                 return self.reply(200)
-            receipt = self.fixture.playing() if action == "playing" else self.fixture.control(action)
+            if action == "playing":
+                receipt = self.fixture.playing()
+            elif action == "home-presentation":
+                receipt = self.fixture.presentation_receipt()
+            else:
+                receipt = self.fixture.control(action)
             return self.reply(200, json.dumps(receipt).encode())
 
         query = {key.lower(): value for key, value in parse_qs(route.query).items()}
@@ -247,14 +275,14 @@ class Relay(BaseHTTPRequestHandler):
         wait_for_resume_release = False
         if resume or latest or ping or next_up:
             with self.fixture.lock:
-                requested_user = query.get("userid", [self.fixture.viewer_id])
-                correct_user = token is not None and token[1] in self.fixture.app_tokens \
-                    and requested_user == [self.fixture.viewer_id]
+                viewer_id = self.fixture.app_tokens.get(token[1]) if token else None
+                requested_user = query.get("userid", [viewer_id])
+                correct_user = viewer_id is not None and requested_user == [viewer_id]
                 if next_up:
-                    correct_user = correct_user and query.get("userid") == [self.fixture.viewer_id]
+                    correct_user = correct_user and query.get("userid") == [viewer_id]
                 if latest:
                     parts = route.path.split("/")
-                    correct_user = correct_user and parts[1:3] == ["Users", self.fixture.viewer_id]
+                    correct_user = correct_user and parts[1:3] == ["Users", viewer_id]
                 if not correct_user:
                     self.fixture.counts["wrongViewer"] += 1
                     return self.reply(403)
@@ -279,6 +307,16 @@ class Relay(BaseHTTPRequestHandler):
         if wait_for_resume_release and not self.fixture.resume_gate.wait(timeout=12):
             return self.reply(504)
 
+        if self.fixture.presentation_peer is not None and token:
+            with self.fixture.lock:
+                if token[1] in self.fixture.app_tokens:
+                    if (route.path.startswith("/Sessions/Playing") or route.path.endswith("/PlaybackInfo")):
+                        self.fixture.presentation_playback.append(route.path)
+                    if self.command in {"POST", "DELETE", "PUT"} and (
+                            route.path.startswith(("/UserItems/", "/UserPlayedItems/", "/UserFavoriteItems/",
+                                                   "/Users/Configuration", "/DisplayPreferences", "/Moonfin/Settings"))):
+                        self.fixture.presentation_writes.append(route.path)
+
         headers = {key: value for key, value in self.headers.items()
                    if key.lower() not in {"connection", "host", "accept-encoding", "x-moonfin-fixture-key"}}
         length = int(self.headers.get("Content-Length", "0"))
@@ -291,8 +329,12 @@ class Relay(BaseHTTPRequestHandler):
                 with self.fixture.lock:
                     if route.path == "/Users/AuthenticateByName":
                         sign_in = json.loads(body)
-                        if sign_in["User"]["Id"] == self.fixture.viewer_id and not sign_in["User"]["Policy"]["IsAdministrator"]:
-                            self.fixture.app_tokens.add(sign_in["AccessToken"])
+                        permitted = {self.fixture.viewer_id}
+                        if self.fixture.presentation_peer is not None:
+                            permitted.add(self.fixture.presentation_peer[1])
+                        user_id = sign_in["User"]["Id"]
+                        if user_id in permitted and not sign_in["User"]["Policy"]["IsAdministrator"]:
+                            self.fixture.app_tokens[sign_in["AccessToken"]] = user_id
                     if ping:
                         self.fixture.counts["pingSuccesses"] += 1
                     if resume:
@@ -308,6 +350,8 @@ class Relay(BaseHTTPRequestHandler):
     do_GET = exchange
     do_POST = exchange
     do_HEAD = exchange
+    do_DELETE = exchange
+    do_PUT = exchange
 
 
 def current_viewer_playback(administrator, viewer_id):
@@ -340,9 +384,12 @@ def main():
                            help="Verify retained Next Up cutoffs on the signed stock model.")
     selection.add_argument("--activity-actions", dest="case", action="store_const", const=ACTIVITY_ACTION_TEST,
                            help="Verify the signed Home Resume and Play context actions against stock media.")
+    selection.add_argument("--home-presentation", dest="case", action="store_const", const=HOME_PRESENTATION_TEST,
+                           help="Verify exact stock Home card description and watch-progress visibility on iPhone.")
     parser.set_defaults(case=TEST)
     options = parser.parse_args()
     result = options.result_bundle.resolve()
+    home_presentation = options.case == HOME_PRESENTATION_TEST
     activity_actions = options.case == ACTIVITY_ACTION_TEST
     next_up = options.case in {NEXT_UP_TEST, NEXT_UP_HOSTED_TEST, ACTIVITY_ACTION_TEST}
     if result.exists():
@@ -379,17 +426,36 @@ def main():
                 viewer.request("/Users/Configuration", "POST", profile)
                 if viewer.request(f"/Users/{viewer_id}")["Configuration"]["HidePlayedInLatest"]:
                     raise RuntimeError("The disposable profile must keep completed media in Recently Added.")
-            movies = arrange_movies(root, administrator, viewer, viewer_id, separate_library=next_up)
+            movies = arrange_movies(root, administrator, viewer, viewer_id, separate_library=next_up,
+                                    home_presentation=home_presentation)
             episodes = arrange_episodes(root, administrator, viewer, viewer_id) if next_up else None
             fixture = Fixture(urlsplit(address), viewer, viewer_id, movies, episodes)
             if activity_actions:
                 fixture.playing = lambda: current_viewer_playback(administrator, viewer_id)
+            if home_presentation:
+                peer_name, peer_password = "home-peer", secrets.token_urlsafe(18)
+                administrator.request("/Users/New", "POST", {"Name": peer_name, "Password": peer_password})
+                peer = DVR["Jellyfin"](address)
+                peer_auth = peer.request("/Users/AuthenticateByName", "POST", {"Username": peer_name, "Pw": peer_password})
+                peer_id = peer_auth["User"]["Id"]
+                if peer_auth["User"]["Policy"]["IsAdministrator"] or peer_id == viewer_id:
+                    raise RuntimeError("The second Home profile must be a distinct ordinary stock viewer.")
+                peer.authorization += ', Token="' + peer_auth["AccessToken"] + '"'
+                peer.request(f"/UserItems/{fixture.old['Id']}/UserData", "POST", {"PlaybackPositionTicks": 240_000_000})
+                fixture.presentation_peer = (peer, peer_id)
+                for profile, profile_id, expected in ((viewer, viewer_id, 180_000_000), (peer, peer_id, 240_000_000)):
+                    item = profile.request(f"/Users/{profile_id}/Items/{fixture.old['Id']}?Fields=Overview,UserData")
+                    if item["Overview"] != HOME_PRESENTATION_PLOT or item["UserData"]["PlaybackPositionTicks"] != expected:
+                        raise RuntimeError("The exact stock title did not expose its NFO plot and distinct profile bookmark.")
+                print("Dedicated stock Home presentation container " + container, flush=True)
+                print("Stock returned the exact NFO plot and distinct bookmarks for two ordinary viewers.", flush=True)
 
             with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
                 relay.fixture = fixture
                 thread = Thread(target=relay.serve_forever, daemon=True)
                 thread.start()
-                print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
+                server_info = administrator.request("/System/Info/Public")
+                print("Stock Jellyfin " + server_info["Version"], flush=True)
                 control_url = f"http://127.0.0.1:{relay.server_port}"
                 environment = dict(os.environ, **{
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_URL": address if activity_actions else control_url,
@@ -400,6 +466,13 @@ def main():
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_NEW_ITEM": fixture.new["Id"],
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_HEALTHY_ITEM": fixture.healthy["Id"],
                 })
+                if home_presentation:
+                    environment.update({
+                        "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_PLOT": HOME_PRESENTATION_PLOT,
+                        "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_SERVER": server_info["ServerName"],
+                        "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_PEER": peer_name,
+                        "TEST_RUNNER_MOONFIN_HOME_PRESENTATION_PEER_PASSWORD": peer_password,
+                    })
                 if episodes:
                     print("Stock /Shows/NextUp returned exact season-one episode two for the signed-in viewer.", flush=True)
                     environment.update({
@@ -429,6 +502,9 @@ def main():
                     relay.shutdown()
                     thread.join()
                     print(json.dumps(fixture.counts, sort_keys=True), flush=True)
+                    if home_presentation:
+                        print("Home card presentation receipt " + json.dumps(fixture.presentation_receipt(), sort_keys=True),
+                              flush=True)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
 

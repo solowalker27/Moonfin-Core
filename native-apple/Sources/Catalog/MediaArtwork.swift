@@ -56,9 +56,13 @@ struct MediaTile: View {
     var boundsArtworkInteraction = false
     var accessibilityID: String? = nil
     let open: (MediaItem) -> Void
+    @Environment(\.homeCardPresentation) private var homeCardPresentation
+    @Environment(\.locale) private var locale
 
     var body: some View {
         let current = catalog.resolved(item)
+        let progress = current.progress
+        let showProgress = homeCardPresentation?.hidesWatchProgress != true && progress > 0 && current.userData?.played != true
         let activate = { open(current) }
         let titleID = "catalog.item.\(current.id)"
         let identifier = playlistOccurrence.map { "\(titleID).occurrence.\($0)" } ?? titleID
@@ -82,8 +86,8 @@ struct MediaTile: View {
                         }
                     }
                     .overlay(alignment: .bottom) {
-                        if current.progress > 0, current.userData?.played != true {
-                            ProgressView(value: current.progress)
+                        if showProgress {
+                            ProgressView(value: progress)
                                 .tint(.white)
                                 .padding(8)
                                 .accessibilityHidden(true)
@@ -110,6 +114,7 @@ struct MediaTile: View {
         .buttonStyle(.plain)
         #endif
         .accessibilityLabel(current.name)
+        .accessibilityValue(homeCardPresentation != nil && showProgress ? progress.formatted(.percent.locale(locale)) : "")
         .accessibilityHint(current.metadata)
         .accessibilityIdentifier(accessibilityID ?? identifier)
         .modifier(RemoteCatalogTileFocus(activate: activate))

@@ -23,6 +23,153 @@ final class HomeVisibilityUITests: XCTestCase {
     }
 
 
+    // The pinned Home Looks toggles hide only an authorized Home card's description or progress.
+    @MainActor
+    func testStockJellyfinHomeDescriptionAndProgressStayIndependentAndViewerScoped() async throws {
+        struct Receipt: Decodable {
+            struct WatchState: Decodable {
+                let bookmark: Int64
+                let played: Bool
+            }
+
+            let viewer: WatchState
+            let peer: WatchState
+            let signedIn: [String]
+            let writes: [String]
+            let playback: [String]
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let stock = StockHomeFixture.configured(),
+              let plot = environment["MOONFIN_HOME_PRESENTATION_PLOT"],
+              let serverName = environment["MOONFIN_HOME_PRESENTATION_SERVER"],
+              let peer = environment["MOONFIN_HOME_PRESENTATION_PEER"],
+              let peerPassword = environment["MOONFIN_HOME_PRESENTATION_PEER_PASSWORD"] else {
+            throw XCTSkip("Run the dedicated stock Jellyfin Home card presentation integration.")
+        }
+        continueAfterFailure = false
+        let app = openHome(stock, extraArguments: ["-showServerMessagesButton", "NO"])
+        defer { app.terminate() }
+
+        let card = app.buttons["catalog.item." + stock.oldTitle].firstMatch
+        let panel = app.descendants(matching: .any)["home.carousel.resume"].firstMatch
+        let description = app.switches["settings.homeRows.hideDescription"].firstMatch
+        let progress = app.switches["settings.homeRows.hideWatchProgress"].firstMatch
+        func reveal(_ element: XCUIElement, towardBottom: Bool = true) {
+            for _ in 0..<7 where !element.exists || !element.isHittable {
+                if towardBottom { app.swipeUp() } else { app.swipeDown() }
+            }
+            XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
+        }
+        func tab(_ label: String) {
+            let tabs = app.tabBars.buttons
+            let button = tabs[label].firstMatch
+            let collapsed = tabs.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            if collapsed.exists { collapsed.tap() }
+            XCTAssertTrue(button.waitForExistence(timeout: 8), app.debugDescription)
+            button.tap()
+        }
+        func openRows() {
+            tab("Settings")
+            let rows = app.buttons["settings.homeRows"].firstMatch
+            reveal(rows)
+            rows.tap()
+            XCTAssertTrue(description.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func dismissRows() {
+            app.navigationBars["Home Rows"].buttons.firstMatch.tap()
+            tab("Home")
+        }
+        func checkHome(overview: Bool, bookmark: String?) {
+            XCTAssertTrue(card.waitForExistence(timeout: 12), app.debugDescription)
+            if !card.isHittable { reveal(card) }
+            XCTAssertTrue(panel.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(panel.label.contains(plot), overview, panel.debugDescription)
+            XCTAssertEqual(card.value as? String ?? "", bookmark ?? "", card.debugDescription)
+        }
+        func set(_ toggle: XCUIElement, to enabled: Bool) {
+            reveal(toggle)
+            let wanted = enabled ? "1" : "0"
+            if toggle.value as? String != wanted {
+                let control = toggle.switches.firstMatch
+                if control.exists, control.isHittable {
+                    control.tap()
+                } else {
+                    toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.94, dy: 0.5)).tap()
+                }
+            }
+            let updated = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", wanted), object: toggle)
+            XCTAssertEqual(XCTWaiter.wait(for: [updated], timeout: 5), .completed, toggle.debugDescription)
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(for: stock.request("home-presentation", method: "GET"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        openRows()
+        reveal(app.buttons["settings.homeRows.style.carousel"].firstMatch)
+        app.buttons["settings.homeRows.style.carousel"].firstMatch.tap()
+        XCTAssertEqual(description.value as? String, "0")
+        XCTAssertEqual(progress.value as? String, "0")
+        dismissRows()
+        checkHome(overview: true, bookmark: "30%")
+
+        openRows()
+        set(description, to: true)
+        dismissRows()
+        checkHome(overview: false, bookmark: "30%")
+
+        openRows()
+        set(description, to: false)
+        set(progress, to: true)
+        dismissRows()
+        checkHome(overview: true, bookmark: nil)
+
+        openRows()
+        set(description, to: true)
+        dismissRows()
+        checkHome(overview: false, bookmark: nil)
+        card.tap()
+        let detailPlay = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(detailPlay.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(detailPlay.label.contains("Resume"))
+        reveal(app.staticTexts[plot].firstMatch)
+        let detailBack = app.navigationBars["Details"].buttons["BackButton"].firstMatch
+        XCTAssertTrue(detailBack.exists)
+        detailBack.tap()
+        checkHome(overview: false, bookmark: nil)
+
+        tab("Settings")
+        let switchAccount = app.buttons["Switch or Add Account"].firstMatch
+        reveal(switchAccount, towardBottom: false)
+        switchAccount.tap()
+        connectHome(in: app, url: stock.url, username: peer, password: peerPassword)
+        checkHome(overview: true, bookmark: "40%")
+        tab("Settings")
+        reveal(switchAccount, towardBottom: false)
+        switchAccount.tap()
+        let savedViewer = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", stock.username, serverName)
+        ).firstMatch
+        reveal(savedViewer)
+        savedViewer.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        checkHome(overview: false, bookmark: nil)
+        openRows()
+        XCTAssertEqual(description.value as? String, "1")
+        XCTAssertEqual(progress.value as? String, "1")
+
+        let observed = try await receipt()
+        XCTAssertEqual(observed.viewer.bookmark, 180_000_000)
+        XCTAssertEqual(observed.peer.bookmark, 240_000_000)
+        XCTAssertFalse(observed.viewer.played)
+        XCTAssertFalse(observed.peer.played)
+        XCTAssertEqual(Set(observed.signedIn), Set(["viewer", "peer"]))
+        XCTAssertTrue(observed.writes.isEmpty)
+        XCTAssertTrue(observed.playback.isEmpty)
+    }
+
     // test/ui/screens/home/home_row_failure_test.dart
     @MainActor
     func testStockJellyfinHomeRetainsFailedResumeShelfUntilAnAuthorizedRefresh() async throws {
@@ -396,12 +543,20 @@ final class HomeVisibilityUITests: XCTestCase {
         app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
                                "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"] + extraArguments
         app.launch()
-        for (field, value) in [(app.textFields["login.address"], stock.url.absoluteString), (app.textFields["login.username"], stock.username),
-                               (app.secureTextFields["login.password"], stock.password)] {
+        connectHome(in: app, url: stock.url, username: stock.username, password: stock.password)
+        return app
+    }
+
+    @MainActor
+    private func connectHome(in app: XCUIApplication, url: URL, username: String, password: String) {
+        for (field, value) in [(app.textFields["login.address"], url.absoluteString), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
             for _ in 0..<8 where !field.isHittable { app.swipeUp() }
             XCTAssertTrue(field.waitForExistence(timeout: 10))
-            field.tap()
-            field.typeText(value)
+            if field.value as? String != value {
+                field.tap()
+                field.typeText(value)
+            }
         }
         let signIn = app.buttons["login.signIn"]
         for _ in 0..<8 where !signIn.isHittable { app.swipeUp() }
@@ -410,7 +565,6 @@ final class HomeVisibilityUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12))
         let skipPasswordSave = app.buttons["Not Now"]
         if skipPasswordSave.waitForExistence(timeout: 2) { skipPasswordSave.tap() }
-        return app
     }
 
     private struct StockHomeFixture {

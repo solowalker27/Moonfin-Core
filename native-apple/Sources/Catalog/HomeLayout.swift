@@ -27,6 +27,11 @@ enum HomeNextUpWindow: Int, CaseIterable, Sendable {
     }
 }
 
+struct HomeCardPresentation: Codable, Equatable {
+    var hidesDescription = false
+    var hidesWatchProgress = false
+}
+
 struct HomeLayout {
     static let storageKey = "homeLayoutByAccount"
     static let featured = "builtin:featured"
@@ -87,6 +92,7 @@ struct HomeLayout {
         var displaysStudioRow: Bool?
         var displaysFavoriteRows: Bool?
         var favoriteRowOptions: HomeFavoriteRowOptions?
+        var cardPresentation: HomeCardPresentation?
         var seasonalHomePreferences: SeasonalHomePreferences?
         var syncsSeasonalPreferences: Bool?
         var pendingSeasonalPreferences: MoonbaseSeasonalPreferences?
@@ -156,6 +162,14 @@ struct HomeLayout {
         var pending = pendingMoonbaseRowImages(accountID: accountID)
         for (row, change) in confirmed where pending[row] == change { pending[row] = nil }
         accounts[accountID]?.pendingRowImages = pending.isEmpty ? nil : pending
+    }
+
+    func cardPresentation(accountID: String) -> HomeCardPresentation {
+        accounts[accountID]?.cardPresentation ?? .init()
+    }
+
+    mutating func setCardPresentation(_ presentation: HomeCardPresentation, accountID: String) {
+        accounts[accountID, default: AccountLayout()].cardPresentation = presentation
     }
 
     func latestOptions(accountID: String) -> FederatedHomeLatest.Options {

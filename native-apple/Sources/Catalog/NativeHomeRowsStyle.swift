@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var homeCardPresentation: HomeCardPresentation? = nil
+}
+
 enum NativeHomeRowsStyle: String, CaseIterable, Identifiable {
     static let storageKey = "homeRowsStyle"
 
@@ -214,6 +218,7 @@ struct NativeHomeMediaRow<Item: Identifiable, Tile: View>: View {
 struct HomeCarouselTitlePanel: View {
     let item: MediaItem
     var metadata: String? = nil
+    @Environment(\.homeCardPresentation) private var homeCardPresentation
 
     var body: some View {
         let caption = metadata ?? item.metadata
@@ -226,7 +231,7 @@ struct HomeCarouselTitlePanel: View {
                     .nativeThemeFont(.caption)
                     .foregroundStyle(.secondary)
             }
-            if let overview = item.overview, !overview.isEmpty {
+            if homeCardPresentation?.hidesDescription != true, let overview = item.overview, !overview.isEmpty {
                 Text(overview)
                     .nativeThemeFont(.subheadline)
                     .foregroundStyle(.secondary)
