@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**37 of 67 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**38 of 67 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 6 | 1 | 3 | 2 |
-| iPhone and shared catalog | 9 | 2 | 4 | 1 |
+| iPhone and shared catalog | 10 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 12 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **37** | **3** | **20** | **7** |
+| **Total** | **38** | **2** | **20** | **7** |
 
-**Active work** covers iPhone Calendar Agenda reminders, Artist Play, and the in-player brightness swipe.
+**Active work** covers iPhone Artist Play and the in-player brightness swipe. The next Calendar or Discover gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -59,7 +59,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Planned | **Home companion layout synchronization** | Finish mixed built-in and custom layouts, omitted local rows, merged activity pairs and conflict handling where the protocol supports it. |
 | Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish available People, review, filters and provider-specific discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
-| In progress | **Calendar Agenda reminders** | Add the existing authorized reminder action to eligible events directly in the iPhone Agenda. |
+| Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
 | In progress | **Artist Play** | Play the exact authorized tracks credited to the artist from iPhone Details, with the same queue available while browsing. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
@@ -184,6 +184,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
+- iPhone Agenda adds and removes reminders directly on eligible release rows.
 
 ### Music and shared playback
 
