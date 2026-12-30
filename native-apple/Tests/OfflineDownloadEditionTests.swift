@@ -6,6 +6,56 @@ import XCTest
 
 @MainActor
 final class OfflineDownloadEditionTests: XCTestCase {
+    func testSeedStockOriginalsForEpisodeDetailsLocalFirst() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              environment["MOONFIN_EDITION_NEXT_EPISODE"] != nil else {
+            throw XCTSkip("Run with the disposable stock Episode Details fixture.")
+        }
+        continueAfterFailure = false
+        let user = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_EDITION_PASSWORD"])
+        let current = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let later = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
+        let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"].flatMap(Int.init))
+        let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: user,
+                                                   password: password, deviceID: "episode-details-local-first-seed")
+        XCTAssertEqual(session.userID, environment["MOONFIN_EDITION_OWNER"])
+        let server = MediaServer(session: session)
+        let library = DownloadLibrary.production
+        for identity in [current, later] {
+            let episode = try await server.item(identity)
+            XCTAssertEqual(episode.mediaSources?.count, 1)
+            let edition = try XCTUnwrap(episode.mediaSources?.first)
+            XCTAssertEqual(edition.id, identity)
+            XCTAssertEqual(edition.container, "mp4")
+            XCTAssertEqual(episode.type, "Episode")
+            let request = try server.downloadRequest(for: identity, mediaSourceID: edition.id)
+            library.download(itemID: identity, title: episode.name, accountID: session.accountID, request: request,
+                             runtimeTicks: edition.runtimeTicks ?? episode.runtimeTicks, mediaType: episode.type,
+                             seriesID: episode.seriesID, episodeMetadata: DownloadEpisodeMetadata(episode),
+                             mediaSourceID: edition.id, quality: .original, useBackgroundTransfer: false)
+            let deadline = ContinuousClock.now + .seconds(30)
+            while !library.items(for: session.accountID).contains(where: { $0.itemID == identity }),
+                  library.error == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            let saved = try XCTUnwrap(library.items(for: session.accountID).first { $0.itemID == identity },
+                                      library.error ?? "The owner’s exact Episode Original must finish.")
+            let playable = try await AVURLAsset(url: library.file(for: saved)).load(.isPlayable)
+            XCTAssertTrue(playable)
+            XCTAssertEqual(saved.mediaSourceID, identity)
+            XCTAssertEqual(saved.episodeMetadata?.seasonID, episode.seasonID)
+        }
+        await library.restoreOfflineSubtitles(session: session)
+        let saved = try XCTUnwrap(library.items(for: session.accountID).first { $0.itemID == current })
+        let sidecar = try XCTUnwrap(library.offlineSubtitles(for: saved).first { $0.id == caption }?.localFile)
+        let cues = try PlaybackSubtitleCues.readable(Data(contentsOf: sidecar))
+        XCTAssertEqual(cues.text(at: 13), "Caption for The Red Beacon")
+        library.savePosition(130_000_000, for: saved)
+        XCTAssertEqual(library.items(for: session.accountID).first { $0.itemID == current }?.resumeTicks, 130_000_000)
+    }
+
     func testSeedStockOriginalForMovieDetailsLocalFirst() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",

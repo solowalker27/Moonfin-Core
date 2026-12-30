@@ -589,7 +589,7 @@ struct MediaDetailView: View {
         }
         .onDisappear { visiblePlaylistVisit = nil }
         .onAppear {
-            if item.type == "Movie", playDownloadedOriginal != nil { visibleOriginalVisit = UUID() }
+            if item.type == "Movie" || item.type == "Episode", playDownloadedOriginal != nil { visibleOriginalVisit = UUID() }
         }
         .onDisappear { visibleOriginalVisit = nil }
         .task(id: playlistMovePreview) { await refreshPlaylistBrowse() }
@@ -1691,8 +1691,9 @@ struct MediaDetailView: View {
     @ViewBuilder private var mediaPlaybackAction: some View {
         if current.isPlayable {
             #if os(iOS)
-            let movie = current.type == "Movie" && originalResumeTicks != nil ? itemForPlayback : nil
-            let localResume = movie.flatMap { originalResumeTicks?($0) }
+            let original = originalResumeTicks != nil && (current.type == "Movie"
+                || (current.type == "Episode" && fetched?.id == current.id)) ? itemForPlayback : nil
+            let localResume = original.flatMap { originalResumeTicks?($0) }
             let resumes = localResume.map { $0 > 0 } ?? (current.progress > 0)
             #else
             let resumes = current.progress > 0
@@ -1704,10 +1705,10 @@ struct MediaDetailView: View {
             #endif
             Button {
                 #if os(iOS)
-                if localResume != nil, let movie, let visit = visibleOriginalVisit, let playDownloadedOriginal {
+                if localResume != nil, let original, let visit = visibleOriginalVisit, let playDownloadedOriginal {
                     let selected = mediaSourceID
-                    playDownloadedOriginal(movie) {
-                        visibleOriginalVisit == visit && current.id == movie.id && mediaSourceID == selected
+                    playDownloadedOriginal(original) {
+                        visibleOriginalVisit == visit && current.id == original.id && mediaSourceID == selected
                     }
                     return
                 }
@@ -1725,8 +1726,8 @@ struct MediaDetailView: View {
             .accessibilityIdentifier("detail.play")
             #if os(iOS)
             .contextMenu {
-                if localResume != nil, let movie, let playFromServer, !kidsModePolicy.enabled {
-                    Button("Play from Server", systemImage: "cloud") { playFromServer(movie) }
+                if localResume != nil, let original, let playFromServer, !kidsModePolicy.enabled {
+                    Button("Play from Server", systemImage: "cloud") { playFromServer(original) }
                         .accessibilityIdentifier("detail.playFromServer")
                 }
             }

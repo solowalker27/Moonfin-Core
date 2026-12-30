@@ -4,6 +4,177 @@ import Foundation
 import XCTest
 
 final class OfflineDownloadEditionUITests: XCTestCase {
+    // The pinned local-first resolver looks up a download without replacing the original queue.
+    @MainActor
+    func testStockEpisodeDetailsUsesTheOriginalAndKeepsTheOnlineSeriesQueue() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_EDITION_LOCAL_KEY"], let next = environment["MOONFIN_EDITION_NEXT_EPISODE"] else {
+            throw XCTSkip("Run with the disposable stock Episode Details fixture.")
+        }
+        continueAfterFailure = false
+        let first = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let title = try XCTUnwrap(environment["MOONFIN_EDITION_TITLE"])
+        let nextTitle = try XCTUnwrap(environment["MOONFIN_EDITION_NEXT_TITLE"])
+        let later = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
+        let laterTitle = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER_TITLE"])
+        let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"])
+        let captionTitle = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT_TITLE"])
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let kind: String
+                let item: String
+                let source: String
+                let session: String?
+                let method: String?
+                let status: Int?
+                let ticks: Int64?
+            }
+            let savedItems: [String]
+            let bookmark: Int64?
+            let completed: Bool
+            let transport: [Event]
+        }
+        func state(until predicate: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/local-episode"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let deadline = ContinuousClock.now + .seconds(14)
+            repeat {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+                if predicate(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, "The exact stock Episode receipt did not arrive.")
+        }
+
+        let app = try openEditionViewer(address: address, environment: environment, additionalArguments: [
+            "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", "YES",
+            "-playback.nextUpDisplay", "extended", "-playback.nextUpTimeout", "7000"
+        ])
+        defer { app.terminate() }
+        let seeded = try await state()
+        XCTAssertEqual(Set(seeded.savedItems), [first, later])
+        XCTAssertEqual(seeded.bookmark, 130_000_000)
+        XCTAssertFalse(seeded.completed)
+        XCTAssertTrue(seeded.transport.allSatisfy {
+            $0.kind == "bookmark" && $0.item == first && $0.source == first
+                && $0.session == nil && $0.method == nil && $0.ticks == 130_000_000 && $0.status == 204
+        })
+
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText(title)
+        tap(app.buttons["catalog.item.\(first)"].firstMatch, in: app)
+        let fullDetails = app.buttons["detail.quickLook.fullDetails"].firstMatch
+        if fullDetails.waitForExistence(timeout: 2) { tap(fullDetails, in: app) }
+        let play = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(play.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertTrue(play.label.contains("Resume"), play.label)
+        tap(play, in: app)
+
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        let nativeTransport = app.buttons["Play/Pause"].firstMatch
+        func toggleTransport() {
+            if !nativeTransport.waitForExistence(timeout: 1) { picture.tap() }
+            XCTAssertTrue(nativeTransport.waitForExistence(timeout: 5), app.debugDescription)
+            let frame = nativeTransport.frame
+            let viewport = app.frame
+            XCTAssertTrue(!frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY)))
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY)).tap()
+        }
+        func showPlayerControl(_ control: XCUIElement) {
+            if !control.isHittable { picture.tap() }
+            tap(control, in: app)
+        }
+        func closePlayer() {
+            tap(app.revealPlayerCloseControl(), in: app)
+            XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        toggleTransport()
+        showPlayerControl(app.buttons["playback.timeline.open"].firstMatch)
+        let elapsed = app.staticTexts["playback.timeline.elapsed"].firstMatch
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 6), app.debugDescription)
+        let seconds = elapsed.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+        XCTAssertTrue((13...17).contains(seconds), "Episode Details should resume at the owner’s original bookmark: \(elapsed.label)")
+        tap(app.buttons["Done"].firstMatch, in: app)
+        showPlayerControl(app.buttons["playback.externalSubtitles"].firstMatch)
+        let localCaption = app.buttons["playback.captions.primary.external.\(caption)"].firstMatch
+        tap(localCaption.exists ? localCaption : app.buttons[captionTitle].firstMatch, in: app)
+        let displayedCue = app.staticTexts["playback.subtitleText"].firstMatch
+        XCTAssertTrue(displayedCue.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(displayedCue.label, "Caption for \(title)")
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "The saved Episode resumes from Details with its own downloaded subtitle"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        let playingLocal = try await state()
+        let localTransport = playingLocal.transport.filter { $0.kind != "bookmark" }
+        XCTAssertEqual(localTransport.map(\.kind), ["edl"])
+        XCTAssertEqual(localTransport.first?.item, first)
+        XCTAssertEqual(localTransport.first?.source, first)
+        XCTAssertEqual(localTransport.first?.status, 404)
+        XCTAssertFalse(playingLocal.completed)
+
+        toggleTransport()
+        let nextUp = app.buttons["playback.next-up.play"].firstMatch
+        XCTAssertTrue(nextUp.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[nextTitle].exists, app.debugDescription)
+        XCTAssertFalse(app.staticTexts[laterTitle].exists)
+        let opened = try await state { receipt in
+            receipt.completed && receipt.transport.contains { $0.kind == "start" && $0.item == next }
+                && receipt.transport.contains { $0.kind == "media" && $0.item == next && $0.status == 206 }
+        }
+        XCTAssertEqual(opened.bookmark, 0)
+        XCTAssertEqual(Set(opened.savedItems), [first, later])
+        let nextStart = try XCTUnwrap(opened.transport.first { $0.kind == "start" })
+        let nextSession = try XCTUnwrap(nextStart.session)
+        XCTAssertEqual(nextStart.item, next)
+        XCTAssertEqual(nextStart.source, next)
+        XCTAssertEqual(nextStart.method, "DirectPlay")
+        XCTAssertEqual(nextStart.status, 204)
+        XCTAssertEqual(nextStart.ticks, 90_000_000)
+        closePlayer()
+        let closed = try await state { $0.transport.contains { $0.kind == "stop" && $0.session == nextSession } }
+        let actual = closed.transport.filter { $0.kind != "bookmark" }
+        XCTAssertEqual(actual.filter { ["negotiate", "start", "stop"].contains($0.kind) }.map(\.kind),
+                       ["negotiate", "start", "stop"])
+        XCTAssertEqual(actual.filter { $0.kind == "edl" }.map(\.status), [404, 200])
+        XCTAssertTrue(actual.dropFirst().allSatisfy { $0.item == next && $0.source == next })
+        XCTAssertEqual(actual.last { $0.kind == "stop" }?.status, 204)
+
+        var edit = URLRequest(url: url.appending(path: "fixture/local-episode/edit"))
+        edit.httpMethod = "POST"
+        edit.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+        let (_, response) = try await URLSession.shared.data(for: edit)
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        tap(play, in: app)
+        let edited = try await state { receipt in
+            receipt.transport.contains { $0.kind == "start" && $0.item == first }
+                && receipt.transport.contains { $0.kind == "media" && $0.item == first && $0.status == 206 }
+        }
+        let amended = try XCTUnwrap(edited.transport.first { $0.kind == "start" && $0.item == first })
+        let amendedSession = try XCTUnwrap(amended.session)
+        XCTAssertNotEqual(amendedSession, nextSession)
+        XCTAssertEqual(amended.source, first)
+        XCTAssertEqual(amended.method, "DirectPlay")
+        XCTAssertEqual(amended.ticks, 90_000_000)
+        closePlayer()
+        let final = try await state { $0.transport.contains { $0.kind == "stop" && $0.session == amendedSession } }
+        XCTAssertEqual(final.transport.filter { ["negotiate", "start", "stop"].contains($0.kind) }.map(\.item),
+                       [next, next, next, first, first, first])
+        XCTAssertEqual(final.transport.filter { $0.kind == "stop" }.map(\.status), [204, 204])
+        XCTAssertTrue(final.transport.filter { $0.kind == "edl" && $0.item == first && $0.status != 404 }
+            .allSatisfy { $0.source == first && ($0.status == 200 || $0.status == 304) })
+        XCTAssertTrue(final.transport.contains { $0.kind == "edl" && $0.item == first && $0.source == first && $0.status == 200 })
+        XCTAssertFalse(final.transport.contains { $0.item == later })
+    }
+
     // test/playback/local_first_stream_from_server_test.dart covers the local default and one-shot server route.
     @MainActor
     func testStockMovieDetailsUsesTheMatchingOriginalAndCanPlayFromServerOnce() async throws {
@@ -393,10 +564,11 @@ final class OfflineDownloadEditionUITests: XCTestCase {
     }
 
     @MainActor
-    private func openEditionViewer(address: String, environment: [String: String]) throws -> XCUIApplication {
+    private func openEditionViewer(address: String, environment: [String: String],
+                                   additionalArguments: [String] = []) throws -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
-                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0", "-resumePlayback", "YES"]
+                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0", "-resumePlayback", "YES"] + additionalArguments
         app.launch()
         let user = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
         let password = environment["MOONFIN_EDITION_PASSWORD"] ?? ""

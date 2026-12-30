@@ -1230,7 +1230,7 @@ struct MoonfinLibraryShell: View {
                                 trailerContext: trailerContext, playFromChapter: playFromChapter,
                                 originalResumeTicks: { movie in
                                     matchingDownloadedOriginal(for: movie).map { resume ? $0.resumeTicks : 0 }
-                                }, playDownloadedOriginal: playFromDetails, playFromServer: playMovieFromServer,
+                                }, playDownloadedOriginal: playFromDetails, playFromServer: playOriginalFromServer,
                                 playEpisodeFromDetailsMenu: playAuthorizedSearchTVTitle)
                 #else
                 MediaDetailView(catalog: catalog, item: item, play: play, open: open, playContainer: play, syncPlay: syncPlay,
@@ -1773,12 +1773,12 @@ struct MoonfinLibraryShell: View {
         return downloads.items(for: accountID).map(\.fileName)
     }
 
-    private func matchingDownloadedOriginal(for movie: MediaItem) -> DownloadedMedia? {
+    private func matchingDownloadedOriginal(for item: MediaItem) -> DownloadedMedia? {
         guard UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
               accounts.active == session, catalog.server?.session == session, syncPlay?.group == nil,
-              kidsModePolicy.allows(.play), kidsModePolicy.allows(.downloads), kidsModePolicy.allows(movie),
+              kidsModePolicy.allows(.play), kidsModePolicy.allows(.downloads), kidsModePolicy.allows(item),
               maximumBitrate <= 0,
-              let copy = OfflineDownloadEdition.matchingOriginal(for: movie, accountID: session.accountID, in: downloads.folder,
+              let copy = OfflineDownloadEdition.matchingOriginal(for: item, accountID: session.accountID, in: downloads.folder,
                                                                  among: downloads.items(for: session.accountID)) else { return nil }
         return copy
     }
@@ -1798,32 +1798,36 @@ struct MoonfinLibraryShell: View {
         let tab = selectedTab
         let preview = quickLook?.id
         detailsOriginalPlayback = Task {
-            let canPlayLocal = await permitsDownloadedOriginal(copy, movie: item, owner: owner, verifiesEdits: verifiesEdits)
+            let canPlayLocal = await permitsDownloadedOriginal(copy, item: item, owner: owner, verifiesEdits: verifiesEdits)
             guard !Task.isCancelled else { return }
             detailsOriginalPlayback = nil
             guard isCurrent(), accounts.active == owner, catalog.server?.session == owner, accounts.activeProfileRevision == revision,
                   playback?.phonePresentationID == playbackID, selectedTab == tab, quickLook?.id == preview else { return }
             if canPlayLocal, !applyEDL || verifiesEdits, let current = matchingDownloadedOriginal(for: item),
                current.id == copy.id, current.fileName == copy.fileName {
-                playDownload(current)
+                if item.type == "Episode" {
+                    presentPlayback(makeDownloadRequest(current, isEpisode: true), episode: item)
+                } else {
+                    playDownload(current)
+                }
             } else {
                 play(item)
             }
         }
     }
 
-    private func permitsDownloadedOriginal(_ copy: DownloadedMedia, movie: MediaItem, owner: ServerSession,
+    private func permitsDownloadedOriginal(_ copy: DownloadedMedia, item: MediaItem, owner: ServerSession,
                                            verifiesEdits: Bool) async -> Bool {
         let asset = AVURLAsset(url: downloads.file(for: copy))
         guard (try? await asset.load(.isPlayable)) == true,
               let video = try? await asset.loadTracks(withMediaType: .video), !video.isEmpty else { return false }
         guard !Task.isCancelled, accounts.active == owner, catalog.server?.session == owner,
-              let item = copy.itemID, let source = copy.mediaSourceID else { return false }
+              let itemID = copy.itemID, let source = copy.mediaSourceID else { return false }
 
-        let networkRequest = makeRequest(for: movie)
+        let networkRequest = makeRequest(for: item)
         let opening = resume ? copy.resumeTicks : 0
-        if let cinema = cinemaMode(for: movie, request: networkRequest, openingTicks: opening) {
-            guard let prerolls = try? await MediaServer(session: owner).cinemaPrerolls(for: item), !Task.isCancelled,
+        if let cinema = cinemaMode(for: item, request: networkRequest, openingTicks: opening) {
+            guard let prerolls = try? await MediaServer(session: owner).cinemaPrerolls(for: itemID), !Task.isCancelled,
                   CinemaModePlan.requests(from: prerolls, before: networkRequest, skipButton: cinema.skipButton).isEmpty
             else { return false }
         }
@@ -1836,11 +1840,11 @@ struct MoonfinLibraryShell: View {
             guard response.url == request.url else { throw MediaServerError.invalidResponse }
             return (data, response)
         }
-        do { return try await service.load(itemID: item, mediaSourceID: source)?.hasActions != true }
+        do { return try await service.load(itemID: itemID, mediaSourceID: source)?.hasActions != true }
         catch { return false }
     }
 
-    private func playMovieFromServer(_ item: MediaItem) {
+    private func playOriginalFromServer(_ item: MediaItem) {
         guard matchingDownloadedOriginal(for: item) != nil else { return }
         detailsOriginalPlayback?.cancel()
         detailsOriginalPlayback = nil
