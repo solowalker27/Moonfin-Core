@@ -7,15 +7,15 @@
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 18 | 1 | 3 | 2 |
-| iPhone and shared catalog | 24 | 0 | 4 | 1 |
+| iPhone and shared catalog | 24 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 24 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **76** | **2** | **20** | **7** |
+| **Total** | **76** | **3** | **19** | **7** |
 
-**Active work** covers iPhone automatic Credits with Next Up and Apple TV People filmography. Remaining Home layout behavior is being audited.
+**Active work** covers iPhone automatic Credits with Next Up, accepting a Moonbase Home order after local edits, and Apple TV People filmography.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -75,7 +75,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Import Home shelf visibility** | iPhone Jellyfin imports present visibility values for supported shelves from an owned Moonbase profile, preserving the local order and omitted rows. |
 | Complete | **Publish Home shelf visibility** | iPhone Jellyfin publishes reviewed visibility edits to owned Moonbase shelves and verifies interrupted confirmation without resending. |
 | Complete | **Home activity pair order** | iPhone Jellyfin syncs owned Continue Watching and Next Up ranks with Moonbase, preserving a merged block or separate shelves. |
-| Planned | **Home companion layout synchronization** | Finish remaining omitted-row and conflict cases. |
+| In progress | **Home companion layout synchronization** | Let an iPhone viewer explicitly adopt a verified Moonbase order after local moves, preserving omitted rows and other settings. |
 | Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
 | Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish persistent People sort preferences, reviews, filters and provider-specific discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
