@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**105 of 134 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**106 of 135 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 25 | 0 | 3 | 2 |
-| iPhone and shared catalog | 34 | 1 | 3 | 1 |
+| iPhone and shared catalog | 35 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 1 | 3 | 1 |
-| iPad | 10 | 0 | 3 | 2 |
+| iPad | 10 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **105** | **2** | **19** | **8** |
+| **Total** | **106** | **2** | **19** | **8** |
 
-**Active work** covers iPhone Watch Together reconnect after an occurrence change and Apple TV Calendar library settings. The next iPad Downloads workflow is being audited.
+**Active work** covers Apple TV Calendar library settings and iPad saved show playback and season management.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -103,7 +103,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Open Seerr Issues from Issue Updates** | iPhone opens the current authorized Issues list from the exact Jellyfin companion destination. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
-| In progress | **Watch Together reconnect after an occurrence change** | Recover a paused iPhone Jellyfin guest onto the newly authorized exact item after a confirmed predecessor Stop. |
+| Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
 
@@ -175,6 +175,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Wide Guide programme preview** | The wide iPad Jellyfin Guide shows the exact airing and keeps its selection, filter and window through rotation and Details Back. |
 | Complete | **Inline Agenda reminders** | Schedule or remove the exact owned Jellyfin release reminder in both iPad Agenda layouts, retaining the selected release and period. |
 | Complete | **Saved Episode Details on iPad** | iPad Jellyfin opens the exact saved episode’s Details offline and returns to the same season across rotation. |
+| In progress | **Saved show playback and season management** | Start the exact next unwatched episode from a saved season and remove only the selected season after confirmation on iPad. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish additional Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -277,7 +278,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
 - Artist Play and Shuffle on iPhone and Apple TV keep the exact credited queue while browsing.
 - Jellyfin Watch Together rosters and refresh, Join or Leave, queue editing and playback modes on iPhone and Apple TV.
-- Jellyfin SyncPlay supports exact paused iPhone reconnect after a missed seek, album Create and Join, Apple TV Siri Play/Pause and Group Queue focus.
+- Jellyfin SyncPlay supports paused iPhone reconnect after a missed seek or eligible movie selection, album Create and Join, Apple TV Siri Play/Pause and Group Queue focus.
 
 ### Platform, personal and provider foundations
 
