@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**78 of 106 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**79 of 108 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 19 | 1 | 3 | 2 |
-| iPhone and shared catalog | 25 | 0 | 3 | 1 |
+| iPhone and shared catalog | 25 | 2 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 24 | 1 | 3 | 1 |
+| Apple TV | 25 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **78** | **2** | **19** | **7** |
+| **Total** | **79** | **3** | **19** | **7** |
 
-**Active work** covers iPhone Recap, Preview and Commercial markers and Apple TV People filmography. The next iPhone catalog action is being audited.
+**Active work** covers iPhone Recap, Preview and Commercial, iPhone private playlist moves, and People sort persistence.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -78,7 +78,9 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Home activity pair order** | iPhone Jellyfin syncs owned Continue Watching and Next Up ranks with Moonbase, preserving a merged block or separate shelves. |
 | Complete | **Home companion layout synchronization** | Owned iPhone Jellyfin Moonbase layouts support mixed and built-in order, split or merged activity, visibility, and deliberate order conflict resolution. |
 | Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
-| Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish persistent People sort preferences, reviews, filters and provider-specific discovery actions. |
+| In progress | **Private playlist moves in Details** | Offer exact adjacent Move Up and Move Down for eligible iPhone Jellyfin owned playlists, sharing the safe Edit path. |
+| In progress | **People sort across visits** | Retain the chosen sort across native Jellyfin People pages on iPhone and Apple TV. |
+| Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining entry points and finish reviews, filters and provider-specific discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
@@ -134,7 +136,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover shelf continuation** | Configured rails load later pages in place and preserve loaded cards and Siri focus through Details and See All. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Complete | **Folder ancestry navigation** | Siri Remote jumps to exact ancestors in local Jellyfin Libraries and restores child focus and library state. |
-| In progress | **People filmography on Siri Remote** | Show exact local Jellyfin credits by category and role, with native sorting and focus on return from Details. |
+| Complete | **People filmography on Siri Remote** | Apple TV local Jellyfin Cast opens typed credits with exact roles and sorting, and Menu restores the exact credit and Cast focus. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -225,7 +227,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
 - Private playlist creation and edits, exact duplicate entries, ordered Series additions and collection actions where authorized.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
-- Local iPhone Jellyfin People filmography shows typed credits, exact roles and release sorting while retaining selection on Details Back.
+- iPhone and Apple TV Jellyfin People filmography shows typed credits, exact roles and release sorting, with native return focus.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
