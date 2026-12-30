@@ -89,6 +89,7 @@ class Fixture(BaseHTTPRequestHandler):
     category_shelves = False
     inline_managed_shelves = False
     inline_managed_continuation = False
+    managed_rail_retry = False
     hold_watchlist = Event()
     watchlist_held = Event()
     watchlist_released = Event()
@@ -480,7 +481,7 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["1"]}:
             more = [
                 {"id": identifier, "title": f"Inline Managed Film {identifier}"}
-                for identifier in range(970, 981)
+                for identifier in range(970, 977 if self.managed_rail_retry else 981)
             ] if self.inline_managed_continuation else []
             self.respond({"page": 1, "totalPages": 3, "results": [
                 {"id": 961, "title": "Inline Managed Film"},
@@ -490,6 +491,13 @@ class Fixture(BaseHTTPRequestHandler):
                 {"id": 964, "title": "Blocked Managed Film", "mediaInfo": {"status": 6}},
             ] + more})
         elif path == "/discover/movies" and username == "viewer" and query == {"keywords": ["2301"], "page": ["2"]}:
+            if self.managed_rail_retry:
+                with self.state_lock:
+                    attempt = sum(entry["user"] == username and entry["path"] == path and
+                                  entry["query"] == {"keywords": "2301", "page": "2"} for entry in self.reads)
+                if attempt == 1:
+                    self.respond({}, 503)
+                    return
             self.respond({"page": 2, "totalPages": 3, "results": [
                 {"id": 965, "title": "Partially Available Managed Film", "mediaInfo": {"status": 4}},
                 {"id": 967, "title": "Fully Available Later Managed Film", "mediaInfo": {"status": 5}},
@@ -519,9 +527,12 @@ if __name__ == "__main__":
     parser.add_argument("--category-shelves", action="store_true")
     parser.add_argument("--inline-managed-shelves", action="store_true")
     parser.add_argument("--inline-managed-continuation", action="store_true")
+    parser.add_argument("--managed-rail-retry", action="store_true")
     args = parser.parse_args()
+    args.inline_managed_continuation |= args.managed_rail_retry
     args.inline_managed_shelves |= args.inline_managed_continuation
     Fixture.inline_managed_continuation = args.inline_managed_continuation
+    Fixture.managed_rail_retry = args.managed_rail_retry
     Fixture.discover_shelves = (args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
                                 or args.inline_managed_shelves or args.discover_shortcuts or args.browse_result_filters)
     Fixture.shortcuts = args.discover_shortcuts or args.browse_result_filters

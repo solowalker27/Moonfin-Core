@@ -909,6 +909,138 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
 #elseif os(tvOS)
 final class SeerrRecentDiscoveryUITests: XCTestCase {
     @MainActor
+    func testSiriManagedRailRetriesThenKeepsItsExactCardAndSeeAllSnapshot() async throws {
+        struct Receipt: Decodable {
+            struct Read: Decodable { let user: String; let path: String; let query: [String: String] }
+            let reads: [Read]
+            let mutations: [String]
+
+            var moviePages: [Read] {
+                reads.filter { $0.path == "/discover/movies" && $0.query["keywords"] != nil }
+            }
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_TV_SEERR_MANAGED_RAIL_FIXTURE"] == "1",
+              let origin = env["MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL"].flatMap(URL.init(string:)),
+              origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Apple TV Discover managed rail fixture and seed.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: origin.appending(path: "shelf-fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.frame.intersects(app.frame) else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            if element.identifier.hasPrefix("seerr.discovery.managed.82:13.") { return false }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ element: XCUIElement) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 7), .completed, app.debugDescription)
+        }
+        func move(_ direction: XCUIRemote.Button, toward element: XCUIElement, limit: Int = 8) {
+            for _ in 0..<limit where !focused(element) { remote.press(direction) }
+            expectFocus(element)
+        }
+        func expectLabel(_ label: String, for element: XCUIElement) {
+            let predicate = NSPredicate(format: "label == %@", label)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)],
+                                          timeout: 8), .completed, app.debugDescription)
+        }
+
+        let tabs = app.tabBars.buttons
+        let libraries = tabs["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !tabs.allElementsBoundByIndex.contains(where: focused) { remote.press(.up) }
+        move(.right, toward: libraries)
+        let discover = app.buttons["catalog.seerr"].firstMatch
+        if !discover.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(discover.waitForExistence(timeout: 12), app.debugDescription)
+        move(.down, toward: app.cells["Discover and Request"].firstMatch, limit: 12)
+        remote.press(.select)
+        let feed = app.segmentedControls["seerr.discovery.feed"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !feed.buttons.allElementsBoundByIndex.contains(where: focused) { remote.press(.down) }
+        move(.left, toward: feed.buttons["Trending"])
+        move(.right, toward: feed.buttons["Shelves"], limit: 1)
+        remote.press(.select)
+
+        let row = "seerr.discovery.managed.82:13"
+        let cards = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", row + ".movie:"))
+        let more = app.buttons[row + ".more"].firstMatch
+        let late = cards[row + ".movie:965"].firstMatch
+        let heading = app.staticTexts[row + ".heading"].firstMatch
+        let first = cards[row + ".movie:961"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(heading.exists, app.debugDescription)
+        for _ in 0..<8 where !cards.allElementsBoundByIndex.contains(where: focused) { remote.press(.down) }
+        move(.right, toward: more, limit: 10)
+        expectLabel("Load More", for: more)
+        let preview = try await receipt()
+        let initialPages = preview.moviePages.compactMap { $0.query["page"] }
+        XCTAssertFalse(initialPages.isEmpty)
+        XCTAssertTrue(initialPages.allSatisfy { $0 == "1" })
+
+        remote.press(.select)
+        expectLabel("Try Again", for: more)
+        expectFocus(more)
+        let failed = try await receipt()
+        XCTAssertEqual(failed.moviePages.compactMap { $0.query["page"] }, initialPages + ["2"])
+
+        remote.press(.select)
+        expectLabel("Load More", for: more)
+        expectFocus(more)
+        XCTAssertFalse(late.exists)
+        XCTAssertFalse(cards[row + ".movie:967"].exists)
+        let filtered = try await receipt()
+        XCTAssertEqual(filtered.moviePages.compactMap { $0.query["page"] }, initialPages + ["2", "2"])
+
+        remote.press(.select)
+        XCTAssertTrue(late.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(more.waitForNonExistence(timeout: 8))
+        expectFocus(late)
+        remote.press(.select)
+        XCTAssertTrue(app.navigationBars["Exact Inline Managed Film Details"].waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(late.waitForExistence(timeout: 8))
+        expectFocus(late)
+
+        let all = app.buttons[row + ".all"].firstMatch
+        move(.right, toward: all, limit: 1)
+        remote.press(.select)
+        XCTAssertTrue(app.navigationBars["Inline Film Shelf"].waitForExistence(timeout: 8), app.debugDescription)
+        let available = app.buttons["seerr.related.item.movie:967"].firstMatch
+        let lateInList = app.buttons["seerr.related.item.movie:965"].firstMatch
+        move(.down, toward: available, limit: 15)
+        XCTAssertTrue(lateInList.exists, "TV See All preserves available titles in the loaded snapshot.")
+        XCTAssertFalse(app.buttons["seerr.shelf.more"].exists)
+        remote.press(.menu)
+        XCTAssertTrue(heading.waitForExistence(timeout: 8))
+        expectFocus(all)
+        XCTAssertTrue(late.exists)
+
+        let final = try await receipt()
+        XCTAssertEqual(final.moviePages.map(\.query),
+                       (initialPages + ["2", "2", "3"]).map { ["keywords": "2301", "page": $0] })
+        XCTAssertTrue(final.moviePages.allSatisfy { $0.user == "viewer" })
+        XCTAssertEqual(final.reads.filter { $0.path == "/movie/965" && $0.user == "viewer" }.count, 1)
+        XCTAssertEqual(final.reads.filter { $0.path == "/settings/discover" }.count,
+                       preview.reads.filter { $0.path == "/settings/discover" }.count)
+        XCTAssertTrue(final.mutations.isEmpty)
+    }
+
+    @MainActor
     func testSiriRemoteDiscoverTypedBrowseFiltersContinueAndRestoreTheExactTitle() async throws {
         struct Receipt: Decodable {
             struct Read: Decodable { let user: String; let path: String; let query: [String: String] }

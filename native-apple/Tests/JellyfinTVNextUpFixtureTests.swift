@@ -877,6 +877,27 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinSeerrManagedRailViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_SEERR_MANAGED_RAIL_FIXTURE"] == "1",
+              let address = environment["MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Seed only the authenticated, disposable Apple TV Discover managed rail fixture.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "viewer", password: "",
+                                                  deviceID: "fixture-discover-managed-rail-tv")
+        XCTAssertEqual(viewer.userID, "viewer")
+        try seedAccount(viewer)
+        let scope = try XCTUnwrap(SeerrDiscoverShelfScope(account: SeerrAccountScope(session: viewer, companion: nil),
+                                                        userID: 31))
+        var preferences = SeerrDiscoverShelfPreferences()
+        for shelf in SeerrDiscoverShelf.allCases {
+            preferences.setEnabled(false, shelf: shelf, for: scope)
+        }
+        UserDefaults.standard.set(preferences.data, forKey: SeerrDiscoverShelfPreferences.storageKey)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinCalendarAgendaViewer() async throws {
         guard let value = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_AGENDA_FIXTURE_URL"],
               let address = URL(string: value), address.host == "127.0.0.1", address.port != nil else {

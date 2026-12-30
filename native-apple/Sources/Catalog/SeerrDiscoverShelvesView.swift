@@ -73,6 +73,7 @@ private struct SeerrDiscoverPreviewTitles: View {
         let canLoadByScrolling: Bool
         let failed: Bool
         let load: () -> Void
+        var seeAll: SeerrManagedShelfDestination? = nil
     }
 
     let titles: [SeerrTitle]
@@ -80,6 +81,16 @@ private struct SeerrDiscoverPreviewTitles: View {
     let identifier: String
     var isCurrent: @MainActor () -> Bool = { true }
     var continuation: Continuation? = nil
+
+    #if os(tvOS)
+    private enum RailFocus: Hashable {
+        case title(String)
+        case continuation
+    }
+
+    @FocusState private var railFocus: RailFocus?
+    @State private var titlesBeforeLoading: Set<String>?
+    #endif
 
     var body: some View {
         #if os(iOS)
@@ -98,6 +109,27 @@ private struct SeerrDiscoverPreviewTitles: View {
         } else {
             rail
         }
+        #elseif os(tvOS)
+        if let continuation {
+            rail
+                .accessibilityIdentifier("\(identifier).rail")
+                .onChange(of: railFocus) { _, focus in
+                    if continuation.isLoading, focus != .continuation {
+                        titlesBeforeLoading = nil
+                    }
+                }
+                .onChange(of: continuation.isLoading) { wasLoading, isLoading in
+                    guard wasLoading, !isLoading, let previous = titlesBeforeLoading else { return }
+                    titlesBeforeLoading = nil
+                    let firstNewTitle = titles.first { !previous.contains($0.id) }
+                    let fallback = continuation.hasNextPage ? nil : titles.last
+                    if let title = firstNewTitle ?? fallback {
+                        railFocus = .title(title.id)
+                    }
+                }
+        } else {
+            rail
+        }
         #else
         rail
         #endif
@@ -107,26 +139,67 @@ private struct SeerrDiscoverPreviewTitles: View {
         ScrollView(.horizontal) {
             LazyHStack(spacing: CatalogLayout.spacing) {
                 ForEach(titles) { title in
-                    navigation.titleLink(title, identifier: "\(identifier).\(title.id)", isCurrent: isCurrent)
+                    let link = navigation.titleLink(title, identifier: "\(identifier).\(title.id)", isCurrent: isCurrent)
                         .frame(width: CatalogLayout.gridMinimum * 1.9, alignment: .leading)
+                    #if os(tvOS)
+                    if continuation != nil {
+                        link
+                            .buttonStyle(.plain)
+                            .focused($railFocus, equals: .title(title.id))
+                    } else {
+                        link
+                    }
+                    #else
+                    link
+                    #endif
                 }
                 if let continuation, continuation.hasNextPage {
-                    Group {
-                        if continuation.isLoading {
-                            ProgressView("Loading Titles")
-                        } else {
-                            Button(continuation.failed ? "Try Again" : "Load More", action: continuation.load)
-                                .buttonStyle(.bordered)
-                                .accessibilityIdentifier("\(identifier).more")
-                        }
-                    }
-                    .frame(width: CatalogLayout.gridMinimum * 1.3)
+                    continuationButton(continuation)
+                        .frame(width: CatalogLayout.gridMinimum * 1.3)
                 }
+                #if os(tvOS)
+                if let seeAll = continuation?.seeAll {
+                    NavigationLink("See All") { seeAll }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("\(identifier).all")
+                        .frame(width: CatalogLayout.gridMinimum * 1.3)
+                }
+                #endif
             }
             .scrollTargetLayout()
         }
         .scrollIndicators(.hidden)
         .scrollTargetBehavior(.viewAligned)
+    }
+
+    @ViewBuilder
+    private func continuationButton(_ continuation: Continuation) -> some View {
+        #if os(tvOS)
+        Button {
+            guard !continuation.isLoading else { return }
+            if railFocus == .continuation {
+                titlesBeforeLoading = Set(titles.map(\.id))
+            }
+            continuation.load()
+        } label: {
+            if continuation.isLoading {
+                ProgressView("Loading Titles")
+            } else {
+                Text(continuation.failed ? "Try Again" : "Load More")
+            }
+        }
+        .buttonStyle(.bordered)
+        .focused($railFocus, equals: .continuation)
+        .accessibilityIdentifier("\(identifier).more")
+        #else
+        if continuation.isLoading {
+            ProgressView("Loading Titles")
+        } else {
+            Button(continuation.failed ? "Try Again" : "Load More", action: continuation.load)
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("\(identifier).more")
+        }
+        #endif
     }
 }
 
@@ -215,6 +288,23 @@ private struct SeerrDiscoverShelfPreview: View {
     }
 }
 
+private struct SeerrManagedShelfDestination: View {
+    let shelf: SeerrManagedShelf
+    let navigation: SeerrTitleNavigation
+    let initialPage: SeerrPage
+    let results: SeerrPagedTitleResults?
+    let excludesAvailable: Bool
+    let isCurrent: @MainActor () -> Bool
+
+    var body: some View {
+        SeerrPagedTitlesView(title: shelf.title, navigation: navigation, moreIdentifier: "seerr.shelf.more",
+                             initialPage: initialPage, initialResults: results,
+                             excludesAvailable: excludesAvailable, isCurrent: isCurrent) { page in
+            .managedShelf(shelf, page: page)
+        }
+    }
+}
+
 private struct SeerrDiscoverManagedShelfPreview: View {
     let shelf: SeerrManagedShelf
     let access: SeerrDiscoverShelfAccess
@@ -233,6 +323,7 @@ private struct SeerrDiscoverManagedShelfPreview: View {
         let load: Load
         let firstPage: SeerrPage
         var paging: SeerrPagedTitleResults?
+        var drillInPaging: SeerrPagedTitleResults?
         var requiresDeliberateContinuation = false
     }
 
@@ -251,6 +342,20 @@ private struct SeerrDiscoverManagedShelfPreview: View {
     private var load: Load { Load(access: access, shelf: shelf, refresh: refresh, retry: retry) }
     private var identifier: String { "seerr.discovery.managed.\(shelf.id):\(shelf.kind.rawValue)" }
     private var supportsRailContinuation: Bool {
+        #if os(tvOS)
+        access.client.server.session.kind == .jellyfin
+        #else
+        excludesAvailableInDrillIn
+        #endif
+    }
+    private var putsSeeAllInRail: Bool {
+        #if os(tvOS)
+        supportsRailContinuation
+        #else
+        false
+        #endif
+    }
+    private var excludesAvailableInDrillIn: Bool {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone && access.client.server.session.kind == .jellyfin
         #else
@@ -274,6 +379,13 @@ private struct SeerrDiscoverManagedShelfPreview: View {
         } else {
             [SeerrTitle]()
         }
+        let drillIn = snapshot.flatMap { snapshot in
+            titles.isEmpty ? nil : SeerrManagedShelfDestination(
+                shelf: shelf, navigation: navigation, initialPage: snapshot.firstPage,
+                results: snapshot.drillInPaging ?? snapshot.paging,
+                excludesAvailable: excludesAvailableInDrillIn, isCurrent: { access.isCurrent(accountIsCurrent) }
+            )
+        }
         let next = snapshot?.paging?.nextPage
         let pending = next.map { PageLoad(load: request, page: $0) }
         let loading = pending != nil && continuationRequest == pending
@@ -294,7 +406,8 @@ private struct SeerrDiscoverManagedShelfPreview: View {
                                   request.access.isCurrent(accountIsCurrent) else { return }
                             continuationFailure = nil
                             continuationRequest = pending
-                        }
+                        },
+                        seeAll: putsSeeAllInRail ? drillIn : nil
                     ) : nil
                 )
             } else if failure == request {
@@ -308,17 +421,10 @@ private struct SeerrDiscoverManagedShelfPreview: View {
                 HStack {
                     Text(shelf.title)
                         .accessibilityIdentifier("\(identifier).heading")
-                    if let snapshot, !titles.isEmpty {
+                    if let drillIn, !putsSeeAllInRail {
                         Spacer()
-                        NavigationLink("See All") {
-                            SeerrPagedTitlesView(title: shelf.title, navigation: navigation, moreIdentifier: "seerr.shelf.more",
-                                                 initialPage: snapshot.firstPage, initialResults: snapshot.paging,
-                                                 excludesAvailable: supportsRailContinuation,
-                                                 isCurrent: { access.isCurrent(accountIsCurrent) }) { page in
-                                .managedShelf(shelf, page: page)
-                            }
-                        }
-                        .accessibilityIdentifier("\(identifier).all")
+                        NavigationLink("See All") { drillIn }
+                            .accessibilityIdentifier("\(identifier).all")
                     }
                 }
             }
@@ -329,12 +435,18 @@ private struct SeerrDiscoverManagedShelfPreview: View {
                 let page = try await request.access.client.send(.managedShelf(request.shelf, page: 1), as: SeerrPage.self)
                 guard !Task.isCancelled, request.access.isCurrent(accountIsCurrent), request == load else { return }
                 var paging: SeerrPagedTitleResults?
+                var drillInPaging: SeerrPagedTitleResults?
                 if supportsRailContinuation {
                     var pages = SeerrPagedTitleResults()
                     pages.append(page, requestedPage: 1, excludesAvailable: true)
                     paging = pages
+                    if !excludesAvailableInDrillIn {
+                        var drillIn = SeerrPagedTitleResults()
+                        drillIn.append(page, requestedPage: 1)
+                        drillInPaging = drillIn
+                    }
                 }
-                result = Snapshot(load: request, firstPage: page, paging: paging)
+                result = Snapshot(load: request, firstPage: page, paging: paging, drillInPaging: drillInPaging)
             } catch where !Task.isCancelled && request.access.isCurrent(accountIsCurrent) && request == load {
                 failure = request
             } catch {}
@@ -367,7 +479,9 @@ private struct SeerrDiscoverManagedShelfPreview: View {
             if let reported = page.page, reported != request.page { throw MediaServerError.invalidResponse }
             let visibleCount = policy.visible(pages.items).count
             pages.append(page, requestedPage: request.page, excludesAvailable: true)
-            result = Snapshot(load: request.load, firstPage: snapshot.firstPage, paging: pages,
+            var drillIn = snapshot.drillInPaging
+            drillIn?.append(page, requestedPage: request.page)
+            result = Snapshot(load: request.load, firstPage: snapshot.firstPage, paging: pages, drillInPaging: drillIn,
                               requiresDeliberateContinuation: policy.visible(pages.items).count == visibleCount)
         } catch where !Task.isCancelled && continuationRequest == request && request.load.access.isCurrent(accountIsCurrent) {
             continuationFailure = request
