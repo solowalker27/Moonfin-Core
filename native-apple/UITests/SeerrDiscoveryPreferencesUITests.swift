@@ -151,6 +151,109 @@ final class SeerrNotificationsUITests: XCTestCase {
     }
 
     @MainActor
+    func testIssueNotificationOpensOnlyTheCurrentReportersAuthorizedIssues() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let address = ProcessInfo.processInfo.environment["MOONFIN_SEERR_ISSUE_NOTIFICATION_URL"],
+              let origin = URL(string: address), origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run the signed iPhone Jellyfin Seerr issue notification fixture.")
+        }
+        struct IssueReceipt: Decodable {
+            struct Identity: Decodable, Equatable { let phase: String; let userID: Int; let permitted: Bool }
+            struct Read: Decodable, Equatable { let account: String; let userID: Int; let path: String }
+            let openStreams: Int
+            let identities: [Identity]
+            let issueReads: [Read]
+            let unexpectedReads: [String]
+            let mutations: Int
+            let playback: Int
+        }
+        func receipt(_ phase: String? = nil) async throws -> IssueReceipt {
+            let suffix = phase ?? "state"
+            var request = URLRequest(url: origin.appending(path: "fixture/issue-notification/" + suffix))
+            request.setValue("seerr-issues-activity-contract", forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if phase != nil { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(IssueReceipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+        connect(.manager, address: address, in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        _ = try await receiveReceipt(from: origin) { $0.openStreams == 1 }
+
+        let open = app.buttons["seerr.notification.open"].firstMatch
+        let dismiss = app.buttons["seerr.notification.dismiss"].firstMatch
+        let close = app.buttons["seerr.notification.route.close"].firstMatch
+        let issues = app.navigationBars["Issues"].firstMatch
+        let owned = app.buttons["seerr.issue.73"].firstMatch
+        let foreign = app.buttons["seerr.issue.88"].firstMatch
+        let unavailable = app.staticTexts["Issues Unavailable"].firstMatch
+        let body = "A comment arrived on the reporter's issue."
+        let exactPath = "/seerr/requests?tab=issues"
+
+        try await publish(["title": "Malformed issue destination", "body": body,
+                           "route": exactPath + "&issueId=88"], at: origin)
+        XCTAssertTrue(app.staticTexts["Malformed issue destination"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertFalse(open.exists)
+        tap(dismiss, in: app)
+        let beforeOpen = try await receipt()
+        XCTAssertTrue(beforeOpen.issueReads.isEmpty)
+
+        try await publish(["title": "Reply to an owned issue", "body": body, "route": exactPath], at: origin)
+        XCTAssertTrue(app.staticTexts["Reply to an owned issue"].waitForExistence(timeout: 10), app.debugDescription)
+        tap(open, in: app)
+        XCTAssertTrue(issues.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(owned.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(foreign.exists)
+        XCTAssertFalse(app.navigationBars["Requests"].exists)
+        let current = try await receipt()
+        XCTAssertEqual(current.identities.last, .init(phase: "viewer", userID: 31, permitted: true))
+        XCTAssertGreaterThan(current.identities.count, beforeOpen.identities.count)
+        XCTAssertEqual(current.issueReads, [.init(account: "manager", userID: 31, path: "/issue")])
+
+        tap(owned, in: app)
+        let thread = app.navigationBars["Issue"].firstMatch
+        XCTAssertTrue(thread.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Exact owned issue conversation."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.staticTexts["Foreign issue conversation."].exists)
+        tap(thread.buttons["Done"], in: app)
+        tap(close, in: app)
+        let accepted = try await receipt()
+        XCTAssertEqual(accepted.issueReads, [
+            .init(account: "manager", userID: 31, path: "/issue"),
+            .init(account: "manager", userID: 31, path: "/issue/73"),
+        ])
+
+        for state in [
+            IssueReceipt.Identity(phase: "foreign", userID: 88, permitted: true),
+            IssueReceipt.Identity(phase: "revoked", userID: 31, permitted: false),
+        ] {
+            let title = "Changed issue authorization " + state.phase
+            try await publish(["title": title, "body": body, "route": exactPath], at: origin)
+            XCTAssertTrue(app.staticTexts[title].waitForExistence(timeout: 10), app.debugDescription)
+            _ = try await receipt(state.phase)
+            tap(open, in: app)
+            XCTAssertTrue(unavailable.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(owned.exists || foreign.exists)
+            let refused = try await receipt()
+            XCTAssertEqual(refused.identities.last, state)
+            XCTAssertEqual(refused.issueReads, accepted.issueReads)
+            tap(close, in: app)
+        }
+
+        let final = try await receipt()
+        XCTAssertTrue(final.unexpectedReads.isEmpty)
+        XCTAssertEqual(final.mutations, 0)
+        XCTAssertEqual(final.playback, 0)
+    }
+
+    @MainActor
     func testSavesActiveProfileNotificationsAndOpensOnlyAuthorizedForegroundRoutes() async throws {
         guard let input = ProcessInfo.processInfo.environment["MOONFIN_SEERR_NOTIFICATIONS_FIXTURE_URL"],
               let address = URL(string: input), address.host == "127.0.0.1" else {

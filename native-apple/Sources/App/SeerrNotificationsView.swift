@@ -116,6 +116,7 @@ struct SeerrNotificationSettingsView: View {
 
 struct SeerrNotificationBanner: View {
     let event: SeerrNotificationEvent
+    let opensDestination: Bool
     let dismiss: () -> Void
     let open: (SeerrNotificationRoute) -> Void
 
@@ -134,7 +135,7 @@ struct SeerrNotificationBanner: View {
             }
             .font(.headline)
             if !event.body.isEmpty { Text(event.body).font(.subheadline) }
-            if let route = event.route {
+            if opensDestination, let route = event.route {
                 Button("Open") { open(route) }
                     .buttonStyle(.bordered)
                     .accessibilityIdentifier("seerr.notification.open")
@@ -148,8 +149,11 @@ struct SeerrNotificationBanner: View {
 struct SeerrNotificationDestination: View {
     let route: SeerrNotificationRoute
     let access: SeerrNotificationAccess
+    let isCurrent: @MainActor () -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var watchlist = SeerrWatchlistState()
+    @State private var issuesUser: SeerrIssueUser?
+    @State private var issuesUnavailable = false
 
     var body: some View {
         NavigationStack {
@@ -159,6 +163,14 @@ struct SeerrNotificationDestination: View {
                     ContentUnavailableView("Title Unavailable", systemImage: "film")
                 case .requests:
                     SeerrRequestsView(client: access.seerr, initialUser: access.user, watchlist: watchlist)
+                case .issues:
+                    if let issuesUser, isCurrent() {
+                        SeerrIssuesView(client: access.seerr, user: issuesUser)
+                    } else if issuesUnavailable {
+                        ContentUnavailableView("Issues Unavailable", systemImage: "exclamationmark.bubble")
+                    } else {
+                        ProgressView("Loading Issues")
+                    }
                 case .media(let kind, let id):
                     SeerrTitleView(client: access.seerr,
                                    initial: SeerrTitle(tmdbID: id, kind: kind, name: String(localized: "Title Details")),
@@ -171,6 +183,20 @@ struct SeerrNotificationDestination: View {
                         .accessibilityIdentifier("seerr.notification.route.close")
                 }
             }
+        }
+        .task(id: route) {
+            guard route == .issues, isCurrent() else { return }
+            do {
+                let viewer = try await access.seerr.send(.issueUser, as: SeerrIssueUser.self)
+                guard !Task.isCancelled, isCurrent() else { return }
+                guard viewer.id == access.user.id, viewer.canAccessIssues else {
+                    issuesUnavailable = true
+                    return
+                }
+                issuesUser = viewer
+            } catch where !Task.isCancelled && isCurrent() {
+                issuesUnavailable = true
+            } catch {}
         }
     }
 }

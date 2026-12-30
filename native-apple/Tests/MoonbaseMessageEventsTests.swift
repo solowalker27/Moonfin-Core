@@ -249,6 +249,30 @@ import UserNotifications
 final class SeerrSystemNotificationTests: XCTestCase {
     private let scope = SeerrSystemNotificationScope(accountID: "server/profile", seerrUserID: 17)
 
+    // Moonbase delivers a scoped Issues list destination and uses the individual issue ID only for server dedupe.
+    func testIssueNotificationKeepsTheExactTabAndCannotBecomeARequestAction() throws {
+        let path = "/seerr/requests?tab=issues"
+        let event = try XCTUnwrap(SeerrNotificationEvent(["title": "Issue comment", "route": path,
+                                                          "kind": "request", "requestId": "27"]))
+        XCTAssertEqual(event.route, .issues)
+        XCTAssertNil(event.requestID)
+        let notification = SeerrSystemNotificationPayload.request(for: event, scope: scope, allowRequestActions: true)
+        XCTAssertEqual(notification.content.userInfo["route"] as? String, path)
+        XCTAssertTrue(notification.content.categoryIdentifier.isEmpty)
+        let decoded = try XCTUnwrap(SeerrSystemNotificationPayload(request: notification))
+        XCTAssertEqual(decoded.route(authorizedFor: scope), .issues)
+        XCTAssertNil(decoded.route(authorizedFor: .init(accountID: scope.accountID, seerrUserID: 23)))
+        XCTAssertNil(decoded.route(authorizedFor: .init(accountID: "different/profile", seerrUserID: scope.seerrUserID)))
+        XCTAssertNil(decoded.route(authorizedFor: .init(accountID: scope.accountID, seerrUserID: scope.seerrUserID,
+                                                        authorizationID: UUID())))
+        XCTAssertNil(decoded.decision("approve", authorizedFor: scope))
+        for route in ["/seerr/requests?tab=issues&issueId=73", "/seerr/requests?tab=issues&tab=issues",
+                      "/seerr/requests?tab=other", "/seerr/requests?tab=issues#redirect",
+                      "/seerr/issue/73", "https://foreign.example/seerr/requests?tab=issues"] {
+            XCTAssertNil(SeerrNotificationRoute(route), route)
+        }
+    }
+
     func testBuildsAnImmediateLocalNotificationWithAScopedTypedDefaultRoute() throws {
         let event = try XCTUnwrap(SeerrNotificationEvent(["title": "New issue", "body": "A user reported Heat",
                                                           "route": "/seerr/media/19?mediaType=movie"]))

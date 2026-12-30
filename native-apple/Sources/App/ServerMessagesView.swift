@@ -224,7 +224,8 @@ struct ServerMessagesHost: ViewModifier {
                 if let notification, canPresent, notification.source == notificationSource,
                    notification.seerrUserID == currentNotificationAccess?.user.id,
                    notification.authorizationID == currentNotificationAccess?.authorizationID {
-                    SeerrNotificationBanner(event: notification.event) {
+                    SeerrNotificationBanner(event: notification.event,
+                                            opensDestination: notification.event.route.map(canOpenNotification) == true) {
                         if self.notification?.id == notification.id { self.notification = nil }
                     } open: { route in
                         guard self.notification?.id == notification.id, notification.source == notificationSource,
@@ -248,11 +249,10 @@ struct ServerMessagesHost: ViewModifier {
                 Text("This title isn’t available to the active profile.")
             }
             .sheet(item: $notificationPresentation) { selection in
-                if currentNotificationAccess?.client.server.session == selection.access.client.server.session,
-                   currentNotificationAccess?.client.companion == selection.access.client.companion,
-                   currentNotificationAccess?.user.id == selection.access.user.id,
-                   currentNotificationAccess?.authorizationID == selection.access.authorizationID {
-                    SeerrNotificationDestination(route: selection.route, access: selection.access)
+                if matchesNotificationAccess(selection.access) {
+                    SeerrNotificationDestination(route: selection.route, access: selection.access) {
+                        canPresent && notificationPresentation?.id == selection.id && matchesNotificationAccess(selection.access)
+                    }
                 }
             }
             .sheet(item: $presentation, onDismiss: showPending) { presented in
@@ -314,8 +314,25 @@ struct ServerMessagesHost: ViewModifier {
         notificationItemUnavailable = false
     }
 
+    private func matchesNotificationAccess(_ access: SeerrNotificationAccess) -> Bool {
+        currentNotificationAccess?.client.server.session == access.client.server.session
+            && currentNotificationAccess?.client.companion == access.client.companion
+            && currentNotificationAccess?.user.id == access.user.id
+            && currentNotificationAccess?.authorizationID == access.authorizationID
+    }
+
+    private func canOpenNotification(_ route: SeerrNotificationRoute) -> Bool {
+        guard route == .issues else { return true }
+        #if os(iOS)
+        return UIDevice.current.userInterfaceIdiom == .phone && notificationSource?.session.kind == .jellyfin
+            && currentNotificationAccess?.user.canAccessIssues == true
+        #else
+        return false
+        #endif
+    }
+
     private func openNotification(_ route: SeerrNotificationRoute) {
-        guard canPresent, let access = currentNotificationAccess else { return }
+        guard canPresent, let access = currentNotificationAccess, canOpenNotification(route) else { return }
         notification = nil
         let selection = NotificationPresentation(access: access, route: route)
         if case .item = route {

@@ -46,7 +46,7 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
             route = nil
         }
         if request.content.categoryIdentifier == Self.requestCategory {
-            guard route != nil, let value = fields["requestID"] as? Int, value > 0 else { return nil }
+            guard route != nil, route != .issues, let value = fields["requestID"] as? Int, value > 0 else { return nil }
             requestID = value
         } else {
             requestID = nil
@@ -95,6 +95,8 @@ struct SeerrSystemNotificationPayload: Identifiable, Sendable {
         switch event.route {
         case .requests:
             content.userInfo["route"] = "/seerr/requests"
+        case .issues:
+            content.userInfo["route"] = SeerrNotificationRoute.issuesPath
         case .media(let kind, let id):
             content.userInfo["route"] = "/seerr/media/\(id)?mediaType=\(kind.rawValue)"
         case .item(let id):

@@ -136,8 +136,11 @@ struct SeerrNotificationClient: Sendable {
 
 enum SeerrNotificationRoute: Equatable, Sendable {
     case requests
+    case issues
     case media(kind: SeerrKind, id: Int)
     case item(id: String)
+
+    static let issuesPath = "/seerr/requests?tab=issues"
 
     private static let catalogTypes = Set(MediaServer.searchItemTypes + ["CollectionFolder", "Person", "Audiobook", "TvChannel"])
 
@@ -146,6 +149,10 @@ enum SeerrNotificationRoute: Equatable, Sendable {
         guard value.hasPrefix("/"), !value.hasPrefix("//"),
               let url = URLComponents(string: value), url.host == nil, url.scheme == nil,
               url.fragment == nil else { return nil }
+        if value == Self.issuesPath {
+            self = .issues
+            return
+        }
         if url.percentEncodedPath == "/seerr/requests", url.query == nil {
             self = .requests
             return
@@ -201,7 +208,7 @@ struct SeerrNotificationEvent: Equatable, Sendable, Identifiable {
         guard !title.isEmpty || !body.isEmpty else { return nil }
         route = SeerrNotificationRoute(text("route"))
         let request = text("requestId")
-        if text("kind") == "request", route != nil, request.utf8.allSatisfy({ (48...57).contains($0) }),
+        if text("kind") == "request", route != nil, route != .issues, request.utf8.allSatisfy({ (48...57).contains($0) }),
            let value = Int(request), value > 0 {
             requestID = value
         } else {
