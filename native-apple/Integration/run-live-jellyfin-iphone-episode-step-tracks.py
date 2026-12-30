@@ -27,6 +27,7 @@ IPHONE_TEXT_SELECTORS = [
     "MoonfinNativeTests/PlaybackInformationTests/testStockIPhoneJellyfinNativeTextEpisodeStepCarryRendersExactNativeAAC",
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle",
 ]
+IPHONE_BROWSER_WEBVTT_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinEpisodeBrowserCarriesExactWebVTT"
 IPHONE_DIRECT_WEBVTT_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinDirectEpisodeStepsCarryExactWebVTT"
 IPHONE_HLS_SUBRIP_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimarySubRip"
 APPLE_TV_HLS_PGS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryPGS"
@@ -100,7 +101,8 @@ HLS_PGS = (
 )
 
 
-def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False):
+def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False,
+                browser_webvtt=False):
     series = root / "media" / SERIES
     season = series / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -113,6 +115,10 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
     caption = root / "forced.srt"
     caption.write_text("1\n00:00:00,200 --> 00:01:27,000\nAUTOMATIC CARRIER CAPTION\n")
     episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip or hls_pgs or direct_webvtt else EPISODES
+    webvtt = DIRECT_WEBVTT
+    if browser_webvtt:
+        episodes = (episodes[0], episodes[2], episodes[1])
+        webvtt = (webvtt[0], webvtt[2], webvtt[1])
     if hls_pgs:
         write_bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
     for ordinal, (title, opening, audio, has_chapters) in enumerate(episodes, 1):
@@ -172,7 +178,7 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
             for extension, cue in HLS_SUBRIP[ordinal - 1].items():
                 (season / f"{stem.name}.{extension}.srt").write_text(f"1\n00:00:00,200 --> 00:01:27,000\n{cue}\n")
         if direct_webvtt:
-            for suffix, cue in DIRECT_WEBVTT[ordinal - 1].items():
+            for suffix, cue in webvtt[ordinal - 1].items():
                 if suffix.endswith(".vtt"):
                     text = f"WEBVTT\n\n00:00.200 --> 01:27.000\n{cue}\n"
                 else:
@@ -180,7 +186,8 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
                 (season / f"{stem.name}.{suffix}").write_text(text)
 
 
-def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False):
+def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False,
+            browser_webvtt=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     version = administrator.request("/System/Info/Public")["Version"]
@@ -209,6 +216,10 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
         raise RuntimeError("Stock Jellyfin did not index all three authored episodes.")
     records = []
     fixture_episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip or hls_pgs or direct_webvtt else EPISODES
+    webvtt = DIRECT_WEBVTT
+    if browser_webvtt:
+        fixture_episodes = (fixture_episodes[0], fixture_episodes[2], fixture_episodes[1])
+        webvtt = (webvtt[0], webvtt[2], webvtt[1])
     for ordinal, (title, opening, audio, has_chapters) in enumerate(fixture_episodes, 1):
         item = episodes[ordinal]["Id"]
         detail = viewer.request(f"/Users/{owner}/Items/{item}?Fields=MediaSources,Chapters")
@@ -259,7 +270,8 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
                        and track["IsExternal"] is True and track["Language"] == "spa" and not track["IsForced"]]
             vtts = [track for track in spanish if track["Codec"] in {"vtt", "webvtt"}]
             decoy, = [track for track in spanish if track["Codec"] in {"srt", "subrip"}]
-            assert len(vtts) == (2 if ordinal == 3 else 1)
+            ambiguous_ordinal = 2 if browser_webvtt else 3
+            assert len(vtts) == (2 if ordinal == ambiguous_ordinal else 1)
             for vtt in vtts:
                 index = vtt["Index"]
                 assert index != decoy["Index"] and vtt["Path"].endswith(".vtt")
@@ -267,12 +279,13 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
                 payload = viewer.request(f"/Videos/{item}/{item}/Subtitles/{index}/Stream.js")
                 cue, = (json.loads(payload) if isinstance(payload, bytes) else payload)["TrackEvents"]
                 assert cue["StartPositionTicks"] == 2_000_000 and cue["EndPositionTicks"] == 870_000_000
-                assert cue["Text"] in DIRECT_WEBVTT[ordinal - 1].values() and "RIP DECOY" not in cue["Text"]
+                assert cue["Text"] in webvtt[ordinal - 1].values() and "RIP DECOY" not in cue["Text"]
             records[-1]["webVTTIndices"] = [row["Index"] for row in vtts]
             records[-1]["webVTTTitle"] = vtts[0]["DisplayTitle"]
     if direct_webvtt:
-        assert records[0]["webVTTIndices"] != records[1]["webVTTIndices"]
-        assert records[0]["webVTTTitle"] == records[1]["webVTTTitle"]
+        successor = records[2 if browser_webvtt else 1]
+        assert records[0]["webVTTIndices"] != successor["webVTTIndices"]
+        assert records[0]["webVTTTitle"] == successor["webVTTTitle"]
     assert records[0]["audio"][-1]["index"] != records[1]["audio"][-1]["index"]
     series, = {row["SeriesId"] for row in episodes.values()}
     library, = [entry["Id"] for entry in viewer.request(f"/Users/{owner}/Views")["Items"] if entry["Name"] == LIBRARY]
@@ -464,7 +477,7 @@ class HLSCaptionCarryRelay(HLSCarryRelay):
 
 def verify(args, address, stock, password):
     relay_type = HLSCaptionCarryRelay if args.hls_subrip or args.hls_pgs else (
-        HLSCarryRelay if args.hls else NativeTextCarryRelay if args.native_text or args.direct_webvtt else CarryRelay
+        HLSCarryRelay if args.hls else NativeTextCarryRelay if args.native_text or args.direct_webvtt or args.browser_webvtt else CarryRelay
     )
     with ExitStack() as cleanup:
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), relay_type))
@@ -500,6 +513,9 @@ def verify(args, address, stock, password):
         elif args.hls_subrip:
             selectors = [IPHONE_HLS_SUBRIP_SELECTOR]
             fixture_key = "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
+        elif args.browser_webvtt:
+            selectors = [IPHONE_BROWSER_WEBVTT_SELECTOR]
+            fixture_key = "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_BROWSER"
         elif args.direct_webvtt:
             selectors = [IPHONE_DIRECT_WEBVTT_SELECTOR]
             fixture_key = "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_STEP_CARRY"
@@ -548,6 +564,7 @@ def main():
     captions.add_argument("--hls-subrip", action="store_true")
     captions.add_argument("--hls-pgs", action="store_true")
     captions.add_argument("--direct-webvtt", action="store_true")
+    captions.add_argument("--browser-webvtt", action="store_true")
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
@@ -557,17 +574,18 @@ def main():
         parser.error("Embedded PGS step carry uses clean HLS.")
     if args.hls_subrip and not args.hls:
         parser.error("External SubRip step carry uses clean HLS.")
-    if args.direct_webvtt and (args.apple_tv or args.hls or args.native_text):
+    if (args.direct_webvtt or args.browser_webvtt) and (args.apple_tv or args.hls or args.native_text):
         parser.error("The selected WebVTT case covers only iPhone Direct Play.")
     if args.native_text and args.hls:
         parser.error("Native text step carry uses Direct Play.")
     if args.device and (not args.derived_data or not args.result_bundle or args.result_bundle.exists()
                         or not args.receipt or args.receipt.exists()):
         parser.error("The simulator requires DerivedData and fresh result and receipt paths.")
+    direct_webvtt = args.direct_webvtt or args.browser_webvtt
     with TemporaryDirectory(prefix="moonfin-stock-iphone-episode-step-tracks-") as temporary:
         root = Path(temporary)
         write_media(root, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip,
-                    hls_pgs=args.hls_pgs, direct_webvtt=args.direct_webvtt)
+                    hls_pgs=args.hls_pgs, direct_webvtt=direct_webvtt, browser_webvtt=args.browser_webvtt)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         container = subprocess.check_output([
@@ -579,7 +597,7 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip,
-                    hls_pgs=args.hls_pgs, direct_webvtt=args.direct_webvtt)
+                    hls_pgs=args.hls_pgs, direct_webvtt=direct_webvtt, browser_webvtt=args.browser_webvtt)
             print(json.dumps({key: stock[key] for key in ("series", "version", "episodes")}, sort_keys=True), flush=True)
             if args.device:
                 verify(args, address, stock, password)

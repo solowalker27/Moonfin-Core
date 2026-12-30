@@ -1155,8 +1155,18 @@ struct QueuePlayerView: View {
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
                   !confirmsJellyfinStop || authorizesAutomation() else { return }
             switch result {
-            case .ordinary(var tracks), .jellyfinHLSAudio(_, _, var tracks):
+            case .ordinary(var tracks), .jellyfinHLSAudio(_, _, var tracks), .jellyfinDirectWebVTT(_, _, var tracks):
                 var restoresSeriesTracks = confirmsJellyfinStop
+                #if os(iOS)
+                var directStartup: JellyfinEpisodeStepStartup?
+                if confirmsJellyfinStop, case .jellyfinDirectWebVTT(let selection, let subtitle, _) = result {
+                    directStartup = await JellyfinEpisodeStepStartup.approve(
+                        selection, from: previous, to: picked, viewer: browser.profile, externalWebVTT: subtitle
+                    )
+                    guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
+                          authorizesAutomation(), !kidsModePolicy.enabled else { return }
+                }
+                #endif
                 #if os(iOS) || os(tvOS)
                 if confirmsJellyfinStop, picked.trackSelection?.isExplicit != true,
                    case .jellyfinHLSAudio(let audio, let sidecar, _) = result,
@@ -1182,6 +1192,15 @@ struct QueuePlayerView: View {
                     tracks = PlaybackEpisodeTrackSelection()
                 }
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
+                #if os(iOS)
+                if let directStartup {
+                    episodeSeriesStartup = (queue.playbackID, directStartup.primarySubtitle, directStartup.audio)
+                    pickedEpisodeTracks = nil
+                    hasReplacedEpisodeQueue = true
+                    stillWatching.noteActivity()
+                    return
+                }
+                #endif
                 if restoresSeriesTracks {
                     let subtitle = restoredEpisodePrimarySubtitle(
                         from: previous, to: picked, viewer: browser.profile, carrying: tracks.subtitle

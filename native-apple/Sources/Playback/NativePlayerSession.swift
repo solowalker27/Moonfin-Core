@@ -2712,6 +2712,7 @@ final class NativePlayerSession {
             let externalSubRip = activeJellyfinHLSExternalSubRipForHandoff()
             #endif
             #if os(iOS)
+            let directEpisodeIntent = jellyfinEpisodeStepIntent()
             let requiresEncoderRelease = embedded != nil || hlsAudio != nil || externalSubRip != nil
             #elseif os(tvOS)
             let requiresEncoderRelease = hlsAudio != nil || embeddedHLSAudio != nil || externalSubRip != nil
@@ -2720,6 +2721,11 @@ final class NativePlayerSession {
             #endif
             switch await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: requiresEncoderRelease) {
             case .stopped:
+                #if os(iOS)
+                if case .direct(let selection, .some(let webVTT)) = directEpisodeIntent {
+                    return .jellyfinDirectWebVTT(selection, subtitle: webVTT, fallback: tracks)
+                }
+                #endif
                 #if os(iOS) || os(tvOS)
                 if let externalSubRip {
                     return .jellyfinHLSAudio(externalSubRip.audio, externalSubRip: externalSubRip.subtitle, fallback: tracks)

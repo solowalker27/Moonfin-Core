@@ -7440,8 +7440,14 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockIPhoneJellyfinEpisodeBrowserCarriesExactWebVTT() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, directWebVTT: true, useEpisodesSheet: true)
+    }
+
+    @MainActor
     private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool, nativeText: Bool = false, hlsSubRip: Bool = false,
-                                                         hlsPGS: Bool = false, directWebVTT: Bool = false) async throws {
+                                                         hlsPGS: Bool = false, directWebVTT: Bool = false,
+                                                         useEpisodesSheet: Bool = false) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 let item: String
@@ -7481,7 +7487,8 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let fixture = ProcessInfo.processInfo.environment
         let carriesAppCaption = hlsSubRip || hlsPGS || directWebVTT
-        let fixtureKey = directWebVTT ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_STEP_CARRY"
+        let fixtureKey = useEpisodesSheet ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_BROWSER"
+            : directWebVTT ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_STEP_CARRY"
             : hlsPGS ? "MOONFIN_IPHONE_HLS_PGS_EPISODE_STEP_CARRY"
             : hlsSubRip ? "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
             : nativeText ? "MOONFIN_IPHONE_NATIVE_TEXT_EPISODE_STEP_CARRY"
@@ -7494,7 +7501,9 @@ final class PlaybackInformationUITests: XCTestCase {
         continueAfterFailure = false
         let stock = try JSONDecoder().decode(Stock.self, from: Data(payload.utf8))
         XCTAssertEqual(stock.episodes.count, 3)
-        let first = stock.episodes[0], second = stock.episodes[1], ambiguous = stock.episodes[2]
+        let first = stock.episodes[0]
+        let second = stock.episodes[useEpisodesSheet ? 2 : 1]
+        let ambiguous = stock.episodes[useEpisodesSheet ? 1 : 2]
         let app = XCUIApplication()
 
         func receipt(_ action: String = "state") async throws -> [Receipt.Event] {
@@ -7541,6 +7550,19 @@ final class PlaybackInformationUITests: XCTestCase {
             if !button.isHittable { tapPicture(in: app) }
             XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
             return button
+        }
+        func changeEpisode(_ direction: String, to episode: Stock.Episode) {
+            if useEpisodesSheet {
+                reveal("playback.episodes.open").tap()
+                let sheet = app.navigationBars["Episodes"].firstMatch
+                XCTAssertTrue(sheet.waitForExistence(timeout: 8), app.debugDescription)
+                let row = app.buttons["playback.episodes.item.\(episode.item)"].firstMatch
+                XCTAssertTrue(row.waitForExistence(timeout: 8), app.debugDescription)
+                row.tap()
+                XCTAssertTrue(sheet.waitForNonExistence(timeout: 8), app.debugDescription)
+            } else {
+                step(direction)
+            }
         }
         func choose(_ identifier: String, label: String) {
             reveal(identifier).tap()
@@ -7695,7 +7717,7 @@ final class PlaybackInformationUITests: XCTestCase {
         if directWebVTT { try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "selected source") }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS selected source chapter") }
 
-        step("Next")
+        changeEpisode("Next", to: second)
         let refused = try await wait("Refusal leaves the explicit tracks and exact original active.") {
             $0.contains { $0.event == "stop" && $0.status == 409 && exact($0, first, original) }
         }
@@ -7712,7 +7734,7 @@ final class PlaybackInformationUITests: XCTestCase {
         if directWebVTT { try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "refused source") }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS refused original Stop") }
 
-        step("Next")
+        changeEpisode("Next", to: second)
         let held = try await wait("No successor metadata or playback precedes the held original Stop.") {
             $0.contains { $0.event == "stopPending" && exact($0, first, original) }
         }
@@ -7743,10 +7765,12 @@ final class PlaybackInformationUITests: XCTestCase {
                                 stage: "reordered successor")
         }
         if hlsSubRip { try appTextCue("AUTHORIZED RIP SECOND", stage: "reordered Next") }
-        if directWebVTT { try appTextCue("AUTHORIZED WEBVTT SECOND", stage: "reordered Next") }
+        if directWebVTT {
+            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: useEpisodesSheet ? "selected nonadjacent Episode" : "reordered Next")
+        }
         if hlsPGS { try await assertExternalPGSPixels(.green, in: app, stage: "Step PGS reindexed Next") }
         try await verifyRendition(second, session: next, index: 3, tone: 910)
-        step("Previous")
+        changeEpisode("Previous", to: first)
         let (back, backStarted) = try await start(first, ordinal: 3 + offset)
         let backPaused = try await pause(first, back, after: backStarted.count)
         try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
@@ -7755,15 +7779,17 @@ final class PlaybackInformationUITests: XCTestCase {
                                 stage: "preceding occurrence")
         }
         if hlsSubRip { try appTextCue("AUTHORIZED RIP FIRST", stage: "reordered Previous") }
-        if directWebVTT { try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "reordered Previous") }
+        if directWebVTT {
+            try appTextCue("AUTHORIZED WEBVTT FIRST", stage: useEpisodesSheet ? "returned by Episodes sheet" : "reordered Previous")
+        }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS reindexed Previous") }
         try await verifyRendition(first, session: back, index: 2, tone: 720)
         _ = try await moveToFinalChapter(back, after: backPaused.count)
-        step("Next")
+        changeEpisode("Next", to: second)
         let (secondAgain, again) = try await start(second, ordinal: 4 + offset)
         _ = try await pause(second, secondAgain, after: again.count)
         try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
-        step("Next")
+        changeEpisode("Next", to: ambiguous)
         let (last, fallback) = try await start(ambiguous, ordinal: 5 + offset)
         _ = try await pause(ambiguous, last, after: fallback.count)
         try verifyTracks(nativeText || carriesAppCaption ? "Japanese" : "English", primaryOff: !nativeText)
