@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**31 of 60 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**34 of 63 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 5 | 0 | 3 | 2 |
-| iPhone and shared catalog | 7 | 1 | 4 | 1 |
+| iPhone and shared catalog | 9 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 9 | 1 | 3 | 1 |
+| Apple TV | 10 | 2 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **31** | **2** | **20** | **7** |
+| **Total** | **34** | **2** | **20** | **7** |
 
-**Active work** covers iPhone Calendar Agenda and Apple TV picture subtitles across manual episode changes.
+**Active work** covers Apple TV Calendar Agenda and private music playlist Shuffle.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -34,7 +34,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
-| Complete | **Eligible episode and quality handoffs** | Exact audio and caption choices across covered Direct Play and HLS paths, including iPhone manual PGS carry and safe fallback for ambiguous tracks. |
+| Complete | **Eligible episode and quality handoffs** | Exact audio and caption choices across covered Direct Play and HLS paths, including eligible manual PGS carry and safe fallback for ambiguous tracks. |
 | Complete | **Guide and recording workflows** | Channel favorites, Guide preview and Watch Live, one-time and series scheduling, and exact saved recording Details and playback. |
 | Complete | **Download and offline foundations** | Original and preset transfers, Smart Downloads, followed series, saved-file management, text and eligible PGS playback, and offline progress sync. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
@@ -56,7 +56,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover, Requests and Calendar foundations** | Authorized Seerr account, core browsing, requests, watchlists and issues, and Calendar artwork, filters and reminders. |
 | Planned | **Home companion layout synchronization** | Finish mixed built-in and custom layouts, omitted local rows, merged activity pairs and conflict handling where the protocol supports it. |
 | Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish available People, review, filters and provider-specific discovery actions. |
-| In progress | **Calendar Agenda** | Separate Upcoming from Recently Aired on iPhone using the configured companion’s authorized date range. |
+| Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
+| Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -88,7 +89,9 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Playback from a private playlist row** | Exact selected music occurrence and surrounding queue, with stale-order protection and Siri Menu or Now Playing. |
 | Complete | **Jellyfin Watch Together on Siri Remote** | Group directory, Ignore Wait, exact group queue, room transport and album Create and Join on covered routes. |
 | Complete | **Top Shelf foundation** | Simulator-verified extension, viewer-scoped Latest Media and exact warm and cold title links. |
-| In progress | **Picture subtitle carry between episodes** | Verify the eligible iPhone PGS handoff through native Apple TV Previous and Next. |
+| Complete | **Picture subtitle carry between episodes** | Exact embedded PGS and independent AAC through eligible Apple TV HLS Previous and Next, with safe ambiguity fallback. |
+| In progress | **Calendar Agenda** | Verify an authorized Upcoming and Recently Aired range with native Siri Remote navigation. |
+| In progress | **Private music playlist Shuffle** | Keep the exact shuffled private music queue while browsing, with Siri Now Playing reentry. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Player focus after overlays** | Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -153,7 +156,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Original EDL cuts, resume, seeks and reporting. Chapter artwork and Timeline preview and Jump on verified editions.
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
-- Exact HLS AAC, Primary Off and standalone SubRip carry. iPhone also carries a verified embedded PGS picture subtitle.
+- Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - Next Up timing, Still Watching, Cinema Mode, playback speed, marker actions and eligible queue editing.
@@ -175,6 +178,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
+- iPhone Calendar Agenda separates Upcoming and Recently Aired within one authorized date range.
 
 ### Music and shared playback
 
@@ -183,6 +187,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
+- iPhone private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
 - Jellyfin Watch Together rosters and refresh, Join or Leave, queue editing and playback modes on iPhone and Apple TV.
 - Stock SyncPlay reconnect, album Create and Join, authorized Apple TV Siri Play/Pause, and exact Group Queue focus.
 
