@@ -27,6 +27,11 @@ FILMS = []
 PROGRESS = []
 AGENDA = False
 REMINDERS = False
+AGENDA_SERIES = False
+SERIES_READS = []
+SERIES_VIEWER_PATH = "/Users/viewer/Items/"
+SERIES_PARENTS = {"agenda-series": 200, "agenda-denied": 403, "agenda-wrong-kind": 200}
+SERIES_LOCK = Lock()
 TRACE = None
 REMINDER_PATH = "/Moonfin/Calendar/Reminders"
 REMINDER_KEYS = {"viewer": {"movie:72"}, "peer": {"episode:1071:2:3"}}
@@ -112,6 +117,25 @@ def verify_agenda_reminders(path):
     print("Every write used the active viewer. Final viewer and peer reminders were read back, with no playback requests.")
 
 
+def verify_agenda_series(path):
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    lookups = [event for event in events if event["path"].startswith(SERIES_VIEWER_PATH)
+               and event["path"].removeprefix(SERIES_VIEWER_PATH) in SERIES_PARENTS]
+    parents = [event["path"].removeprefix(SERIES_VIEWER_PATH) for event in lookups]
+    if not all(event["viewer"] and event["method"] == "GET" for event in lookups):
+        raise ValueError("Every Calendar parent lookup must be an exact viewer-authorized read.")
+    if len(parents) < 3 or parents[:-2] != ["agenda-series"] * (len(parents) - 2) or parents[-2:] != [
+        "agenda-denied", "agenda-wrong-kind"
+    ]:
+        raise ValueError(f"Unexpected Calendar parent lookups: {parents}")
+    if any("PlaybackInfo" in event["path"] or event["path"].startswith("/Sessions/Playing") for event in events):
+        raise ValueError("Go to Series must not start playback.")
+    if any(event["method"] != "GET" and event["path"] != "/Users/AuthenticateByName" for event in events):
+        raise ValueError("Go to Series must not mutate provider state.")
+    print(f"Viewer-authorized parent paths: {parents}.")
+    print("No playback requests or provider mutations.")
+
+
 class Fixture(BaseHTTPRequestHandler):
     reminder = None
 
@@ -158,6 +182,11 @@ class Fixture(BaseHTTPRequestHandler):
     def log_request(self, code="-", size="-"):
         url = urlsplit(self.path)
         self.record(url.path, parse_qs(url.query))
+        if AGENDA_SERIES and url.path.startswith(SERIES_VIEWER_PATH):
+            parent = url.path.removeprefix(SERIES_VIEWER_PATH)
+            if parent in SERIES_PARENTS:
+                with SERIES_LOCK:
+                    SERIES_READS.append({"item": parent, "status": int(code), "authorized": self.reminder_owner() == "viewer"})
         super().log_request(code, size)
 
     def record(self, path, query=None):
@@ -197,6 +226,14 @@ class Fixture(BaseHTTPRequestHandler):
         if REMINDERS and path == REMINDER_PATH:
             self.reminder_response(path)
             return
+        if AGENDA_SERIES and path == "/fixture/agenda-series":
+            if self.headers.get("X-Moonfin-Fixture-Key") != "calendar-agenda-series-proof":
+                self.send({}, 401)
+                return
+            with SERIES_LOCK:
+                receipt = list(SERIES_READS)
+            self.send(receipt)
+            return
         if path == "/System/Info/Public":
             self.send({"ServerName": "Countdown Fixture"})
             return
@@ -220,6 +257,21 @@ class Fixture(BaseHTTPRequestHandler):
         elif path == "/Users/viewer/Items" and "Ids" in parse_qs(url.query):
             ids = parse_qs(url.query)["Ids"][0].split(",")
             self.send({"Items": [item for item in PROGRESS if item["Id"] in ids]})
+        elif AGENDA_SERIES and path.startswith(SERIES_VIEWER_PATH) and path.removeprefix(SERIES_VIEWER_PATH) in SERIES_PARENTS:
+            parent = path.removeprefix(SERIES_VIEWER_PATH)
+            if parent == "agenda-denied":
+                self.send({}, 403)
+            elif parent == "agenda-wrong-kind":
+                self.send({"Id": parent, "Type": "Movie", "Name": "Wrong response type decoy"})
+            else:
+                self.send({"Id": parent, "Type": "Series", "Name": "Authorized Agenda Parent",
+                           "Overview": "Exact authorized Agenda Series synopsis", "ChildCount": 1})
+        elif AGENDA_SERIES and path == SERIES_VIEWER_PATH + "agenda-ready-episode":
+            self.send({"Id": "agenda-ready-episode", "Type": "Episode", "Name": "Jellyfin Ready Episode",
+                       "SeriesId": "agenda-series", "ParentIndexNumber": 2, "IndexNumber": 3})
+        elif AGENDA_SERIES and path == "/Shows/agenda-series/Seasons":
+            self.send({"Items": [{"Id": "agenda-season", "Type": "Season", "Name": "Season 2",
+                                  "SeriesId": "agenda-series", "IndexNumber": 2}], "TotalRecordCount": 1})
         elif path == "/Users/viewer/Items/Latest":
             self.send([])
         elif path.startswith(("/Items", "/Shows", "/UserItems/Resume", "/Users/viewer/Items", "/Users/viewer/Views")):
@@ -233,6 +285,8 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--home-see-all", action="store_true", help="Populate both Upcoming shelves for Home card tests.")
     modes.add_argument("--agenda", action="store_true", help="Populate both Agenda periods across calendar months.")
+    modes.add_argument("--agenda-series", action="store_true", help="Serve authorized and refused Calendar Series parents.")
+    modes.add_argument("--verify-agenda-series", type=Path, help="Verify the signed Agenda Series request trace.")
     modes.add_argument("--agenda-reminders", action="store_true", help="Serve owned inline Calendar reminder state.")
     modes.add_argument("--verify-agenda-reminders", type=Path, help="Verify the signed Agenda reminder request trace.")
     modes.add_argument("--verify-agenda-trace", type=Path, help="Verify a captured Agenda scenario request trace.")
@@ -246,12 +300,15 @@ if __name__ == "__main__":
     if options.verify_agenda_reminders:
         verify_agenda_reminders(options.verify_agenda_reminders)
         raise SystemExit(0)
+    if options.verify_agenda_series:
+        verify_agenda_series(options.verify_agenda_series)
+        raise SystemExit(0)
     TRACE = options.trace
     variable = "MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL"
     if options.home_see_all:
         FILMS = [{"id": 51, "tmdbId": 151, "title": "Midweek Movie", "digitalRelease": airing(2)}]
         variable = "MOONFIN_CALENDAR_HOME_CARDS_FIXTURE_URL"
-    if options.agenda or options.agenda_reminders:
+    if options.agenda or options.agenda_reminders or options.agenda_series:
         AGENDA = True
         EPISODES = [
             agenda_episode(71, "Today Agenda Series", "Today Agenda Episode", 0),
@@ -274,6 +331,16 @@ if __name__ == "__main__":
                     agenda_episode(73, "Agenda Refused Episode", "Refused recent reminder", -1), ready, unkeyed]
         FILMS = [{"id": 72, "tmdbId": 72, "title": "Agenda Reminder Movie", "digitalRelease": LOCAL_TODAY.isoformat()}]
         variable = "MOONFIN_CALENDAR_AGENDA_REMINDERS_URL"
+    if options.agenda_series:
+        AGENDA_SERIES = True
+        authorized = agenda_episode(81, "A Agenda Episode Release", "Exact release episode summary", 0)
+        authorized.update(moonfinItemId="agenda-series", moonfinEpisodeId="agenda-ready-episode")
+        denied = agenda_episode(82, "B Denied Agenda Release", "Restricted parent", 0)
+        denied["moonfinItemId"] = "agenda-denied"
+        mistyped = agenda_episode(83, "C Wrong Kind Agenda Release", "Wrong-kind parent", 0)
+        mistyped["moonfinItemId"] = "agenda-wrong-kind"
+        EPISODES = [authorized, denied, mistyped]
+        FILMS = []
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"{variable}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()

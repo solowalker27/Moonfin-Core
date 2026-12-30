@@ -283,7 +283,7 @@ struct MoonfinLibraryShell: View {
             ))
             .environment(\.kidsModePolicy, kidsModePolicy)
             .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
-            #if os(iOS)
+            #if os(iOS) || os(tvOS)
             .environment(\.releaseCalendarAgendaAccounts, accounts)
             #endif
             .onChange(of: kidsModePolicy.enabled) { _, enabled in

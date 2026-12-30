@@ -324,5 +324,121 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         XCTAssertTrue(future.waitForExistence(timeout: 8), app.debugDescription)
         XCTAssertFalse(older.exists)
     }
+
+    @MainActor
+    func testSiriRemoteAgendaGoToSeriesUsesOnlyTheAuthorizedParentAndRestoresItsRelease() async throws {
+        struct ParentRead: Decodable {
+            let item: String
+            let status: Int
+            let authorized: Bool
+        }
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_CALENDAR_AGENDA_SERIES"] == "1",
+              let origin = environment["MOONFIN_CALENDAR_AGENDA_FIXTURE_URL"].flatMap(URL.init(string:)),
+              origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed TV Calendar Agenda Series fixture and seed.")
+        }
+
+        func parentReads() async throws -> [ParentRead] {
+            var request = URLRequest(url: origin.appending(path: "fixture/agenda-series"))
+            request.setValue("calendar-agenda-series-proof", forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode([ParentRead].self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-calendarScope", "everything", "-calendarSpoilerSafe", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.frame.intersects(app.frame) else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ element: XCUIElement) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 6), .completed, app.debugDescription)
+        }
+        func move(_ direction: XCUIRemote.Button, toward element: XCUIElement, limit: Int = 7) {
+            for _ in 0..<limit where !focused(element) { remote.press(direction) }
+            expectFocus(element)
+        }
+
+        let tabs = app.tabBars.buttons
+        let libraries = tabs["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !tabs.allElementsBoundByIndex.contains(where: focused) { remote.press(.up) }
+        move(.right, toward: libraries)
+        let calendarRoute = app.buttons["catalog.release-calendar"].firstMatch
+        if !calendarRoute.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(calendarRoute.waitForExistence(timeout: 12), app.debugDescription)
+        move(.down, toward: app.cells["Release Calendar"].firstMatch, limit: 12)
+        remote.press(.select)
+
+        let episode = app.buttons["calendar.release.sonarr:81"].firstMatch
+        let denied = app.buttons["calendar.release.sonarr:82"].firstMatch
+        let mistyped = app.buttons["calendar.release.sonarr:83"].firstMatch
+        let action = app.descendants(matching: .any)["Go to Series"].firstMatch
+        let choice = app.cells.containing(NSPredicate(format: "label == %@", "Go to Series")).firstMatch
+        func openMenu(on row: XCUIElement) {
+            expectFocus(row)
+            remote.press(.select, forDuration: 1)
+            XCTAssertTrue(action.waitForExistence(timeout: 8), app.debugDescription)
+            move(.down, toward: choice)
+        }
+
+        XCTAssertTrue(episode.waitForExistence(timeout: 12), app.debugDescription)
+        move(.down, toward: episode)
+        openMenu(on: episode)
+        let menuReads = try await parentReads()
+        XCTAssertTrue(menuReads.isEmpty)
+        remote.press(.menu)
+        XCTAssertTrue(action.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(episode)
+        let dismissedReads = try await parentReads()
+        XCTAssertTrue(dismissedReads.isEmpty)
+
+        openMenu(on: episode)
+        remote.press(.select)
+        let synopsis = app.staticTexts["Exact authorized Agenda Series synopsis"].firstMatch
+        XCTAssertTrue(synopsis.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertFalse(app.navigationBars["A Agenda Episode Release"].exists)
+        let selectedReads = try await parentReads()
+        XCTAssertFalse(selectedReads.isEmpty)
+        XCTAssertTrue(selectedReads.allSatisfy { $0.item == "agenda-series" && $0.status == 200 && $0.authorized })
+        remote.press(.menu)
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(episode)
+
+        remote.press(.select)
+        XCTAssertTrue(app.navigationBars["A Agenda Episode Release"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Exact release episode summary"].exists)
+        remote.press(.menu)
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(episode)
+
+        for (row, parent, status) in [(denied, "agenda-denied", 403), (mistyped, "agenda-wrong-kind", 200)] {
+            move(.down, toward: row)
+            openMenu(on: row)
+            remote.press(.select)
+            let failure = row.staticTexts["calendar.agenda.series.unavailable"].firstMatch
+            XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(failure.label, "Series not found")
+            let reads = try await parentReads()
+            XCTAssertEqual(reads.filter { $0.item == parent }.count, 1)
+            XCTAssertEqual(reads.last?.item, parent)
+            XCTAssertEqual(reads.last?.status, status)
+            XCTAssertTrue(reads.last?.authorized == true)
+            XCTAssertFalse(app.staticTexts["Wrong response type decoy"].exists)
+            expectFocus(row)
+        }
+    }
 }
 #endif

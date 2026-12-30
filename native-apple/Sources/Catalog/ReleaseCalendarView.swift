@@ -7,9 +7,9 @@ struct ReleaseCalendarView: View {
     var opensFullMonth = false
     @Environment(\.calendar) private var userCalendar
     @Environment(\.horizontalSizeClass) private var sizeClass
-    #if os(iOS)
     @Environment(\.releaseCalendarAgendaAccounts) private var agendaAccounts
     @Environment(\.kidsModePolicy) private var agendaKidsMode
+    #if os(iOS)
     @State private var agendaReminderSnapshot: (owner: ServerSession, keys: Set<String>)?
     @State private var agendaReminderRead: UUID?
     @State private var agendaReminderPending = false
@@ -39,7 +39,10 @@ struct ReleaseCalendarView: View {
     @AppStorage("calendarIncludeUnmonitored") private var includeUnmonitored = false
 
     #if os(tvOS)
+    @Environment(\.catalogDetailDestination) private var tvAgendaDetails
     @State private var tvAgendaDestination: TVAgendaDestination?
+    @State private var openingTVAgendaSeries = false
+    @State private var tvAgendaSeriesFailure: String?
     @FocusState private var tvAgendaFocus: TVAgendaFocus?
 
     private enum TVAgendaFocus: Hashable {
@@ -47,11 +50,12 @@ struct ReleaseCalendarView: View {
     }
 
     private enum TVAgendaDestination {
-        case release(ReleaseCalendarEntry, ReleaseCalendarPresentation), fullCalendar
+        case release(ReleaseCalendarEntry, ReleaseCalendarPresentation), series(MediaItem, releaseID: String), fullCalendar
 
         var focus: TVAgendaFocus {
             switch self {
             case .release(let entry, _): .release(entry.id)
+            case .series(_, let releaseID): .release(releaseID)
             case .fullCalendar: .fullCalendar
             }
         }
@@ -225,6 +229,8 @@ struct ReleaseCalendarView: View {
                 switch tvAgendaDestination {
                 case .release(let entry, let presentation):
                     releaseDetails(entry, presentation: presentation, close: closeTVAgendaDestination)
+                case .series(let series, _):
+                    tvAgendaDetails?(series)
                 case .fullCalendar:
                     ReleaseCalendarView(client: client, libraries: libraries, availability: availability, opensFullMonth: true)
                 case nil:
@@ -303,16 +309,58 @@ struct ReleaseCalendarView: View {
     #if os(tvOS)
     private func closeTVAgendaDestination() {
         guard let destination = tvAgendaDestination else { return }
+        tvAgendaDestination = nil
+        restoreTVAgendaFocus(destination.focus)
+    }
+
+    private func restoreTVAgendaFocus(_ focus: TVAgendaFocus) {
         let origin = query
         let period = agendaPeriod
-        tvAgendaDestination = nil
         tvAgendaFocus = nil
         Task { @MainActor in
             await Task.yield()
             guard tvAgendaDestination == nil, query == origin, agendaPeriod == period, showsAgendaPeriods else { return }
-            if case .release(let entry, _) = destination,
-               !visibleEntries.contains(where: { $0.id == entry.id }) { return }
-            tvAgendaFocus = destination.focus
+            if case .release(let releaseID) = focus,
+               !visibleEntries.contains(where: { $0.id == releaseID }) { return }
+            tvAgendaFocus = focus
+        }
+    }
+
+    private func tvAgendaSeriesID(_ entry: ReleaseCalendarEntry) -> String? {
+        let owner = client.server.session
+        guard showsAgendaPeriods, tvAgendaDetails != nil, agendaAccounts?.active == owner,
+              agendaKidsMode.allows(.calendar), entry.isEpisode, let parentID = entry.itemID,
+              !parentID.isEmpty, parentID == parentID.trimmingCharacters(in: .whitespacesAndNewlines),
+              parentID != entry.playableID else { return nil }
+        return parentID
+    }
+
+    private func openTVAgendaSeries(_ entry: ReleaseCalendarEntry, parentID: String) {
+        guard !openingTVAgendaSeries, tvAgendaDestination == nil, let profile = agendaAccounts?.activeProfileRevision
+        else { return }
+        let origin = query
+        let period = agendaPeriod
+        func isCurrent() -> Bool {
+            agendaAccounts?.activeProfileRevision == profile && query == origin && agendaPeriod == period
+                && tvAgendaDestination == nil && (tvAgendaFocus == nil || tvAgendaFocus == .release(entry.id))
+                && visibleEntries.contains { $0.id == entry.id && tvAgendaSeriesID($0) == parentID }
+        }
+        guard isCurrent() else { return }
+        tvAgendaSeriesFailure = nil
+        openingTVAgendaSeries = true
+        Task {
+            defer { openingTVAgendaSeries = false }
+            do {
+                let series = try await client.server.item(parentID)
+                try Task.checkCancellation()
+                guard isCurrent() else { return }
+                guard series.id == parentID, series.type == "Series", agendaKidsMode.allows(series)
+                else { throw MediaServerError.invalidResponse }
+                tvAgendaDestination = .series(series, releaseID: entry.id)
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                tvAgendaSeriesFailure = entry.id
+            }
         }
     }
     #endif
@@ -429,10 +477,26 @@ struct ReleaseCalendarView: View {
             Button {
                 tvAgendaDestination = .release(entry, presentation)
             } label: {
-                releaseRow(entry, presentation: presentation, now: now)
+                VStack(alignment: .leading, spacing: 6) {
+                    releaseRow(entry, presentation: presentation, now: now)
+                    if tvAgendaSeriesFailure == entry.id {
+                        Text("Series not found")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("calendar.agenda.series.unavailable")
+                    }
+                }
             }
             .focused($tvAgendaFocus, equals: .release(entry.id))
             .accessibilityIdentifier("calendar.release.\(entry.id)")
+            .contextMenu {
+                if let parentID = tvAgendaSeriesID(entry) {
+                    Button("Go to Series", systemImage: "tv") {
+                        openTVAgendaSeries(entry, parentID: parentID)
+                    }
+                    .disabled(openingTVAgendaSeries)
+                }
+            }
         } else {
             ordinaryReleaseLink(entry, presentation: presentation, now: now)
         }
@@ -896,9 +960,7 @@ struct ReleaseCalendarPlayback {
 
 extension EnvironmentValues {
     @Entry var releaseCalendarPlayback: ReleaseCalendarPlayback? = nil
-    #if os(iOS)
     @Entry var releaseCalendarAgendaAccounts: Accounts? = nil
-    #endif
 }
 
 struct ReleaseCalendarArtworkView: View {
