@@ -98,6 +98,7 @@ struct NativeHomeRowsChoices: View {
 
 struct NativeHomeRowsPreview: View {
     let style: NativeHomeRowsStyle
+    var identifier = "setup.homeRows.preview"
     @State private var catalog = CatalogModel.demo()
 
     var body: some View {
@@ -127,6 +128,6 @@ struct NativeHomeRowsPreview: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Home Rows Preview")
         .accessibilityValue(style.title)
-        .accessibilityIdentifier("setup.homeRows.preview")
+        .accessibilityIdentifier(identifier)
     }
 }

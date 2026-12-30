@@ -1407,9 +1407,36 @@ struct MoonfinSettingsView: View {
         .navigationTitle("Media Bar")
     }
 
+    #if os(iOS)
+    private var showsTabletAppearancePreviews: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && !demo && accounts.active?.kind == .jellyfin
+    }
+    #endif
+
+    private var homeRowsChoices: NativeHomeRowsChoices {
+        NativeHomeRowsChoices(selection: $homeRowsStyle, accessibilityPrefix: "settings.homeRows.style")
+    }
+
     @ViewBuilder private var homeRowsSettings: some View {
+        Group {
+            #if os(iOS)
+            if showsTabletAppearancePreviews {
+                TabletAppearancePreviewLayout(selection: $homeRowsStyle, choices: homeRowsChoices) { style in
+                    NativeHomeRowsPreview(style: style, identifier: "settings.homeRows.preview")
+                }
+            } else {
+                homeRowsSettingsList
+            }
+            #else
+            homeRowsSettingsList
+            #endif
+        }
+        .navigationTitle("Home Rows")
+    }
+
+    private var homeRowsSettingsList: some View {
         List {
-            NativeHomeRowsChoices(selection: $homeRowsStyle, accessibilityPrefix: "settings.homeRows.style")
+            homeRowsChoices
             if isPhone, let owner = accounts.active, owner.kind == .jellyfin, !owner.token.isEmpty {
                 let revision = accounts.activeProfileRevision
                 Toggle("Hide Media Description", isOn: homeCardPresentation(\.hidesDescription, owner: owner, revision: revision))
@@ -1420,7 +1447,6 @@ struct MoonfinSettingsView: View {
                     .accessibilityIdentifier("settings.homeRows.hideUnwatchedCount")
             }
         }
-        .navigationTitle("Home Rows")
     }
 
     private func homeCardPresentation(_ key: WritableKeyPath<HomeCardPresentation, Bool>,
@@ -1439,8 +1465,19 @@ struct MoonfinSettingsView: View {
     }
 
     @ViewBuilder private var detailStyleSettings: some View {
-        List {
-            NativeDetailStyleChoices(selection: detailStyle, accessibilityPrefix: "settings.detailStyle.style")
+        let choices = NativeDetailStyleChoices(selection: detailStyle, accessibilityPrefix: "settings.detailStyle.style")
+        Group {
+            #if os(iOS)
+            if showsTabletAppearancePreviews {
+                TabletAppearancePreviewLayout(selection: detailStyle, choices: choices) { style in
+                    NativeDetailStylePreview(style: style, identifier: "settings.detailStyle.preview")
+                }
+            } else {
+                List { choices }
+            }
+            #else
+            List { choices }
+            #endif
         }
         .navigationTitle("Detail Style")
     }
@@ -1681,6 +1718,47 @@ private struct TVSkipBackLengthSettings: View {
         }
         .defaultFocus($focusedInterval, selection)
         .navigationTitle("Skip Back Length")
+    }
+}
+#endif
+
+#if os(iOS)
+private struct TabletAppearancePreviewLayout<Selection, Choices: View, Preview: View>: View {
+    @Binding var selection: Selection
+    let choices: Choices
+    let preview: (Selection) -> Preview
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        GeometryReader { geometry in
+            let spacing: CGFloat = 20
+            let minimumChoicesWidth: CGFloat = 320
+            let minimumPreviewWidth: CGFloat = 320
+            let width = geometry.size.width
+            let availableWidth = width - spacing - 2 * CatalogLayout.inset
+            if !dynamicTypeSize.isAccessibilitySize, width >= geometry.size.height,
+               availableWidth >= minimumChoicesWidth + minimumPreviewWidth {
+                HStack(alignment: .top, spacing: spacing) {
+                    List { choices }
+                        .listStyle(.insetGrouped)
+                    ScrollView {
+                        preview(selection).padding(.vertical, 12)
+                    }
+                    .frame(width: min(420, max(minimumPreviewWidth, availableWidth * 0.45)))
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+            } else {
+                List {
+                    Section {
+                        preview(selection)
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                    }
+                    Section { choices }
+                }
+                .listStyle(.insetGrouped)
+            }
+        }
     }
 }
 #endif

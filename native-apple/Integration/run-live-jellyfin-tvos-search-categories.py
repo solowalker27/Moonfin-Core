@@ -35,6 +35,8 @@ KEYBOARD_TEST = ("MoonfinNativeTVUITests/MoonfinUITests/"
                  "testStockJellyfinAppleTVKeyboardBackPreservesNewerRemoteSearch")
 IPAD_QUICK_LOOK_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                         "testStockJellyfinIPadSearchMovieQuickLookAdaptsAcrossRotation")
+IPAD_APPEARANCE_TEST = ("MoonfinNativeUITests/SettingsSearchUITests/"
+                        "testStockJellyfinIPadAppearancePreviewsKeepChoicesAcrossWidthsAndEntryPoints")
 KEYBOARD_DEVICE = "moonfin-stock-search-categories-tv"
 KEYBOARD_INPUT = "fixture-keyboard-search"
 KEYBOARD_TERMS = {"station", "aperture", "obsolete snapshot", "detached query"}
@@ -139,6 +141,20 @@ class IPadQuickLookRelay(SearchCategoriesRelay):
                 self.server.receipt["playbackRequests"].append(path)
 
 
+class IPadAppearanceRelay(IPadQuickLookRelay):
+    def observe_response(self, path, query, body, status):
+        super().observe_response(path, query, body, status)
+        if self.command not in ("GET", "HEAD") and path not in (
+            "/Users/AuthenticateByName", "/Sessions/Capabilities", "/Sessions/Capabilities/Full",
+        ):
+            with self.server.lock:
+                self.server.receipt["settingsWrites"].append(path)
+
+    do_PUT = LibraryRelay.exchange
+    do_PATCH = LibraryRelay.exchange
+    do_DELETE = LibraryRelay.exchange
+
+
 class SearchKeyboardRelay(SearchCategoriesRelay):
     protocol_version = "HTTP/1.1"
     events = ReceiverFixture.events
@@ -225,8 +241,17 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--keyboard-back", action="store_true", help="Check native keyboard Back and newer remote input.")
     modes.add_argument("--ipad-quick-look", action="store_true", help="Check the exact iPad Movie preview across orientations.")
+    modes.add_argument("--ipad-appearance-previews", action="store_true",
+                       help="Check native iPad Appearance previews and their saved choices.")
     args = parser.parse_args()
-    if args.ipad_quick_look:
+    if args.ipad_appearance_previews:
+        handler = IPadAppearanceRelay
+        scope = "stock-ipados-appearance-previews"
+        temporary_prefix = "moonfin-stock-ipad-appearance-previews-"
+        prefix = "TEST_RUNNER_MOONFIN_IPAD_APPEARANCE_PREVIEWS_"
+        scheme = "MoonfinNative"
+        selectors = [IPAD_APPEARANCE_TEST]
+    elif args.ipad_quick_look:
         handler = IPadQuickLookRelay
         scope = "stock-ipados-search-quick-look"
         temporary_prefix = "moonfin-stock-ipad-search-quick-look-"
@@ -266,10 +291,12 @@ def main():
                 relay.released = Event()
                 relay.receipt = {"heldPeople": 0, "peopleAnswers": 0, "exactTitleAnswers": 0,
                                  "details": [], "unexpectedWrites": [], "invalid": []}
-                if args.ipad_quick_look:
+                if args.ipad_quick_look or args.ipad_appearance_previews:
                     relay.released.set()
                     relay.receipt.update(playbackRequests=[], fixtureContainer=container,
                                          fixtureStockPort=urlsplit(address).port, fixtureRelayPort=relay.server_port)
+                if args.ipad_appearance_previews:
+                    relay.receipt["settingsWrites"] = []
                 if args.keyboard_back:
                     relay.released.set()
                     relay.pending = Queue()

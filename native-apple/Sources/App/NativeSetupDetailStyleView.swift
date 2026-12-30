@@ -73,8 +73,9 @@ struct NativeDetailStyleChoices: View {
     }
 }
 
-private struct NativeDetailStylePreview: View {
+struct NativeDetailStylePreview: View {
     let style: NativeDetailStyle
+    var identifier = "setup.detailStyle.preview"
     @State private var catalog = CatalogModel.demo()
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -166,7 +167,7 @@ private struct NativeDetailStylePreview: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Detail Style Preview")
         .accessibilityValue(style.title)
-        .accessibilityIdentifier("setup.detailStyle.preview")
+        .accessibilityIdentifier(identifier)
     }
 
     private func artwork(_ item: MediaItem, wide: Bool) -> some View {
