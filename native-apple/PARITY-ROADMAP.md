@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**84 of 112 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**84 of 114 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 20 | 1 | 3 | 2 |
-| iPhone and shared catalog | 28 | 0 | 3 | 1 |
+| iPhone and shared catalog | 28 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 0 | 3 | 1 |
-| iPad | 2 | 1 | 3 | 1 |
+| iPad | 2 | 2 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **84** | **2** | **19** | **7** |
+| **Total** | **84** | **4** | **19** | **7** |
 
-**Active work** covers matching Original downloads from iPhone Movie Details and the adaptive iPad Calendar layout. Native playlist drag is being audited.
+**Active work** covers matching Original downloads from iPhone Movie Details, private playlist drag, and iPad cold launch and adaptive Calendar.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -82,7 +82,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Private playlist moves in Details** | Eligible iPhone Jellyfin owned playlists support exact Move Up and Move Down in Details and Edit with visibility and stale-order checks. |
 | Complete | **People sort across visits** | iPhone and Apple TV retain local Jellyfin People sorting per server and viewer, with Alphabetical as the default. |
 | Complete | **Playlist filters, sort and playback** | iPhone Jellyfin owned playlists sort and filter exact occurrences, which drive Play All, Shuffle and row Play. |
-| Planned | **Remaining catalog and title actions** | Finish playlist drag, cross-device People sort, reviews and remaining title or discovery actions. |
+| In progress | **Private playlist drag** | Use native iPhone drag handles for exact owned Jellyfin playlist occurrences in unfiltered original order. |
+| Planned | **Remaining catalog and title actions** | Finish cross-device People sort, reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
@@ -153,6 +154,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | --- | --- | --- |
 | Complete | **Native tablet shell** | Top tabs and sidebar with shared title, library and search flows. |
 | Complete | **Shared player compatibility** | Targeted signed tablet playback controls, source-time and Playback Info flows on covered paths. |
+| In progress | **iPad cold launch on iOS 27** | Resolve the baseline scene startup crash before testing dedicated iPad flows. |
 | In progress | **Adaptive Calendar Month** | Give iPad a side-by-side month and selected-day view on wider layouts, preserving the same date and filters when stacked. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish wide Calendar and Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
