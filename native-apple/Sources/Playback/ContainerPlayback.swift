@@ -11,7 +11,7 @@ struct ContainerPlaybackPlan {
     }
 
     enum Kind: Equatable {
-        case episodic, album, artist, playlist, collection
+        case episodic, album, artist, song, playlist, collection
 
         init?(_ item: MediaItem, serverKind: ServerKind? = nil) {
             switch item.type {
@@ -116,7 +116,7 @@ enum ContainerPlaybackPlanner {
                 ($0.parentIndexNumber ?? 1, $0.indexNumber ?? Int.max) <
                 ($1.parentIndexNumber ?? 1, $1.indexNumber ?? Int.max)
             }
-        case .artist:
+        case .artist, .song:
             return nil
         case .playlist, .collection:
             playable = entries.filter { isPlayablePlaylistEntry($0, now: now) }

@@ -1496,7 +1496,8 @@ struct MoonfinLibraryShell: View {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
            accounts.active == session, request.matchesServerSession(session), request.serverURL != nil, request.localURL == nil,
-           containerKind == .album || (retainsScopedMusic && (containerKind == .playlist || containerKind == .artist)),
+           containerKind == .album || (retainsScopedMusic
+               && (containerKind == .playlist || containerKind == .artist || containerKind == .song)),
            request.isAudio, !request.isAudiobook, !request.isLive, !kidsModePolicy.enabled,
            syncPlay == nil, watchParty == nil, self.syncPlay?.group == nil, quickLook == nil, guideRecordingsHandoff == nil {
             albumBrowsing = AlbumBrowsing(presentationID: presented.phonePresentationID, owner: session,

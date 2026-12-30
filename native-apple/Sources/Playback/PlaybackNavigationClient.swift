@@ -20,8 +20,10 @@ struct PlaybackNavigationClient {
             case id = "Id", type = "Type", collectionType = "CollectionType"
         }
 
+        var isLibrary: Bool { type == "CollectionFolder" || type == "UserView" }
+
         var libraryType: String? {
-            guard id?.isEmpty == false, type == "CollectionFolder" || type == "UserView" else { return nil }
+            guard id?.isEmpty == false, isLibrary else { return nil }
             return collectionType?.lowercased()
         }
     }
@@ -40,15 +42,20 @@ struct PlaybackNavigationClient {
                                           canonicalChapterSourceID: metadata.canonicalChapterSourceID)
     }
 
-    func isInMusicLibrary() async -> Bool {
-        guard serverKind == .jellyfin || serverKind == .emby, !userID.isEmpty, !authorization.isEmpty else { return false }
+    func isInMusicLibrary(visibleMusicLibraryIDs: Set<String>? = nil) async -> Bool {
+        guard serverKind == .jellyfin || serverKind == .emby, !userID.isEmpty, !authorization.isEmpty,
+              visibleMusicLibraryIDs?.isEmpty != true else { return false }
         let userKey = serverKind == .emby ? "UserId" : "userId"
         guard var request = request(path: ["Items", itemID, "Ancestors"],
                                     query: [URLQueryItem(name: userKey, value: userID)], accept: "application/json") else { return false }
         request.timeoutInterval = 2
         guard let data = await metadataData(for: request), !Task.isCancelled,
               let ancestors = try? JSONDecoder().decode([LibraryAncestor].self, from: data) else { return false }
-        return Set(ancestors.compactMap(\.libraryType)) == ["music"]
+        guard Set(ancestors.compactMap(\.libraryType)) == ["music"] else { return false }
+        guard let visibleMusicLibraryIDs else { return true }
+        let libraries = ancestors.filter(\.isLibrary)
+        guard libraries.count == 1, let id = libraries.first?.id else { return false }
+        return visibleMusicLibraryIDs.contains { $0.caseInsensitiveCompare(id) == .orderedSame }
     }
 
     func previewRequest(_ image: PlaybackPreviewImage) -> URLRequest? {

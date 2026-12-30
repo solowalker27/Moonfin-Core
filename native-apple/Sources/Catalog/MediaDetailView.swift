@@ -1551,10 +1551,20 @@ struct MediaDetailView: View {
 
     @ViewBuilder private var mediaPlaybackAction: some View {
         if current.isPlayable {
+            #if os(iOS)
+            let isPreparing = standaloneSongScope != nil && playbackPreparation != nil
+            #else
+            let isPreparing = false
+            #endif
             Button(action: startPrimaryPlayback) {
-                Label(current.progress > 0 ? "Resume" : "Play", systemImage: "play.fill")
+                if isPreparing {
+                    ProgressView("Preparing Playback")
+                } else {
+                    Label(current.progress > 0 ? "Resume" : "Play", systemImage: "play.fill")
+                }
             }
             .buttonStyle(.borderedProminent)
+            .disabled(isPreparing)
             .accessibilityIdentifier("detail.play")
             #if os(tvOS)
             .focused($tvPlaybackActionFocus, equals: .primary)
@@ -1608,9 +1618,74 @@ struct MediaDetailView: View {
         #endif
     }
 
+    #if os(iOS)
+    private var standaloneSongScope: ContainerPlaybackPlan.MusicBrowsingScope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, quickLookActions == nil,
+              playContainer != nil, !kidsModePolicy.enabled, syncPlay?.group == nil,
+              item.type == "Audio", current.type == "Audio", current.mediaType == "Audio", !current.isAudiobook,
+              current.id.caseInsensitiveCompare(item.id) == .orderedSame,
+              let session = catalog.server?.session, session.kind == .jellyfin,
+              let accounts, accounts.active == session else { return nil }
+        return .init(owner: session, profileRevision: accounts.activeProfileRevision)
+    }
+
+    private func prepareStandaloneSong(in scope: ContainerPlaybackPlan.MusicBrowsingScope, selected: MediaItem) {
+        guard playbackPreparation == nil, standaloneSongScope == scope, let server = catalog.server,
+              let playContainer else { return }
+
+        playbackPreparation = Task {
+            defer { playbackPreparation = nil }
+            do {
+                var fresh = try await server.item(selected.id)
+                guard !Task.isCancelled, standaloneSongScope == scope else { return }
+                guard fresh.id.caseInsensitiveCompare(selected.id) == .orderedSame, fresh.type == selected.type else {
+                    throw MediaServerError.invalidResponse
+                }
+                guard fresh.mediaType == "Audio", !fresh.hasChildren, !fresh.isAudiobook,
+                      fresh.locationType == "FileSystem", fresh.mediaSources?.contains(where: { !$0.id.isEmpty }) == true,
+                      EpisodeQueuePlanner.hasAvailableMedia(fresh) else {
+                    play(selected)
+                    return
+                }
+
+                let views = try? await server.page(.libraries)
+                guard !Task.isCancelled, standaloneSongScope == scope else { return }
+                let musicIDs = Set(views?.items.filter {
+                    ($0.type == "CollectionFolder" || $0.type == "UserView") && $0.collectionType?.lowercased() == "music"
+                }.map(\.id) ?? [])
+                let ancestry = PlaybackNavigationClient(baseURL: scope.owner.baseURL, authorization: scope.owner.authorization,
+                                                       userID: scope.owner.userID, itemID: fresh.id,
+                                                       sourceID: nil, serverKind: scope.owner.kind)
+                let isMusic = await ancestry.isInMusicLibrary(visibleMusicLibraryIDs: musicIDs)
+                guard !Task.isCancelled, standaloneSongScope == scope else { return }
+                guard isMusic else {
+                    play(selected)
+                    return
+                }
+                if let source = selected.preferredMediaSourceID, fresh.mediaSources?.contains(where: { $0.id == source }) == true {
+                    fresh.preferredMediaSourceID = source
+                    fresh.preferredTrackSelection = selected.preferredTrackSelection
+                }
+                playContainer(ContainerPlaybackPlan(kind: .song, first: fresh, upcoming: [],
+                                                   resumeTicks: fresh.userData?.positionTicks ?? 0, musicBrowsingScope: scope))
+            } catch where Task.isCancelled || standaloneSongScope != scope {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+    #endif
+
     private func startPrimaryPlayback() {
         homePlaybackIntent?.cancel(for: item.id)
         guard kidsModePolicy.allows(current), kidsModePolicy.allows(.play) else { return }
+        #if os(iOS)
+        if let scope = standaloneSongScope {
+            prepareStandaloneSong(in: scope, selected: itemForPlayback)
+            return
+        }
+        #endif
         if current.isPlayable {
             play(itemForPlayback)
         } else if let playContainer, containerPlaybackKind != nil {
