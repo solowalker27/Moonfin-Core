@@ -1010,7 +1010,7 @@ struct PlaybackServer {
     @discardableResult
     func report(_ event: PlaybackEvent, stream: Stream, seconds: Double, paused: Bool, muted: Bool,
                 volume: Int? = nil, canSeek: Bool? = nil, confirmsPlexEncoderRelease: Bool = false,
-                requiresAcceptedJellyfinStop: Bool = false, releaseAfterStop: Bool = true,
+                requiresAcceptedJellyfinStop: Bool = false, refusesJellyfinStopRedirects: Bool = false, releaseAfterStop: Bool = true,
                 requiresAcceptedJellyfinEncoderRelease: Bool = false) async -> Bool {
         if let plex {
             return await plex.report(event, playback: request, stream: stream, seconds: seconds, paused: paused,
@@ -1039,7 +1039,7 @@ struct PlaybackServer {
         #if os(tvOS)
         let requiresExactResponse = event == .stop && requiresAcceptedJellyfinStop && isCanonicalTVAlbumEncoder(stream)
         #else
-        let requiresExactResponse = false
+        let requiresExactResponse = event == .stop && refusesJellyfinStopRedirects
         #endif
         let reported = (try? await send(baseURL.appending(path: event.rawValue), method: "POST", body: payload,
                                          refusesRedirects: requiresExactResponse)) != nil

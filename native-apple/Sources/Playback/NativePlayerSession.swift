@@ -131,6 +131,7 @@ final class NativePlayerSession {
                                     jellyfinHLSAudio: finishedJellyfinHLSAudio,
                                     jellyfinHLSExternalSubRip: finishedJellyfinHLSExternalSubRip,
                                     jellyfinDirectWebVTT: finishedJellyfinDirectWebVTT,
+                                    finishedExactJellyfinEpisodeForOriginal: finishedExactJellyfinEpisodeForOriginal,
                                     finishedExactJellyfinMusicDirectPlay: finishedExactJellyfinMusicDirectPlay,
                                     finishedExactTVAlbumEncoder: finishedExactTVAlbumEncoder)
     }
@@ -464,6 +465,7 @@ final class NativePlayerSession {
     private let startsPaused: Bool
     private let observesNextUp: Bool
     private let canCarryJellyfinNextUpTracks: () -> Bool
+    private let canUseDownloadedJellyfinNextUp: () -> Bool
     private let videoSpeedSelection: PlaybackVideoSpeedSelection
     private let markerPreferences: PlaybackMarkerPreferences
     private let serverFactory: ServerFactory
@@ -573,6 +575,7 @@ final class NativePlayerSession {
     @ObservationIgnored private var finishedJellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity?
     @ObservationIgnored private var finishedJellyfinDirectWebVTT: (PlaybackEpisodeTrackSelection, PlaybackEpisodeTrackIdentity)?
     @ObservationIgnored private(set) var finishedExactJellyfinMusicDirectPlay = false
+    @ObservationIgnored private var finishedExactJellyfinEpisodeForOriginal = false
     @ObservationIgnored private(set) var finishedExactTVAlbumEncoder = false
     #if os(tvOS)
     private var isRetiringTVAlbumEncoder = false
@@ -693,6 +696,7 @@ final class NativePlayerSession {
         startsPaused: Bool = false,
         observesNextUp: Bool = false,
         canCarryJellyfinNextUpTracks: @escaping () -> Bool = { false },
+        canUseDownloadedJellyfinNextUp: @escaping () -> Bool = { false },
         videoSpeedSelection: PlaybackVideoSpeedSelection? = nil,
         serverFactory: @escaping ServerFactory = { PlaybackServer(request: $0, baseURL: $1) },
         editLoader: @escaping EditLoader = NativePlayerSession.fetchEdits,
@@ -714,6 +718,7 @@ final class NativePlayerSession {
         self.startsPaused = startsPaused
         self.observesNextUp = observesNextUp
         self.canCarryJellyfinNextUpTracks = canCarryJellyfinNextUpTracks
+        self.canUseDownloadedJellyfinNextUp = canUseDownloadedJellyfinNextUp
         self.videoSpeedSelection = videoSpeedSelection ?? .shared
         markerPreferences = PlaybackMarkerPreferences(
             raw: UserDefaults.standard.string(forKey: PlaybackMarkerPreferences.storageKey) ?? PlaybackMarkerPreferences.defaultValue
@@ -2565,6 +2570,7 @@ final class NativePlayerSession {
         finishedJellyfinHLSExternalSubRip = nil
         finishedJellyfinDirectWebVTT = nil
         finishedExactJellyfinMusicDirectPlay = false
+        finishedExactJellyfinEpisodeForOriginal = false
         finishedExactTVAlbumEncoder = false
         #if os(iOS) || os(tvOS)
         chosenJellyfinHLSAudio = nil
@@ -3856,7 +3862,7 @@ final class NativePlayerSession {
                 await changePart(to: next, at: position, autoplay: true)
             }
         } else {
-            finish(at: timeline.duration ?? currentMediaTime)
+            finish(at: timeline.duration ?? currentMediaTime, naturalPlaybackEnd: true)
         }
     }
 
@@ -4918,7 +4924,7 @@ final class NativePlayerSession {
         lastObservedPlaybackTime = current
         let position = timeline.resolve(playerTime: current)
         if position.isFinished {
-            finish(at: position.mediaTime)
+            finish(at: position.mediaTime, naturalPlaybackEnd: !afterSeek)
             return
         }
         if position.playerTime > current {
@@ -5650,7 +5656,22 @@ final class NativePlayerSession {
         case playbackEnd, nextUpPreview, creditsNextUp
     }
 
-    private func finish(at time: Double, trigger: FinishTrigger = .playbackEnd) {
+    #if os(iOS)
+    private var canFinishForDownloadedJellyfinNextUp: Bool {
+        guard request.isEpisode, request.serverKind == .jellyfin, request.supportsTimedNextUpPreview,
+              request.trackSelection?.isExplicit != true, request.jellyfinSeriesAudioStartup == nil,
+              request.jellyfinSeriesPrimarySubtitleStartup == nil, recordedEpisodeTracks.isEmpty,
+              selectedSecondaryExternalSubtitle == nil, selectedExternalSubtitle == nil,
+              player.currentItem?.status == .readyToPlay,
+              let origin = request.serverURL, let stream, stream.method == "DirectPlay",
+              !stream.usesServerEncoder, stream.liveStreamID == nil, stream.sessionID?.isEmpty == false,
+              stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              PlaybackHTTP.sameOrigin(origin, stream.url) else { return false }
+        return canUseDownloadedJellyfinNextUp()
+    }
+    #endif
+
+    private func finish(at time: Double, trigger: FinishTrigger = .playbackEnd, naturalPlaybackEnd: Bool = false) {
         if updateAudiobookSleep(position: time, playing: false, reachedEnd: true) || expiredAudiobookSleep != nil {
             audiobookSleepFinishedAt = time
             return
@@ -5700,6 +5721,7 @@ final class NativePlayerSession {
         #elseif os(iOS)
         finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting
             && offersChapterlessAlbumTransport && !player.isExternalPlaybackActive
+        finishedExactJellyfinEpisodeForOriginal = naturalPlaybackEnd && startedReporting && canFinishForDownloadedJellyfinNextUp
         #endif
         isFinished = true
         nextUpWindow = .outside
@@ -5710,7 +5732,8 @@ final class NativePlayerSession {
             let confirmsCappedEncoder = observesNextUp && request.maxStreamingBitrate != nil
                 && (finishedPlexNextUpFile != nil || finishedPlexNextUpSplitChild?.isCapped == true)
             reportProgress(.stop, at: time, confirmsPlexEncoderRelease: confirmsCappedEncoder,
-                           requiresAcceptedJellyfinStop: finishedExactTVAlbumEncoder,
+                           requiresAcceptedJellyfinStop: finishedExactTVAlbumEncoder || finishedExactJellyfinEpisodeForOriginal,
+                           refusesJellyfinStopRedirects: finishedExactJellyfinEpisodeForOriginal,
                            requiresAcceptedJellyfinEncoderRelease: finishedExactTVAlbumEncoder
                                || finishedJellyfinEmbeddedTracks != nil || finishedJellyfinHLSAudio != nil)
         } else if let server, let stream {
@@ -5896,6 +5919,7 @@ final class NativePlayerSession {
 
     private func reportProgress(_ event: PlaybackServer.PlaybackEvent = .progress, at time: Double? = nil,
                                 confirmsPlexEncoderRelease: Bool = false, requiresAcceptedJellyfinStop: Bool = false,
+                                refusesJellyfinStopRedirects: Bool = false,
                                 releaseAfterStop: Bool = true, requiresAcceptedJellyfinEncoderRelease: Bool = false) {
         guard let server, let stream else { return }
         let position = time ?? currentMediaTime
@@ -5910,7 +5934,8 @@ final class NativePlayerSession {
             _ = await previous?.value
             return await server.report(event, stream: stream, seconds: position, paused: paused, muted: muted,
                                        volume: gain, canSeek: canSeek, confirmsPlexEncoderRelease: confirmsPlexEncoderRelease,
-                                       requiresAcceptedJellyfinStop: requiresAcceptedJellyfinStop, releaseAfterStop: releaseAfterStop,
+                                       requiresAcceptedJellyfinStop: requiresAcceptedJellyfinStop,
+                                       refusesJellyfinStopRedirects: refusesJellyfinStopRedirects, releaseAfterStop: releaseAfterStop,
                                        requiresAcceptedJellyfinEncoderRelease: requiresAcceptedJellyfinEncoderRelease)
         }
         reportTask = report

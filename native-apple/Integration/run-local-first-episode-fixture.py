@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 from http.server import ThreadingHTTPServer
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -24,10 +25,11 @@ SHOW = "Moonfin Signal Routes"
 TITLES = "The Red Beacon", "The Green Relay", "The Blue Shore"
 SEED = "MoonfinNativeTests/OfflineDownloadEditionTests/testSeedStockOriginalsForEpisodeDetailsLocalFirst"
 SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockEpisodeDetailsUsesTheOriginalAndKeepsTheOnlineSeriesQueue"
+NEXT_UP_SCREEN = "MoonfinNativeUITests/OfflineDownloadEditionUITests/testStockTerminalNextUpSelectsTheExactSavedOriginalAfterStop"
 EDIT = b"0 9 0\n"
 
 
-def author(media):
+def author(media, *, next_up):
     series = media / SHOW
     season = series / "Season 01"
     edits = season / "edl"
@@ -45,13 +47,17 @@ def author(media):
             "-c:a", "aac", "-movflags", "+faststart", str(clip))
         stem.with_suffix(".nfo").write_text(
             f"<episodedetails><title>{title}</title><season>1</season><episode>{index}</episode></episodedetails>\n")
-        stem.with_suffix(".fr.srt").write_text(f"1\n00:00:09,000 --> 00:00:23,000\nCaption for {title}\n")
+        cue_start = "00:00:01,000" if next_up and index == 2 else "00:00:09,000"
+        stem.with_suffix(".fr.srt").write_text(f"1\n{cue_start} --> 00:00:23,000\nCaption for {title}\n")
         clips.append(clip)
-    (edits / f"{clips[1].stem}.edl").write_bytes(EDIT)
+    target = edits / f"{clips[1].stem}.edl"
+    if next_up:
+        return clips, target
+    target.write_bytes(EDIT)
     return clips, edits / f"{clips[0].stem}.edl"
 
 
-def exact_catalog(admin, viewer, owner, clips):
+def exact_catalog(admin, viewer, owner, clips, *, next_up):
     admin.add_library("Episode Originals", "tvshows", "/media")
     admin.request("/Library/Refresh", "POST")
     series_query = urlencode({"Recursive": "true", "IncludeItemTypes": "Series"})
@@ -91,7 +97,7 @@ def exact_catalog(admin, viewer, owner, clips):
             raise RuntimeError("The stock Original content differed from the exact authored bytes.")
         digests.append(hashlib.sha256(original).hexdigest())
         edited = f"/Plugins/Edl/ByItem/{identity}?{query}"
-        if index == 2:
+        if index == 2 and not next_up:
             if viewer.request(edited) != EDIT:
                 raise RuntimeError("The stock EDL did not contain the successor's authored edit.")
         else:
@@ -102,20 +108,42 @@ def exact_catalog(admin, viewer, owner, clips):
                     raise
             else:
                 raise RuntimeError("An unexpected edit was returned for an unedited episode.")
-    if len(set(digests)) != 3 or captions[0]["Index"] != captions[2]["Index"]:
+    if len(set(digests)) != 3 or len({caption["Index"] for caption in captions}) != 1:
         raise RuntimeError("The fixture must prove independent exact Originals and same-index captions.")
     return episode_ids, captions, digests
 
 
 class EpisodeRelay(DOWNLOAD["LocalFirstRelay"]):
     def dispatch(self):
-        route = urlsplit(self.path).path
-        if route not in ("/fixture/local-episode", "/fixture/local-episode/edit"):
+        target = urlsplit(self.path)
+        route = target.path
+        if self.server.stop_item is not None and route == "/Sessions/Playing/Stopped" and self.command == "POST":
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            event = self.event(target, json.loads(body))
+            if event["kind"] == "stop" and event["item"] == self.server.stop_item:
+                with self.server.lock:
+                    self.server.stop_result = None
+                    self.server.release_stop.clear()
+                    self.server.receipt["transport"].append({**event, "kind": "stop-held", "status": None})
+                if not self.server.release_stop.wait(18):
+                    return self.status(503)
+                if self.server.stop_result == "refuse":
+                    with self.server.lock:
+                        self.server.receipt["transport"].append({**event, "status": 503})
+                    return self.status(503)
+            self.rfile = BytesIO(body)
+        if route not in ("/fixture/local-episode", "/fixture/local-episode/edit",
+                         "/fixture/local-episode/accept", "/fixture/local-episode/refuse"):
             return super().dispatch()
         if self.headers.get("X-Moonfin-Fixture-Key") != self.server.control_key:
             return self.status(404)
         if route.endswith("/edit") and self.command == "POST":
             self.server.authored_edl.write_bytes(EDIT)
+            return self.status(204)
+        if route.endswith(("/accept", "/refuse")) and self.command == "POST" and self.server.stop_item is not None:
+            with self.server.lock:
+                self.server.stop_result = route.rsplit("/", 1)[-1]
+                self.server.release_stop.set()
             return self.status(204)
         if self.command != "GET":
             return self.status(405)
@@ -134,13 +162,13 @@ class EpisodeRelay(DOWNLOAD["LocalFirstRelay"]):
             return self.status(200, json.dumps(result).encode())
 
 
-def verify_saved(device, account, identities, digests):
+def verify_saved(device, account, identities, digests, *, saved_index):
     folder = DOWNLOAD["local_download_folder"](device)
     records = json.loads((folder / "index.json").read_text())
     records = {record["itemID"]: record for record in records if record.get("accountID") == account}
-    if set(records) != {identities[0], identities[2]}:
-        raise RuntimeError("Exactly episodes 1 and 3 must be saved for this viewer.")
-    for index in (0, 2):
+    if set(records) != {identities[saved_index], identities[2]}:
+        raise RuntimeError("Only the scenario's exact two Episodes must be saved for this viewer.")
+    for index in (saved_index, 2):
         identifier = identities[index]
         record = records[identifier]
         if record["mediaSourceID"] != identifier or record["mediaType"] != "Episode":
@@ -155,7 +183,9 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
         relay.lock = Lock()
         relay.release_stop = Event()
         relay.hold_edl = Event()
-        relay.edl_item = identities[0]
+        saved_index = 1 if options.next_up else 0
+        relay.edl_item = identities[saved_index]
+        relay.stop_item = identities[0] if options.next_up else None
         relay.authored_edl = edit
         relay.control_key = secrets.token_urlsafe(24)
         relay.device = options.device
@@ -164,23 +194,27 @@ def signed_flow(options, admin, user, owner, password, identities, captions, dig
         relay.download_account = f"jellyfin|{address}|{owner}"
         environment = {f"MOONFIN_EDITION_{key}": value for key, value in {
             "URL": address, "USER": user, "PASSWORD": password, "OWNER": owner,
-            "ITEM": identities[0], "TITLE": TITLES[0], "LOCAL_TEXT": str(captions[0]["Index"]),
-            "LOCAL_TEXT_TITLE": captions[0]["DisplayTitle"], "LOCAL_KEY": relay.control_key,
+            "ITEM": identities[0], "TITLE": TITLES[0], "LOCAL_TEXT": str(captions[saved_index]["Index"]),
+            "LOCAL_TEXT_TITLE": captions[saved_index]["DisplayTitle"], "LOCAL_KEY": relay.control_key,
             "NEXT_EPISODE": identities[1], "NEXT_TITLE": TITLES[1],
             "SAVED_LATER": identities[2], "SAVED_LATER_TITLE": TITLES[2],
         }.items()}
+        if options.next_up:
+            environment["MOONFIN_EDITION_DOWNLOADED_ITEM"] = identities[saved_index]
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         try:
             xctestrun = options.xctestrun.resolve()
             DOWNLOAD["run_hosted_test"](options.device, xctestrun, options.seed_result.resolve(), environment, SEED)
-            verify_saved(options.device, relay.download_account, identities, digests)
+            verify_saved(options.device, relay.download_account, identities, digests, saved_index=saved_index)
             runner = os.environ | {f"TEST_RUNNER_{key}": value for key, value in environment.items()}
             RUN("xcodebuild", "test-without-building", "-xctestrun", str(xctestrun), "-destination", f"id={options.device}",
-                "-parallel-testing-enabled", "NO", f"-only-testing:{SCREEN}", "-resultBundlePath", str(options.result.resolve()),
+                "-parallel-testing-enabled", "NO", f"-only-testing:{NEXT_UP_SCREEN if options.next_up else SCREEN}",
+                "-resultBundlePath", str(options.result.resolve()),
                 environment=runner)
-            verify_saved(options.device, relay.download_account, identities, digests)
+            verify_saved(options.device, relay.download_account, identities, digests, saved_index=saved_index)
         finally:
+            relay.release_stop.set()
             relay.shutdown()
             thread.join()
             options.receipt.write_text(json.dumps({"episodes": identities, "originalSHA256": digests,
@@ -197,6 +231,7 @@ def main():
     parser.add_argument("--result", type=Path)
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--probe", action="store_true", help="Verify the exact stock contract without Xcode or a simulator")
+    parser.add_argument("--next-up", action="store_true", help="Start online and resolve the immediate saved terminal successor")
     options = parser.parse_args()
     if not options.probe and any(value is None for value in (
             options.device, options.xctestrun, options.seed_result, options.result, options.receipt)):
@@ -208,9 +243,10 @@ def main():
         plugin = config / "plugins" / "edl"
         plugin.mkdir(parents=True)
         shutil.copyfile(options.edl_plugin, plugin / "Jellyfin.Plugin.Edl.dll")
-        clips, edit = author(media)
+        clips, edit = author(media, next_up=options.next_up)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
-                        "--label", "org.moonfin.fixture=iphone-local-first-episode",
+                        "--label", "org.moonfin.fixture=iphone-local-first-next-up" if options.next_up
+                        else "org.moonfin.fixture=iphone-local-first-episode",
                         "--mount", f"type=bind,source={config},target=/config",
                         "--mount", f"type=bind,source={cache},target=/cache",
                         "--mount", f"type=bind,source={media},target=/media,readonly",
@@ -221,10 +257,10 @@ def main():
             BOOT(admin, secrets.token_urlsafe(18))
             user = "local-first-episode-viewer"
             viewer, owner, password = DOWNLOAD["ordinary_downloader"](admin, user)
-            identities, captions, digests = exact_catalog(admin, viewer, owner, clips)
+            identities, captions, digests = exact_catalog(admin, viewer, owner, clips, next_up=options.next_up)
             version = viewer.request("/System/Info/Public")["Version"]
             print(f"Stock Jellyfin {version} verified three ordered canonical MP4 Originals with distinct exact bytes, "
-                  "same-index sibling captions, and the selected episode 2 EDL 0 to 9.", flush=True)
+                  "same-index sibling captions, and the expected initial exact EDL state.", flush=True)
             if not options.probe:
                 signed_flow(options, admin, user, owner, password, identities, captions, digests, edit)
         finally:

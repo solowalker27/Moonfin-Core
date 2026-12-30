@@ -113,6 +113,7 @@ struct PlaybackFinishReport {
     var jellyfinHLSAudio: PlaybackEpisodeTrackIdentity? = nil
     var jellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity? = nil
     var jellyfinDirectWebVTT: (selection: PlaybackEpisodeTrackSelection, subtitle: PlaybackEpisodeTrackIdentity)?
+    var finishedExactJellyfinEpisodeForOriginal = false
     var finishedExactJellyfinMusicDirectPlay = false
     var finishedExactTVAlbumEncoder = false
 
@@ -198,6 +199,9 @@ struct PlaybackQueue {
     private var plexEpisodePlayback: (file: PlexDirectEpisodeFile, tracks: PlaybackEpisodeTrackSelection?)?
     private var plexCappedSplitEpisode: PlexSplitEpisode?
     private var plexDirectSplitEpisode: PlexSplitEpisode?
+    #if os(iOS)
+    private var currentDownloadedOriginal: PlaybackRequest?
+    #endif
 
     init(request: PlaybackRequest, prerolls: [PlaybackRequest] = [], preceding: [PlaybackRequest] = []) {
         items = (preceding + prerolls + [request]).map(Entry.init(request:))
@@ -218,6 +222,9 @@ struct PlaybackQueue {
             guard file == nil, split == nil, PlexEpisodeOriginal(direct: requests[index]) == directOriginal else { return false }
         }
         items = requests.map(Entry.init(request:))
+        #if os(iOS)
+        currentDownloadedOriginal = nil
+        #endif
         position = index
         playbackID = UUID()
         isFinished = false
@@ -240,6 +247,9 @@ struct PlaybackQueue {
     }
 
     var current: PlaybackRequest {
+        #if os(iOS)
+        if let currentDownloadedOriginal { return currentDownloadedOriginal }
+        #endif
         var request = items[position].request
         request.requiredPlexNextUpFile = plexEpisodePlayback?.file
         request.requiredPlexCappedSplitEpisode = plexCappedSplitEpisode
@@ -524,6 +534,17 @@ struct PlaybackQueue {
         return true
     }
 
+    #if os(iOS)
+    mutating func advance(_ prompt: NextUp, usingDownloadedOriginal original: PlaybackRequest) -> Bool {
+        guard nextUp == prompt, let successor = upcomingEntries.first?.request,
+              original.itemID == successor.itemID, original.accountID == successor.accountID,
+              original.serverURL == nil, original.localURL != nil, original.resumeTicks == 0,
+              advance(prompt) else { return false }
+        currentDownloadedOriginal = original
+        return true
+    }
+    #endif
+
     @discardableResult
     mutating func playUpcoming(at offset: Int) -> Bool {
         guard offset >= 0, offset < upcomingEntries.count else { return false }
@@ -546,6 +567,9 @@ struct PlaybackQueue {
     }
 
     mutating func restartCurrent() {
+        #if os(iOS)
+        currentDownloadedOriginal = nil
+        #endif
         items[position].request.resumeTicks = 0
         playbackID = UUID()
         isFinished = false

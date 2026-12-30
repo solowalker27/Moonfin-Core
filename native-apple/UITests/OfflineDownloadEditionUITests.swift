@@ -4,6 +4,207 @@ import Foundation
 import XCTest
 
 final class OfflineDownloadEditionUITests: XCTestCase {
+    // A pinned terminal auto-advance moves one occurrence before resolving a local Original.
+    @MainActor
+    func testStockTerminalNextUpSelectsTheExactSavedOriginalAfterStop() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_EDITION_LOCAL_KEY"], let saved = environment["MOONFIN_EDITION_DOWNLOADED_ITEM"] else {
+            throw XCTSkip("Run with the disposable stock terminal Next Up fixture.")
+        }
+        continueAfterFailure = false
+        let first = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let firstTitle = try XCTUnwrap(environment["MOONFIN_EDITION_TITLE"])
+        let nextTitle = try XCTUnwrap(environment["MOONFIN_EDITION_NEXT_TITLE"])
+        let later = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
+        let laterTitle = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER_TITLE"])
+        let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"])
+        let captionTitle = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT_TITLE"])
+        XCTAssertEqual(saved, environment["MOONFIN_EDITION_NEXT_EPISODE"])
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let kind: String
+                let item: String
+                let source: String
+                let session: String?
+                let method: String?
+                let status: Int?
+                let ticks: Int64?
+            }
+            let savedItems: [String]
+            let bookmark: Int64?
+            let completed: Bool
+            let transport: [Event]
+        }
+        func request(_ action: String? = nil) async throws -> (Data, Int?) {
+            let path = action.map { "fixture/local-episode/\($0)" } ?? "fixture/local-episode"
+            var request = URLRequest(url: url.appending(path: path))
+            request.httpMethod = action == nil ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return (data, (response as? HTTPURLResponse)?.statusCode)
+        }
+        func state(timeout: Duration = .seconds(14), until predicate: (Receipt) -> Bool = { _ in true }) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            repeat {
+                let (data, status) = try await request()
+                XCTAssertEqual(status, 200)
+                let receipt = try JSONDecoder().decode(Receipt.self, from: data)
+                if predicate(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(150))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, "The exact terminal Next Up receipt did not arrive.")
+        }
+        func exactEvents(_ receipt: Receipt, after count: Int) -> [Receipt.Event] {
+            Array(receipt.transport.filter { $0.kind != "bookmark" }.dropFirst(count))
+        }
+
+        let app = try openEditionViewer(address: address, environment: environment, additionalArguments: [
+            "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", "YES",
+            "-playback.nextUpDisplay", "extended", "-playback.nextUpTimeout", "3000"
+        ])
+        defer { app.terminate() }
+        let seeded = try await state()
+        XCTAssertTrue(exactEvents(seeded, after: 0).isEmpty)
+        XCTAssertEqual(Set(seeded.savedItems), [saved, later])
+        XCTAssertEqual(seeded.bookmark, 130_000_000)
+
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText(firstTitle)
+        tap(app.buttons["catalog.item.\(first)"].firstMatch, in: app)
+        let fullDetails = app.buttons["detail.quickLook.fullDetails"].firstMatch
+        if fullDetails.waitForExistence(timeout: 2) { tap(fullDetails, in: app) }
+        let play = app.buttons["detail.play"].firstMatch
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        func reveal(_ control: XCUIElement) {
+            if !control.isHittable { picture.tap() }
+            tap(control, in: app)
+        }
+        func closePlayer() {
+            tap(app.revealPlayerCloseControl(), in: app)
+            XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func playPredecessor(after count: Int) async throws -> Receipt.Event {
+            tap(play, in: app)
+            let held = try await state(timeout: .seconds(45)) {
+                exactEvents($0, after: count).contains { $0.kind == "stop-held" && $0.item == first }
+            }
+            let phase = exactEvents(held, after: count)
+            let started = try XCTUnwrap(phase.first { $0.kind == "start" })
+            let stopped = try XCTUnwrap(phase.first { $0.kind == "stop-held" })
+            XCTAssertEqual(phase.filter { ["negotiate", "start", "stop-held"].contains($0.kind) }.map(\.kind),
+                           ["negotiate", "start", "stop-held"])
+            XCTAssertTrue(phase.allSatisfy { $0.item == first && $0.source == first })
+            XCTAssertEqual(started.session, stopped.session)
+            XCTAssertNotNil(started.session)
+            XCTAssertEqual(started.status, 204)
+            XCTAssertEqual(started.method, "DirectPlay")
+            XCTAssertEqual(stopped.method, "DirectPlay")
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(stopped.ticks), 230_000_000)
+            XCTAssertTrue(app.staticTexts[nextTitle].exists, app.debugDescription)
+            XCTAssertFalse(app.staticTexts[laterTitle].exists)
+            return stopped
+        }
+
+        let refusedPredecessor = try await playPredecessor(after: 0)
+        let (_, refusalStatus) = try await request("refuse")
+        XCTAssertEqual(refusalStatus, 204)
+        let failure = app.alerts["Playback Unavailable"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(failure.staticTexts["Jellyfin couldn’t confirm that the previous episode stopped."].exists)
+        tap(failure.buttons["Close Player"].firstMatch, in: app)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await state()
+        let refusedEvents = exactEvents(refused, after: 0)
+        XCTAssertEqual(refusedEvents.filter { $0.kind == "stop" }.map(\.status), [503])
+        XCTAssertEqual(refusedEvents.last?.session, refusedPredecessor.session)
+        XCTAssertTrue(refusedEvents.allSatisfy { $0.item == first })
+        XCTAssertEqual(refused.bookmark, 130_000_000)
+        XCTAssertFalse(refused.completed)
+
+        let localOffset = refusedEvents.count
+        let acceptedPredecessor = try await playPredecessor(after: localOffset)
+        let (_, acceptStatus) = try await request("accept")
+        XCTAssertEqual(acceptStatus, 204)
+        let opened = try await state { receipt in
+            exactEvents(receipt, after: localOffset).contains { $0.kind == "edl" && $0.item == saved }
+        }
+        let opening = exactEvents(opened, after: localOffset)
+        XCTAssertEqual(opening.filter { $0.kind == "stop" }.map(\.session), [acceptedPredecessor.session])
+        XCTAssertEqual(opening.filter { $0.kind == "stop" }.map(\.status), [204])
+        XCTAssertEqual(opening.last?.kind, "edl")
+        XCTAssertEqual(opening.last?.source, saved)
+        XCTAssertEqual(opening.last?.status, 404)
+
+        let nativeTransport = app.buttons["Play/Pause"].firstMatch
+        if !nativeTransport.waitForExistence(timeout: 1) { picture.tap() }
+        XCTAssertTrue(nativeTransport.waitForExistence(timeout: 5), app.debugDescription)
+        let frame = nativeTransport.frame
+        let viewport = app.frame
+        XCTAssertTrue(!frame.isEmpty && viewport.contains(CGPoint(x: frame.midX, y: frame.midY)))
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - viewport.minX, dy: frame.midY - viewport.minY)).tap()
+        reveal(app.buttons["playback.timeline.open"].firstMatch)
+        let elapsed = app.staticTexts["playback.timeline.elapsed"].firstMatch
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 6), app.debugDescription)
+        let seconds = elapsed.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+        XCTAssertTrue((0...8).contains(seconds), "Terminal Next Up starts at zero despite the saved 13-second bookmark: \(elapsed.label)")
+        tap(app.buttons["Done"].firstMatch, in: app)
+        reveal(app.buttons["playback.externalSubtitles"].firstMatch)
+        let localCaption = app.buttons["playback.captions.primary.external.\(caption)"].firstMatch
+        tap(localCaption.exists ? localCaption : app.buttons[captionTitle].firstMatch, in: app)
+        let visibleCue = app.staticTexts["playback.subtitleText"].firstMatch
+        XCTAssertTrue(visibleCue.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertEqual(visibleCue.label, "Caption for \(nextTitle)")
+        let cue = XCTAttachment(screenshot: app.screenshot())
+        cue.name = "Terminal Next Up opens the exact saved Episode and its own subtitle"
+        cue.lifetime = .keepAlways
+        add(cue)
+        closePlayer()
+        let closedLocal = try await state { receipt in
+            guard let bookmark = receipt.bookmark else { return false }
+            return bookmark > 0 && bookmark < 90_000_000
+        }
+        let localPhase = exactEvents(closedLocal, after: localOffset)
+        XCTAssertEqual(localPhase.filter { $0.item == saved }.map(\.kind), ["edl"])
+        XCTAssertEqual(localPhase.filter { $0.kind == "stop" }.map(\.status), [204])
+        XCTAssertFalse(localPhase.contains { $0.item == later })
+        XCTAssertEqual(Set(closedLocal.savedItems), [saved, later])
+        XCTAssertFalse(closedLocal.completed)
+
+        let (_, editStatus) = try await request("edit")
+        XCTAssertEqual(editStatus, 204)
+        let editedOffset = localOffset + localPhase.count
+        let editedPredecessor = try await playPredecessor(after: editedOffset)
+        let (_, editedAcceptStatus) = try await request("accept")
+        XCTAssertEqual(editedAcceptStatus, 204)
+        let online = try await state { receipt in
+            exactEvents(receipt, after: editedOffset).contains { $0.kind == "start" && $0.item == saved }
+                && exactEvents(receipt, after: editedOffset).contains { $0.kind == "media" && $0.item == saved && $0.status == 206 }
+        }
+        let serverPhase = exactEvents(online, after: editedOffset)
+        let start = try XCTUnwrap(serverPhase.first { $0.item == saved && $0.kind == "start" })
+        let session = try XCTUnwrap(start.session)
+        XCTAssertNotEqual(session, editedPredecessor.session)
+        XCTAssertEqual(start.source, saved)
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.status, 204)
+        XCTAssertEqual(start.ticks, 90_000_000)
+        let oldStop = try XCTUnwrap(serverPhase.firstIndex { $0.kind == "stop" && $0.session == editedPredecessor.session })
+        let newLookup = try XCTUnwrap(serverPhase.firstIndex { $0.kind == "edl" && $0.item == saved && $0.status == 200 })
+        XCTAssertLessThan(oldStop, newLookup)
+        closePlayer()
+        let final = try await state { $0.transport.contains { $0.kind == "stop" && $0.session == session } }
+        let finalEvents = exactEvents(final, after: editedOffset)
+        XCTAssertEqual(finalEvents.filter { $0.kind == "stop" }.map(\.session), [editedPredecessor.session, session])
+        XCTAssertEqual(finalEvents.filter { $0.kind == "stop" }.map(\.status), [204, 204])
+        XCTAssertFalse(finalEvents.contains { $0.item == later })
+        XCTAssertEqual(Set(final.savedItems), [saved, later])
+    }
+
     // The pinned local-first resolver looks up a download without replacing the original queue.
     @MainActor
     func testStockEpisodeDetailsUsesTheOriginalAndKeepsTheOnlineSeriesQueue() async throws {

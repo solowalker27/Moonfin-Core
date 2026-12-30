@@ -433,6 +433,7 @@ struct NativePlayerView: View {
         onFinish: @escaping (PlaybackFinishReport?) -> Void = { _ in },
         onNextUpPreview: ((PlaybackNextUpPreview) -> Void)? = nil,
         canCarryJellyfinNextUpTracks: @escaping () -> Bool = { false },
+        canUseDownloadedJellyfinNextUp: @escaping () -> Bool = { false },
         authorizesJellyfinSecondaryChoice: @escaping () -> Bool = { false },
         isPresentingNextUp: Bool = false,
         allowsCreditsNextUp: Bool = false,
@@ -492,6 +493,7 @@ struct NativePlayerView: View {
             startsPaused: syncPlay != nil || watchParty != nil,
             observesNextUp: onNextUpPreview != nil && syncPlay == nil && watchParty == nil,
             canCarryJellyfinNextUpTracks: canCarryJellyfinNextUpTracks,
+            canUseDownloadedJellyfinNextUp: canUseDownloadedJellyfinNextUp,
             episodeTrackSelection: episodeTrackSelection, secondarySubtitleDefaults: secondarySubtitleDefaults,
             authorizesJellyfinSecondaryChoice: authorizesJellyfinSecondaryChoice,
             authorizesTVAlbumChapterRead: {

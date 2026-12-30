@@ -79,6 +79,11 @@ final class AlbumBrowsing {
 }
 
 struct QueuePlayerView: View {
+    struct DownloadedEpisodeNextUp {
+        let hasCopy: @MainActor (PlaybackRequest) -> Bool
+        let prepare: @MainActor (PlaybackRequest) async -> PlaybackRequest?
+    }
+
     private struct NextUpCompletion {
         enum Action {
             case play
@@ -197,6 +202,7 @@ struct QueuePlayerView: View {
     let episodeBrowserProfile: ServerSession?
     let episodeBrowserAccess: @MainActor () -> Bool
     let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
+    let downloadedEpisodeNextUp: DownloadedEpisodeNextUp?
     let onOpenGuideRecordings: (() -> Void)?
     let onOpenCastPerson: ((MediaItem.Person) -> Bool)?
     let makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)?
@@ -223,6 +229,7 @@ struct QueuePlayerView: View {
         episodeBrowserProfile: ServerSession? = nil,
         episodeBrowserAccess: @escaping @MainActor () -> Bool = { false },
         makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil,
+        downloadedEpisodeNextUp: DownloadedEpisodeNextUp? = nil,
         onOpenGuideRecordings: (() -> Void)? = nil,
         onOpenCastPerson: ((MediaItem.Person) -> Bool)? = nil,
         makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil,
@@ -248,6 +255,7 @@ struct QueuePlayerView: View {
         self.episodeBrowserProfile = episodeBrowserProfile
         self.episodeBrowserAccess = episodeBrowserAccess
         self.makeEpisodePlayback = makeEpisodePlayback
+        self.downloadedEpisodeNextUp = downloadedEpisodeNextUp
         self.onOpenGuideRecordings = onOpenGuideRecordings
         self.onOpenCastPerson = onOpenCastPerson
         self.makeRecordingPlayback = makeRecordingPlayback
@@ -868,6 +876,11 @@ struct QueuePlayerView: View {
         }, canCarryJellyfinNextUpTracks: {
             guard queue.playbackID == playbackID, let successor = queue.upcoming.first else { return false }
             return jellyfinNextUpTrackScope(for: successor) != nil
+        }, canUseDownloadedJellyfinNextUp: {
+            guard queue.playbackID == playbackID, let successor = queue.upcoming.first,
+                  managesIPhoneJellyfinEpisodeNextUp, jellyfinNextUpTrackScope(for: successor) != nil,
+                  restoredNextUpPrimarySubtitle(carrying: nil) == nil, restoredNextUpAudio() == nil else { return false }
+            return downloadedEpisodeNextUp?.hasCopy(successor) == true
         }, authorizesJellyfinSecondaryChoice: {
             queue.playbackID == playbackID && !isClosing && !kidsModePolicy.enabled && authorizesAutomation()
                 && episodeBrowserProfile.map(request.matchesServerSession) == true
@@ -2075,6 +2088,21 @@ struct QueuePlayerView: View {
             } else {
                 let primarySubtitle = restoredNextUpPrimarySubtitle(carrying: stopReport.report.jellyfinPrimarySubtitle)
                 let audio = restoredNextUpAudio()
+                #if os(iOS)
+                if stopReport.report.finishedExactJellyfinEpisodeForOriginal,
+                   primarySubtitle == nil, audio == nil, let downloadedEpisodeNextUp,
+                   let target = queue.adjacentOccurrence(.next), let scope = jellyfinNextUpTrackScope(for: target.request) {
+                    let original = await downloadedEpisodeNextUp.prepare(target.request)
+                    guard !Task.isCancelled, !isClosing, queue.nextUp == prompt,
+                          queue.adjacentOccurrence(.next)?.id == target.id,
+                          jellyfinNextUpTrackScope(for: target.request) == scope else { return }
+                    if let original {
+                        guard queue.advance(prompt, usingDownloadedOriginal: original) else { return }
+                        episodeSeriesStartup = nil
+                        return
+                    }
+                }
+                #endif
                 guard queue.advance(prompt, requiring: plexFile, requiringPlexSplit: plexSplit,
                                     carryingPlexTracks: stopReport.report.tracks(matching: previousPlexFile)) else { return }
                 episodeSeriesStartup = primarySubtitle == nil && audio == nil ? nil : (queue.playbackID, primarySubtitle, audio)

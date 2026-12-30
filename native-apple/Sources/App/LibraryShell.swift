@@ -779,6 +779,11 @@ struct MoonfinLibraryShell: View {
                              albumBrowsing: AlbumBrowsingPlaybackActions? = nil) -> some View {
         let selection = playback.automationSelection
         let automation = accounts.playbackAutomation(for: selection.scope)
+        #if os(iOS)
+        let downloadedNextUp = downloadedEpisodeNextUp(for: playback)
+        #else
+        let downloadedNextUp: QueuePlayerView.DownloadedEpisodeNextUp? = nil
+        #endif
         return QueuePlayerView(
             request: playback.request,
             autoplay: playback.continuousPlayback || automation.autoplay,
@@ -820,6 +825,7 @@ struct MoonfinLibraryShell: View {
             episodeBrowserProfile: session,
             episodeBrowserAccess: { accounts.active == session && kidsModePolicy.allows(.play) },
             makeEpisodePlayback: { makeRequest(for: $0, startAtBeginning: true) },
+            downloadedEpisodeNextUp: downloadedNextUp,
             onOpenGuideRecordings: guideRecordingsAction(for: playback),
             onOpenCastPerson: castPersonAction(for: playback),
             makeRecordingPlayback: { item, resumeTicks in
@@ -1903,8 +1909,63 @@ struct MoonfinLibraryShell: View {
         }
     }
 
+    private func downloadedEpisodeNextUp(for presentation: PresentedPlayback) -> QueuePlayerView.DownloadedEpisodeNextUp? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let owner = session, owner.kind == .jellyfin,
+              presentation.episode != nil, presentation.containerKind == nil, presentation.savedSeason == nil,
+              presentation.syncPlay == nil, presentation.watchParty == nil else { return nil }
+
+        let revision = accounts.activeProfileRevision
+        let presentationID = presentation.phonePresentationID
+        func permits(_ next: PlaybackRequest) -> Bool {
+            accounts.active == owner && catalog.server?.session == owner && accounts.activeProfileRevision == revision
+                && playback?.phonePresentationID == presentationID && syncPlay?.group == nil
+                && !kidsModePolicy.enabled && kidsModePolicy.allows(.play) && kidsModePolicy.allows(.downloads)
+                && maximumBitrate <= 0 && next.maxStreamingBitrate == nil && next.matchesServerSession(owner)
+                && next.isEpisode && !next.isLive && !next.isAudio && next.localURL == nil && next.resumeTicks == 0
+                && next.trackSelection?.isExplicit != true && next.jellyfinSeriesAudioStartup == nil
+                && next.jellyfinSeriesPrimarySubtitleStartup == nil
+                && JellyfinEdlService.isGUID(next.itemID)
+                && (next.mediaSourceID ?? next.itemID).caseInsensitiveCompare(next.itemID) == .orderedSame
+        }
+        func hasCopy(_ next: PlaybackRequest) -> Bool {
+            guard permits(next), let context = next.episodeContext else { return false }
+            return downloads.items(for: owner.accountID).contains {
+                $0.itemID == next.itemID && $0.mediaType == "Episode" && $0.seriesID == context.seriesID
+                    && ($0.quality ?? .original) == .original
+                    && $0.mediaSourceID?.caseInsensitiveCompare(next.itemID) == .orderedSame
+            }
+        }
+        return .init(hasCopy: hasCopy, prepare: { next in
+            let verifiesEdits = applyEDL
+            guard hasCopy(next), let context = next.episodeContext,
+                  let episode = try? await exactDownloadedSuccessor(next.itemID, owner: owner),
+                  !Task.isCancelled, permits(next), episode.id == next.itemID,
+                  episode.type == "Episode", episode.seriesID == context.seriesID,
+                  episode.seasonID == context.seasonID, episode.parentIndexNumber == context.seasonNumber,
+                  episode.indexNumber == context.episodeNumber,
+                  let copy = matchingDownloadedOriginal(for: episode),
+                  await permitsDownloadedOriginal(copy, item: episode, owner: owner, verifiesEdits: verifiesEdits, isNextUp: true),
+                  !Task.isCancelled, permits(next), !applyEDL || verifiesEdits,
+                  let current = matchingDownloadedOriginal(for: episode), current.id == copy.id,
+                  current.fileName == copy.fileName else { return nil }
+            var local = makeDownloadRequest(current, isEpisode: true)
+            local.resumeTicks = next.resumeTicks
+            return local
+        })
+    }
+
+    private func exactDownloadedSuccessor(_ itemID: String, owner: ServerSession) async throws -> MediaItem {
+        var request = try MediaServer(session: owner).request(for: .detail(itemID))
+        request.timeoutInterval = 5
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        guard response.url == request.url, response.statusCode == 200 else { throw MediaServerError.invalidResponse }
+        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                         limit: 1_048_576, oversizedError: MediaServerError.invalidResponse)
+        return try JSONDecoder().decode(MediaItem.self, from: data)
+    }
+
     private func permitsDownloadedOriginal(_ copy: DownloadedMedia, item: MediaItem, owner: ServerSession,
-                                           verifiesEdits: Bool) async -> Bool {
+                                           verifiesEdits: Bool, isNextUp: Bool = false) async -> Bool {
         let asset = AVURLAsset(url: downloads.file(for: copy))
         guard (try? await asset.load(.isPlayable)) == true,
               let video = try? await asset.loadTracks(withMediaType: .video), !video.isEmpty else { return false }
@@ -1913,7 +1974,7 @@ struct MoonfinLibraryShell: View {
 
         let networkRequest = makeRequest(for: item)
         let opening = resume ? copy.resumeTicks : 0
-        if let cinema = cinemaMode(for: item, request: networkRequest, openingTicks: opening) {
+        if !isNextUp, let cinema = cinemaMode(for: item, request: networkRequest, openingTicks: opening) {
             guard let prerolls = try? await MediaServer(session: owner).cinemaPrerolls(for: itemID), !Task.isCancelled,
                   CinemaModePlan.requests(from: prerolls, before: networkRequest, skipButton: cinema.skipButton).isEmpty
             else { return false }
@@ -1923,6 +1984,13 @@ struct MoonfinLibraryShell: View {
         let service = JellyfinEdlService(serverURL: owner.baseURL, authorization: owner.authorization) { request in
             var bounded = request
             bounded.timeoutInterval = 5
+            if isNextUp {
+                let (bytes, response) = try await MediaServer.stream(for: bounded, allowsRedirects: false)
+                guard response.url == request.url else { throw MediaServerError.invalidResponse }
+                let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                                 limit: 1_048_576, oversizedError: MediaServerError.invalidResponse)
+                return (data, response)
+            }
             let (data, response) = try await PlaybackHTTP.data(for: bounded)
             guard response.url == request.url else { throw MediaServerError.invalidResponse }
             return (data, response)

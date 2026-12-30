@@ -67,7 +67,7 @@ struct JellyfinEdlService {
         }
     }
 
-    private static func isGUID(_ id: String) -> Bool {
+    static func isGUID(_ id: String) -> Bool {
         guard id.utf8.count == 32 || id.utf8.count == 36 else { return false }
         if id.utf8.count == 36 { return UUID(uuidString: id) != nil }
         return id.utf8.allSatisfy { (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }

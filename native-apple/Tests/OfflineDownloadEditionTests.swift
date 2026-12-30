@@ -15,7 +15,7 @@ final class OfflineDownloadEditionTests: XCTestCase {
         continueAfterFailure = false
         let user = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
         let password = try XCTUnwrap(environment["MOONFIN_EDITION_PASSWORD"])
-        let current = try XCTUnwrap(environment["MOONFIN_EDITION_ITEM"])
+        let current = try XCTUnwrap(environment["MOONFIN_EDITION_DOWNLOADED_ITEM"] ?? environment["MOONFIN_EDITION_ITEM"])
         let later = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
         let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"].flatMap(Int.init))
         let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: user,
@@ -51,7 +51,7 @@ final class OfflineDownloadEditionTests: XCTestCase {
         let saved = try XCTUnwrap(library.items(for: session.accountID).first { $0.itemID == current })
         let sidecar = try XCTUnwrap(library.offlineSubtitles(for: saved).first { $0.id == caption }?.localFile)
         let cues = try PlaybackSubtitleCues.readable(Data(contentsOf: sidecar))
-        XCTAssertEqual(cues.text(at: 13), "Caption for The Red Beacon")
+        XCTAssertEqual(cues.text(at: 13), "Caption for \(saved.title)")
         library.savePosition(130_000_000, for: saved)
         XCTAssertEqual(library.items(for: session.accountID).first { $0.itemID == current }?.resumeTicks, 130_000_000)
     }
