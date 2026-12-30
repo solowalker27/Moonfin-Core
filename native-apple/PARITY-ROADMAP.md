@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**65 of 95 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**66 of 95 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 14 | 1 | 3 | 2 |
+| iPhone and shared playback | 15 | 0 | 3 | 2 |
 | iPhone and shared catalog | 20 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 21 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **65** | **3** | **20** | **7** |
+| **Total** | **66** | **2** | **20** | **7** |
 
-**Active work** covers iPhone Next Up WebVTT, Apple TV album chapters, and built-in-only iPhone Home layout sync.
+**Active work** covers Apple TV album chapters and built-in-only iPhone Home layout sync. The next iPhone pre-play caption route is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -46,7 +46,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Full-screen album Previous and Next** | iPhone adds track Previous and Next for chapterless Jellyfin Direct Play albums and retains the same Now Playing when minimized. |
 | Complete | **WebVTT in the Episodes picker** | Eligible iPhone Jellyfin Direct Play episodes keep the exact caption and independent audio when chosen from the picker, with captions Off for ambiguous matches. |
 | Complete | **iPhone album Repeat** | Eligible local Jellyfin Direct Play albums offer Off, All and One, including natural track changes while minimized and mini-player Next. |
-| In progress | **WebVTT through terminal Next Up** | Carry the exact WebVTT caption and independent audio through eligible iPhone Jellyfin automatic episode changes after accepted Stop. |
+| Complete | **WebVTT through terminal Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain exact WebVTT and independent audio through automatic Next Up after accepted Stop. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
@@ -191,7 +191,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
 - Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
-- Selected external WebVTT plays on compatible iPhone Jellyfin movies and carries through eligible Previous, Next and Episodes picker changes.
+- iPhone Jellyfin Direct Play supports selected WebVTT in compatible movies and carries it through eligible episode controls, the picker and terminal Next Up.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
