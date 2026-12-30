@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**74 of 103 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**75 of 104 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 18 | 0 | 3 | 2 |
+| iPhone and shared playback | 18 | 1 | 3 | 2 |
 | iPhone and shared catalog | 23 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 23 | 1 | 3 | 1 |
+| Apple TV | 24 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **74** | **2** | **20** | **7** |
+| **Total** | **75** | **2** | **20** | **7** |
 
-**Active work** covers Apple TV folder ancestry and iPhone Home activity-pair order sync. The next iPhone playback controls gap is being audited.
+**Active work** covers iPhone automatic Credits with Next Up and iPhone Home activity-pair order sync. The next Apple TV navigation slice is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -51,6 +51,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **WebVTT with explicit AAC in Episode Details** | Eligible iPhone Jellyfin episodes Direct Play with the exact AAC and external WebVTT choices and use the selected indices for authorized fallback. |
 | Complete | **SubRip selected in Episode Details** | Compatible iPhone Jellyfin episodes Direct Play with external SubRip and Automatic or eligible explicit AAC, with exact authorized fallback. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
+| In progress | **Next Up after automatic Credits** | Keep the early Next Up offer after an eligible iPhone Jellyfin automatic Credits skip reaches a playable post-credits scene. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
@@ -131,7 +132,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover Browse filters** | Native Siri status and alphabet filters, bounded pagination, and exact return for Seerr Movie and TV Show shortcuts. |
 | Complete | **Discover shelf continuation** | Configured rails load later pages in place and preserve loaded cards and Siri focus through Details and See All. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
-| In progress | **Folder ancestry navigation** | Jump to an exact Library folder ancestor with Siri Remote and retain the selected folder and return focus. |
+| Complete | **Folder ancestry navigation** | Siri Remote jumps to exact ancestors in local Jellyfin Libraries and restores child focus and library state. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -218,7 +219,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
-- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing on eligible roots.
+- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing on eligible roots. Apple TV supports exact folder ancestor jumps.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
 - Private playlist creation and edits, exact duplicate entries, ordered Series additions and collection actions where authorized.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
