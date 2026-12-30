@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**37 of 65 work packages complete. 28 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**37 of 67 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 6 | 0 | 3 | 2 |
-| iPhone and shared catalog | 9 | 1 | 4 | 1 |
+| iPhone and shared playback | 6 | 1 | 3 | 2 |
+| iPhone and shared catalog | 9 | 2 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 12 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **37** | **1** | **20** | **7** |
+| **Total** | **37** | **3** | **20** | **7** |
 
-**Active work** covers iPhone Calendar Agenda reminders. The next native playback and music gaps are being audited.
+**Active work** covers iPhone Calendar Agenda reminders, Artist Play, and the in-player brightness swipe.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -35,6 +35,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
 | Complete | **Hold to fast-forward** | Hold the iPhone picture during eligible playback for temporary 2× speed, then release to restore the selected speed. |
+| In progress | **Brightness swipe** | Add the optional left-side iPhone gesture with a scoped indicator and brightness ownership. Physical brightness and restoration need device verification. |
 | Complete | **Eligible episode and quality handoffs** | Exact audio and caption choices across covered Direct Play and HLS paths, including eligible manual PGS carry and safe fallback for ambiguous tracks. |
 | Complete | **Guide and recording workflows** | Channel favorites, Guide preview and Watch Live, one-time and series scheduling, and exact saved recording Details and playback. |
 | Complete | **Download and offline foundations** | Original and preset transfers, Smart Downloads, followed series, saved-file management, text and eligible PGS playback, and offline progress sync. |
@@ -60,6 +61,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | In progress | **Calendar Agenda reminders** | Add the existing authorized reminder action to eligible events directly in the iPhone Agenda. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
+| In progress | **Artist Play** | Play the exact authorized tracks credited to the artist from iPhone Details, with the same queue available while browsing. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
