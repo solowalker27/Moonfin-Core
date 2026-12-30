@@ -225,14 +225,20 @@ def arrange_catalog(root, administrator, viewer, viewer_id, *, alphabet=False):
     raise RuntimeError(f"Stock Jellyfin did not expose the expected first, later and other-library pages: {status}")
 
 
-def arrange_folders(root, administrator, viewer, viewer_id):
+def arrange_folders(root, administrator, viewer, viewer_id, *, with_ancestors=False):
     template = create_template(root)
     library = root / "media" / "field"
-    for relative, names in (
+    folders = [
         (FOLDER, [f"A Field Reel {index:03d}" for index in range(61)]),
         (f"{FOLDER}/{NESTED}", ["Inside Clip One", "Inside Clip Two"]),
         (OUTSIDE_FOLDER, ["Other Clip One", "Other Clip Two"]),
-    ):
+    ]
+    if with_ancestors:
+        folders.extend([
+            (f"{FOLDER}/{NESTED}/{FOLDER}", ["Inner Clip", "Spare Inner Clip"]),
+            (f"{FOLDER}/{NESTED}/{FOLDER}/Appendix", ["Deep Clip", "Spare Clip"]),
+        ])
+    for relative, names in folders:
         directory = library / relative
         directory.mkdir(parents=True)
         for name in names:
@@ -266,9 +272,24 @@ def arrange_folders(root, administrator, viewer, viewer_id):
                         and len(first) == 60 and len(later) == 1 and plain_first[0]["Id"] == first[0]["Id"]):
                     nested = directories[0]["Id"]
                     inside = items(nested, ExcludeItemTypes=DIRECTORIES)
+                    status["inside"] = [(item["Name"], item["Type"]) for item in inside]
                     if len(inside) == 2:
-                        return dict(LIBRARY=view["Id"], TARGET=target, NESTED=nested, OTHER=parents[OUTSIDE_FOLDER],
-                                    FIRST=first[0]["Id"], LAST=later[0]["Id"], INSIDE=inside[0]["Id"])
+                        result = dict(LIBRARY=view["Id"], TARGET=target, NESTED=nested, OTHER=parents[OUTSIDE_FOLDER],
+                                      FIRST=first[0]["Id"], LAST=later[0]["Id"], INSIDE=inside[0]["Id"])
+                        if not with_ancestors:
+                            return result
+                        duplicates = items(nested, IncludeItemTypes=DIRECTORIES)
+                        status["duplicates"] = [(item["Name"], item["Type"]) for item in duplicates]
+                        if len(duplicates) == 1 and duplicates[0]["Name"] == FOLDER and duplicates[0]["Id"] != target:
+                            inner = duplicates[0]["Id"]
+                            deepest = items(inner, IncludeItemTypes=DIRECTORIES)
+                            status["deepest"] = [(item["Name"], item["Type"]) for item in deepest]
+                            if len(deepest) == 1 and deepest[0]["Name"] == "Appendix":
+                                appendix = deepest[0]["Id"]
+                                deep_items = items(appendix, ExcludeItemTypes=DIRECTORIES)
+                                status["deepItems"] = [(item["Name"], item["Type"]) for item in deep_items]
+                                if len(deep_items) == 2 and deep_items[0]["Name"] == "Deep Clip":
+                                    return dict(result, INNER=inner, APPENDIX=appendix, DEEP=deep_items[0]["Id"])
         time.sleep(1)
     raise RuntimeError(f"Stock Jellyfin did not expose the expected direct folder pages: {status}")
 
@@ -1548,6 +1569,16 @@ class TVAlphabetRelay(LibraryRelay):
 
 
 class FolderRelay(LibraryRelay):
+    def request_rejection(self, path, query, body):
+        if self.server.tracks_folder_navigation_writes and self.command in ("POST", "DELETE"):
+            if path.startswith("/Sessions/Playing") or path == "/Videos/ActiveEncodings" or any(
+                f"/{segment}/" in path for segment in ("PlayedItems", "FavoriteItems")
+            ):
+                with self.server.lock:
+                    self.server.receipt["folderNavigationWrites"].append(path.rsplit("/", 1)[-1])
+                return 403
+        return super().request_rejection(path, query, body)
+
     captured_keys = ("recursive", "startindex", "limit", "sortby", "sortorder", "includeitemtypes",
                      "excludeitemtypes", "collapseboxsetitems")
 
@@ -1972,7 +2003,7 @@ def main():
                                                 with_typed_children=options.tv_typed_folder_defaults)
                 fixture_values = {"PREFERENCE_" + key: value for key, value in folder_ids.items()}
             elif options.folders or options.tv_folders:
-                folder_ids = arrange_folders(root, administrator, viewer, viewer_id)
+                folder_ids = arrange_folders(root, administrator, viewer, viewer_id, with_ancestors=options.tv_folders)
                 fixture_values = {"FOLDER_" + key: value for key, value in folder_ids.items()}
             else:
                 owned, other, first, early, late, decoy = arrange_catalog(root, administrator, viewer, viewer_id)
@@ -1986,6 +2017,9 @@ def main():
                 relay.released = Event()
                 relay.tokens = set()
                 relay.receipt = dict(pages=[], heldPages=0, outsidePages=0, serverSearches=0, wrongViewer=0)
+                relay.tracks_folder_navigation_writes = options.tv_folders
+                if options.tv_folders:
+                    relay.receipt["folderNavigationWrites"] = []
                 if options.tv_letter_index or options.tv_library_search:
                     relay.owned, relay.other = fixture_values["OWNED"], fixture_values["OTHER"]
                     relay.receipt["letterPages"] = []
@@ -2065,7 +2099,8 @@ def main():
                 elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
                 elif options.folders or options.tv_folders:
-                    relay.known_parents = {folder_ids[key]: key.lower() for key in ("LIBRARY", "TARGET", "NESTED", "OTHER")}
+                    parents = ("LIBRARY", "TARGET", "NESTED", "OTHER", "INNER", "APPENDIX")
+                    relay.known_parents = {folder_ids[key]: key.lower() for key in parents if key in folder_ids}
                 else:
                     relay.owned, relay.other = owned, other
                 thread = Thread(target=relay.serve_forever, daemon=True)

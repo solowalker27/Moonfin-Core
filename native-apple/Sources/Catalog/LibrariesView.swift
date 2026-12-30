@@ -53,6 +53,24 @@ struct LibrariesView: View {
 
     static let favorites = MediaItem(id: "moonfin-favorites", name: "Favorites", type: "CollectionFolder")
 
+    @ViewBuilder
+    private func localLibraryLink(_ library: MediaItem) -> some View {
+        #if os(tvOS)
+        if let session = catalog.server?.session, accounts.active == session, session.kind == .jellyfin,
+           !kidsModePolicy.enabled, library.type == "CollectionFolder",
+           JellyfinFolderBrowse.LibraryKind(collectionType: library.collectionType) != nil {
+            NavigationLink(value: TVJellyfinFolderRoute(items: [library], accountID: session.accountID,
+                                                       profileRevision: accounts.activeProfileRevision)) {
+                Label(library.name, systemImage: library.artworkSymbol)
+            }
+        } else {
+            NavigationLink(value: library) { Label(library.name, systemImage: library.artworkSymbol) }
+        }
+        #else
+        NavigationLink(value: library) { Label(library.name, systemImage: library.artworkSymbol) }
+        #endif
+    }
+
     var body: some View {
         let discovery = mergeSources.isEmpty || loadedSources != mergeSources ? nil : merged
         let discoverContext = kidsModePolicy.allows(.requests) ? featureContext : nil
@@ -100,9 +118,7 @@ struct LibrariesView: View {
                     if !catalog.libraries.isEmpty {
                         Section("Media Libraries") {
                             ForEach(catalog.libraries) { library in
-                                NavigationLink(value: library) {
-                                    Label(library.name, systemImage: library.artworkSymbol)
-                                }
+                                localLibraryLink(library)
                                 .accessibilityIdentifier("catalog.library.\(library.id)")
                                 .contextMenu {
                                     let layout = HomeLayout(data: layoutData)
@@ -503,6 +519,36 @@ struct JellyfinFolderBrowse {
     }
 }
 
+#if os(tvOS)
+struct TVJellyfinFolderRoute: Hashable {
+    let items: [MediaItem]
+    let accountID: String
+    let profileRevision: UUID
+
+    func permits(active: ServerSession?, revision: UUID?, restricted: Bool) -> Bool {
+        !restricted && active?.kind == .jellyfin && active?.accountID == accountID && revision == profileRevision
+    }
+}
+
+struct TVJellyfinFolderNavigation {
+    struct ReturnFocus: Equatable {
+        let id = UUID()
+        let destinationID: String
+        let childID: String
+        let profileRevision: UUID
+    }
+
+    let ancestors: ArraySlice<MediaItem>
+    let returnFocus: ReturnFocus?
+    let jump: (String) -> Void
+    let consumeFocus: (UUID) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var tvJellyfinFolderNavigation: TVJellyfinFolderNavigation?
+}
+#endif
+
 struct JellyfinFolderView: View {
     let catalog: CatalogModel
     let folder: MediaItem
@@ -514,6 +560,13 @@ struct JellyfinFolderView: View {
     @State private var work: Task<Void, Never>?
     @State private var loading = false
     @State private var error: String?
+    #if os(tvOS)
+    @Environment(\.tvJellyfinFolderNavigation) private var folderNavigation
+    @Environment(\.resetFocus) private var resetFolderFocus
+    @FocusState private var focusedFolderItem: String?
+    @State private var placedInitialFolderFocus = false
+    @Namespace private var folderFocusScope
+    #endif
 
     private var authorized: Bool {
         catalog.server?.session == scope.session &&
@@ -522,23 +575,30 @@ struct JellyfinFolderView: View {
 
     var body: some View {
         Group {
-            if !authorized {
-                ContentUnavailableView("Library Unavailable", systemImage: "lock")
-            } else if let contents, !contents.items.isEmpty {
-                contentsList(contents)
-            } else if let error {
-                ContentUnavailableView {
-                    Label("Library Unavailable", systemImage: "wifi.exclamationmark")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Try Again") { load(offset: 0) }
+            #if os(tvOS)
+            if authorized, let navigation = folderNavigation {
+                VStack(alignment: .leading) {
+                    breadcrumbRow(navigation)
+                    folderContent
                 }
-            } else if contents != nil, !loading {
-                ContentUnavailableView("This folder is empty", systemImage: "folder")
+                .focusScope(folderFocusScope)
+                .defaultFocus($focusedFolderItem, navigation.returnFocus?.childID ?? contents?.items.first?.id,
+                              priority: .userInitiated)
+                .task(id: contents?.items.first?.id) {
+                    guard !placedInitialFolderFocus, navigation.returnFocus == nil,
+                          let first = contents?.items.first?.id else { return }
+                    await Task.yield()
+                    guard authorized, !Task.isCancelled else { return }
+                    placedInitialFolderFocus = true
+                    resetFolderFocus(in: folderFocusScope)
+                    focusedFolderItem = first
+                }
             } else {
-                ProgressView("Loading \(folder.name)")
+                folderContent
             }
+            #else
+            folderContent
+            #endif
         }
         .navigationTitle(folder.name)
         .task {
@@ -555,7 +615,73 @@ struct JellyfinFolderView: View {
         }
     }
 
+    @ViewBuilder
+    private var folderContent: some View {
+        if !authorized {
+            ContentUnavailableView("Library Unavailable", systemImage: "lock")
+        } else if let contents, !contents.items.isEmpty {
+            contentsList(contents)
+        } else if let error {
+            ContentUnavailableView {
+                Label("Library Unavailable", systemImage: "wifi.exclamationmark")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("Try Again") { load(offset: 0) }
+            }
+        } else if contents != nil, !loading {
+            ContentUnavailableView("This folder is empty", systemImage: "folder")
+        } else {
+            ProgressView("Loading \(folder.name)")
+        }
+    }
+
+    @ViewBuilder
     private func contentsList(_ contents: JellyfinFolderBrowse.Contents) -> some View {
+        #if os(tvOS)
+        ScrollViewReader { proxy in
+            contentsRows(contents)
+                .task(id: folderNavigation?.returnFocus) {
+                    guard let navigation = folderNavigation, let request = navigation.returnFocus,
+                          contents.items.contains(where: { $0.id == request.childID }) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled, authorized else { return }
+                    proxy.scrollTo(request.childID, anchor: .center)
+                    await Task.yield()
+                    guard !Task.isCancelled, authorized else { return }
+                    resetFolderFocus(in: folderFocusScope)
+                    focusedFolderItem = request.childID
+                    navigation.consumeFocus(request.id)
+                }
+        }
+        #else
+        contentsRows(contents)
+        #endif
+    }
+
+    #if os(tvOS)
+    @ViewBuilder
+    private func breadcrumbRow(_ navigation: TVJellyfinFolderNavigation) -> some View {
+        if !navigation.ancestors.isEmpty {
+            ScrollView(.horizontal) {
+                HStack(spacing: 12) {
+                    ForEach(navigation.ancestors) { ancestor in
+                        Button(ancestor.name) {
+                            if authorized { navigation.jump(ancestor.id) }
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("catalog.folder.ancestor.\(ancestor.id)")
+                    }
+                }
+                .padding(.horizontal)
+            }
+            .scrollIndicators(.hidden)
+            .focusSection()
+        }
+    }
+    #endif
+
+    private func contentsRows(_ contents: JellyfinFolderBrowse.Contents) -> some View {
         List {
             ForEach(contents.items) { item in
                 Button {
@@ -573,6 +699,10 @@ struct JellyfinFolderView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("catalog.item.\(item.id)")
+                #if os(tvOS)
+                .focused($focusedFolderItem, equals: item.id)
+                .id(item.id)
+                #endif
             }
             if let error { Text(error).font(.footnote).foregroundStyle(.secondary) }
             if contents.hasMore {
@@ -660,6 +790,7 @@ struct LibraryItemsView: View {
     @State private var selectedLibraryCategory: String?
     #elseif os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
+    @Environment(\.tvJellyfinFolderNavigation) private var folderNavigation
     private enum BrowseFocus: Hashable {
         case alphabet
         case genreLibraryScope
@@ -1035,6 +1166,20 @@ struct LibraryItemsView: View {
                 }
                 .onChange(of: activeSearch) { _, search in
                     if search?.scope.query.sort == .random { proxy.scrollTo(browseTop, anchor: .top) }
+                }
+                #endif
+                #if os(tvOS)
+                .task(id: folderNavigation?.returnFocus) {
+                    guard let navigation = folderNavigation, let request = navigation.returnFocus,
+                          request.destinationID == library?.id,
+                          visibleItems.contains(where: { $0.id == request.childID && $0.type == "Folder" }) else { return }
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo(request.childID, anchor: .center)
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    browseFocus = .title(request.childID)
+                    navigation.consumeFocus(request.id)
                 }
                 #endif
                 .task(id: scrollTarget) {

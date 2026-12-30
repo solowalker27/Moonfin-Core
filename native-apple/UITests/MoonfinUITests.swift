@@ -14940,7 +14940,10 @@ final class MoonfinUITests: XCTestCase {
               let otherID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_OTHER"],
               let firstID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_FIRST"],
               let lastID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_LAST"],
-              let insideID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_INSIDE"] else {
+              let insideID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_INSIDE"],
+              let innerID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_INNER"],
+              let appendixID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_APPENDIX"],
+              let deepID = fixture["MOONFIN_BROWSE_SEARCH_FOLDER_DEEP"] else {
             throw XCTSkip("Run with the disposable stock Apple TV Jellyfin folder fixture.")
         }
         struct Receipt: Decodable {
@@ -14957,6 +14960,7 @@ final class MoonfinUITests: XCTestCase {
             let pages: [Page]
             let serverSearches: Int
             let wrongViewer: Int
+            let folderNavigationWrites: [String]
         }
         func receipt() async throws -> Receipt {
             var request = URLRequest(url: url.appending(path: "fixture/state"))
@@ -14995,6 +14999,21 @@ final class MoonfinUITests: XCTestCase {
         for _ in 0..<6 where !focused(library) && !focused(libraryLink) { remote.press(.down) }
         XCTAssertTrue(focused(library) || focused(libraryLink), app.debugDescription)
         remote.press(.select)
+
+        func selectAncestor(_ itemID: String) {
+            let prefix = "catalog.folder.ancestor."
+            let ancestor = element(prefix + itemID, in: app)
+            XCTAssertTrue(ancestor.waitForExistence(timeout: timeout), app.debugDescription)
+            let parents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix))
+                .allElementsBoundByIndex
+            for _ in 0..<8 where !parents.contains(where: focused) { remote.press(.up) }
+            for _ in 0..<parents.count where !focused(ancestor) {
+                guard let prior = parents.first(where: focused) else { break }
+                remote.press(prior.frame.midX < ancestor.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focused(ancestor), app.debugDescription)
+            remote.press(.select)
+        }
 
         let libraryBar = app.navigationBars["Field Library"]
         let folder = element("catalog.item.\(folderID)", in: app)
@@ -15052,7 +15071,38 @@ final class MoonfinUITests: XCTestCase {
         remote.press(.select)
         XCTAssertTrue(last.waitForExistence(timeout: timeout), app.debugDescription)
         XCTAssertFalse(loadMore.exists)
-        remote.press(.menu)
+        for _ in 0..<65 where !focused(directory) { remote.press(.up) }
+        expectFocus(directory)
+        remote.press(.select)
+        let inner = element("catalog.item.\(innerID)", in: app)
+        let appendix = element("catalog.item.\(appendixID)", in: app)
+        let deep = element("catalog.item.\(deepID)", in: app)
+        expectFocus(inner)
+        remote.press(.select)
+        expectFocus(appendix)
+        remote.press(.select)
+        expectFocus(deep)
+        let outerAncestor = element("catalog.folder.ancestor.\(folderID)", in: app)
+        let innerAncestor = element("catalog.folder.ancestor.\(innerID)", in: app)
+        XCTAssertTrue(outerAncestor.exists && innerAncestor.exists, app.debugDescription)
+        XCTAssertTrue(outerAncestor.label.contains("Field Notes"))
+        XCTAssertTrue(innerAncestor.label.contains("Field Notes"))
+        XCTAssertLessThan(outerAncestor.frame.midX, innerAncestor.frame.midX)
+        XCTAssertFalse(element("catalog.folder.ancestor.\(otherID)", in: app).exists)
+        selectAncestor(innerID)
+        XCTAssertTrue(deep.waitForNonExistence(timeout: timeout), app.debugDescription)
+        expectFocus(appendix)
+        remote.press(.select)
+        expectFocus(deep)
+        selectAncestor(folderID)
+        XCTAssertTrue(deep.waitForNonExistence(timeout: timeout), app.debugDescription)
+        expectFocus(directory)
+        XCTAssertTrue(folderBar.exists && first.exists)
+        XCTAssertFalse(loadMore.exists)
+        let retained = try await receipt()
+        XCTAssertEqual(retained.pages.filter { $0.parent == "target" && !$0.excludeitemtypes.isEmpty }.map(\.startindex),
+                       ["0", "60"], "A direct ancestor jump preserves both already-loaded pages.")
+        selectAncestor(libraryID)
         XCTAssertTrue(folderBar.waitForNonExistence(timeout: timeout), app.debugDescription)
         XCTAssertTrue(libraryBar.exists)
         XCTAssertEqual(search.value as? String, "Field Notes")
@@ -15062,18 +15112,21 @@ final class MoonfinUITests: XCTestCase {
         let final = try await receipt()
         XCTAssertEqual(final.serverSearches, 0)
         XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.folderNavigationWrites.isEmpty)
         XCTAssertTrue(final.pages.contains { $0.parent == "library" })
         XCTAssertFalse(final.pages.contains { $0.parent == "other" })
-        let childPages = final.pages.filter { ["target", "nested"].contains($0.parent) }
+        let childPages = final.pages.filter { ["target", "nested", "inner", "appendix"].contains($0.parent) }
         XCTAssertTrue(childPages.allSatisfy { $0.recursive == "false" && $0.sortby == "SortName" && $0.sortorder == "Ascending" })
         let types = Set(["Folder", "CollectionFolder", "UserView", "PhotoAlbum"])
         let directories = childPages.filter { !$0.includeitemtypes.isEmpty }
-        XCTAssertEqual(Set(directories.map(\.parent)), Set(["target", "nested"]))
-        XCTAssertEqual(directories.count, 2)
+        XCTAssertEqual(Set(directories.map(\.parent)), Set(["target", "nested", "inner", "appendix"]))
+        XCTAssertEqual(directories.count, 6)
         XCTAssertTrue(directories.allSatisfy { Set($0.includeitemtypes.components(separatedBy: ",")) == types })
         let pages = childPages.filter { !$0.excludeitemtypes.isEmpty }
         XCTAssertEqual(pages.filter { $0.parent == "target" }.map(\.startindex), ["0", "60"])
-        XCTAssertEqual(pages.filter { $0.parent == "nested" }.map(\.startindex), ["0"])
+        XCTAssertEqual(pages.filter { $0.parent == "nested" }.map(\.startindex), ["0", "0"])
+        XCTAssertEqual(pages.filter { $0.parent == "inner" }.map(\.startindex), ["0"])
+        XCTAssertEqual(pages.filter { $0.parent == "appendix" }.map(\.startindex), ["0", "0"])
         XCTAssertTrue(pages.allSatisfy { $0.limit == "60" && Set($0.excludeitemtypes.components(separatedBy: ",")) == types })
     }
 

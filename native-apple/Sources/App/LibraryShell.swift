@@ -2045,6 +2045,9 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     @Environment(\.quickLookRouter) private var quickLookRouter
     @State private var path: NavigationPath
     @State private var initialQuickLook: MediaItem?
+    #if os(tvOS)
+    @State private var folderReturnFocus: TVJellyfinFolderNavigation.ReturnFocus?
+    #endif
     @Binding private var notifiedItem: NotifiedLibraryItem?
     let genreCatalog: CatalogModel?
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
@@ -2104,6 +2107,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                     destination(season.item, seasonHasSeriesBack: true)
                 }
                 #if os(tvOS)
+                .navigationDestination(for: TVJellyfinFolderRoute.self, destination: folderDestination)
                 .navigationDestination(for: LinkedJellyfinTVTitle.self) { title in
                     destination(title.item)
                         .environment(\.opensJellyfinTVTitleLink, true)
@@ -2172,6 +2176,50 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
             ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
         }
     }
+
+    #if os(tvOS)
+    private func permitsFolderRoute(_ route: TVJellyfinFolderRoute) -> Bool {
+        route.permits(active: accounts?.active, revision: accounts?.activeProfileRevision,
+                      restricted: kidsModePolicy.enabled)
+    }
+
+    @ViewBuilder
+    private func folderDestination(_ route: TVJellyfinFolderRoute) -> some View {
+        if let item = route.items.last, permitsFolderRoute(route), kidsModePolicy.allows(item) {
+            detail(item) { child in
+                guard permitsFolderRoute(route), kidsModePolicy.allows(child) else { return }
+                if child.type == "Folder" {
+                    guard path.count == route.items.count, !route.items.contains(where: { $0.id == child.id }) else { return }
+                    folderReturnFocus = nil
+                    path.append(TVJellyfinFolderRoute(items: route.items + [child], accountID: route.accountID,
+                                                      profileRevision: route.profileRevision))
+                } else {
+                    openChild(child, from: item)
+                }
+            }
+            .environment(\.tvJellyfinFolderNavigation, TVJellyfinFolderNavigation(
+                ancestors: route.items.dropLast(),
+                returnFocus: folderReturnFocus.flatMap {
+                    $0.destinationID == item.id && $0.profileRevision == route.profileRevision ? $0 : nil
+                },
+                jump: { ancestorID in jumpToFolderAncestor(ancestorID, from: route) },
+                consumeFocus: { requestID in
+                    if folderReturnFocus?.id == requestID { folderReturnFocus = nil }
+                }
+            ))
+        } else {
+            ContentUnavailableView("Library Unavailable", systemImage: "lock")
+        }
+    }
+
+    private func jumpToFolderAncestor(_ id: String, from route: TVJellyfinFolderRoute) {
+        guard permitsFolderRoute(route), path.count == route.items.count,
+              let ancestor = route.items.dropLast().firstIndex(where: { $0.id == id }) else { return }
+        let child = route.items[route.items.index(after: ancestor)]
+        folderReturnFocus = .init(destinationID: id, childID: child.id, profileRevision: route.profileRevision)
+        path.removeLast(route.items.count - ancestor - 1)
+    }
+    #endif
 
     private var supportsEpisodeCardSeries: Bool {
         #if os(iOS)
