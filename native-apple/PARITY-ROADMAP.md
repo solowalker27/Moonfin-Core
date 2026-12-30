@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**99 of 127 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**99 of 128 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 24 | 1 | 3 | 2 |
-| iPhone and shared catalog | 31 | 0 | 3 | 1 |
+| iPhone and shared catalog | 31 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 0 | 3 | 1 |
 | iPad | 8 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **99** | **2** | **19** | **7** |
+| **Total** | **99** | **3** | **19** | **7** |
 
-**Active work** covers Jellyfin iPhone download policy sync and iPad Search keyboard Back. The next Calendar and Discover workflow is being audited.
+**Active work** covers iPhone download policy, Calendar Countdown’s Go to Series, and iPad Search keyboard Back.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -99,6 +99,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Standalone songs while browsing** | iPhone retains the exact authorized Music-library song with native reopening and Stop. |
 | Complete | **Lyrics across song changes** | iPhone Lyrics stays open as a Jellyfin album advances, clears the old lines and shows the current song’s lyrics. |
 | Complete | **Sort Seerr Requests** | iPhone offers Newest and Last Modified, preserving the authorized requester, status, exact paging and Details Back. |
+| In progress | **Calendar Countdown Go to Series** | Open the exact authorized local parent Series from an eligible iPhone Jellyfin Countdown episode. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
