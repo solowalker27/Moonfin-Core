@@ -136,6 +136,8 @@ struct NativePlayerView: View {
     @State private var dismissedTVMarker: PlaybackServer.Segment?
     @State private var handledTVMarkerRemote = false
     @FocusState private var tvMarkerFocused: Bool
+    @FocusState private var tvAlbumTransportFocus: PlaybackQueue.AdjacentDirection?
+    @State private var restoredTVAlbumTransportFocus: UUID?
     @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
     private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
     #endif
@@ -238,6 +240,22 @@ struct NativePlayerView: View {
             .buttonStyle(.glass)
             .accessibilityValue(Text(value))
             .accessibilityIdentifier("playback.music.repeat")
+    }
+
+    private var canShowTVAlbumTransport: Bool {
+        tvAlbumTransport != nil && showsJellyfinMusicNowPlaying && session.offersChapterlessTVAlbumTransport
+    }
+
+    private func tvAlbumTransportButton(_ direction: PlaybackQueue.AdjacentDirection, _ transport: TVAlbumTransport) -> some View {
+        let previous = direction == .previous
+        let label: LocalizedStringKey = previous ? "Previous Track" : "Next Track"
+        return Button(label, systemImage: previous ? "backward.end.fill" : "forward.end.fill") {
+            transport.step(direction, session)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.glass)
+        .focused($tvAlbumTransportFocus, equals: direction)
+        .accessibilityIdentifier(previous ? "playback.music.previous" : "playback.music.next")
     }
 
     private var canOpenTVAlbumGroup: Bool {
@@ -393,6 +411,18 @@ struct NativePlayerView: View {
     let albumBrowsingPlaybackID: UUID?
     let onOpenMusicLyrics: (() -> Void)?
     let albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
+    let tvAlbumTransport: TVAlbumTransport?
+
+    struct TVAlbumTransport {
+        struct FocusRequest {
+            let id = UUID()
+            let playbackID: UUID
+            let direction: PlaybackQueue.AdjacentDirection
+        }
+
+        let focus: FocusRequest?
+        let step: (PlaybackQueue.AdjacentDirection, NativePlayerSession) -> Void
+    }
 
     init(
         request: PlaybackRequest,
@@ -440,7 +470,8 @@ struct NativePlayerView: View {
         albumBrowsing: AlbumBrowsingPlaybackActions? = nil,
         albumBrowsingPlaybackID: UUID? = nil,
         onOpenMusicLyrics: (() -> Void)? = nil,
-        albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil
+        albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil,
+        tvAlbumTransport: TVAlbumTransport? = nil
     ) {
         #if os(tvOS)
         let secondarySubtitleDefaults: UserDefaults? = syncPlay == nil && watchParty == nil ? .standard : nil
@@ -499,6 +530,7 @@ struct NativePlayerView: View {
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
         self.onOpenMusicLyrics = onOpenMusicLyrics
         self.albumRepeat = albumRepeat
+        self.tvAlbumTransport = tvAlbumTransport
     }
 
     private var primaryCaptionAppearance: CaptionAppearance {
@@ -1133,6 +1165,20 @@ struct NativePlayerView: View {
 
             let trailingActions = HStack {
                 #if os(tvOS)
+                if let tvAlbumTransport, canShowTVAlbumTransport {
+                    HStack {
+                        tvAlbumTransportButton(.previous, tvAlbumTransport)
+                        tvAlbumTransportButton(.next, tvAlbumTransport)
+                    }
+                    .task(id: tvAlbumTransport.focus?.id) {
+                        guard let focus = tvAlbumTransport.focus,
+                              focus.id != restoredTVAlbumTransportFocus else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled else { return }
+                        tvAlbumTransportFocus = focus.direction
+                        restoredTVAlbumTransportFocus = focus.id
+                    }
+                }
                 if let albumRepeat, showsJellyfinMusicNowPlaying, session.isExactJellyfinMusicDirectPlay {
                     tvAlbumRepeatButton(albumRepeat)
                 }

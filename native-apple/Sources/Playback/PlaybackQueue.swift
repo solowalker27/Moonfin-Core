@@ -179,7 +179,7 @@ struct PlaybackQueue {
         }
     }
 
-    enum AdjacentDirection {
+    enum AdjacentDirection: Hashable {
         case previous, next
     }
 
@@ -428,6 +428,31 @@ struct PlaybackQueue {
     }
 
     #if os(tvOS)
+    enum AlbumManualStep {
+        case restart, finish, occurrence(UUID)
+    }
+
+    func albumManualStep(_ direction: AdjacentDirection, mode: AlbumRepeatMode, elapsed: Double) -> AlbumManualStep {
+        switch direction {
+        case .previous:
+            if elapsed >= 4 { return .restart }
+            if position > 0 { return .occurrence(items[position - 1].id) }
+            return mode == .all ? .occurrence(items[items.count - 1].id) : .restart
+        case .next:
+            if items.indices.contains(position + 1) {
+                return .occurrence(items[mode == .one ? position : position + 1].id)
+            }
+            return mode == .all ? .occurrence(items[0].id) : .finish
+        }
+    }
+
+    mutating func playAlbumOccurrence(_ id: UUID) -> Bool {
+        guard !isFinished, let index = items.firstIndex(where: { $0.id == id }) else { return false }
+        position = index
+        restartCurrent()
+        return true
+    }
+
     func albumRepeatOccurrence(_ mode: AlbumRepeatMode) -> UUID? {
         albumRepeatIndex(mode).map { items[$0].id }
     }

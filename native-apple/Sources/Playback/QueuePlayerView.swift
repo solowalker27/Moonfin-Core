@@ -147,6 +147,7 @@ struct QueuePlayerView: View {
     @State private var episodeSheetDismissal: AsyncStream<Void>.Continuation?
     @State private var albumRepeatMode = PlaybackQueue.AlbumRepeatMode.off
     @State private var albumRepeatTransition: Task<Void, Never>?
+    @State private var albumTransportFocus: NativePlayerView.TVAlbumTransport.FocusRequest?
     #endif
     @State private var episodeBrowser: PlaybackEpisodeBrowser?
     @State private var episodeStop: PlaybackEpisodeStop?
@@ -546,7 +547,7 @@ struct QueuePlayerView: View {
         guard authorizesAlbumRepeat() else { return nil }
         return Binding(get: { albumRepeatMode }, set: { mode in
             guard queue.playbackID == playbackID, !queue.didFinishCurrent, albumRepeatTransition == nil,
-                  albumBrowsing?.isMinimized == false, authorizesAlbumRepeat() else { return }
+                  episodeTransition == nil, albumBrowsing?.isMinimized == false, authorizesAlbumRepeat() else { return }
             albumRepeatMode = mode
         })
         #else
@@ -554,7 +555,59 @@ struct QueuePlayerView: View {
         #endif
     }
 
+    private var isSteppingTVAlbum: Bool {
+        #if os(tvOS)
+        episodeTransition != nil && authorizesAlbumRepeat()
+        #else
+        false
+        #endif
+    }
+
+    private func albumTransport(for playbackID: UUID) -> NativePlayerView.TVAlbumTransport? {
+        #if os(tvOS)
+        guard authorizesAlbumRepeat(), !queue.didFinishCurrent else { return nil }
+        let focus = albumBrowsing?.isMinimized == false && !queueSelectionStopRejected
+            && albumTransportFocus?.playbackID == playbackID ? albumTransportFocus : nil
+        return .init(focus: focus) { direction, player in
+            stepAlbum(direction, player: player, playbackID: playbackID)
+        }
+        #else
+        nil
+        #endif
+    }
+
     #if os(tvOS)
+    private func stepAlbum(_ direction: PlaybackQueue.AdjacentDirection, player: NativePlayerSession, playbackID: UUID) {
+        func isCurrent() -> Bool {
+            authorizesAlbumRepeat() && queue.playbackID == playbackID && !queue.didFinishCurrent
+                && albumBrowsing?.scope.player === player && !playbackStopUnconfirmed
+        }
+        guard isCurrent(), albumBrowsing?.isMinimized == false, player.offersChapterlessTVAlbumTransport,
+              episodeTransition == nil, nextUpTransition == nil, albumRepeatTransition == nil,
+              !showsQueue, !showsEpisodes, !queueSelectionStopRejected, let duration = player.navigationDuration else { return }
+
+        let mode = albumRepeatMode
+        switch queue.albumManualStep(direction, mode: mode, elapsed: player.navigationPosition) {
+        case .restart, .finish:
+            let destination = direction == .previous ? 0 : duration
+            Task {
+                guard isCurrent(), player.offersChapterlessTVAlbumTransport else { return }
+                await player.seekFromNavigation(to: destination)
+            }
+        case .occurrence(let occurrence):
+            guard player.canConfirmJellyfinStopForQueueSelection else { return }
+            confirmQueueSelection(playbackID: playbackID, stop: { await player.confirmJellyfinStopForQueueSelection() },
+                                  stillEligible: { isCurrent() && albumRepeatMode == mode },
+                                  onRejected: {
+                albumTransportFocus = .init(playbackID: playbackID, direction: direction)
+            }) {
+                guard queue.playAlbumOccurrence(occurrence) else { return false }
+                albumTransportFocus = .init(playbackID: queue.playbackID, direction: direction)
+                return true
+            }
+        }
+    }
+
     private func authorizesAlbumRepeat() -> Bool {
         guard let browsing = albumBrowsing, browsing.allowsRepeat(), browsing.authorizes(),
               finishedLoadingQueue, !isClosing, authorizesAutomation() else { return false }
@@ -748,7 +801,7 @@ struct QueuePlayerView: View {
             return true
         }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing, albumBrowsingPlaybackID: playbackID,
            onOpenMusicLyrics: musicLyricsAction(for: request, playbackID: playbackID),
-           albumRepeat: albumRepeatControl(for: playbackID))
+           albumRepeat: albumRepeatControl(for: playbackID), tvAlbumTransport: albumTransport(for: playbackID))
         .id(playbackID)
         .overlay(alignment: .bottomTrailing) {
             if let nextUp = displayedNextUp, let candidate = queue.upcoming.first {
@@ -1255,7 +1308,7 @@ struct QueuePlayerView: View {
                         Button("Previous: \(previous.title)", systemImage: "backward.end") {
                             selectQueueEntry { queue.playPrevious() }
                         }
-                        .disabled(waitsForAlbumRepeat)
+                        .disabled(waitsForAlbumRepeat || isSteppingTVAlbum)
                     }
                 }
                 Section("Up Next") {
@@ -1272,7 +1325,7 @@ struct QueuePlayerView: View {
                                 selectQueueEntry { queue.playUpcoming(at: offset) }
                             }
                         }
-                        .disabled(nextUpTransition != nil || waitsForAlbumRepeat)
+                        .disabled(nextUpTransition != nil || waitsForAlbumRepeat || isSteppingTVAlbum)
                         .accessibilityIdentifier("playback.queue.item.\(entry.itemID)")
                     }
                     #if os(iOS)
@@ -1440,7 +1493,7 @@ struct QueuePlayerView: View {
     }
 
     private func selectQueueEntry(_ select: @escaping () -> Bool) {
-        guard !waitsForAlbumRepeat else { return }
+        guard !waitsForAlbumRepeat, !isSteppingTVAlbum else { return }
         guard let stop = playlistQueueStop else {
             if select() {
                 stillWatching.noteActivity()
@@ -1452,14 +1505,16 @@ struct QueuePlayerView: View {
     }
 
     private func confirmQueueSelection(playbackID: UUID, stop: @escaping NativePlayerView.QueueSelectionStop,
-                                       stillEligible: @escaping () -> Bool = { true }, select: @escaping () -> Bool) {
+                                       stillEligible: @escaping () -> Bool = { true }, onRejected: (() -> Void)? = nil,
+                                       select: @escaping () -> Bool) {
         confirmQueueSelection(playbackID: playbackID, retire: {
             await stop() ? .stopped : .stopRejected
-        }, stillEligible: stillEligible, select: { select() })
+        }, stillEligible: stillEligible, onRejected: onRejected, select: { select() })
     }
 
     private func confirmQueueSelection(playbackID: UUID, retire: @escaping NativePlayerView.EpisodeStepRetirement,
-                                       stillEligible: @escaping () -> Bool, select: @escaping () async -> Bool) {
+                                       stillEligible: @escaping () -> Bool, onRejected: (() -> Void)? = nil,
+                                       select: @escaping () async -> Bool) {
         func isCurrent() -> Bool {
             queue.playbackID == playbackID && !isClosing && authorizesAutomation() && stillEligible()
         }
@@ -1475,6 +1530,7 @@ struct QueuePlayerView: View {
                 if await select() { stillWatching.noteActivity() }
             case .stopRejected:
                 queueSelectionStopRejected = true
+                onRejected?()
             case .encoderReleaseRejected:
                 // The player already presents the exact encoder failure and dismissal.
                 return

@@ -296,6 +296,12 @@ final class NativePlayerSession {
     }
 
     #if os(tvOS)
+    var offersChapterlessTVAlbumTransport: Bool {
+        isExactJellyfinMusicDirectPlay && navigationLoaded && navigation.chapters.isEmpty
+            && navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
+            && navigationDuration != nil && !isLoading && !isFinished && prompt == nil
+    }
+
     var isExactJellyfinMusicDirectPlay: Bool {
         guard request.isAudio, !request.isAudiobook, !request.isLive, !startsPaused,
               request.serverKind == .jellyfin, request.localURL == nil, !request.authorization.isEmpty,

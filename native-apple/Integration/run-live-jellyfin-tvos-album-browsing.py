@@ -19,12 +19,19 @@ NATIVE = Path(__file__).resolve().parents[1]
 ACCESSORY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-album-accessory.py"))
 SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVReturnsToTheSamePlayingAlbumFromNowPlaying"
 REPEAT_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVRepeatsTheExactOrdinaryAlbumOccurrences"
+MANUAL_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVManuallyStepsTheExactOrdinaryAlbumOccurrences"
 SEED = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testSeedAppleTVJellyfinSyncPlayGuest"
 VIEWER = "sync-guest"
 
 
 class BrowsingRelay(ACCESSORY["AlbumRelay"]):
     def exchange(self):
+        if urlsplit(self.path).path == "/fixture/refuse-manual-stop":
+            if (self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key
+                    or self.server.receipt.get("manualStopAttempts") != 1):
+                return self.reply(404)
+            self.server.refuse_manual_stop.set()
+            return self.reply(204)
         if urlsplit(self.path).path == "/fixture/release-repeat-stop":
             if (self.command != "POST" or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key
                     or not self.server.receipt.get("heldRepeatStop")):
@@ -39,6 +46,15 @@ class BrowsingRelay(ACCESSORY["AlbumRelay"]):
         rejected = super().request_rejection(path, query, body)
         if rejected is not None:
             return rejected
+        if (path == "/Sessions/Playing/Stopped" and self.command == "POST" and self.authorized()
+                and self.server.manual_stop_item is not None and not self.server.refuse_manual_stop.is_set()):
+            payload = json.loads(body or b"{}")
+            if payload.get("ItemId") == self.server.manual_stop_item:
+                with self.server.lock:
+                    self.server.receipt["manualStopAttempts"] += 1
+                refused = self.server.refuse_manual_stop.wait(timeout=20)
+                self.record(path, payload, 403 if refused else 504)
+                return 403 if refused else 504
         if (path == "/Sessions/Playing/Stopped" and self.command == "POST" and self.authorized()
                 and self.server.repeat_stop_item is not None):
             payload = json.loads(body or b"{}")
@@ -77,7 +93,9 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--repeat", action="store_true")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--repeat", action="store_true")
+    scenario.add_argument("--manual", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
@@ -95,12 +113,17 @@ def main():
         relay.lock = Lock()
         relay.repeat_stop_item = tracks[-1]["Id"] if args.repeat else None
         relay.release_repeat_stop = Event()
+        relay.manual_stop_item = tracks[0]["Id"] if args.manual else None
+        relay.refuse_manual_stop = Event()
         relay.receipt = dict(version=admin.request("/System/Info/Public")["Version"], viewer=VIEWER, album=album,
                              albumTitle=album_fixture["ALBUM"], library=library, stockToneHz=tone,
                              tracks=[dict(id=row["Id"], title=row["Name"]) for row in tracks],
                              signedIn=[], events=[], unexpectedWrites=[])
         if args.repeat:
             relay.receipt["heldRepeatStop"] = False
+        if args.manual:
+            relay.receipt["manualStopAttempts"] = 0
+        suite = MANUAL_SUITE if args.manual else REPEAT_SUITE if args.repeat else SUITE
 
         def snapshot():
             with relay.lock:
@@ -122,7 +145,7 @@ def main():
                 "-scheme", "MoonfinNativeTV", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + SEED, "-only-testing:" + (REPEAT_SUITE if args.repeat else SUITE),
+                "-only-testing:" + SEED, "-only-testing:" + suite,
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")
