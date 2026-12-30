@@ -263,10 +263,11 @@ struct LiveTVPlayerGuideView: View {
     }
 }
 
-#if os(tvOS)
+#if os(iOS) || os(tvOS)
 struct LiveTVGuideFocusedProgram: View {
     let details: LiveTVGuideFocusDetails
     var accessibilityPrefix = "playback.guide.focus"
+    var showsRecordingStatus = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -283,7 +284,7 @@ struct LiveTVGuideFocusedProgram: View {
                     Text(details.channel)
                         .accessibilityIdentifier(accessibilityPrefix + ".channel")
                 }
-                if let recording = details.recording {
+                if showsRecordingStatus, let recording = details.recording {
                     let series = recording == .series
                     Image(systemName: series ? "calendar.badge.checkmark" : "checkmark.circle")
                         .accessibilityLabel(series ? Text("Series Recording Scheduled") : Text("Recording Scheduled"))

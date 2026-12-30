@@ -938,6 +938,30 @@ struct LiveTVGuideView: View {
     @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
     @State private var standaloneGridPosition = ScrollPosition()
     @State private var standaloneGridOffset = CGPoint.zero
+    @State private var tabletGuideProgram: TabletGuideSelection?
+    @State private var tabletGuideShowsDetails = false
+
+    private struct TabletGuideSelection {
+        let channel: LiveTVItem
+        let program: LiveTVProgram
+        let target: LiveTVGuideFocusDetails.Target
+        let scope: TabletGuideScope
+    }
+
+    private struct TabletGuideScope: Equatable {
+        let accountID: String
+        let window: LiveTVGuideWindow
+        let filter: LiveTVGuideFilter
+    }
+
+    private var tabletGuideScope: TabletGuideScope {
+        .init(accountID: client.session.accountID, window: window, filter: filter)
+    }
+
+    private var supportsTabletGuidePreview: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && client.session.kind == .jellyfin
+            && currentChannelID == nil && authorizesChannelWatch == nil && authorizesFilteredChannelWatch?() == true
+    }
 
     private var guideLayout: LiveTVGuideLayout {
         LiveTVGuideLayoutPreferences(data: guideLayoutData).layout(for: client.session.accountID)
@@ -1094,7 +1118,9 @@ struct LiveTVGuideView: View {
             #if os(iOS)
             if currentChannelID == nil, filteredChannelAuthorization != nil {
                 GeometryReader { geometry in
-                    guideContents(offersLayout: LiveTVGuideLayout.allowsChoice(in: geometry.size, playerGuide: false))
+                    guideContents(offersLayout: LiveTVGuideLayout.allowsChoice(in: geometry.size, playerGuide: false),
+                                  showsTabletPreview: supportsTabletGuidePreview && geometry.size.width >= 700
+                                    && geometry.size.width >= geometry.size.height)
                 }
             } else {
                 guideContents()
@@ -1160,6 +1186,15 @@ struct LiveTVGuideView: View {
         .onChange(of: window) { _, _ in
             standaloneGridPosition = ScrollPosition()
             standaloneGridOffset = .zero
+        }
+        .onChange(of: tabletGuideScope) { _, _ in clearOutdatedTabletGuideSelection() }
+        .onChange(of: tabletGuideShowsDetails) { _, _ in clearOutdatedTabletGuideSelection() }
+        .navigationDestination(isPresented: $tabletGuideShowsDetails) {
+            if supportsTabletGuidePreview, let selection = tabletGuideProgram {
+                programDetails(selection.program, channel: selection.channel)
+            } else {
+                ContentUnavailableView("Guide Unavailable", systemImage: "tv")
+            }
         }
         #endif
         .sheet(item: $dateSelection, onDismiss: {
@@ -1303,33 +1338,16 @@ struct LiveTVGuideView: View {
         channelSortData = preferences.data
     }
 
-    private func guideContents(offersLayout: Bool = false) -> some View {
+    private func guideContents(offersLayout: Bool = false, showsTabletPreview: Bool = false) -> some View {
         VStack(spacing: 0) {
             #if os(iOS)
-            PickerRow(window: $window, openCalendar: openCalendar) {
-                guard currentChannelID == nil, allowsGuideRead, !offersLayout || guideLayout == .grid else { return }
-                standaloneGridPosition.scrollTo(x: 0, y: standaloneGridOffset.y)
-            }
-            if allowsGuideRead {
-                HStack {
-                    LiveTVGuideFilterPicker(selection: $filter, options: LiveTVGuideFilter.available(for: client.session.kind),
-                                            identifier: currentChannelID == nil ? "liveGuide.standalone.filter" : "liveGuide.filter")
-                    if offersLayout {
-                        Button("Layout", systemImage: guideLayout.alternate.symbol) {
-                            guard filteredChannelAuthorization?() == true else { return }
-                            var preferences = LiveTVGuideLayoutPreferences(data: guideLayoutData)
-                            preferences.set(guideLayout.alternate, for: client.session.accountID)
-                            guideLayoutData = preferences.data
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("liveGuide.standalone.layout")
-                        .accessibilityValue(guideLayout.title)
-                    }
-                }
-                .disabled(channelWatch != nil)
-                .padding(.horizontal)
-                .padding(.bottom, 8)
+            if showsTabletPreview {
+                guideFilters(offersLayout: offersLayout)
+                tabletProgramPreview
+                guideWindowControls(offersLayout: offersLayout)
+            } else {
+                guideWindowControls(offersLayout: offersLayout)
+                guideFilters(offersLayout: offersLayout)
             }
             #elseif os(tvOS)
             if let authorized = filteredChannelAuthorization, authorized() {
@@ -1366,6 +1384,91 @@ struct LiveTVGuideView: View {
             }
         }
     }
+
+    #if os(iOS)
+    private func guideWindowControls(offersLayout: Bool) -> some View {
+        PickerRow(window: $window, openCalendar: openCalendar) {
+            guard currentChannelID == nil, allowsGuideRead, !offersLayout || guideLayout == .grid else { return }
+            standaloneGridPosition.scrollTo(x: 0, y: standaloneGridOffset.y)
+        }
+    }
+
+    @ViewBuilder
+    private func guideFilters(offersLayout: Bool) -> some View {
+        if allowsGuideRead {
+            HStack {
+                LiveTVGuideFilterPicker(selection: $filter, options: LiveTVGuideFilter.available(for: client.session.kind),
+                                        identifier: currentChannelID == nil ? "liveGuide.standalone.filter" : "liveGuide.filter")
+                if offersLayout {
+                    Button("Layout", systemImage: guideLayout.alternate.symbol) {
+                        guard filteredChannelAuthorization?() == true else { return }
+                        var preferences = LiveTVGuideLayoutPreferences(data: guideLayoutData)
+                        preferences.set(guideLayout.alternate, for: client.session.accountID)
+                        guideLayoutData = preferences.data
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.bordered)
+                    .accessibilityIdentifier("liveGuide.standalone.layout")
+                    .accessibilityValue(guideLayout.title)
+                }
+            }
+            .disabled(channelWatch != nil)
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+        }
+    }
+
+    private var tabletPreviewPage: LiveTVGuideProgramPage? {
+        guard supportsTabletGuidePreview, let page = visiblePage, page.identity == loadIdentity.page,
+              loadedLineupRevision == currentLineupRevision else { return nil }
+        return page
+    }
+
+    private var tabletProgramPreview: some View {
+        TimelineView(.periodic(from: .now, by: 15)) { context in
+            if let details = tabletPreview(at: context.date) {
+                LiveTVGuideFocusedProgram(details: details, accessibilityPrefix: "liveGuide.standalone.preview",
+                                          showsRecordingStatus: false)
+                    .padding(12)
+                    .frame(minHeight: 88, alignment: .leading)
+                    .background(.thinMaterial, in: .rect(cornerRadius: 14))
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("liveGuide.standalone.preview")
+                    .padding(.horizontal)
+            }
+        }
+    }
+
+    private func tabletPreview(at now: Date) -> LiveTVGuideFocusDetails? {
+        guard let page = tabletPreviewPage else { return nil }
+        let channels = displayedChannels(in: page)
+        if let selection = tabletGuideProgram, selection.scope == tabletGuideScope,
+           let details = LiveTVGuideFocusDetails(target: selection.target, channels: channels,
+                                                cells: page.cells[selection.channel.id] ?? [], filter: filter, at: now),
+           details.airing?.matches(selection.program) == true {
+            return details
+        }
+        guard let first = channels.first else { return nil }
+        return LiveTVGuideFocusDetails(target: .channel(first.id), channels: channels,
+                                      cells: page.cells[first.id] ?? [], filter: filter, at: now)
+    }
+
+    private func selectTabletGuideProgram(_ program: LiveTVProgram, channel: LiveTVItem,
+                                         target: LiveTVGuideFocusDetails.Target) {
+        guard !tabletGuideShowsDetails, let page = tabletPreviewPage,
+              let details = LiveTVGuideFocusDetails(target: target, channels: displayedChannels(in: page),
+                                                   cells: page.cells[channel.id] ?? [], filter: filter, at: .now),
+              details.airing?.matches(program) == true else { return }
+        tabletGuideProgram = .init(channel: channel, program: program, target: target, scope: tabletGuideScope)
+        tabletGuideShowsDetails = true
+    }
+
+    private func clearOutdatedTabletGuideSelection() {
+        if !tabletGuideShowsDetails, let selection = tabletGuideProgram, selection.scope != tabletGuideScope {
+            tabletGuideProgram = nil
+        }
+    }
+    #endif
 
     #if os(tvOS)
     private static let tvGuideGenreOptions: [LiveTVGuideFilter] = [.sports, .news, .kids, .premiere]
@@ -1762,6 +1865,20 @@ struct LiveTVGuideView: View {
                         if pendingFavoriteRemoval?.channel.id == channel.id { restoreFavoritesFilterFocus() }
                     })
             }
+        } else {
+            legacyProgramLink(program, channel: channel)
+        }
+        #elseif os(iOS)
+        if supportsTabletGuidePreview {
+            let target = LiveTVGuideFocusDetails.Target.cell(channelID: channel.id, start: cell.start, programID: program.id)
+            let selected = tabletGuideProgram?.target == target && tabletGuideProgram?.scope == tabletGuideScope
+            Button {
+                selectTabletGuideProgram(program, channel: channel, target: target)
+            } label: {
+                programCellTitle(program)
+                    .background(selected ? Color.accentColor.opacity(0.16) : Color.clear)
+            }
+            .accessibilityAddTraits(selected ? .isSelected : [])
         } else {
             legacyProgramLink(program, channel: channel)
         }

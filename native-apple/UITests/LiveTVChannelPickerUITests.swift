@@ -3207,6 +3207,143 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(final.playback.isEmpty)
     }
 
+    // Flutter's standalone landscape Guide shows the active programme between its filters and grid controls.
+    @MainActor
+    func testStockJellyfinIPadStandaloneGuidePreviewsTheExactAiringAcrossWidths() async throws {
+        struct Fixture: Decodable {
+            let selected: String
+            let neighbor: String
+            let viewer: String
+            let channel: String
+            let current: String
+            let future: String
+            let futureOverview: String
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable, Equatable {
+                let channels: [String]
+                let start: String
+                let end: String
+                let viewer: String?
+                let authorized: Bool
+                let status: Int
+            }
+            struct Activity: Decodable { let status: Int }
+            let ipadGuideReads: [Read]
+            let ipadPreviewReads: [String]
+            let ipadFavoriteWrites: [String]
+            let prepares: [Activity]
+            let events: [Activity]
+            let segments: Int
+            let recordingWrites: Int
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .pad, env["MOONFIN_IPAD_GUIDE_PREVIEW"] == "1",
+              let url = env["MOONFIN_STANDALONE_GUIDE_WATCH_URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = env["MOONFIN_STANDALONE_GUIDE_WATCH_KEY"], let password = env["MOONFIN_STANDALONE_GUIDE_WATCH_PASSWORD"],
+              let raw = env["MOONFIN_STANDALONE_GUIDE_WATCH_AIRINGS"] else {
+            throw XCTSkip("Run the dedicated stock Jellyfin iPad Guide preview fixture.")
+        }
+        let stock = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+        let device = XCUIDevice.shared
+        continueAfterFailure = false
+        device.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: url.absoluteString,
+                             username: "dvr-viewer", password: password)
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 10), .completed, app.debugDescription, file: file, line: line)
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func record(_ label: String, guide: XCUIElement, preview: XCUIElement? = nil) {
+            let text = "\(label) app: \(app.frame), guide: \(guide.frame), preview: \(preview.map { String(describing: $0.frame) } ?? "hidden")"
+            print(text)
+            let attachment = XCTAttachment(string: text)
+            attachment.name = label
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        let librariesTab = app.cells["rectangle.stack"].firstMatch
+        XCTAssertTrue(librariesTab.waitForExistence(timeout: 10), app.debugDescription)
+        librariesTab.tap()
+        tap(app.buttons["Live TV"].firstMatch)
+        tap(app.buttons["Program Guide"].firstMatch)
+
+        let timeline = app.scrollViews["liveGuide.standalone.schedule"]
+        let nowNext = app.scrollViews["liveGuide.standalone.nowNext"]
+        let calendar = app.buttons["liveGuide.standalone.date"].firstMatch
+        let filterID = "liveGuide.standalone.filter"
+        let filter = guideFilterControl(filterID, in: app)
+        let preview = app.descendants(matching: .any)["liveGuide.standalone.preview"].firstMatch
+        let title = preview.staticTexts["liveGuide.standalone.preview.title"]
+        let channel = preview.staticTexts["liveGuide.standalone.preview.channel"]
+        let overview = preview.staticTexts["liveGuide.standalone.preview.overview"]
+        let neighbor = timeline.buttons["liveGuide.channel." + stock.neighbor]
+        let future = timeline.buttons[stock.future + ", " + stock.channel].firstMatch
+        XCTAssertTrue(timeline.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 8), app.debugDescription)
+        selectGuideFilter("Favorites", identifier: filterID, in: app)
+        until { preview.exists && title.label == stock.current && channel.exists && future.exists && !neighbor.exists }
+        XCTAssertLessThanOrEqual(filter.frame.maxY, preview.frame.minY)
+        XCTAssertLessThanOrEqual(preview.frame.maxY, calendar.frame.minY)
+        XCTAssertLessThanOrEqual(calendar.frame.maxY, timeline.frame.minY)
+        let window = calendar.value as? String
+        XCTAssertNotNil(window)
+        let initial = try await receipt()
+        XCTAssertFalse(initial.ipadGuideReads.isEmpty)
+        XCTAssertTrue(initial.ipadGuideReads.allSatisfy {
+            $0.authorized && $0.viewer == stock.viewer && $0.status == 200
+        })
+        record("IPad Guide landscape", guide: timeline, preview: preview)
+
+        tap(future)
+        let details = app.navigationBars[stock.future]
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts[stock.futureOverview].exists)
+        device.orientation = .portrait
+        until { app.frame.width < app.frame.height && details.exists && app.staticTexts[stock.futureOverview].exists }
+        tap(details.buttons["BackButton"].firstMatch)
+        let favorite = nowNext.buttons["liveGuide.nowNext." + stock.selected]
+        until { nowNext.exists && favorite.exists && !timeline.exists && !preview.exists }
+        XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app))
+        XCTAssertEqual(calendar.value as? String, window)
+        XCTAssertFalse(nowNext.buttons["liveGuide.nowNext." + stock.neighbor].exists)
+        record("IPad Guide portrait", guide: nowNext)
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height && timeline.exists && future.isSelected
+            && title.label == stock.future && overview.label == stock.futureOverview }
+        XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app))
+        XCTAssertEqual(calendar.value as? String, window)
+        XCTAssertFalse(neighbor.exists)
+        let rotated = try await receipt()
+        XCTAssertEqual(rotated.ipadGuideReads, initial.ipadGuideReads)
+        record("IPad Guide landscape after Details Back", guide: timeline, preview: preview)
+
+        selectGuideFilter("All", identifier: filterID, in: app)
+        until { neighbor.exists && preview.exists && title.label != stock.future && !future.isSelected }
+        XCTAssertEqual(calendar.value as? String, window)
+        let final = try await receipt()
+        XCTAssertEqual(final.ipadGuideReads, initial.ipadGuideReads)
+        XCTAssertTrue(final.ipadPreviewReads.isEmpty && final.ipadFavoriteWrites.isEmpty)
+        XCTAssertTrue(final.prepares.isEmpty && final.events.isEmpty && final.segments == 0 && final.recordingWrites == 0)
+    }
+
     // The pinned Guide's Watch action opens the channel, including from an upcoming or ended airing.
     @MainActor
     func testStockJellyfinStandaloneGuideDistinguishesAiringsAndWatchesTheirExactLiveChannel() async throws {
