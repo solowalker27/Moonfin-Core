@@ -33,6 +33,8 @@ struct SeerrRequestsView: View {
     private var supportsSort: Bool {
         #if os(iOS)
         UIDevice.current.userInterfaceIdiom == .phone && client.server.session.kind == .jellyfin
+        #elseif os(tvOS)
+        client.server.session.kind == .jellyfin
         #else
         false
         #endif
@@ -81,14 +83,8 @@ struct SeerrRequestsView: View {
                     .accessibilityIdentifier("seerr.requests.filter")
 
                     if supportsSort {
-                        Menu {
-                            Picker("Sort By", selection: $sort) {
-                                ForEach(SeerrRequestSort.allCases) { choice in Text(choice.title).tag(choice) }
-                            }
-                        } label: {
-                            LabeledContent("Sort By") { Text(sort.title) }
-                        }
-                        .accessibilityIdentifier("seerr.requests.sort")
+                        sortControl
+                            .accessibilityIdentifier("seerr.requests.sort")
                     }
                 }
 
@@ -153,6 +149,25 @@ struct SeerrRequestsView: View {
         .refreshable {
             if let selection { await load(selection, offset: 0) }
         }
+    }
+
+    private var sortControl: some View {
+        let label = LabeledContent("Sort By") { Text(sort.title) }
+        #if os(tvOS)
+        return Button {
+            sort = sort == .newest ? .lastModified : .newest
+        } label: {
+            label
+        }
+        #else
+        return Menu {
+            Picker("Sort By", selection: $sort) {
+                ForEach(SeerrRequestSort.allCases) { choice in Text(choice.title).tag(choice) }
+            }
+        } label: {
+            label
+        }
+        #endif
     }
 
     private func requestRow(_ entry: SeerrRequestEntry) -> some View {

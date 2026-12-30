@@ -863,6 +863,20 @@ final class JellyfinTVNextUpFixtureTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVJellyfinSeerrRequestSortViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_TV_SEERR_REQUEST_SORT_FIXTURE"] == "1",
+              let address = environment["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"].flatMap(URL.init(string:)),
+              address.host == "127.0.0.1", address.port != nil else {
+            throw XCTSkip("Seed only the authenticated, disposable Apple TV Seerr Requests sort fixture.")
+        }
+        let viewer = try await MediaServer.signIn(baseURL: address, kind: .jellyfin, username: "viewer", password: "",
+                                                  deviceID: "fixture-seerr-requests-tv")
+        XCTAssertEqual(viewer.userID, "viewer")
+        try seedAccount(viewer)
+    }
+
+    @MainActor
     func testSeedAppleTVJellyfinSeerrBrowseFiltersViewer() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard environment["MOONFIN_TV_SEERR_BROWSE_FILTERS_FIXTURE"] == "1",

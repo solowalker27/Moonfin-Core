@@ -1040,6 +1040,199 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         XCTAssertTrue(final.mutations.isEmpty)
     }
 
+    // Pinned Requests keeps the Newest and Last Modified control in the TV focusable filter strip.
+    @MainActor
+    func testSiriRequestsSortKeepsPendingPagingAndReturnsToTheExactRow() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_TV_SEERR_REQUEST_SORT_FIXTURE"] == "1",
+              let origin = env["MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL"].flatMap(URL.init(string:)),
+              origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Apple TV Requests sort fixture and viewer seed.")
+        }
+        struct Receipt: Decodable {
+            struct Query: Decodable, Equatable {
+                let sort: String
+                let filter: String
+                let skip: Int
+                let requester: Int
+            }
+
+            let queries: [Query]
+            let held: Bool
+            let settled: Bool
+            let unauthorized: Int
+            let peerTitleReads: Int
+            let writes: Int
+            let playback: Int
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+
+        func fixture(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/request-sort/" + action))
+            request.setValue("MediaBrowser Token=\"fixture-viewer\"", forHTTPHeaderField: "Authorization")
+            if action == "release" { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func until(_ ready: (Receipt) -> Bool) async throws -> Receipt {
+            var receipt = try await fixture()
+            for _ in 0..<26 where !ready(receipt) {
+                try await Task.sleep(for: .milliseconds(250))
+                receipt = try await fixture()
+            }
+            XCTAssertTrue(ready(receipt))
+            return receipt
+        }
+
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.frame.intersects(app.frame) else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 8), .completed, app.debugDescription, file: file, line: line)
+        }
+        func move(_ direction: XCUIRemote.Button, toward element: XCUIElement, limit: Int = 8,
+                  file: StaticString = #filePath, line: UInt = #line) {
+            for _ in 0..<limit where !focused(element) { remote.press(direction) }
+            expectFocus(element, file: file, line: line)
+        }
+        func ordered(_ ids: [Int], file: StaticString = #filePath, line: UInt = #line) {
+            let items = ids.map(row)
+            for item in items {
+                XCTAssertTrue(item.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            }
+            XCTAssertTrue(zip(items, items.dropFirst()).allSatisfy { $0.frame.minY < $1.frame.minY },
+                          app.debugDescription, file: file, line: line)
+        }
+        func row(_ id: Int) -> XCUIElement { app.buttons["seerr.requests.row.\(id)"].firstMatch }
+        func displays(_ value: String, in element: XCUIElement) -> Bool {
+            guard element.exists else { return false }
+            return element.label.contains(value) || (element.value as? String)?.contains(value) == true
+                || element.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", value)).firstMatch.exists
+        }
+
+        let tabs = app.tabBars.buttons
+        let libraries = tabs["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !tabs.allElementsBoundByIndex.contains(where: focused) { remote.press(.up) }
+        move(.right, toward: libraries)
+        let discover = app.buttons["catalog.seerr"].firstMatch
+        if !discover.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(discover.waitForExistence(timeout: 12), app.debugDescription)
+        move(.down, toward: app.cells["Discover and Request"].firstMatch, limit: 12)
+        remote.press(.select)
+
+        let feed = app.segmentedControls["seerr.discovery.feed"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !feed.buttons.allElementsBoundByIndex.contains(where: focused) { remote.press(.down) }
+        move(.left, toward: feed.buttons["Trending"])
+        move(.right, toward: feed.buttons["Shelves"], limit: 1)
+        remote.press(.select)
+        let requests = app.buttons["seerr.discovery.shortcut.requests"].firstMatch
+        let shortcuts = [app.buttons["seerr.discovery.shortcut.movies"].firstMatch,
+                         app.buttons["seerr.discovery.shortcut.series"].firstMatch, requests]
+        XCTAssertTrue(requests.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where !shortcuts.contains(where: focused) { remote.press(.down) }
+        move(.right, toward: requests, limit: 2)
+        remote.press(.select)
+
+        let sort = app.buttons["seerr.requests.sort"].firstMatch
+        let status = app.buttons["seerr.requests.filter"].firstMatch
+        let more = app.buttons["seerr.requests.more"].firstMatch
+        func moveToSort() {
+            for _ in 0..<8 where !focused(sort) {
+                remote.press(focused(status) ? .down : .up)
+            }
+            expectFocus(sort)
+        }
+        XCTAssertTrue(sort.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(displays("Newest", in: sort), app.debugDescription)
+        ordered([601, 606])
+        move(.up, toward: status)
+        remote.press(.select)
+        let pending = app.cells.containing(NSPredicate(format: "label == %@", "Pending")).firstMatch
+        XCTAssertTrue(pending.waitForExistence(timeout: 8), app.debugDescription)
+        move(.down, toward: pending, limit: 2)
+        remote.press(.select)
+        ordered([601, 602])
+        XCTAssertTrue(displays("Pending", in: status), app.debugDescription)
+        XCTAssertFalse(row(606).exists)
+        move(.down, toward: more)
+        remote.press(.select)
+        _ = try await until { $0.held }
+
+        moveToSort()
+        remote.press(.select)
+        ordered([605, 604])
+        expectFocus(sort)
+        XCTAssertTrue(displays("Last Modified", in: sort), app.debugDescription)
+        XCTAssertTrue(displays("Pending", in: status), app.debugDescription)
+        _ = try await fixture("release")
+        _ = try await until { $0.settled }
+        ordered([605, 604])
+        XCTAssertFalse(row(603).exists)
+        move(.down, toward: more)
+        remote.press(.select)
+        ordered([605, 604, 603, 602])
+        XCTAssertFalse(row(601).exists)
+        XCTAssertFalse(row(699).exists)
+
+        let exact = row(603)
+        if !focused(exact) {
+            let before = [status, sort, row(605), row(604)].contains(where: focused)
+            move(before ? .down : .up, toward: exact)
+        }
+        remote.press(.select)
+        let details = app.navigationBars["Request Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Crossed Request Three"].exists, app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8), app.debugDescription)
+        expectFocus(exact)
+        ordered([605, 604, 603, 602])
+        XCTAssertTrue(displays("Last Modified", in: sort), app.debugDescription)
+        XCTAssertTrue(displays("Pending", in: status), app.debugDescription)
+
+        var peer = URLRequest(url: origin.appending(path: "Moonfin/Seerr/Api/request").appending(queryItems: [
+            .init(name: "skip", value: "0"), .init(name: "take", value: "25"), .init(name: "sort", value: "modified"),
+            .init(name: "filter", value: "pending"), .init(name: "requestedBy", value: "88"),
+        ]))
+        peer.setValue("MediaBrowser Token=\"fixture-viewer\"", forHTTPHeaderField: "Authorization")
+        let (_, denied) = try await URLSession.shared.data(for: peer)
+        XCTAssertEqual((denied as? HTTPURLResponse)?.statusCode, 403)
+
+        moveToSort()
+        remote.press(.select)
+        ordered([601, 602])
+        expectFocus(sort)
+        XCTAssertTrue(displays("Newest", in: sort), app.debugDescription)
+        XCTAssertTrue(displays("Pending", in: status), app.debugDescription)
+        let final = try await fixture()
+        XCTAssertEqual(final.queries, [
+            .init(sort: "added", filter: "all", skip: 0, requester: 42),
+            .init(sort: "added", filter: "pending", skip: 0, requester: 42),
+            .init(sort: "added", filter: "pending", skip: 2, requester: 42),
+            .init(sort: "modified", filter: "pending", skip: 0, requester: 42),
+            .init(sort: "modified", filter: "pending", skip: 2, requester: 42),
+            .init(sort: "added", filter: "pending", skip: 0, requester: 42),
+        ])
+        XCTAssertEqual(final.unauthorized, 1)
+        XCTAssertEqual(final.peerTitleReads, 0)
+        XCTAssertEqual(final.writes, 0)
+        XCTAssertEqual(final.playback, 0)
+    }
+
     @MainActor
     func testSiriRemoteDiscoverTypedBrowseFiltersContinueAndRestoreTheExactTitle() async throws {
         struct Receipt: Decodable {

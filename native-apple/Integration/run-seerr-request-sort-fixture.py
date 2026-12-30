@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the signed iPhone Requests sort in an authenticated Seerr companion contract."""
+"""Verify the signed iPhone or Apple TV Requests sort in an authenticated companion contract."""
 
 import argparse
 from http.server import ThreadingHTTPServer
@@ -20,6 +20,10 @@ UI_TEST = ("MoonfinNativeUITests/SeerrRequestManagementUITests/"
            "testOwnedRequestsSortAndIgnoreLatePaginationFromThePreviousOrder")
 UNIT_TEST = ("MoonfinNativeTests/SeerrRequestManagementTests/"
              "testOwnedLastModifiedRequestsKeepTheSelectedStatusAndRawOffset")
+TV_TEST = ("MoonfinNativeTVUITests/SeerrRecentDiscoveryUITests/"
+           "testSiriRequestsSortKeepsPendingPagingAndReturnsToTheExactRow")
+TV_SEED = ("MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/"
+           "testSeedAppleTVJellyfinSeerrRequestSortViewer")
 
 
 def title(entry_id, name, created, changed, status=1, requester=OWNER):
@@ -131,14 +135,17 @@ def run(args):
         relay.state = state
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
-        env = dict(os.environ, TEST_RUNNER_MOONFIN_SEERR_REQUEST_SORT_FIXTURE="1",
+        env = dict(os.environ,
+                   TEST_RUNNER_MOONFIN_TV_SEERR_REQUEST_SORT_FIXTURE="1" if args.tv else "0",
+                   TEST_RUNNER_MOONFIN_SEERR_REQUEST_SORT_FIXTURE="0" if args.tv else "1",
                    TEST_RUNNER_MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL=f"http://127.0.0.1:{relay.server_port}")
+        scheme, selectors = ("MoonfinNativeTV", (TV_SEED, TV_TEST)) if args.tv else ("MoonfinNative", (UNIT_TEST, UI_TEST))
         try:
             subprocess.run([
-                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                 "-destination", "id=" + args.device, "-derivedDataPath", str(args.derived_data), "-jobs", "3",
                 "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + UNIT_TEST, "-only-testing:" + UI_TEST, "-resultBundlePath", str(args.result_bundle),
+                *("-only-testing:" + selector for selector in selectors), "-resultBundlePath", str(args.result_bundle),
             ], env=env, check=True)
         finally:
             relay.shutdown()
@@ -157,6 +164,7 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
+    parser.add_argument("--tv", action="store_true", help="Run only the Apple TV Siri selector and required viewer seed.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
