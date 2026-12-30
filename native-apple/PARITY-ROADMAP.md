@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**54 of 83 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**55 of 84 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 9 | 1 | 3 | 2 |
-| iPhone and shared catalog | 16 | 1 | 4 | 1 |
+| iPhone and shared catalog | 17 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 19 | 0 | 3 | 1 |
+| Apple TV | 19 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **54** | **2** | **20** | **7** |
+| **Total** | **55** | **2** | **20** | **7** |
 
-**Active work** covers iPhone WebVTT pre-play and Home description and watch-progress preferences.
+**Active work** covers iPhone WebVTT pre-play and Apple TV album Repeat.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -53,7 +53,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Status | Feature | Scope or next checkpoint |
 | --- | --- | --- |
 | Complete | **Home and activity shelves** | Classic, Modern and Carousel, Media Bar and per-profile settings, activity paging and play or Details actions on supported routes. |
-| In progress | **Home description and watch progress** | Add per-profile controls to hide descriptions and watch progress on iPhone Home without changing saved bookmarks. |
+| Complete | **Home description and watch progress** | Jellyfin iPhone profiles can hide Home descriptions and progress independently while preserving Details and saved bookmarks. |
 | Complete | **Rewatch and recommendations** | Viewer-scoped Rewatch and Since You Watched, exact episode parent, visible-library settings and the separate server ranking behavior. |
 | Complete | **Library browsing and everyday actions** | Typed filters, alphabet and activity sorts, Random paging, ordinary Favorites, watched state, playlists and collections on covered owner routes. |
 | Complete | **Search, Details and title links** | Typed Search, history, Voice Search interface, exact merged-copy chooser and file facts, Details and Quick Look, and authorized incoming title links. |
@@ -100,6 +100,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Active tracks in Playback Info** | The supported native TV Info tab marks exact selected audio and SubRip and preserves Siri transport on return. |
 | Complete | **Guide, DVR and audiobook playback** | Siri browsing and actions for covered guide and recordings routes, with verified audiobook chapter and next-file controls. |
 | Complete | **Album and private playlist browsing** | Menu back to browsing, continued audio, and Now Playing reopening for eligible album and Play All routes. |
+| In progress | **Album Repeat** | Cycle Off, All and One with the Siri Remote during local Jellyfin album playback and retain the mode in Now Playing. |
 | Complete | **Standalone songs while browsing** | Apple TV retains the exact authorized Music-library song through Siri Menu, browsing, Now Playing and Close. |
 | Complete | **Playback from a private playlist row** | Exact selected music occurrence and surrounding queue, with stale-order protection and Siri Menu or Now Playing. |
 | Complete | **Jellyfin Watch Together on Siri Remote** | Group directory, Ignore Wait, exact group queue, room transport and album Create and Join on covered routes. |
@@ -192,6 +193,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 ### Home, search and library
 
 - Classic, Modern and Carousel Home, Media Bar, row visibility, customization, and authorized activity shelves.
+- iPhone Jellyfin profiles can hide Home descriptions and watch progress independently.
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
