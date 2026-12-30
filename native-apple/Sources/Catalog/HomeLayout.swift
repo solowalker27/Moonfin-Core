@@ -86,6 +86,8 @@ struct HomeLayout {
         var moonbaseExternalRowReceipts: [String: Data]?
         var moonbaseExternalRowCompanions: [String: URL]?
         var pendingMoonbaseExternalRemovals: [String: Data]?
+        var shelfVisibilityBeforeEdits: [String: Bool]?
+        var shelfVisibilitySubmission: [String: Bool]?
         var releaseCalendarOptions: HomeReleaseCalendarOptions?
         var latestOptions: FederatedHomeLatest.Options?
         var recentlyReleasedSeriesType: RecentlyReleasedSeriesType?
@@ -640,6 +642,37 @@ struct HomeLayout {
         }
     }
 
+    mutating func editShelfVisibility(_ enabled: Bool, row: String, accountID: String) {
+        var previous = accounts[accountID]?.shelfVisibilityBeforeEdits ?? [:]
+        let original = accounts[accountID]?.shelfVisibilitySubmission?[row] ?? previous[row]
+            ?? isEnabled(row: row, accountID: accountID)
+        previous[row] = original == enabled ? nil : original
+        setEnabled(enabled, row: row, accountID: accountID)
+        accounts[accountID]?.shelfVisibilityBeforeEdits = previous.isEmpty ? nil : previous
+    }
+
+    func editedShelfVisibility(accountID: String) -> [String: Bool] {
+        let previous = accounts[accountID]?.shelfVisibilityBeforeEdits ?? [:]
+        return previous.reduce(into: [:]) { changes, entry in
+            let enabled = isEnabled(row: entry.key, accountID: accountID)
+            if entry.value != enabled { changes[entry.key] = enabled }
+        }
+    }
+
+    mutating func clearShelfVisibilityEdits(matching values: [String: Bool], accountID: String) {
+        guard var previous = accounts[accountID]?.shelfVisibilityBeforeEdits else { return }
+        for (row, enabled) in values where isEnabled(row: row, accountID: accountID) == enabled { previous[row] = nil }
+        accounts[accountID]?.shelfVisibilityBeforeEdits = previous.isEmpty ? nil : previous
+    }
+
+    func shelfVisibilitySubmission(accountID: String) -> [String: Bool]? {
+        accounts[accountID]?.shelfVisibilitySubmission
+    }
+
+    mutating func setShelfVisibilitySubmission(_ values: [String: Bool]?, accountID: String) {
+        accounts[accountID, default: AccountLayout()].shelfVisibilitySubmission = values
+    }
+
     private func requiresOptIn(_ row: String) -> Bool {
         row == Self.resumeAudio || row == Self.genres || row == Self.studios || row == Self.recentlyReleased ||
             row == Self.seasonal || row == Self.onNow || row == Self.liveTV || row == SiloHomeRows.collectionsRowID || row.hasPrefix(SiloHomeRows.curatedPrefix) ||
@@ -707,8 +740,10 @@ struct HomeLayout {
     }
 
     mutating func reset(accountID: String, nextUpDefault: HomeNextUpWindow? = nil) {
+        let pendingVisibility = shelfVisibilitySubmission(accountID: accountID)
         accounts[accountID] = nil
         if let nextUpDefault { setNextUpWindow(nextUpDefault, accountID: accountID) }
+        if let pendingVisibility { setShelfVisibilitySubmission(pendingVisibility, accountID: accountID) }
     }
 
     private func mergedOrder(_ defaults: [String], accountID: String, moonbaseOrderEndpoint: URL?) -> [String] {

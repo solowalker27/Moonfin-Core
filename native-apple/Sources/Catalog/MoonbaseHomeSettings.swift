@@ -36,6 +36,12 @@ struct MoonbaseHomeLayoutSnapshot: Equatable {
     }
 }
 
+struct MoonbaseShelfVisibilityPreview {
+    fileprivate let snapshot: MoonbaseHomeLayoutSnapshot
+    let requested: [String: Bool]
+    let changes: [String: Bool]
+}
+
 struct MoonbaseLinkedRowOrderEntry: Equatable {
     let row: ExternalHomeRow
     let receipt: Data
@@ -330,6 +336,18 @@ struct MoonbaseHomeSections: Equatable, Sendable {
             return (row.homeRowID, true)
         }
         return Dictionary(uniqueKeysWithValues: entries)
+    }
+
+    fileprivate func changingBuiltinVisibility(_ changes: [String: Bool]) throws -> Self {
+        let present = try builtinVisibility(available: Set(changes.keys))
+        guard present.count == changes.count else { throw MoonbaseHomeSyncError.changed }
+        var sections = try items()
+        for row in MoonbaseHomeOrderBuiltin.allCases {
+            guard let enabled = changes[row.homeRowID], present[row.homeRowID] != enabled,
+                  let index = Self.orderIndex(of: .builtin(row), in: sections) else { continue }
+            try MoonbaseHomeJSON.set("enabled", to: enabled, in: &sections[index])
+        }
+        return try Self(sections)
     }
 
     private static func hasAdjacentActivityPair(in sections: [[String: Any]]) -> Bool {
@@ -851,6 +869,30 @@ struct MoonbaseHomeSettingsClient {
 
     @MainActor
     func readBuiltinHomeVisibility(available: Set<String>, canSync: () -> Bool) async throws -> [String: Bool]? {
+        let initial = try await ownedBuiltinHomeLayout(canSync: canSync)
+        return try initial?.sections?.builtinVisibility(available: available)
+    }
+
+    @MainActor
+    func prepareBuiltinVisibility(_ edited: [String: Bool], canSync: () -> Bool) async throws -> MoonbaseShelfVisibilityPreview? {
+        guard let snapshot = try await ownedBuiltinHomeLayout(canSync: canSync), let sections = snapshot.sections else { return nil }
+        let saved = try sections.builtinVisibility(available: Set(edited.keys))
+        let changes = edited.filter { row, enabled in saved[row].map { $0 != enabled } == true }
+        return .init(snapshot: snapshot, requested: edited, changes: changes)
+    }
+
+    @MainActor
+    func publishBuiltinVisibility(_ preview: MoonbaseShelfVisibilityPreview, willPublish: () -> Void,
+                                  canSync: () -> Bool) async throws {
+        guard server.session.kind == .jellyfin, !preview.changes.isEmpty else { return }
+        try await saveLinkedChange(profile: .mobile, requiresResolvedLayout: true, expectedSnapshot: preview.snapshot,
+                                  willPublish: willPublish, canPublish: canSync) {
+            (try $0.changingBuiltinVisibility(preview.changes), ())
+        }
+    }
+
+    @MainActor
+    private func ownedBuiltinHomeLayout(canSync: () -> Bool) async throws -> MoonbaseHomeLayoutSnapshot? {
         func checkScope() throws {
             try Task.checkCancellation()
             guard canSync() else { throw CancellationError() }
@@ -867,7 +909,7 @@ struct MoonbaseHomeSettingsClient {
         let current = try await snapshot(.mobile)
         try checkScope()
         guard let current, initial.matchesRevision(of: current) else { throw MoonbaseHomeSyncError.changed }
-        return try sections.builtinVisibility(available: available)
+        return initial
     }
 
     @MainActor
@@ -1043,6 +1085,7 @@ struct MoonbaseHomeSettingsClient {
     @MainActor
     private func saveLinkedChange<Receipt>(profile: MoonbaseHomeDeviceProfile, expectedActivityMerged: Bool? = nil,
                                            requiresResolvedLayout: Bool = false,
+                                           expectedSnapshot: MoonbaseHomeLayoutSnapshot? = nil, willPublish: () -> Void = {},
                                            canPublish: () -> Bool, update: (MoonbaseHomeSections) throws -> (layout: MoonbaseHomeSections, receipt: Receipt))
         async throws -> Receipt {
         func checkScope() throws {
@@ -1058,6 +1101,7 @@ struct MoonbaseHomeSettingsClient {
         guard let initial, initial.revision != nil, let remote = initial.sections else {
             throw MoonbaseHomeSyncError.linkedRowChanged
         }
+        if let expectedSnapshot, !expectedSnapshot.matchesRevision(of: initial) { throw MoonbaseHomeSyncError.changed }
         guard expectedActivityMerged == nil || initial.activityMerged == expectedActivityMerged else {
             throw MoonbaseHomeSyncError.activityOrderChanged
         }
@@ -1078,6 +1122,7 @@ struct MoonbaseHomeSettingsClient {
         }
         if edit.layout == remote { return edit.receipt }
 
+        willPublish()
         let response = try await settingsJSON(.publish(profile, edit.layout))
         try checkScope()
         guard MoonbaseHomeJSON.boolean("success", in: response) == true else { throw MediaServerError.invalidResponse }

@@ -3957,7 +3957,7 @@ struct HomeLayoutEditor: View {
                         ForEach(orderedRows) { row in
                             VStack(alignment: .leading) {
                                 rowVisibility(row, availability: availability) { enabled in
-                                    update { $0.setEnabled(enabled, row: row.id, accountID: accountID) }
+                                    setShelfVisibility(enabled, row: row.id)
                                 }
                                 HStack {
                                     rowMoveButtons(row.id, order: order, defaults: defaults)
@@ -4334,6 +4334,18 @@ struct HomeLayoutEditor: View {
         formatter.allowedUnits = [.day]
         formatter.unitsStyle = .full
         return formatter.string(from: DateComponents(day: days)) ?? String(localized: "\(days) days")
+    }
+
+    private func setShelfVisibility(_ enabled: Bool, row: String) {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, let session = customCatalog?.server?.session,
+           session.kind == .jellyfin, homeSettingsAccounts?.active == session,
+           MoonbaseHomeOrderBuiltin.allCases.contains(where: { $0.supportsVisibilityImport && $0.homeRowID == row }) {
+            update { $0.editShelfVisibility(enabled, row: row, accountID: accountID) }
+            return
+        }
+        #endif
+        update { $0.setEnabled(enabled, row: row, accountID: accountID) }
     }
 
     private func update(_ edit: (inout HomeLayout) -> Void) {

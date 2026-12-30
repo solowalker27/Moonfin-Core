@@ -22,6 +22,11 @@ struct ExternalHomeRowsEditor: View {
         let startingLayout: Data
     }
 
+    private struct ShelfVisibilityConfirmation {
+        let preview: MoonbaseShelfVisibilityPreview
+        let startingLayout: Data
+    }
+
     let accountID: String
     let feature: ExternalHomeRowsFeature?
     let homeOrderDefaults: [String]
@@ -33,6 +38,8 @@ struct ExternalHomeRowsEditor: View {
     @State private var syncResult: String?
     @State private var syncError: String?
     @State private var shelfVisibilityError: String?
+    @State private var shelfVisibilityConfirmation: ShelfVisibilityConfirmation?
+    @State private var shelfVisibilityPublishError: String?
     @State private var confirmsCancelRemovals = false
     @State private var orderConfirmation: [MoonbaseLinkedRowOrderEntry]?
     @State private var orderError: String?
@@ -66,6 +73,17 @@ struct ExternalHomeRowsEditor: View {
                                 syncTask = Task { await importShelfVisibility(using: feature) }
                             }
                             .accessibilityIdentifier("home.layout-visibility.import")
+                            if layout.shelfVisibilitySubmission(accountID: accountID) != nil {
+                                Button("Verify Published Shelf Visibility", systemImage: "checkmark.circle") {
+                                    syncTask = Task { await verifyShelfVisibility(using: feature) }
+                                }
+                                .accessibilityIdentifier("home.layout-visibility.verify")
+                            } else if !editedShelfVisibility.isEmpty {
+                                Button("Publish Shelf Visibility", systemImage: "arrow.up.circle") {
+                                    syncTask = Task { await prepareShelfVisibility(using: feature) }
+                                }
+                                .accessibilityIdentifier("home.layout-visibility.publish")
+                            }
                         }
                         if linkedOrder(using: feature).count > 1 {
                             Button("Publish Linked Row Order", systemImage: "arrow.up.arrow.down.circle") {
@@ -124,6 +142,26 @@ struct ExternalHomeRowsEditor: View {
             Button("OK", role: .cancel) { shelfVisibilityError = nil }
         } message: {
             Text(shelfVisibilityError ?? "")
+        }
+        .alert("Publish Shelf Visibility?", isPresented: Binding(get: { shelfVisibilityConfirmation != nil }, set: {
+            if !$0 { shelfVisibilityConfirmation = nil }
+        }), presenting: shelfVisibilityConfirmation) { confirmation in
+            Button("Cancel", role: .cancel) {}
+            if let feature {
+                Button("Publish") { syncTask = Task { await publishShelfVisibility(confirmation, using: feature) } }
+            }
+        } message: { confirmation in
+            Text(MoonbaseHomeOrderBuiltin.allCases.compactMap { row in
+                guard let enabled = confirmation.preview.changes[row.homeRowID] else { return nil }
+                return enabled ? String(localized: "Show \(row.title)") : String(localized: "Hide \(row.title)")
+            }.joined(separator: "\n"))
+        }
+        .alert("Couldn’t Publish Shelf Visibility", isPresented: Binding(get: { shelfVisibilityPublishError != nil }, set: {
+            if !$0 { shelfVisibilityPublishError = nil }
+        })) {
+            Button("OK", role: .cancel) { shelfVisibilityPublishError = nil }
+        } message: {
+            Text(shelfVisibilityPublishError ?? "")
         }
         .alert("Publish Linked Row Order?", isPresented: Binding(get: { orderConfirmation != nil }, set: {
             if !$0 { orderConfirmation = nil }
@@ -210,6 +248,11 @@ struct ExternalHomeRowsEditor: View {
             .intersection(homeOrderDefaults)
     }
 
+    private var editedShelfVisibility: [String: Bool] {
+        let available = availableVisibilityRows
+        return layout.editedShelfVisibility(accountID: accountID).filter { available.contains($0.key) }
+    }
+
     private func importShelfVisibility(using feature: ExternalHomeRowsFeature) async {
         defer { syncTask = nil }
         let starting = layoutData
@@ -229,11 +272,99 @@ struct ExternalHomeRowsEditor: View {
             var updated = HomeLayout(data: starting)
             let changes = imported.filter { updated.isEnabled(row: $0.key, accountID: accountID) != $0.value }
             for (row, enabled) in changes { updated.setEnabled(enabled, row: row, accountID: accountID) }
-            if !changes.isEmpty { layoutData = updated.data }
+            if !changes.isEmpty || updated.editedShelfVisibility(accountID: accountID).keys.contains(where: { imported[$0] != nil }) {
+                updated.clearShelfVisibilityEdits(matching: imported, accountID: accountID)
+                layoutData = updated.data
+            }
             syncResult = changes.isEmpty ? String(localized: "Home shelf visibility is up to date.")
                 : String(localized: "Home shelf visibility imported from Moonbase.")
         } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
             shelfVisibilityError = error.localizedDescription
+        } catch {}
+    }
+
+    private func prepareShelfVisibility(using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        let starting = layoutData
+        let edited = editedShelfVisibility
+        guard feature.supportsBuiltinHomeOrder, !edited.isEmpty, layout.shelfVisibilitySubmission(accountID: accountID) == nil,
+              isCurrent(starting, using: feature) else { return }
+        syncResult = nil
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            let preview = try await client.prepareBuiltinVisibility(edited) { isCurrent(starting, using: feature) }
+            guard isCurrent(starting, using: feature), editedShelfVisibility == edited else { return }
+            guard let preview else {
+                shelfVisibilityPublishError = String(localized: "Moonbase has no shelf visibility saved for this mobile profile.")
+                return
+            }
+            if preview.changes.isEmpty {
+                var updated = layout
+                updated.clearShelfVisibilityEdits(matching: preview.requested, accountID: accountID)
+                layoutData = updated.data
+                syncResult = String(localized: "No shelf visibility changes to publish.")
+            } else {
+                shelfVisibilityConfirmation = .init(preview: preview, startingLayout: starting)
+            }
+        } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
+            shelfVisibilityPublishError = error.localizedDescription
+        } catch {}
+    }
+
+    private func publishShelfVisibility(_ confirmation: ShelfVisibilityConfirmation, using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        var current = confirmation.startingLayout
+        let preview = confirmation.preview
+        guard feature.supportsBuiltinHomeOrder, isCurrent(current, using: feature), editedShelfVisibility == preview.requested,
+              layout.shelfVisibilitySubmission(accountID: accountID) == nil else { return }
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            try await client.publishBuiltinVisibility(preview) {
+                var updated = layout
+                updated.setShelfVisibilitySubmission(preview.changes, accountID: accountID)
+                current = updated.data
+                layoutData = current
+            } canSync: {
+                isCurrent(current, using: feature) && editedShelfVisibility == preview.requested
+            }
+            guard isCurrent(current, using: feature) else { return }
+            var updated = layout
+            updated.clearShelfVisibilityEdits(matching: preview.requested, accountID: accountID)
+            updated.setShelfVisibilitySubmission(nil, accountID: accountID)
+            layoutData = updated.data
+            syncResult = String(localized: "Home shelf visibility published to Moonbase.")
+        } catch where !(error is CancellationError) && isCurrent(current, using: feature) {
+            shelfVisibilityPublishError = error.localizedDescription
+        } catch {}
+    }
+
+    private func verifyShelfVisibility(using feature: ExternalHomeRowsFeature) async {
+        defer { syncTask = nil }
+        let starting = layoutData
+        guard feature.supportsBuiltinHomeOrder, let submitted = layout.shelfVisibilitySubmission(accountID: accountID),
+              isCurrent(starting, using: feature) else { return }
+        syncResult = nil
+        let client = MoonbaseHomeSettingsClient(server: feature.client.server, companion: feature.client.companion)
+        do {
+            let saved = try await client.readBuiltinHomeVisibility(available: Set(submitted.keys)) {
+                isCurrent(starting, using: feature)
+            }
+            guard isCurrent(starting, using: feature) else { return }
+            guard let saved else {
+                shelfVisibilityPublishError = String(localized: "Moonbase has no shelf visibility saved for this mobile profile.")
+                return
+            }
+            var updated = layout
+            updated.clearShelfVisibilityEdits(matching: saved, accountID: accountID)
+            updated.setShelfVisibilitySubmission(nil, accountID: accountID)
+            layoutData = updated.data
+            if saved == submitted {
+                syncResult = String(localized: "Home shelf visibility verified on Moonbase.")
+            } else {
+                shelfVisibilityPublishError = String(localized: "Moonbase saved different shelf visibility. Review the remaining changes before publishing again.")
+            }
+        } catch where !(error is CancellationError) && isCurrent(starting, using: feature) {
+            shelfVisibilityPublishError = error.localizedDescription
         } catch {}
     }
 

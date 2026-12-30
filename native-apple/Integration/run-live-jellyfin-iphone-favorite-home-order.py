@@ -29,6 +29,8 @@ BUILTIN_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
                 "testJellyfinBuiltinHomeOrderRequiresAnOwnedMobileLayout")
 VISIBILITY_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
                    "testJellyfinHomeVisibilityImportsOnlyFreshOwnedMobileShelves")
+PUBLISH_VISIBILITY_TEST = ("MoonfinNativeUITests/MoonbaseHomeSettingsUITests/"
+                           "testJellyfinHomeVisibilityPublishesOnlyConfirmedOwnedShelfEdits")
 CONFIG = "/Plugins/8c5d0e91-4f2a-4b6d-9e3f-1a7c8d9e0f2b/Configuration"
 RAW = "/Moonfin/Settings"
 MOBILE = RAW + "/Profile/mobile"
@@ -226,6 +228,10 @@ class Relay(BROWSE["LibraryRelay"]):
             with server.lock:
                 server.attempts += 1
             return 422
+        if server.publish_visibility and self.command == "POST" and path.startswith(RAW) and path != MOBILE:
+            with server.lock:
+                server.attempts += 1
+            return 422
         if path != MOBILE or self.command != "POST":
             return None
         with server.lock:
@@ -267,13 +273,17 @@ def jellyfin(archive, builtins_only):
 def signed_case(address, stock, options):
     owner, owner_id, password, peer, selected, baseline = stock
     with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
-        builtins_only = options.builtins_only or options.visibility
+        builtins_only = options.builtins_only or options.visibility or options.publish_visibility
         relay.upstream = urlsplit(address)
         relay.owner, relay.viewer_id = owner, owner_id
         relay.builtins_only, relay.visibility = builtins_only, options.visibility
+        relay.publish_visibility = options.publish_visibility
         relay.original_layout = baseline["global" if builtins_only else "mobile"]["homeSections"]
         relay.expected_layout = deepcopy(relay.original_layout)
-        if not options.visibility:
+        if options.publish_visibility:
+            relay.expected_layout[0]["enabled"] = True
+            relay.expected_layout[4]["enabled"] = False
+        elif not options.visibility:
             earlier, later = 0, 2
             relay.expected_layout[earlier], relay.expected_layout[later] = relay.expected_layout[later], relay.expected_layout[earlier]
             relay.expected_layout[earlier]["order"], relay.expected_layout[later]["order"] = 5, 15
@@ -297,7 +307,7 @@ def signed_case(address, stock, options):
                     "cachedCustomRequests": relay.cached_custom_requests,
                     "ownerOrder": order, "preserved": preserved, "stockFavorites": sorted(relay.stock_types.intersection(FAVORITES)),
                     "peerUnchanged": peer.request(RAW) == peer_baseline}
-            if options.visibility:
+            if options.visibility or options.publish_visibility:
                 receipt["visibility"] = {row_id(row): json.dumps(row.get("enabled")) for row in sections}
             return receipt
 
@@ -310,7 +320,12 @@ def signed_case(address, stock, options):
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_PASSWORD": password,
                 "TEST_RUNNER_MOONFIN_FAVORITE_HOME_ORDER_KEY": relay.fixture_key,
             })
-            test = VISIBILITY_TEST if options.visibility else BUILTIN_TEST if builtins_only else TEST
+            if options.publish_visibility:
+                test = PUBLISH_VISIBILITY_TEST
+            elif options.visibility:
+                test = VISIBILITY_TEST
+            else:
+                test = BUILTIN_TEST if builtins_only else TEST
             subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                             "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data),
                             "-resultBundlePath", str(options.result_bundle), "-jobs", "3", "-parallel-testing-enabled", "NO",
@@ -324,6 +339,9 @@ def signed_case(address, stock, options):
             final = state()
             if options.visibility:
                 assert final["writes"] == final["attempts"] == 0 and final["preserved"] and final["peerUnchanged"] and final["raced"]
+            elif options.publish_visibility:
+                assert final["writes"] == final["attempts"] == 1 and final["preserved"] and final["peerUnchanged"]
+                assert final["raced"] and final["lostReceipt"] and final["ownerOrder"] == ["favoriteseries", "genres", "favoritemovies"]
             else:
                 wanted = ["genres", "favoriteseries", "favoritemovies"] if builtins_only else EXPECTED
                 assert final["writes"] == final["attempts"] == 1 and final["ownerOrder"] == wanted and final["preserved"]
@@ -342,14 +360,15 @@ def main():
     order_mode = parser.add_mutually_exclusive_group()
     order_mode.add_argument("--builtins-only", action="store_true")
     order_mode.add_argument("--visibility", action="store_true")
+    order_mode.add_argument("--publish-visibility", action="store_true")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     options = parser.parse_args()
     if not options.probe and not all((options.device, options.derived_data, options.result_bundle)):
         parser.error("For the signed case provide the dedicated device and build/result paths.")
-    builtins_only = options.builtins_only or options.visibility
+    builtins_only = options.builtins_only or options.visibility or options.publish_visibility
     with jellyfin(options.moonbase_archive, builtins_only) as address:
-        stock = bootstrap(address, builtins_only, visibility=options.visibility)
+        stock = bootstrap(address, builtins_only, visibility=options.visibility or options.publish_visibility)
         if not options.probe:
             signed_case(address, stock, options)
 

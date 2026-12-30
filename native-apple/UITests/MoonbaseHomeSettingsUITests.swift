@@ -1385,6 +1385,160 @@ final class MoonbaseHomeSettingsUITests: XCTestCase {
     }
 
     @MainActor
+    func testJellyfinHomeVisibilityPublishesOnlyConfirmedOwnedShelfEdits() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
+              let base = URL(string: address), base.host == "127.0.0.1",
+              let password = environment["MOONFIN_FAVORITE_HOME_ORDER_PASSWORD"],
+              let key = environment["MOONFIN_FAVORITE_HOME_ORDER_KEY"] else {
+            throw XCTSkip("Run the installed Moonbase shelf visibility publish workflow.")
+        }
+        struct State: Decodable {
+            let attempts: Int
+            let writes: Int
+            let raced: Bool
+            let preserved: Bool
+            let lostReceipt: Bool
+            let ownerOrder: [String]
+            let visibility: [String: String]
+            let peerUnchanged: Bool
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func fixture(_ path: String, method: String = "GET") async throws -> State {
+            var request = URLRequest(url: base.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Favorite-Order-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(State.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "favorite-order-viewer"),
+                               (app.secureTextFields["login.password"], password)] {
+            tapLoginControl(field, in: app)
+            field.typeText(value)
+        }
+        tapLoginControl(app.buttons["login.signIn"], in: app)
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        if app.buttons["Not Now"].waitForExistence(timeout: 2) { tapHomeSyncControl(app.buttons["Not Now"], in: app) }
+
+        let form = app.navigationBars["Edit Home"]
+        let manage = app.buttons["home.layout-order.manage"]
+        let pane = app.navigationBars["Home Order Sync"]
+        let back = pane.buttons.firstMatch
+        let publish = app.buttons["home.layout-visibility.publish"]
+        let verify = app.buttons["home.layout-visibility.verify"]
+        let confirmation = app.alerts["Publish Shelf Visibility?"]
+        let error = app.alerts["Couldn’t Publish Shelf Visibility"]
+        let movies = app.switches["home.row.supplement:favoriteMovies"]
+        let shows = app.switches["home.row.supplement:favoriteShows"]
+        let studios = app.switches["home.row.builtin:studios"]
+
+        func openEditor() {
+            tapHomeSyncControl(app.buttons["home.options"], in: app)
+            tapHomeSyncControl(app.buttons["Edit Home"], in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func openPane(fromBottom: Bool = false) {
+            revealHomeSyncControl(manage, in: app, towardTop: fromBottom)
+            for _ in 0..<3 where !pane.exists {
+                manage.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.58)).tap()
+                if pane.waitForExistence(timeout: 2) { break }
+            }
+            XCTAssertTrue(pane.exists, app.debugDescription)
+        }
+
+        func returnToEditor() {
+            tapHomeSyncControl(back, in: app)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        openEditor()
+        tapHomeSyncControl(movies, in: app, scroll: true)
+        tapHomeSyncControl(studios, in: app, scroll: true)
+        openPane(fromBottom: true)
+        tapHomeSyncControl(publish, in: app)
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let inherited = try await fixture("state")
+        XCTAssertEqual(inherited.attempts, 0)
+        XCTAssertTrue(inherited.visibility.isEmpty)
+        tapHomeSyncControl(error.buttons["OK"], in: app)
+
+        _ = try await fixture("own-mobile-layout", method: "POST")
+        tapHomeSyncControl(publish, in: app)
+        XCTAssertTrue(app.staticTexts["No shelf visibility changes to publish."].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(confirmation.exists)
+        let noOp = try await fixture("state")
+        XCTAssertEqual(noOp.attempts, 0)
+        XCTAssertEqual(noOp.visibility["favoritemovies"], "true")
+        XCTAssertNil(noOp.visibility["studios"])
+        returnToEditor()
+
+        tapHomeSyncControl(movies, in: app, scroll: true)
+        tapHomeSyncControl(shows, in: app, scroll: true)
+        XCTAssertEqual(movies.value as? String, "0")
+        XCTAssertEqual(shows.value as? String, "1")
+        openPane(fromBottom: true)
+        tapHomeSyncControl(publish, in: app)
+        XCTAssertTrue(confirmation.waitForExistence(timeout: 8), app.debugDescription)
+        let preview = confirmation.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: "\n")
+        XCTAssertTrue(preview.contains("Hide Favorite Movies"))
+        XCTAssertTrue(preview.contains("Show Favorite Shows"))
+        XCTAssertFalse(preview.contains("Studios"))
+        XCTAssertFalse(preview.contains("Genres"))
+        tapHomeSyncControl(confirmation.buttons["Cancel"], in: app)
+        let cancelled = try await fixture("state")
+        XCTAssertEqual(cancelled.attempts, 0)
+
+        tapHomeSyncControl(publish, in: app)
+        _ = try await fixture("race", method: "POST")
+        tapHomeSyncControl(confirmation.buttons["Publish"], in: app)
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await fixture("state")
+        XCTAssertTrue(stale.raced)
+        XCTAssertEqual(stale.attempts, 0)
+        tapHomeSyncControl(error.buttons["OK"], in: app)
+
+        _ = try await fixture("restore-and-lose-receipt", method: "POST")
+        tapHomeSyncControl(publish, in: app)
+        tapHomeSyncControl(confirmation.buttons["Publish"], in: app)
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        let accepted = try await fixture("state")
+        XCTAssertEqual(accepted.writes, 1)
+        XCTAssertTrue(accepted.lostReceipt && accepted.preserved && accepted.peerUnchanged)
+        tapHomeSyncControl(error.buttons["OK"], in: app)
+        returnToEditor()
+        tapHomeSyncControl(form.buttons["Done"], in: app)
+        openEditor()
+        openPane()
+        XCTAssertFalse(publish.exists)
+        tapHomeSyncControl(verify, in: app)
+        XCTAssertTrue(app.staticTexts["Home shelf visibility verified on Moonbase."].waitForExistence(timeout: 8), app.debugDescription)
+        let final = try await fixture("state")
+        XCTAssertEqual(final.attempts, 1)
+        XCTAssertEqual(final.writes, 1)
+        XCTAssertTrue(final.preserved && final.peerUnchanged)
+        XCTAssertEqual(final.ownerOrder, ["favoriteseries", "genres", "favoritemovies"])
+        XCTAssertEqual(final.visibility["favoritemovies"], "false")
+        XCTAssertEqual(final.visibility["favoriteseries"], "true")
+        XCTAssertEqual(final.visibility["genres"], "null")
+        XCTAssertNil(final.visibility["studios"])
+        XCTAssertFalse(verify.exists)
+        XCTAssertFalse(publish.exists)
+        returnToEditor()
+        tapHomeSyncControl(form.buttons["Done"], in: app)
+        assertHomeSyncShelfOrder(["Favorite Shows"], in: app)
+    }
+
+    @MainActor
     private func checkJellyfinHomeOrder(builtinsOnly: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_FAVORITE_HOME_ORDER_URL"],
