@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**96 of 124 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**96 of 125 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 30 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 27 | 0 | 3 | 1 |
-| iPad | 8 | 0 | 3 | 1 |
+| iPad | 8 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **96** | **2** | **19** | **7** |
+| **Total** | **96** | **3** | **19** | **7** |
 
-**Active work** covers iPhone in-player DVR edits and Seerr Request sorting. The next iPad input workflow is being audited.
+**Active work** covers iPhone in-player DVR edits, Seerr Request sorting, and iPad Search keyboard Back.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -167,6 +167,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Adaptive Appearance previews** | iPad Detail Style and Home Rows show live samples beside wide layouts or above narrow controls and keep saved selections. |
 | Complete | **Wide Guide programme preview** | The wide iPad Jellyfin Guide shows the exact airing and keeps its selection, filter and window through rotation and Details Back. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar reminder actions, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
+| In progress | **Search keyboard Back** | Let Escape close the current Jellyfin Movie Search preview or Details layer on iPad while preserving query and results. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
 | Planned | **Tablet release checkpoint** | Complete signed compact and regular size checks and integrated Jellyfin acceptance after the Apple TV user-facing gate. |
