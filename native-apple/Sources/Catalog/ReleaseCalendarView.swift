@@ -7,6 +7,14 @@ struct ReleaseCalendarView: View {
     var opensFullMonth = false
     @Environment(\.calendar) private var userCalendar
     @Environment(\.horizontalSizeClass) private var sizeClass
+    #if os(iOS)
+    @Environment(\.releaseCalendarAgendaAccounts) private var agendaAccounts
+    @Environment(\.kidsModePolicy) private var agendaKidsMode
+    @State private var agendaReminderSnapshot: (owner: ServerSession, keys: Set<String>)?
+    @State private var agendaReminderRead: UUID?
+    @State private var agendaReminderPending = false
+    @State private var showsAgendaReminderError = false
+    #endif
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
     @AppStorage(HomeLayout.storageKey) private var layoutData = Data()
     @State private var showsSettings = false
@@ -72,6 +80,17 @@ struct ReleaseCalendarView: View {
         false
         #endif
     }
+
+    #if os(iOS)
+    private var agendaReminderOwner: ServerSession? {
+        let owner = client.server.session
+        guard showsAgendaPeriods, availability.supportsReminders, preferences.offersReminders,
+              agendaAccounts?.active == owner, agendaKidsMode.allows(.calendar),
+              entries.contains(where: { $0.playableID == nil && $0.reminderKey != nil })
+        else { return nil }
+        return owner
+    }
+    #endif
 
     private var displayedDay: Date? {
         if let selectedDay { return selectedDay }
@@ -218,7 +237,16 @@ struct ReleaseCalendarView: View {
         .task(id: query) { await load() }
         .task(id: progressQuery) { await loadProgress() }
         #if os(iOS)
-        .refreshable { await load(force: true) }
+        .task(id: agendaReminderOwner) { await loadAgendaReminders() }
+        .refreshable {
+            await load(force: true)
+            await loadAgendaReminders()
+        }
+        .alert("Release Reminder", isPresented: $showsAgendaReminderError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Couldn't save the reminder")
+        }
         #endif
     }
 
@@ -408,6 +436,17 @@ struct ReleaseCalendarView: View {
         } else {
             ordinaryReleaseLink(entry, presentation: presentation, now: now)
         }
+        #elseif os(iOS)
+        if let owner = agendaReminderOwner, let snapshot = agendaReminderSnapshot, snapshot.owner == owner,
+           entry.playableID == nil, let key = entry.reminderKey {
+            HStack(spacing: 8) {
+                ordinaryReleaseLink(entry, presentation: presentation, now: now)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                agendaReminderButton(entry, key: key, isSet: snapshot.keys.contains(key))
+            }
+        } else {
+            ordinaryReleaseLink(entry, presentation: presentation, now: now)
+        }
         #else
         ordinaryReleaseLink(entry, presentation: presentation, now: now)
         #endif
@@ -422,6 +461,65 @@ struct ReleaseCalendarView: View {
         }
         .accessibilityIdentifier("calendar.release.\(entry.id)")
     }
+
+    #if os(iOS)
+    private func agendaReminderButton(_ entry: ReleaseCalendarEntry, key: String, isSet: Bool) -> some View {
+        let title = isSet ? LocalizedStringKey("Remove Reminder") : LocalizedStringKey("Remind me")
+        return Button {
+            Task { await setAgendaReminder(!isSet, entry: entry, key: key) }
+        } label: {
+            Label(title, systemImage: isSet ? "bell.fill" : "bell")
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+        }
+        .buttonStyle(.borderless)
+        .disabled(agendaReminderPending)
+        .accessibilityIdentifier("calendar.agenda.reminder.\(entry.id)")
+    }
+
+    private func loadAgendaReminders() async {
+        guard let owner = agendaReminderOwner else {
+            agendaReminderSnapshot = nil
+            return
+        }
+        guard !agendaReminderPending else { return }
+        let read = UUID()
+        agendaReminderRead = read
+        let keys = try? await client.reminderKeys()
+        guard !Task.isCancelled, agendaReminderRead == read, agendaReminderOwner == owner else { return }
+        agendaReminderSnapshot = keys.map { (owner, $0) }
+    }
+
+    private func setAgendaReminder(_ enabled: Bool, entry: ReleaseCalendarEntry, key: String) async {
+        guard let owner = agendaReminderOwner, !agendaReminderPending,
+              agendaReminderSnapshot?.owner == owner else { return }
+        let period = agendaPeriod
+        agendaReminderPending = true
+        agendaReminderRead = nil
+        defer { agendaReminderPending = false }
+        do {
+            var keys = try await client.reminderKeys()
+            let day = calendar.startOfDay(for: entry.date)
+            guard !Task.isCancelled, agendaReminderOwner == owner, agendaPeriod == period,
+                  !period.orderedDays([day], now: .now, calendar: calendar).isEmpty,
+                  visibleEntries.contains(where: { $0.id == entry.id && $0.playableID == nil && $0.reminderKey == key })
+            else { return }
+            if keys.contains(key) != enabled {
+                // A lost acknowledgement may follow an accepted change. Confirm it before presenting state.
+                try? await client.setReminder(enabled, entry: entry)
+                guard !Task.isCancelled, agendaReminderOwner == owner else { return }
+                keys = try await client.reminderKeys()
+            }
+            guard !Task.isCancelled, agendaReminderOwner == owner else { return }
+            agendaReminderSnapshot = (owner, keys)
+            showsAgendaReminderError = keys.contains(key) != enabled
+        } catch {
+            guard !Task.isCancelled, agendaReminderOwner == owner else { return }
+            agendaReminderSnapshot = nil
+            showsAgendaReminderError = true
+        }
+    }
+    #endif
 
     private func releaseDetails(_ entry: ReleaseCalendarEntry, presentation: ReleaseCalendarPresentation,
                                 close: (() -> Void)? = nil) -> some View {
@@ -798,6 +896,9 @@ struct ReleaseCalendarPlayback {
 
 extension EnvironmentValues {
     @Entry var releaseCalendarPlayback: ReleaseCalendarPlayback? = nil
+    #if os(iOS)
+    @Entry var releaseCalendarAgendaAccounts: Accounts? = nil
+    #endif
 }
 
 struct ReleaseCalendarArtworkView: View {

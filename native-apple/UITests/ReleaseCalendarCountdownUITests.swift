@@ -132,6 +132,100 @@ final class ReleaseCalendarCountdownUITests: XCTestCase {
         XCTAssertFalse(older.exists)
         XCTAssertTrue(special.exists, "The active release filter survives one Details round trip.")
     }
+
+    @MainActor
+    func testAgendaBellsConfirmExactMovieAndEpisodeRemindersWithoutOpeningDetails() throws {
+        guard let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_AGENDA_REMINDERS_URL"],
+              URL(string: address)?.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the loopback Jellyfin Calendar Agenda reminders fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO",
+                               "-calendarDisplay", "agenda", "-calendarScope", "everything",
+                               "-calendarSpoilerSafe", "NO", "-calendarIncludeUnmonitored", "NO"]
+        app.launch()
+
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func expectLabel(_ label: String, on button: XCUIElement) {
+            let result = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == YES AND label == %@", label),
+                                                   object: button)
+            XCTAssertEqual(XCTWaiter.wait(for: [result], timeout: 8), .completed, app.debugDescription)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address),
+                               (app.textFields["login.username"], "viewer")] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        let libraries = app.tabBars.buttons["Libraries"]
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        let savePassword = app.sheets["Save Password?"].buttons["Not Now"]
+        if savePassword.waitForExistence(timeout: 3) { savePassword.tap() }
+        libraries.tap()
+        let calendar = app.buttons["Release Calendar"]
+        XCTAssertTrue(calendar.waitForExistence(timeout: 12), app.debugDescription)
+        calendar.tap()
+
+        func bell(_ id: String) -> XCUIElement { app.buttons["calendar.agenda.reminder.\(id)"].firstMatch }
+        func row(_ id: String) -> XCUIElement { app.buttons["calendar.release.\(id)"].firstMatch }
+        let episode = bell("sonarr:71")
+        let movie = bell("radarr:72:digital")
+        let recent = bell("sonarr:73")
+        expectLabel("Remind me", on: episode)
+        expectLabel("Remove Reminder", on: movie)
+        XCTAssertTrue(row("sonarr:78").exists && row("sonarr:79").exists, app.debugDescription)
+        XCTAssertFalse(bell("sonarr:78").exists, "An episode already playable in Jellyfin has no inline reminder.")
+        XCTAssertFalse(bell("sonarr:79").exists, "An episode missing its exact reminder key has no inline reminder.")
+
+        tap(episode)
+        expectLabel("Remove Reminder", on: episode)
+        XCTAssertTrue(app.navigationBars["Release Calendar"].exists)
+        XCTAssertFalse(app.alerts["Release Reminder"].exists, "The accepted Episode state was confirmed after the interrupted response.")
+        expectLabel("Remove Reminder", on: movie)
+
+        tap(row("sonarr:71"))
+        let detail = app.navigationBars["Agenda Reminder Episode"]
+        XCTAssertTrue(detail.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.buttons["Remove Reminder"].waitForExistence(timeout: 8), app.debugDescription)
+        detail.buttons.firstMatch.tap()
+        expectLabel("Remove Reminder", on: episode)
+
+        tap(movie)
+        expectLabel("Remind me", on: movie)
+        XCTAssertTrue(app.navigationBars["Release Calendar"].exists)
+        expectLabel("Remove Reminder", on: episode)
+
+        tap(app.buttons["Recently aired"])
+        expectLabel("Remind me", on: recent)
+        tap(recent)
+        let failure = app.alerts["Release Reminder"]
+        XCTAssertTrue(failure.waitForExistence(timeout: 8), app.debugDescription)
+        failure.buttons["OK"].tap()
+        expectLabel("Remind me", on: recent)
+
+        tap(app.buttons["calendar.options"])
+        tap(app.buttons["Calendar Settings"])
+        let settings = app.navigationBars["Calendar Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        let toggle = app.switches["calendar.preferences.reminders"].firstMatch
+        for _ in 0..<5 where !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.isHittable, app.debugDescription)
+        XCTAssertEqual(toggle.value as? String, "1")
+        let control = toggle.switches.firstMatch
+        tap(control.exists ? control : toggle)
+        XCTAssertEqual(toggle.value as? String, "0")
+        settings.buttons["Done"].tap()
+        XCTAssertTrue(row("sonarr:73").waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(recent.waitForNonExistence(timeout: 8))
+    }
+
 }
 #elseif os(tvOS)
 final class ReleaseCalendarCountdownUITests: XCTestCase {

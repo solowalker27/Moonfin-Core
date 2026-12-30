@@ -283,6 +283,9 @@ struct MoonfinLibraryShell: View {
             ))
             .environment(\.kidsModePolicy, kidsModePolicy)
             .environment(\.releaseCalendarPlayback, releaseCalendarPlayback)
+            #if os(iOS)
+            .environment(\.releaseCalendarAgendaAccounts, accounts)
+            #endif
             .onChange(of: kidsModePolicy.enabled) { _, enabled in
                 initialRestoredJellyfinTitle = nil
                 initialFederatedItem = nil

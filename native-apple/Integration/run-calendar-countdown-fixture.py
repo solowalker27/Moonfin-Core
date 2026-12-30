@@ -4,7 +4,8 @@
 from datetime import date, datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from threading import Lock
+from urllib.parse import parse_qs, unquote, urlsplit
 import argparse
 import json
 
@@ -25,7 +26,11 @@ EPISODES = [
 FILMS = []
 PROGRESS = []
 AGENDA = False
+REMINDERS = False
 TRACE = None
+REMINDER_PATH = "/Moonfin/Calendar/Reminders"
+REMINDER_KEYS = {"viewer": {"movie:72"}, "peer": {"episode:1071:2:3"}}
+REMINDER_LOCK = Lock()
 
 
 
@@ -73,7 +78,83 @@ def verify_agenda_requests(path, expect_month_grid=False):
     print("Mode changes and Details Back reused that range. No provider mutation or playback requests.")
 
 
+def verify_agenda_reminders(path):
+    events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    actions = [event for event in events if "reminder" in event]
+    mutations = [(event["method"], event["reminder"]) for event in actions if event["method"] != "GET"]
+    expected = [("POST", {"owner": "viewer", "key": "episode:1071:2:3", "status": 503}),
+                ("DELETE", {"owner": "viewer", "key": "movie:72", "status": 204}),
+                ("POST", {"owner": "viewer", "key": "episode:1073:2:3", "status": 403})]
+    if mutations != expected:
+        raise ValueError(f"Unexpected reminder mutation receipts: {mutations}")
+    viewer_actions = [event for event in actions if event["reminder"]["owner"] == "viewer"]
+    expected_keys = [["movie:72"], ["episode:1071:2:3", "movie:72"], ["episode:1071:2:3"], ["episode:1071:2:3"]]
+    writes = [index for index, event in enumerate(viewer_actions) if event["method"] != "GET"]
+    for index, before, after in zip(writes, expected_keys, expected_keys[1:]):
+        earlier, later = viewer_actions[index - 1:index], viewer_actions[index + 1:index + 2]
+        if not earlier or earlier[0]["method"] != "GET" or not later or later[0]["method"] != "GET":
+            raise ValueError("Each write requires a separate viewer read before and after it.")
+        if earlier[0]["reminder"]["keys"] != before or later[0]["reminder"]["keys"] != after:
+            raise ValueError(f"Incorrect write verification: {earlier[0]['reminder']} → {later[0]['reminder']}")
+    final_keys = {"viewer": ["episode:1071:2:3"], "peer": ["episode:1071:2:3"]}
+    for viewer, keys in final_keys.items():
+        reads = [event["reminder"]["keys"] for event in actions
+                 if event["method"] == "GET" and event["reminder"]["owner"] == viewer]
+        if not reads or reads[-1] != keys:
+            raise ValueError(f"Incorrect final readback for fixture {viewer}: {reads}")
+    if any("PlaybackInfo" in event["path"] or event["path"].startswith("/Sessions/Playing") for event in events):
+        raise ValueError("Agenda reminder controls must not start playback.")
+    if any(event["method"] != "GET" and not (
+        "reminder" in event or event["path"] == "/Users/AuthenticateByName"
+    ) for event in events):
+        raise ValueError("Agenda reminder controls must leave unrelated provider state untouched.")
+    print("One accepted Episode create despite an interrupted response, one accepted Film removal, and one refused recent Episode create.")
+    print("Every write used the active viewer. Final viewer and peer reminders were read back, with no playback requests.")
+
+
 class Fixture(BaseHTTPRequestHandler):
+    reminder = None
+
+    def reminder_owner(self):
+        auth = self.headers.get("Authorization", "")
+        return next((name for name, token in (("viewer", "fixture-token"), ("peer", "fixture-peer-token"))
+                     if f'Token="{token}"' in auth), None)
+
+    def reminder_response(self, path):
+        owner = self.reminder_owner()
+        if owner is None:
+            self.send({}, 401)
+            return
+        with REMINDER_LOCK:
+            keys = REMINDER_KEYS[owner]
+            if self.command == "GET" and path == REMINDER_PATH:
+                self.reminder = {"owner": owner, "keys": sorted(keys)}
+                self.send({"Reminders": [{"Key": key} for key in sorted(keys)]})
+                return
+            key, status = None, 403
+            if self.command == "POST" and path == REMINDER_PATH:
+                payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if payload.get("kind") == "episode":
+                    key = "episode:{tvdbId}:{seasonNumber}:{episodeNumber}".format(**payload)
+                if owner == "viewer" and payload == {"kind": "episode", "title": "Agenda Reminder Episode",
+                    "subtitle": "Exact Reminder Episode", "seasonNumber": 2, "episodeNumber": 3, "tvdbId": 1071}:
+                    keys.add(key)
+                    status = 503  # The accepted write lost a usable acknowledgement.
+            elif self.command == "DELETE" and path.startswith(REMINDER_PATH + "/"):
+                key = unquote(path.removeprefix(REMINDER_PATH + "/"))
+                if owner == "viewer" and key == "movie:72" and key in keys:
+                    keys.remove(key)
+                    status = 204
+            self.reminder = {"owner": owner, "key": key, "status": status}
+            self.send({}, status)
+
+    def do_DELETE(self):
+        path = urlsplit(self.path).path
+        if REMINDERS and path.startswith(REMINDER_PATH + "/"):
+            self.reminder_response(path)
+        else:
+            self.send({}, 404)
+
     def log_request(self, code="-", size="-"):
         url = urlsplit(self.path)
         self.record(url.path, parse_qs(url.query))
@@ -83,6 +164,8 @@ class Fixture(BaseHTTPRequestHandler):
         if TRACE is not None:
             event = {"method": self.command, "path": path, "query": query or {},
                      "viewer": 'Token="fixture-token"' in self.headers.get("Authorization", "")}
+            if self.reminder is not None:
+                event["reminder"] = self.reminder
             with TRACE.open("a", encoding="utf-8") as output:
                 output.write(json.dumps(event, sort_keys=True) + "\n")
 
@@ -96,6 +179,9 @@ class Fixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        if REMINDERS and path == REMINDER_PATH:
+            self.reminder_response(path)
+            return
         if path == "/Users/AuthenticateByName":
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if body == {"Username": "viewer", "Pw": ""}:
@@ -108,6 +194,9 @@ class Fixture(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         path = url.path
+        if REMINDERS and path == REMINDER_PATH:
+            self.reminder_response(path)
+            return
         if path == "/System/Info/Public":
             self.send({"ServerName": "Countdown Fixture"})
             return
@@ -120,7 +209,8 @@ class Fixture(BaseHTTPRequestHandler):
         if path == "/Moonfin/Ping":
             days_back, days_ahead = (40, 43) if AGENDA else (7, 15)
             self.send({"installed": True, "calendarAvailable": True,
-                       "calendarDaysBack": days_back, "calendarDaysAhead": days_ahead})
+                       "calendarDaysBack": days_back, "calendarDaysAhead": days_ahead,
+                       "calendarReminders": REMINDERS})
         elif path == "/Moonfin/Seerr/Sonarr/Calendar":
             self.send(EPISODES)
         elif path == "/Moonfin/Seerr/Radarr/Calendar":
@@ -143,6 +233,8 @@ if __name__ == "__main__":
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--home-see-all", action="store_true", help="Populate both Upcoming shelves for Home card tests.")
     modes.add_argument("--agenda", action="store_true", help="Populate both Agenda periods across calendar months.")
+    modes.add_argument("--agenda-reminders", action="store_true", help="Serve owned inline Calendar reminder state.")
+    modes.add_argument("--verify-agenda-reminders", type=Path, help="Verify the signed Agenda reminder request trace.")
     modes.add_argument("--verify-agenda-trace", type=Path, help="Verify a captured Agenda scenario request trace.")
     parser.add_argument("--trace", type=Path, help="Record sanitized fixture requests.")
     parser.add_argument("--expect-month-grid", action="store_true",
@@ -151,12 +243,15 @@ if __name__ == "__main__":
     if options.verify_agenda_trace:
         verify_agenda_requests(options.verify_agenda_trace, expect_month_grid=options.expect_month_grid)
         raise SystemExit(0)
+    if options.verify_agenda_reminders:
+        verify_agenda_reminders(options.verify_agenda_reminders)
+        raise SystemExit(0)
     TRACE = options.trace
     variable = "MOONFIN_CALENDAR_COUNTDOWN_FIXTURE_URL"
     if options.home_see_all:
         FILMS = [{"id": 51, "tmdbId": 151, "title": "Midweek Movie", "digitalRelease": airing(2)}]
         variable = "MOONFIN_CALENDAR_HOME_CARDS_FIXTURE_URL"
-    if options.agenda:
+    if options.agenda or options.agenda_reminders:
         AGENDA = True
         EPISODES = [
             agenda_episode(71, "Today Agenda Series", "Today Agenda Episode", 0),
@@ -169,6 +264,16 @@ if __name__ == "__main__":
         FILMS = [{"id": 72, "tmdbId": 72, "title": "Later Agenda Movie",
                   "digitalRelease": (LOCAL_TODAY + timedelta(days=34)).isoformat()}]
         variable = "MOONFIN_CALENDAR_AGENDA_FIXTURE_URL"
+    if options.agenda_reminders:
+        REMINDERS = True
+        ready = agenda_episode(78, "Agenda Ready Episode", "Playable episode", 0)
+        ready["moonfinEpisodeId"] = "agenda-playable"
+        unkeyed = agenda_episode(79, "Agenda Unknown Episode", "No stable episode identity", 0)
+        del unkeyed["series"]["tvdbId"]
+        EPISODES = [agenda_episode(71, "Agenda Reminder Episode", "Exact Reminder Episode", 0),
+                    agenda_episode(73, "Agenda Refused Episode", "Refused recent reminder", -1), ready, unkeyed]
+        FILMS = [{"id": 72, "tmdbId": 72, "title": "Agenda Reminder Movie", "digitalRelease": LOCAL_TODAY.isoformat()}]
+        variable = "MOONFIN_CALENDAR_AGENDA_REMINDERS_URL"
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"{variable}=http://127.0.0.1:{server.server_address[1]}", flush=True)
         server.serve_forever()
