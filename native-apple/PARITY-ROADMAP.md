@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**55 of 85 work packages complete. 30 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**56 of 85 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 9 | 1 | 3 | 2 |
+| iPhone and shared playback | 10 | 0 | 3 | 2 |
 | iPhone and shared catalog | 17 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 19 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **55** | **3** | **20** | **7** |
+| **Total** | **56** | **2** | **20** | **7** |
 
-**Active work** covers iPhone WebVTT pre-play and Home unwatched counts, and Apple TV album Repeat.
+**Active work** covers iPhone Home unwatched counts and Apple TV album Repeat.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -41,7 +41,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Eligible episode and quality handoffs** | Exact audio and caption choices across covered Direct Play and HLS paths, including eligible manual PGS carry and safe fallback for ambiguous tracks. |
 | Complete | **Guide and recording workflows** | Channel favorites, Guide preview and Watch Live, one-time and series scheduling, and exact saved recording Details and playback. |
 | Complete | **Download and offline foundations** | Original and preset transfers, Smart Downloads, followed series, saved-file management, text and eligible PGS playback, and offline progress sync. |
-| In progress | **WebVTT pre-play** | Start compatible Jellyfin MP4 movies with the selected external WebVTT track and preserve the original EDL position. |
+| Complete | **WebVTT pre-play** | Eligible iPhone Jellyfin MP4 movies Direct Play with an external WebVTT track selected in Details, Automatic audio and the original EDL clock. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence gaps, complete supported Timeline routes, and cover user reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
@@ -181,6 +181,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
 - Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
+- Compatible iPhone Jellyfin MP4 movies Direct Play with the external WebVTT caption selected in Details.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
