@@ -2889,12 +2889,12 @@ final class NativePlayerSession {
         }
         #if os(iOS) || os(tvOS)
         if let selection = request.trackSelection {
-            let sidecar = selection.nativeJellyfinMovieSidecar
+            let sidecar = selection.nativeJellyfinMovieSidecar ?? request.nativeJellyfinEpisodeWebVTT
             let embedded = selection.nativeJellyfinMovieEmbeddedText
             let audio = selection.nativeJellyfinMovieAudio
             if selection.prefersNativeJellyfinMovieSubtitleOff || sidecar != nil || embedded != nil || audio != nil {
-                return try await prepareJellyfinNativeMovieTracks(selection, sidecar: sidecar, embedded: embedded,
-                                                                  audio: audio, using: server, attempt: attempt)
+                return try await prepareJellyfinNativeSelectedTracks(selection, sidecar: sidecar, embedded: embedded,
+                                                                     audio: audio, using: server, attempt: attempt)
             }
         }
         #endif
@@ -2920,7 +2920,7 @@ final class NativePlayerSession {
     }
 
     #if os(iOS) || os(tvOS)
-    private func prepareJellyfinNativeMovieTracks(
+    private func prepareJellyfinNativeSelectedTracks(
         _ selection: PlaybackTrackSelection, sidecar: PlaybackSubtitleTrack?, embedded: JellyfinMovieEmbeddedText?,
         audio: JellyfinMovieNativeAudio?, using server: PlaybackServer, attempt: Int
     ) async throws -> (stream: PlaybackServer.Stream, item: PreparedItem)? {
@@ -2929,8 +2929,9 @@ final class NativePlayerSession {
         #endif
         let allowsAlternateTracks = selection.hasNativeAlternateJellyfinMovieTracks(parentID: request.itemID,
                                                                                       sourceID: request.mediaSourceID)
+        let usesEpisodeWebVTT = request.nativeJellyfinEpisodeWebVTT.map { $0 == sidecar } == true
         guard request.serverKind == .jellyfin,
-              request.isMovie, !request.isEpisode, !request.isAudio, !request.isLive, !startsPaused,
+              (request.isMovie && !request.isEpisode) || usesEpisodeWebVTT, !request.isAudio, !request.isLive, !startsPaused,
               request.localURL == nil, request.activeRecording == nil, request.cinemaPreroll == nil,
               !request.userID.isEmpty, !request.accessToken.isEmpty, !request.authorization.isEmpty,
               (selection.audioIndex == nil && (selection.subtitles == .off || sidecar != nil || embedded != nil)) || audio != nil,
@@ -2957,7 +2958,9 @@ final class NativePlayerSession {
                 let client = PlaybackSubtitleClient(baseURL: server.baseURL, authorization: request.authorization,
                                                    itemID: request.itemID, mediaSourceID: resolvedSource)
                 do {
-                    return (track.id, try await client.loadExactText(trackID: track.id))
+                    let cues = try await client.loadExactText(trackID: track.id)
+                    guard !usesEpisodeWebVTT || !cues.isEmpty else { throw JellyfinMovieTrackFailure.subtitleUnavailable }
+                    return (track.id, cues)
                 } catch {
                     try Task.checkCancellation()
                     throw JellyfinMovieTrackFailure.subtitleUnavailable
@@ -3510,6 +3513,10 @@ final class NativePlayerSession {
                 if let sidecar = prepared.jellyfinNativeMovieSidecar {
                     selectedExternalSubtitle = sidecar.trackID
                     setExternalSubtitle(sidecar.cues)
+                    if let track = request.nativeJellyfinEpisodeWebVTT, track.id == sidecar.trackID,
+                       jellyfinDirectEpisodeWebVTTScope(for: track, in: stream) != nil {
+                        verifiedJellyfinDirectEpisodeWebVTT = track
+                    }
                 } else if let externalSubRip, let sidecar = request.trackSelection?.jellyfinExternalSubRip,
                           let identity = sidecar.episodeIdentity {
                     selectedExternalSubtitle = sidecar.id

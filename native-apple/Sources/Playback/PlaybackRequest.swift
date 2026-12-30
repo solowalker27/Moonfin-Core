@@ -41,6 +41,7 @@ struct PlaybackRequest: Identifiable {
     #endif
     var jellyfinSeriesPrimarySubtitleStartup: JellyfinSeriesPrimarySubtitleChoices.Startup?
     var jellyfinSeriesAudioStartup: JellyfinSeriesAudioChoices.Startup?
+
     var unpauseRewind: PlaybackRewindInterval = .disabled
     var cinemaPreroll: CinemaPreroll? = nil
     var trackSelection: PlaybackTrackSelection? = nil
@@ -71,6 +72,22 @@ struct PlaybackRequest: Identifiable {
 }
 
 extension PlaybackRequest {
+    var nativeJellyfinEpisodeWebVTT: PlaybackSubtitleTrack? {
+        #if os(iOS)
+        guard serverKind == .jellyfin, isEpisode, !isMovie, !isAudio, !isLive, serverURL != nil,
+              localURL == nil, activeRecording == nil, cinemaPreroll == nil, jellyfinSeriesAudioStartup == nil,
+              episodeContext?.seriesID.isEmpty == false, !itemID.isEmpty, !userID.isEmpty,
+              accountID?.isEmpty == false, !accessToken.isEmpty, !authorization.isEmpty, let selection = trackSelection,
+              selection.audioIndex == nil, let sourceID = selection.sourceID, sourceID == mediaSourceID,
+              sourceID.caseInsensitiveCompare(itemID) == .orderedSame,
+              let track = selection.jellyfinEpisodeWebVTT, track.isJellyfinExternalWebVTT,
+              selection.subtitles == .track(track.id) else { return nil }
+        return track
+        #else
+        return nil
+        #endif
+    }
+
     func matchesServerSession(_ session: ServerSession) -> Bool {
         serverKind == session.kind && serverURL == session.baseURL && accountID == session.accountID
             && userID == session.userID && deviceID == session.deviceID

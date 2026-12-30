@@ -38,6 +38,8 @@ TV_SRT_UI = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockJellyfin
 SRT_MOVIES = (*MOVIES, {"title": "East Signal Test Feature", "codec": "h264", "encoder": "libx264", "start": 12})
 SRT_CUE = "Original French signal"
 WEBVTT_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneMovieDetailsWebVTTUsesExactSource"
+EPISODE_WEBVTT_UI = "MoonfinNativeUITests/PlaybackInformationUITests/testStockJellyfinIPhoneEpisodeDetailsWebVTTUsesExactSource"
+WEBVTT_SERIES = "Signal Test Episodes"
 EMBEDDED_MOVIES = (*MOVIES, {"title": "East Signal Test Feature", "codec": "h264", "encoder": "libx264", "start": 12,
                             "ambiguous": True})
 EMBEDDED_CUE = "French mission dialogue"
@@ -184,17 +186,23 @@ def write_aac_movie(root, movie, output):
     captions.unlink()
 
 
-def write_movies(root, forced, external_subrip=False, embedded_text=False, embedded_audio=False, combined_text=False):
-    media = root / "media"
+def media_destination(root, title, episode_number=None):
+    if episode_number is None:
+        stem = f"{title} (2025)"
+        return root / "media" / stem, stem
+    return root / "media" / WEBVTT_SERIES / "Season 01", f"{WEBVTT_SERIES} S01E{episode_number:02}"
+
+
+def write_movies(root, forced, external_subrip=False, embedded_text=False, embedded_audio=False, combined_text=False,
+                 episode_webvtt=False):
     movies = AAC_TEXT_MOVIES if combined_text else (
         EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
     )
-    for movie in movies:
-        folder = media / f"{movie['title']} (2025)"
-        (folder / "edl").mkdir(parents=True)
+    for number, movie in enumerate(movies, 1):
+        folder, stem = media_destination(root, movie["title"], number if episode_webvtt else None)
+        (folder / "edl").mkdir(parents=True, exist_ok=episode_webvtt)
         plain = root / "plain.mp4"
         captions = root / "embedded.srt"
-        stem = folder.name
         output = folder / f"{stem}.mp4"
         if not embedded_audio:
             DIAGNOSTICS["write_movie"](plain, movie["encoder"], "640x360", duration=42, color="navy", dual_audio=True)
@@ -216,7 +224,14 @@ def write_movies(root, forced, external_subrip=False, embedded_text=False, embed
             captions.unlink()
             (folder / f"{stem}.de.srt").write_text("1\n00:00:03,000 --> 00:00:35,000\nExternal decoy cue\n")
         plain.unlink(missing_ok=True)
-        (folder / f"{stem}.nfo").write_text(f"<movie><title>{movie['title']}</title><year>2025</year></movie>\n")
+        if episode_webvtt:
+            if number == 1:
+                (folder.parent / "tvshow.nfo").write_text(f"<tvshow><title>{WEBVTT_SERIES}</title><year>2025</year></tvshow>\n")
+            metadata = (f"<episodedetails><title>{movie['title']}</title><season>1</season><episode>{number}</episode>"
+                        f"<aired>2025-01-{number:02}</aired></episodedetails>\n")
+        else:
+            metadata = f"<movie><title>{movie['title']}</title><year>2025</year></movie>\n"
+        (folder / f"{stem}.nfo").write_text(metadata)
         if external_subrip or (combined_text and movie["text"] == "subrip"):
             if combined_text:
                 (folder / f"{stem}.de.srt").write_text("1\n00:00:03,000 --> 00:00:35,000\nExternal decoy cue\n")
@@ -224,14 +239,15 @@ def write_movies(root, forced, external_subrip=False, embedded_text=False, embed
         (folder / "edl" / f"{stem}.edl").write_text(f"0 {movie['start']} 0\n")
 
 
-def prepare(address, forced, external_subrip=False, embedded_text=False, embedded_audio=False, combined_text=False):
+def prepare(address, forced, external_subrip=False, embedded_text=False, embedded_audio=False, combined_text=False,
+            episode_webvtt=False):
     movies = AAC_TEXT_MOVIES if combined_text else (
         EMBEDDED_MOVIES if embedded_text or embedded_audio else SRT_MOVIES if external_subrip else MOVIES
     )
     admin = DVR["Jellyfin"](address)
     DVR["initialize_server"](admin, secrets.token_urlsafe(18))
     assert admin.request("/System/Info/Public")["Version"].startswith("12.4")
-    admin.add_library(LIBRARY, "movies", "/media")
+    admin.add_library(LIBRARY, "tvshows" if episode_webvtt else "movies", "/media")
     password = secrets.token_urlsafe(18)
     admin.request("/Users/New", "POST", {"Name": VIEWER, "Password": password})
     viewer = DVR["Jellyfin"](address)
@@ -242,7 +258,8 @@ def prepare(address, forced, external_subrip=False, embedded_text=False, embedde
     user_id = user["Id"]
     sleep(2)
     admin.request("/Library/Refresh", "POST")
-    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources"})
+    item_type = "Episode" if episode_webvtt else "Movie"
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": item_type, "Fields": "MediaSources"})
     for _ in range(45):
         items = viewer.request(f"/Users/{user_id}/Items?{query}")["Items"]
         by_title = {row["Name"]: row for row in items if len(row.get("MediaSources", [])) == 1}
@@ -250,7 +267,7 @@ def prepare(address, forced, external_subrip=False, embedded_text=False, embedde
             break
         sleep(1)
     else:
-        raise RuntimeError("The ordinary viewer did not receive both stock Movies.")
+        raise RuntimeError(f"The ordinary viewer did not receive the exact stock {item_type} fixtures.")
     candidates = []
     for movie in movies:
         item = by_title[movie["title"]]
@@ -328,24 +345,28 @@ def webvtt_cue(title):
     return f"{title.split()[0]} WebVTT selected cue"
 
 
-def write_movie_webvtt(root):
-    for movie in SRT_MOVIES:
-        folder = root / "media" / f"{movie['title']} (2025)"
-        (folder / f"{folder.name}.fr.vtt").write_text(
+def write_movie_webvtt(root, episode_webvtt=False):
+    for number, movie in enumerate(SRT_MOVIES, 1):
+        folder, stem = media_destination(root, movie["title"], number if episode_webvtt else None)
+        (folder / f"{stem}.fr.vtt").write_text(
             f"WEBVTT\n\n00:03.000 --> 00:36.000\n{webvtt_cue(movie['title'])}\n"
         )
 
 
-def prepare_movie_webvtt(address, viewer_id, password, candidates):
+def prepare_movie_webvtt(address, viewer_id, password, candidates, episode_webvtt=False):
     viewer = DVR["Jellyfin"](address)
     login = viewer.request("/Users/AuthenticateByName", "POST", {"Username": VIEWER, "Pw": password})
     assert login["User"]["Id"] == viewer_id and not login["User"]["Policy"]["IsAdministrator"]
     viewer.authorization += ', Token="' + login["AccessToken"] + '"'
     verified = []
+    series_ids = set()
     for movie in candidates:
         item = viewer.request(f"/Users/{viewer_id}/Items/{movie['item']}?Fields=MediaSources")
         source, = item["MediaSources"]
-        assert item["Type"] == "Movie" and source["Container"] == "mp4"
+        assert item["Type"] == ("Episode" if episode_webvtt else "Movie") and source["Container"] == "mp4"
+        if episode_webvtt:
+            assert item["SeriesId"] and item["SeriesName"] == WEBVTT_SERIES
+            series_ids.add(item["SeriesId"])
         assert item["Id"].casefold() == movie["item"].casefold() == source["Id"].casefold() == movie["source"].casefold()
         subtitle, = [track for track in source["MediaStreams"] if track["Type"] == "Subtitle"
                     and track["IsExternal"] is True and track["Codec"] in {"vtt", "webvtt"}
@@ -364,6 +385,8 @@ def prepare_movie_webvtt(address, viewer_id, password, candidates):
         automatic_audio, = [track for track in source["MediaStreams"] if track["Type"] == "Audio" and track["IsDefault"]]
         verified.append(dict(movie, track=subtitle["Index"], captionName=subtitle["DisplayTitle"], cue=expected,
                              automaticAudioIndex=automatic_audio["Index"]))
+    if episode_webvtt:
+        assert len(series_ids) == 1
     print("Verified each exact canonical MP4 WebVTT sidecar and its original cue time beside the same-language SubRip.", flush=True)
     return verified
 
@@ -400,6 +423,8 @@ def main():
     parser.add_argument("--external-subrip", action="store_true", help="Verify exact external SubRip startup and redirect refusal.")
     parser.add_argument("--external-webvtt", action="store_true",
                         help="Verify canonical iPhone WebVTT startup, exact fallback, and redirect refusal.")
+    parser.add_argument("--episode-webvtt", action="store_true",
+                        help="Verify the matching canonical iPhone Episode with an explicitly selected external WebVTT.")
     parser.add_argument("--embedded-text", action="store_true", help="Verify embedded MOV_TEXT startup and exact fallbacks.")
     parser.add_argument("--embedded-aac", action="store_true", help="Verify explicit AAC startup and exact fallbacks.")
     parser.add_argument("--aac-text", action="store_true",
@@ -411,23 +436,25 @@ def main():
     parser.add_argument("--fallback-only", action="store_true",
                         help="Check only the incompatible Movie’s exact server fallback.")
     args = parser.parse_args()
-    if sum((args.embedded_text, args.embedded_aac, args.external_subrip, args.external_webvtt)) > 1:
+    if sum((args.embedded_text, args.embedded_aac, args.external_subrip, args.external_webvtt, args.episode_webvtt)) > 1:
         parser.error("Choose one track fixture per run")
     if args.aac_subtitles_off and (not args.embedded_aac or args.fallback_only):
         parser.error("--aac-subtitles-off requires the embedded AAC fixture and its combined selectors")
     if args.aac_text and (not args.embedded_aac or args.aac_subtitles_off or args.fallback_only):
         parser.error("--aac-text requires the embedded AAC fixture and its two caption formats")
-    if args.external_webvtt and (args.apple_tv or args.fallback_only):
-        parser.error("--external-webvtt runs one complete canonical iPhone workflow")
+    webvtt = args.external_webvtt or args.episode_webvtt
+    if webvtt and (args.apple_tv or args.fallback_only):
+        parser.error("The external WebVTT modes run one complete canonical iPhone workflow")
     if args.result_bundle.exists():
         parser.error("--result-bundle must be fresh")
     with TemporaryDirectory(prefix="moonfin-stock-movie-subtitles-off-") as temp:
         root = Path(temp)
-        writes_sidecars = args.external_subrip or args.external_webvtt
+        writes_sidecars = args.external_subrip or webvtt
         write_movies(root, forced=args.apple_tv or writes_sidecars or args.embedded_aac, external_subrip=writes_sidecars,
-                     embedded_text=args.embedded_text, embedded_audio=args.embedded_aac, combined_text=args.aac_text)
-        if args.external_webvtt:
-            write_movie_webvtt(root)
+                     embedded_text=args.embedded_text, embedded_audio=args.embedded_aac, combined_text=args.aac_text,
+                     episode_webvtt=args.episode_webvtt)
+        if webvtt:
+            write_movie_webvtt(root, episode_webvtt=args.episode_webvtt)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
         container = subprocess.check_output([
@@ -442,9 +469,10 @@ def main():
             viewer, password, library, candidates = prepare(
                 address, forced=args.apple_tv or writes_sidecars or args.embedded_aac, external_subrip=writes_sidecars,
                 embedded_text=args.embedded_text, embedded_audio=args.embedded_aac, combined_text=args.aac_text,
+                episode_webvtt=args.episode_webvtt,
             )
-            if args.external_webvtt:
-                candidates = prepare_movie_webvtt(address, viewer, password, candidates)
+            if webvtt:
+                candidates = prepare_movie_webvtt(address, viewer, password, candidates, episode_webvtt=args.episode_webvtt)
             with ThreadingHTTPServer(("127.0.0.1", 0), NativeMovieRelay) as relay:
                 relay.upstream = urlsplit(address)
                 relay.viewer_id = viewer
@@ -459,8 +487,8 @@ def main():
                 relay.records_subtitle_route = writes_sidecars or args.embedded_text or args.embedded_aac
                 relay.embedded_text = args.embedded_text
                 relay.embedded_audio = args.embedded_aac
-                relay.records_webvtt = args.external_webvtt
-                if args.external_webvtt:
+                relay.records_webvtt = webvtt
+                if webvtt:
                     relay.webvtt_movies = {movie["item"] for movie in candidates}
                 if writes_sidecars:
                     relay.refused_subtitle = candidates[2]
@@ -510,9 +538,10 @@ def main():
                     if args.apple_tv:
                         tests = (TV_SEED, *tests)
                     tests += tuple(f"{ui}{case}" for case in cases)
-                elif args.external_webvtt:
-                    env["TEST_RUNNER_MOONFIN_IPHONE_MOVIE_EXTERNAL_WEBVTT"] = json.dumps(candidates)
-                    tests = (WEBVTT_UI,)
+                elif webvtt:
+                    item_type = "EPISODE" if args.episode_webvtt else "MOVIE"
+                    env[f"TEST_RUNNER_MOONFIN_IPHONE_{item_type}_EXTERNAL_WEBVTT"] = json.dumps(candidates)
+                    tests = (EPISODE_WEBVTT_UI if args.episode_webvtt else WEBVTT_UI,)
                 elif args.external_subrip:
                     platform = "TV" if args.apple_tv else "IPHONE"
                     env[f"TEST_RUNNER_MOONFIN_{platform}_MOVIE_EXTERNAL_SUBRIP"] = json.dumps(candidates)

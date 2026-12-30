@@ -1798,6 +1798,19 @@ struct MediaDetailView: View {
                         break
                     }
                 }
+                #if os(iOS)
+                if current.type == "Episode", let context = primarySeriesSubtitleContext,
+                   explicitPrimarySubtitleScope == context.source, context.source.sourceID == choices.sourceID,
+                   context.source.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,
+                   details.container == "MP4", trackSelection.audioIndex == nil, choices.audioIndex == nil,
+                   selected.jellyfinSeriesAudioStartup == nil,
+                   case .track(let index) = choices.subtitles, let sources = current.mediaSources, sources.count == 1,
+                   let source = sources.first, source.id == context.source.sourceID,
+                   details.tracks.filter({ $0.id == index }).count == 1,
+                   let tracks = source.subtitleStreams?.tracks.filter({ $0.id == index }), tracks.count == 1 {
+                    choices.jellyfinEpisodeWebVTT = tracks.first.flatMap { $0.isJellyfinExternalWebVTT ? $0 : nil }
+                }
+                #endif
                 #if os(iOS) || os(tvOS)
                 if current.type == "Movie", let scope = preplaySubtitleScope, scope.sourceID == choices.sourceID,
                    scope.sourceID.caseInsensitiveCompare(current.id) == .orderedSame,

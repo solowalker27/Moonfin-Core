@@ -12993,32 +12993,40 @@ final class PlaybackInformationUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinIPhoneMovieDetailsSubRipKeepsExactDirectPlay() async throws {
-        try await verifyStockJellyfinIPhoneMovieDetailsSubRip(.direct)
+        try await verifyStockJellyfinIPhoneDetailsSidecar(.direct)
     }
 
     @MainActor
     func testStockJellyfinIPhoneMovieDetailsSubRipUsesExactFallback() async throws {
-        try await verifyStockJellyfinIPhoneMovieDetailsSubRip(.incompatible)
+        try await verifyStockJellyfinIPhoneDetailsSidecar(.incompatible)
     }
 
     @MainActor
     func testStockJellyfinIPhoneMovieDetailsSubRipRefusesRedirect() async throws {
-        try await verifyStockJellyfinIPhoneMovieDetailsSubRip(.redirect)
+        try await verifyStockJellyfinIPhoneDetailsSidecar(.redirect)
     }
 
     @MainActor
     func testStockJellyfinIPhoneMovieDetailsWebVTTUsesExactSource() async throws {
         let failurePathsOnly = ProcessInfo.processInfo.environment["MOONFIN_IPHONE_MOVIE_WEBVTT_FAILURE_PATHS"] == "1"
-        let modes: [MovieSidecarMode] = failurePathsOnly ? [.incompatible, .redirect] : MovieSidecarMode.allCases
+        let modes: [DetailsSidecarMode] = failurePathsOnly ? [.incompatible, .redirect] : DetailsSidecarMode.allCases
         for mode in modes {
-            try await verifyStockJellyfinIPhoneMovieDetailsSubRip(mode, webVTT: true)
+            try await verifyStockJellyfinIPhoneDetailsSidecar(mode, webVTT: true)
         }
     }
 
-    private enum MovieSidecarMode: Int, CaseIterable { case direct, incompatible, redirect }
+    @MainActor
+    func testStockJellyfinIPhoneEpisodeDetailsWebVTTUsesExactSource() async throws {
+        for mode in DetailsSidecarMode.allCases {
+            try await verifyStockJellyfinIPhoneDetailsSidecar(mode, webVTT: true, episode: true)
+        }
+    }
+
+    private enum DetailsSidecarMode: Int, CaseIterable { case direct, incompatible, redirect }
 
     @MainActor
-    private func verifyStockJellyfinIPhoneMovieDetailsSubRip(_ mode: MovieSidecarMode, webVTT: Bool = false) async throws {
+    private func verifyStockJellyfinIPhoneDetailsSidecar(_ mode: DetailsSidecarMode, webVTT: Bool = false,
+                                                        episode: Bool = false) async throws {
         struct Movie: Decodable {
             let title: String
             let item: String
@@ -13030,12 +13038,13 @@ final class PlaybackInformationUITests: XCTestCase {
             let automaticAudioIndex: Int?
         }
         let env = ProcessInfo.processInfo.environment
-        let fixtureKey = webVTT ? "MOONFIN_IPHONE_MOVIE_EXTERNAL_WEBVTT" : "MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"
+        let fixtureKey = episode ? "MOONFIN_IPHONE_EPISODE_EXTERNAL_WEBVTT"
+            : webVTT ? "MOONFIN_IPHONE_MOVIE_EXTERNAL_WEBVTT" : "MOONFIN_IPHONE_MOVIE_EXTERNAL_SUBRIP"
         guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
               let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let viewer = env["MOONFIN_BROWSE_SEARCH_USER"],
               let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
               let data = env[fixtureKey]?.data(using: .utf8) else {
-            throw XCTSkip("Run with the canonical stock Jellyfin Movie sidecar fixture.")
+            throw XCTSkip("Run with the canonical stock Jellyfin Details sidecar fixture.")
         }
         let movies = try JSONDecoder().decode([Movie].self, from: data)
         continueAfterFailure = false
@@ -13172,6 +13181,16 @@ final class PlaybackInformationUITests: XCTestCase {
             let cue = app.staticTexts["playback.subtitleText"].firstMatch
             let ink = try measureIPhoneCaptionFill(cue, in: app, as: .white, background: nil)
             XCTAssertGreaterThan(ink.matching, 100, "The exact clock-aligned French cue must have visible glyphs.")
+            if episode {
+                let sourceClock = try XCTUnwrap(closingClock.ticks)
+                XCTAssertGreaterThanOrEqual(sourceClock, movie.startTicks)
+                XCTAssertLessThan(sourceClock, 360_000_000)
+                let activeAudio = app.buttons["playback.audioTracks"].firstMatch
+                if !activeAudio.isHittable { tapPicture(in: app) }
+                XCTAssertTrue(activeAudio.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+                XCTAssertTrue((activeAudio.value as? String)?.contains("English") == true, app.debugDescription)
+                try captureVisibleSecondaryCue(movie.cue, cue: cue, in: app, named: "iPhone Episode Details exact WebVTT")
+            }
             attach(XCUIScreen.main.screenshot(), named: "Direct Play exact French external \(webVTT ? "WebVTT" : "SubRip") on the original EDL clock")
         } else {
             func advancesFallback(_ event: SubtitleReport) -> Bool {
