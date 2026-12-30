@@ -1762,6 +1762,15 @@ struct MediaDetailView: View {
                 .focused($tvPlaybackActionFocus, equals: .shuffle)
                 #endif
         }
+        #if os(iOS)
+        if kidsModePolicy.allows(.shuffle), let scope = privateMusicPlaylistPlaybackScope, children.count > 1 {
+            let displayed = children
+            Button("Shuffle", systemImage: "shuffle") { playMusicPlaylist(.shuffle, displayed: displayed, scope: scope) }
+                .buttonStyle(.bordered)
+                .disabled(playbackPreparation != nil)
+                .accessibilityIdentifier("detail.playlist.shuffle")
+        }
+        #endif
         #if os(tvOS)
         if containerPlaybackKind == .collection, genreCollectionScope == nil {
             Button("Playlist Order", systemImage: "list.number") { showsCollectionPlaylist = true }
@@ -1970,11 +1979,11 @@ struct MediaDetailView: View {
         }
         #elseif os(iOS)
         let title = playlistTitleButton(child).accessibilityIdentifier("detail.playlist.track.\(index)")
-        if let scope = musicPlaylistRowPlaybackScope {
+        if let scope = privateMusicPlaylistPlaybackScope {
             let displayed = children
             title.contextMenu {
                 Button("Play", systemImage: "play.fill") {
-                    playMusicPlaylistRow(at: index, displayed: displayed, scope: scope)
+                    playMusicPlaylist(.row(index), displayed: displayed, scope: scope)
                 }
                 .disabled(playbackPreparation != nil)
                 .accessibilityIdentifier("detail.playlist.track.play")
@@ -1988,7 +1997,12 @@ struct MediaDetailView: View {
     }
 
     #if os(iOS)
-    private var musicPlaylistRowPlaybackScope: PlaylistEntryRemoval.Scope? {
+    private enum MusicPlaylistAction {
+        case row(Int)
+        case shuffle
+    }
+
+    private var privateMusicPlaylistPlaybackScope: PlaylistEntryRemoval.Scope? {
         // The existing rename preflight establishes private ownership. Play still checks again on selection.
         guard let scope = playlistRemovalScope, approvedPlaylistRename == scope, playContainer != nil,
               kidsModePolicy.allows(.play), syncPlay?.group == nil, !children.isEmpty,
@@ -1996,9 +2010,21 @@ struct MediaDetailView: View {
         return scope
     }
 
-    private func playMusicPlaylistRow(at index: Int, displayed: [MediaItem], scope: PlaylistEntryRemoval.Scope) {
-        @MainActor func isCurrent() -> Bool { musicPlaylistRowPlaybackScope == scope }
-        guard playbackPreparation == nil, displayed.indices.contains(index), isCurrent(),
+    private func playMusicPlaylist(_ action: MusicPlaylistAction, displayed: [MediaItem], scope: PlaylistEntryRemoval.Scope) {
+        let index: Int
+        let shuffles: Bool
+        switch action {
+        case .row(let selectedIndex):
+            index = selectedIndex
+            shuffles = false
+        case .shuffle:
+            index = 0
+            shuffles = true
+        }
+        @MainActor func isCurrent() -> Bool {
+            privateMusicPlaylistPlaybackScope == scope && (!shuffles || kidsModePolicy.allows(.shuffle))
+        }
+        guard playbackPreparation == nil, displayed.indices.contains(index), !shuffles || displayed.count > 1, isCurrent(),
               let playContainer, let server = catalog.server, server.session == scope.session else { return }
         let playlist = current
         playbackPreparation = Task {
@@ -2016,7 +2042,8 @@ struct MediaDetailView: View {
                     throw MediaServerError.invalidResponse
                 }
                 let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: scope.session, profileRevision: scope.profileRevision)
-                guard let plan = ContainerPlaybackPlanner.playlistRow(in: entries.map(catalog.resolved), at: index,
+                let queue = entries.map(catalog.resolved)
+                guard let plan = ContainerPlaybackPlanner.playlistRow(in: shuffles ? queue.shuffled() : queue, at: index,
                                                                       musicPlaylistScope: owner) else { return }
                 playContainer(plan)
             } catch where Task.isCancelled || !isCurrent() {

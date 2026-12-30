@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Start an exact repeated stock Jellyfin music playlist occurrence from iPhone Details."""
+"""Verify selected and shuffled stock Jellyfin music playback from iPhone Playlist Details."""
 
 import argparse
 from contextlib import ExitStack
@@ -17,6 +17,7 @@ NATIVE = Path(__file__).resolve().parents[1]
 PLAYLIST = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-music-playlist.py"))
 VIEWER = "playlist-ordinal-viewer"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistStartsAtTheExactSelectedRepeat"
+SHUFFLE = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistShuffleRetainsEveryOccurrence"
 
 
 def ordered_rows(viewer, user, playlist, count):
@@ -48,6 +49,7 @@ def main():
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
+    parser.add_argument("--shuffle", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
@@ -77,7 +79,8 @@ def main():
         relay.append_suffix = append_suffix
         relay.receipt = dict(version=admin.request("/System/Info/Public")["Version"], viewer=VIEWER, playlist=playlist,
                              playlistTitle=catalog["music"]["title"], playlistLibrary=playlist_library,
-                             original=original, updated=[], signedIn=[], events=[], unexpectedWrites=[], playlistReads=[], artwork=[])
+                             original=original, updated=[], mixed=catalog["mixed"], signedIn=[], events=[],
+                             unexpectedWrites=[], playlistReads=[], artwork=[])
 
         def snapshot():
             with relay.lock:
@@ -97,7 +100,7 @@ def main():
                 "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + TEST,
+                "-only-testing:" + (SHUFFLE if args.shuffle else TEST),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")

@@ -1431,6 +1431,222 @@ final class SyncPlayDiscoveryUITests: XCTestCase {
 
 @MainActor
 final class JellyfinAlbumAccessoryUITests: XCTestCase {
+    func testStockPrivateMusicPlaylistShuffleRetainsEveryOccurrence() async throws {
+        struct Receipt: Decodable {
+            struct Track: Decodable, Equatable {
+                let id: String
+                let title: String
+                let entry: String
+            }
+
+            struct List: Decodable {
+                let id: String
+                let title: String
+                let occurrences: [Track]
+            }
+
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+            }
+
+            struct Read: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let exactViewer: Bool
+                let start: String?
+            }
+
+            let viewer: String
+            let playlist: String
+            let playlistTitle: String
+            let playlistLibrary: String
+            let original: [Track]
+            let updated: [Track]
+            let mixed: List
+            let playlistReads: [Read]
+            let events: [Event]
+            let unexpectedWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+            var negotiations: [Event] { events.filter { $0.path.hasSuffix("/PlaybackInfo") } }
+            var orderedReads: [Read] { playlistReads.filter { $0.path == "/Playlists/\(playlist)/Items" && $0.start != nil } }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_PLAYLIST_ORDINAL_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let password = env["MOONFIN_PLAYLIST_ORDINAL_PASSWORD"], let key = env["MOONFIN_PLAYLIST_ORDINAL_KEY"] else {
+            throw XCTSkip("Run with the disposable stock Jellyfin playlist Shuffle fixture.")
+        }
+        continueAfterFailure = false
+
+        func state(appendSuffix: Bool = false) async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: appendSuffix ? "fixture/append-suffix" : "fixture/state"))
+            request.httpMethod = appendSuffix ? "POST" : "GET"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observe(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(16)
+            var receipt = try await state()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                receipt = try await state()
+            }
+            XCTAssertTrue(predicate(receipt), description)
+            return receipt
+        }
+
+        let fixture = try await state()
+        XCTAssertEqual(fixture.original.count, 3)
+        XCTAssertEqual(fixture.original[0], fixture.original[1])
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tapCenter(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            let frame = element.frame
+            XCTAssertTrue(frame.intersects(app.frame) && !frame.isEmpty, app.debugDescription, file: file, line: line)
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        }
+
+        func selectTab(_ title: String) {
+            let tab = app.tabBars.buttons[title].firstMatch
+            XCTAssertTrue(tab.waitForExistence(timeout: 8), app.debugDescription)
+            for _ in 0..<3 {
+                if tab.isSelected { return }
+                tab.tap()
+                let selected = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in tab.isSelected }, object: nil)
+                if XCTWaiter.wait(for: [selected], timeout: 2) == .completed { return }
+            }
+            XCTAssertTrue(tab.isSelected, app.debugDescription)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], fixture.viewer),
+                               (app.secureTextFields["login.password"], password)] {
+            XCTAssertTrue(field.waitForExistence(timeout: 8), app.debugDescription)
+            field.tap()
+            field.typeText(value)
+        }
+        app.buttons["login.signIn"].tap()
+        let passwordSheet = app.sheets["Save Password?"]
+        let postponePassword = passwordSheet.buttons["Not Now"]
+        if postponePassword.waitForExistence(timeout: 3) {
+            postponePassword.tap()
+            if !passwordSheet.waitForNonExistence(timeout: 2), postponePassword.exists { tapCenter(postponePassword) }
+            XCTAssertTrue(passwordSheet.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        let home = app.navigationBars["Home"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let shuffle = app.buttons["detail.playlist.shuffle"].firstMatch
+        let playAll = app.buttons["detail.play-container"].firstMatch
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        selectTab("Libraries")
+        XCTAssertTrue(app.navigationBars["Libraries"].waitForExistence(timeout: 8), app.debugDescription)
+        tapCenter(app.buttons["catalog.library." + fixture.playlistLibrary].firstMatch)
+
+        func openList(_ id: String, title: String) {
+            let card = app.buttons["catalog.item." + id].firstMatch
+            tapCenter(card.staticTexts[title].firstMatch)
+            XCTAssertTrue(playAll.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        openList(fixture.mixed.id, title: fixture.mixed.title)
+        _ = try await observe("The active viewer loaded the actual mixed playlist.") {
+            $0.playlistReads.contains { $0.path == "/Playlists/\(fixture.mixed.id)/Items" && $0.authorized && $0.status == 200 }
+        }
+        let mixedVideo = try XCTUnwrap(fixture.mixed.occurrences.last)
+        XCTAssertTrue(app.staticTexts[mixedVideo.title].firstMatch.exists, app.debugDescription)
+        XCTAssertFalse(shuffle.exists || app.buttons["Shuffle"].exists, app.debugDescription)
+        details.buttons["BackButton"].firstMatch.tap()
+
+        openList(fixture.playlist, title: fixture.playlistTitle)
+        XCTAssertTrue(shuffle.waitForExistence(timeout: 8), app.debugDescription)
+        let changed = try await state(appendSuffix: true)
+        XCTAssertEqual(changed.updated.count, 4)
+        XCTAssertEqual(Array(changed.updated.prefix(3)), fixture.original)
+        XCTAssertTrue(changed.events.isEmpty)
+        tapCenter(shuffle)
+        let staleAlert = app.alerts["Media Details"].firstMatch
+        XCTAssertTrue(staleAlert.waitForExistence(timeout: 8), app.debugDescription)
+        let stale = try await state()
+        XCTAssertEqual(stale.orderedReads.map(\.start), ["0"])
+        XCTAssertTrue(stale.events.isEmpty)
+        staleAlert.buttons["OK"].tap()
+        tapCenter(shuffle)
+
+        let started = try await observe("Shuffle starts the first chosen exact source once.") { $0.starts.count == 1 }
+        let start = try XCTUnwrap(started.starts.first)
+        let item = try XCTUnwrap(start.item)
+        let session = try XCTUnwrap(start.session)
+        let current = try XCTUnwrap(changed.updated.first { $0.id == item })
+        XCTAssertEqual(start.ticks, 0)
+        XCTAssertEqual(started.orderedReads.map(\.start), ["0", "0"])
+        XCTAssertTrue(started.orderedReads.allSatisfy { $0.authorized && $0.exactViewer && $0.status == 200 })
+
+        let queue = app.buttons["playback.queue"].firstMatch
+        let queueBar = app.navigationBars["Playback Queue"].firstMatch
+
+        func readQueueOrder() -> [String] {
+            XCTAssertTrue(queue.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(queue.value as? String, current.title, app.debugDescription)
+            tapCenter(queue)
+            XCTAssertTrue(queueBar.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Previous: ")).firstMatch.exists)
+            let prefix = "playback.queue.item."
+            let upcoming = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", prefix)).allElementsBoundByIndex
+                .sorted { $0.frame.minY < $1.frame.minY }.map { String($0.identifier.dropFirst(prefix.count)) }
+            XCTAssertEqual(upcoming.count, changed.updated.count - 1)
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(queueBar.waitForNonExistence(timeout: 8), app.debugDescription)
+            return [item] + upcoming
+        }
+
+        let firstOrder = readQueueOrder()
+        XCTAssertEqual(firstOrder.sorted(), changed.updated.map(\.id).sorted())
+        XCTAssertEqual(firstOrder.filter { $0 == fixture.original[0].id }.count, 2)
+        let minimize = app.buttons["playback.album.minimize"].firstMatch
+        let open = app.buttons["playback.album.accessory.open"].firstMatch
+        tapCenter(minimize)
+        XCTAssertTrue(open.waitForExistence(timeout: 8), app.debugDescription)
+        selectTab("Home")
+        XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(open.label, current.title)
+        tapCenter(open)
+        XCTAssertEqual(readQueueOrder(), firstOrder)
+        let reopened = try await state()
+        XCTAssertEqual(reopened.starts.map(\.session), [session])
+        XCTAssertEqual(reopened.negotiations.map(\.path), ["/Items/\(item)/PlaybackInfo"])
+        XCTAssertEqual(reopened.orderedReads.count, 2)
+        XCTAssertTrue(reopened.stops.isEmpty)
+
+        tapCenter(minimize)
+        tapCenter(app.buttons["playback.album.accessory.stop"].firstMatch)
+        let finished = try await observe("Direct Stop retires just the original shuffled first occurrence.") {
+            $0.stops.count == 1 && $0.stops.first?.session == session && $0.stops.first?.status == 204
+        }
+        XCTAssertEqual(finished.stops.first?.item, item)
+        XCTAssertEqual(finished.starts.count, 1)
+        XCTAssertTrue(finished.events.allSatisfy { $0.authorized && (200...299).contains($0.status) })
+        XCTAssertTrue(finished.unexpectedWrites.isEmpty)
+        XCTAssertTrue(open.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(home.exists, app.debugDescription)
+    }
+
     func testStockPrivateMusicPlaylistStartsAtTheExactSelectedRepeat() async throws {
         struct Receipt: Decodable {
             struct Occurrence: Decodable, Equatable {
