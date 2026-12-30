@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**75 of 104 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**76 of 105 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 18 | 1 | 3 | 2 |
-| iPhone and shared catalog | 23 | 1 | 4 | 1 |
+| iPhone and shared catalog | 24 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 24 | 0 | 3 | 1 |
+| Apple TV | 24 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **75** | **2** | **20** | **7** |
+| **Total** | **76** | **2** | **20** | **7** |
 
-**Active work** covers iPhone automatic Credits with Next Up and iPhone Home activity-pair order sync. The next Apple TV navigation slice is being audited.
+**Active work** covers iPhone automatic Credits with Next Up and Apple TV People filmography. Remaining Home layout behavior is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -74,7 +74,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Built-in-only Home layouts** | Jellyfin iPhone imports and publishes the exact order of supported built-in shelves in an owned Moonbase mobile profile with independent rows. |
 | Complete | **Import Home shelf visibility** | iPhone Jellyfin imports present visibility values for supported shelves from an owned Moonbase profile, preserving the local order and omitted rows. |
 | Complete | **Publish Home shelf visibility** | iPhone Jellyfin publishes reviewed visibility edits to owned Moonbase shelves and verifies interrupted confirmation without resending. |
-| In progress | **Home activity pair order** | Sync the exact Continue Watching and Next Up ranks in a verified owned iPhone Moonbase layout, preserving the merged or split grouping. |
+| Complete | **Home activity pair order** | iPhone Jellyfin syncs owned Continue Watching and Next Up ranks with Moonbase, preserving a merged block or separate shelves. |
 | Planned | **Home companion layout synchronization** | Finish remaining omitted-row and conflict cases. |
 | Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
 | Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish persistent People sort preferences, reviews, filters and provider-specific discovery actions. |
@@ -133,6 +133,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Discover shelf continuation** | Configured rails load later pages in place and preserve loaded cards and Siri focus through Details and See All. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Complete | **Folder ancestry navigation** | Siri Remote jumps to exact ancestors in local Jellyfin Libraries and restores child focus and library state. |
+| In progress | **People filmography on Siri Remote** | Show exact local Jellyfin credits by category and role, with native sorting and focus on return from Details. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -215,7 +216,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Classic, Modern and Carousel Home, Media Bar, row visibility, customization, and authorized activity shelves.
 - iPhone Jellyfin profiles can independently hide Home descriptions, watch progress and Favorite Shows unwatched counts.
-- iPhone Jellyfin syncs supported Moonbase Home order and imports or publishes shelf visibility for owned profiles.
+- iPhone Jellyfin syncs owned Moonbase Home order, including split and merged activity, and imports or publishes shelf visibility.
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
