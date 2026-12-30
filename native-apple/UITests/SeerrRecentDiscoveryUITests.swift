@@ -832,4 +832,183 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         XCTAssertTrue(app.buttons["seerr.discovery.item.movie:4"].waitForExistence(timeout: 8), app.debugDescription)
     }
 }
+#elseif os(tvOS)
+final class SeerrRecentDiscoveryUITests: XCTestCase {
+    @MainActor
+    func testSiriRemoteDiscoverTypedBrowseFiltersContinueAndRestoreTheExactTitle() async throws {
+        struct Receipt: Decodable {
+            struct Read: Decodable { let user: String; let path: String; let query: [String: String] }
+            let reads: [Read]
+            let mutations: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard env["MOONFIN_TV_SEERR_BROWSE_FILTERS_FIXTURE"] == "1",
+              let origin = env["MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL"].flatMap(URL.init(string:)),
+              origin.host == "127.0.0.1" else {
+            throw XCTSkip("Run with the signed Apple TV Discover Browse filters fixture and seed.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(from: origin.appending(path: "shelf-fixture/state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func browseReads(_ state: Receipt, kind: String) -> [Receipt.Read] {
+            state.reads.filter { $0.user == "viewer" && $0.path == "/discover/" + kind && $0.query["sortBy"] != nil }
+        }
+        func focused(_ element: XCUIElement) -> Bool {
+            guard element.exists, element.frame.intersects(app.frame) else { return false }
+            if element.hasFocus || element.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus) {
+                return true
+            }
+            let cell = app.cells.containing(element.elementType, identifier: element.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.children(matching: .other).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func expectFocus(_ element: XCUIElement) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(element) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 7), .completed, app.debugDescription)
+        }
+        func move(_ direction: XCUIRemote.Button, toward element: XCUIElement, limit: Int = 8) {
+            for _ in 0..<limit where !focused(element) { remote.press(direction) }
+            expectFocus(element)
+        }
+        func pressSelect(on element: XCUIElement) {
+            expectFocus(element)
+            remote.press(.select)
+        }
+
+        let tabs = app.tabBars.buttons
+        let libraries = tabs["Libraries"].firstMatch
+        XCTAssertTrue(libraries.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !tabs.allElementsBoundByIndex.contains(where: focused) { remote.press(.up) }
+        move(.right, toward: libraries)
+        let discover = app.buttons["catalog.seerr"].firstMatch
+        if !discover.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(discover.waitForExistence(timeout: 12), app.debugDescription)
+        move(.down, toward: app.cells["Discover and Request"].firstMatch, limit: 12)
+        remote.press(.select)
+
+        let feed = app.segmentedControls["seerr.discovery.feed"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 12), app.debugDescription)
+        for _ in 0..<8 where !feed.buttons.allElementsBoundByIndex.contains(where: focused) { remote.press(.down) }
+        let trending = feed.buttons["Trending"]
+        move(.left, toward: trending)
+        let shelves = feed.buttons["Shelves"]
+        XCTAssertTrue(shelves.waitForExistence(timeout: 8), app.debugDescription)
+        move(.right, toward: shelves, limit: 1)
+        remote.press(.select)
+
+        let movies = app.buttons["seerr.discovery.shortcut.movies"].firstMatch
+        let series = app.buttons["seerr.discovery.shortcut.series"].firstMatch
+        let requests = app.buttons["seerr.discovery.shortcut.requests"].firstMatch
+        XCTAssertTrue(movies.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<8 where ![movies, series, requests].contains(where: focused) { remote.press(.down) }
+        move(.left, toward: movies, limit: 3)
+        pressSelect(on: movies)
+
+        let all = app.buttons["seerr.discovery.shortcut.availability.all"].firstMatch
+        let available = app.buttons["seerr.discovery.shortcut.availability.available"].firstMatch
+        let requested = app.buttons["seerr.discovery.shortcut.availability.requested"].firstMatch
+        let reset = app.buttons["seerr.discovery.shortcut.resetResults"].firstMatch
+        let statusRow = [all, available, requested, reset]
+        let initials = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "seerr.discovery.shortcut.initial."))
+        let anyInitial = initials["seerr.discovery.shortcut.initial.any"].firstMatch
+        let more = app.buttons["seerr.discovery.shortcut.more"].firstMatch
+        func item(_ kind: String, _ id: Int) -> XCUIElement {
+            app.buttons["seerr.related.item.\(kind):\(id)"].firstMatch
+        }
+        func chooseInitial(_ letter: String) {
+            move(.left, toward: all, limit: 2)
+            for _ in 0..<3 where !initials.allElementsBoundByIndex.contains(where: focused) { remote.press(.down) }
+            move(.left, toward: anyInitial, limit: 10)
+            let option = initials["seerr.discovery.shortcut.initial." + letter].firstMatch
+            move(.right, toward: option, limit: 2)
+            pressSelect(on: option)
+            expectFocus(option)
+            XCTAssertTrue(option.isSelected, app.debugDescription)
+        }
+
+        let firstMovie = item("movie", 910)
+        XCTAssertTrue(firstMovie.waitForExistence(timeout: 10), app.debugDescription)
+        let before = try await receipt()
+        XCTAssertTrue(all.exists && all.isSelected, app.debugDescription)
+        move(.up, toward: all)
+        move(.right, toward: available, limit: 1)
+        pressSelect(on: available)
+        XCTAssertTrue(firstMovie.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(more.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(available)
+        let limited = try await receipt()
+        XCTAssertEqual(browseReads(limited, kind: "movies").dropFirst(browseReads(before, kind: "movies").count)
+            .compactMap { $0.query["page"] }, (1...6).map(String.init))
+
+        move(.down, toward: more)
+        pressSelect(on: more)
+        let exactMovie = item("movie", 914)
+        XCTAssertTrue(exactMovie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(item("movie", 913).exists)
+        XCTAssertFalse(item("tv", 914).exists)
+        let continued = try await receipt()
+        XCTAssertEqual(browseReads(continued, kind: "movies").dropFirst(browseReads(limited, kind: "movies").count)
+            .compactMap { $0.query["page"] }, ["7", "8"])
+        move(.down, toward: exactMovie)
+        pressSelect(on: exactMovie)
+        XCTAssertTrue(app.navigationBars["Exact Filtered Movie Details"].waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(exactMovie.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(exactMovie)
+        XCTAssertTrue(available.isSelected)
+        let afterBack = try await receipt()
+        XCTAssertEqual(browseReads(afterBack, kind: "movies").count, browseReads(continued, kind: "movies").count)
+
+        for _ in 0..<4 where !statusRow.contains(where: focused) { remote.press(.up) }
+        move(.left, toward: all, limit: 3)
+        move(.right, toward: requested, limit: 2)
+        pressSelect(on: requested)
+        let requestedMovie = item("movie", 911)
+        XCTAssertTrue(requestedMovie.waitForExistence(timeout: 8), app.debugDescription)
+        chooseInitial("A")
+        XCTAssertTrue(requestedMovie.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(firstMovie.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(requested.isSelected)
+        expectFocus(initials["seerr.discovery.shortcut.initial.A"].firstMatch)
+
+        remote.press(.menu)
+        XCTAssertTrue(series.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(movies)
+        move(.right, toward: series, limit: 1)
+        pressSelect(on: series)
+        let firstSeries = item("tv", 920)
+        XCTAssertTrue(firstSeries.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(all.isSelected, app.debugDescription)
+        move(.up, toward: all)
+        move(.right, toward: available, limit: 1)
+        pressSelect(on: available)
+        chooseInitial("#")
+        let exactSeries = item("tv", 914)
+        XCTAssertTrue(exactSeries.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(firstSeries.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(item("movie", 914).exists)
+        move(.down, toward: exactSeries)
+        pressSelect(on: exactSeries)
+        XCTAssertTrue(app.navigationBars["Exact Filtered Series Details"].waitForExistence(timeout: 10), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(exactSeries.waitForExistence(timeout: 8), app.debugDescription)
+        expectFocus(exactSeries)
+        XCTAssertTrue(available.isSelected)
+
+        let final = try await receipt()
+        XCTAssertEqual(final.reads.filter { $0.path == "/movie/914" && $0.user == "viewer" }.count, 1)
+        XCTAssertEqual(final.reads.filter { $0.path == "/tv/914" && $0.user == "viewer" }.count, 1)
+        XCTAssertTrue((browseReads(final, kind: "movies") + browseReads(final, kind: "tv"))
+            .allSatisfy { $0.query.keys.sorted() == ["page", "sortBy"] })
+        XCTAssertFalse(final.reads.contains { $0.user != "viewer" && $0.path.hasPrefix("/discover/") })
+        XCTAssertTrue(final.mutations.isEmpty)
+    }
+}
 #endif
