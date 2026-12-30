@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**60 of 89 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**61 of 89 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 11 | 1 | 3 | 2 |
-| iPhone and shared catalog | 18 | 1 | 4 | 1 |
+| iPhone and shared catalog | 19 | 0 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 21 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **60** | **2** | **20** | **7** |
+| **Total** | **61** | **1** | **20** | **7** |
 
-**Active work** covers iPhone People filmography and full-screen album Previous and Next.
+**Active work** covers iPhone full-screen album Previous and Next.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -64,8 +64,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Jellyfin Watch Together foundations** | Group roster and refresh, exact queue editing, repeat and shuffle, reconnect, and Create and Join from eligible album playback. |
 | Complete | **Discover, Requests and Calendar foundations** | Authorized Seerr account, core browsing, requests, watchlists and issues, and Calendar artwork, filters and reminders. |
 | Planned | **Home companion layout synchronization** | Finish mixed built-in and custom layouts, omitted local rows, merged activity pairs and conflict handling where the protocol supports it. |
-| In progress | **People filmography** | Show typed credits and exact roles for a local Jellyfin person on iPhone, with sorting and return to the same section. |
-| Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish available People, review, filters and provider-specific discovery actions. |
+| Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
+| Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish persistent People sort preferences, reviews, filters and provider-specific discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
@@ -207,6 +207,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
 - Private playlist creation and edits, exact duplicate entries, ordered Series additions and collection actions where authorized.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
+- Local iPhone Jellyfin People filmography shows typed credits, exact roles and release sorting while retaining selection on Details Back.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
