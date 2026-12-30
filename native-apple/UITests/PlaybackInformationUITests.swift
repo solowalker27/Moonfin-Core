@@ -7430,8 +7430,13 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryPGS() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: true, hlsPGS: true)
+    }
+
+    @MainActor
     private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool, nativeText: Bool = false,
-                                                           hlsSubRip: Bool = false) async throws {
+                                                           hlsSubRip: Bool = false, hlsPGS: Bool = false) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 let item: String
@@ -7440,6 +7445,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 let opening: Int64
                 struct Audio: Decodable { let index: Int; let language: String }
                 let subRipIndices: [Int]?
+                let bitmapIndices: [Int]?
                 let audio: [Audio]
             }
             let series: String
@@ -7466,7 +7472,9 @@ final class PlaybackInformationUITests: XCTestCase {
             let transport: [Event]
         }
         let fixture = ProcessInfo.processInfo.environment
-        let fixtureKey = hlsSubRip ? "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
+        let carriesAppCaption = hlsSubRip || hlsPGS
+        let fixtureKey = hlsPGS ? "MOONFIN_IPHONE_HLS_PGS_EPISODE_STEP_CARRY"
+            : hlsSubRip ? "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
             : nativeText ? "MOONFIN_IPHONE_NATIVE_TEXT_EPISODE_STEP_CARRY"
             : hls ? "MOONFIN_IPHONE_HLS_EPISODE_STEP_CARRY" : "MOONFIN_IPHONE_EPISODE_STEP_CARRY"
         guard let address = fixture["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
@@ -7579,7 +7587,7 @@ final class PlaybackInformationUITests: XCTestCase {
                              requiresCleanFlag: Bool = true) async throws {
             guard hls else { return }
             let language = tone == 440 || tone == 520 ? "eng" : "jpn"
-            let expectedIndex = try hlsSubRip ? XCTUnwrap(episode.audio.first { $0.language == language }?.index) : index
+            let expectedIndex = try carriesAppCaption ? XCTUnwrap(episode.audio.first { $0.language == language }?.index) : index
             let events = try await wait("Decode actual stock audio from the authorized active HLS rendition.") {
                 $0.contains { $0.event == "pcm" && exact($0, episode, session) }
             }
@@ -7641,9 +7649,10 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(selected.method, "Transcode")
             XCTAssertEqual(selected.paused, true)
             try await verifyRendition(first, session: original, index: 2, tone: 720)
-            if hlsSubRip {
+            if carriesAppCaption {
                 reveal("playback.externalSubtitles").tap()
-                let spanish = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Spanish")).firstMatch
+                let title = hlsPGS ? "Exact Embedded Step Bitmap" : "Spanish"
+                let spanish = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
                 XCTAssertTrue(spanish.waitForExistence(timeout: 8), app.debugDescription)
                 spanish.tap()
                 XCTAssertTrue(spanish.waitForNonExistence(timeout: 8), app.debugDescription)
@@ -7663,7 +7672,7 @@ final class PlaybackInformationUITests: XCTestCase {
                 choose("playback.externalSubtitles", label: "Off")
             }
         }
-        try verifyTracks("Japanese", primaryOff: !nativeText && !hlsSubRip)
+        try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
         let chapter = try await moveToFinalChapter(original, after: settled.count)
         XCTAssertFalse(chapter.dropFirst(settled.count).contains { $0.event == "stop" || $0.event == "approval" })
         if nativeText {
@@ -7671,6 +7680,7 @@ final class PlaybackInformationUITests: XCTestCase {
                                 stage: "selected source")
         }
         if hlsSubRip { try subRipCue("AUTHORIZED RIP FIRST", stage: "selected source") }
+        if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS selected source chapter") }
 
         step("Next")
         let refused = try await wait("Refusal leaves the explicit tracks and exact original active.") {
@@ -7681,11 +7691,12 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(alert.waitForExistence(timeout: 8), app.debugDescription)
         alert.buttons["OK"].tap()
         XCTAssertTrue(alert.waitForNonExistence(timeout: 8))
-        try verifyTracks("Japanese", primaryOff: !nativeText && !hlsSubRip)
+        try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
         if nativeText {
             try await nativeCue("AUTHORIZED SPANISH FIRST", rejecting: ["FORCED FRENCH FIRST"], stage: "refused source")
         }
         if hlsSubRip { try subRipCue("AUTHORIZED RIP FIRST", stage: "refused source") }
+        if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS refused original Stop") }
 
         step("Next")
         let held = try await wait("No successor metadata or playback precedes the held original Stop.") {
@@ -7693,6 +7704,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertFalse(held.contains { $0.item == second.item })
         if hlsSubRip { try subRipCue("AUTHORIZED RIP FIRST", stage: "held original Stop") }
+        if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS held original Stop") }
         _ = try await receipt("release")
         if hls {
             let enc = try await wait("Hold the exact encoder DELETE after accepted Stop, before approving any successor.") {
@@ -7701,13 +7713,14 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(enc.contains { $0.item == second.item })
             XCTAssertTrue(enc.contains { $0.event == "stop" && $0.status == 204 && exact($0, first, original) })
             if hlsSubRip { try subRipCue("AUTHORIZED RIP FIRST", stage: "held original encoder") }
+            if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS held original encoder") }
             _ = try await receipt("release-encoder")
         }
         let offset = hls ? 1 : 0
         let (next, nextStarted) = try await start(second, ordinal: 2 + offset)
         let nextPaused = try await pause(second, next, after: nextStarted.count)
         XCTAssertLessThan(try XCTUnwrap(nextPaused.last { $0.event == "progress" }?.position), 40_000_000)
-        try verifyTracks("Japanese", primaryOff: !nativeText && !hlsSubRip)
+        try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
         if nativeText {
             XCTAssertTrue((reveal("playback.externalSubtitles").value as? String)?.contains("Spanish") == true,
                           "The actual native track label must still be Spanish on the next source.")
@@ -7715,26 +7728,28 @@ final class PlaybackInformationUITests: XCTestCase {
                                 stage: "reordered successor")
         }
         if hlsSubRip { try subRipCue("AUTHORIZED RIP SECOND", stage: "reordered Next") }
+        if hlsPGS { try await assertExternalPGSPixels(.green, in: app, stage: "Step PGS reindexed Next") }
         try await verifyRendition(second, session: next, index: 3, tone: 910)
         step("Previous")
         let (back, backStarted) = try await start(first, ordinal: 3 + offset)
         let backPaused = try await pause(first, back, after: backStarted.count)
-        try verifyTracks("Japanese", primaryOff: !nativeText && !hlsSubRip)
+        try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
         if nativeText {
             try await nativeCue("AUTHORIZED SPANISH FIRST", rejecting: ["AUTHORIZED SPANISH SECOND", "FORCED FRENCH FIRST"],
                                 stage: "preceding occurrence")
         }
         if hlsSubRip { try subRipCue("AUTHORIZED RIP FIRST", stage: "reordered Previous") }
+        if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS reindexed Previous") }
         try await verifyRendition(first, session: back, index: 2, tone: 720)
         _ = try await moveToFinalChapter(back, after: backPaused.count)
         step("Next")
         let (secondAgain, again) = try await start(second, ordinal: 4 + offset)
         _ = try await pause(second, secondAgain, after: again.count)
-        try verifyTracks("Japanese", primaryOff: !nativeText && !hlsSubRip)
+        try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
         step("Next")
         let (last, fallback) = try await start(ambiguous, ordinal: 5 + offset)
         _ = try await pause(ambiguous, last, after: fallback.count)
-        try verifyTracks(nativeText || hlsSubRip ? "Japanese" : "English", primaryOff: !nativeText)
+        try verifyTracks(nativeText || carriesAppCaption ? "Japanese" : "English", primaryOff: !nativeText)
         if nativeText {
             XCTAssertFalse((reveal("playback.externalSubtitles").value as? String)?.contains("Spanish") == true,
                            "Ambiguous text is not applied and cannot disturb the independent Japanese audio choice.")
@@ -7745,6 +7760,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertFalse(app.staticTexts["playback.subtitleText"].firstMatch.exists)
             attach(try await verifyAlternateAACVisibleText(nil, decoys: ["AMBIGUOUS RIP", "AUTHORIZED RIP", "FORCED RIP"]),
                    named: "iPhone HLS primary SubRip ambiguous subtitles Off")
+            try await verifyRendition(ambiguous, session: last, index: 2, tone: 980)
+        } else if hlsPGS {
+            try await assertExternalPGSPixels(nil, in: app, stage: "Step PGS ambiguous captions Off")
             try await verifyRendition(ambiguous, session: last, index: 2, tone: 980)
         } else {
             try await verifyRendition(ambiguous, session: last, index: 1, tone: 520)
@@ -7775,11 +7793,11 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let edlStarts = hls ? starts.dropFirst() : starts[...]
         XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), edlStarts.map(\.element.item))
-        if hlsSubRip {
-            let firstIndex = try XCTUnwrap(first.subRipIndices?.first)
-            let secondIndex = try XCTUnwrap(second.subRipIndices?.first)
+        if carriesAppCaption {
+            let firstIndex = try XCTUnwrap((hlsPGS ? first.bitmapIndices : first.subRipIndices)?.first)
+            let secondIndex = try XCTUnwrap((hlsPGS ? second.bitmapIndices : second.subRipIndices)?.first)
             XCTAssertNotEqual(firstIndex, secondIndex)
-            XCTAssertEqual(ambiguous.subRipIndices?.count, 2)
+            XCTAssertEqual((hlsPGS ? ambiguous.bitmapIndices : ambiguous.subRipIndices)?.count, 2)
             let reads = final.enumerated().filter { $0.element.event == "subtitleRead" }
             XCTAssertEqual(reads.map(\.element.item), [first.item, second.item, first.item, second.item])
             XCTAssertEqual(reads.map(\.element.subtitleIndex), [firstIndex, secondIndex, firstIndex, secondIndex])

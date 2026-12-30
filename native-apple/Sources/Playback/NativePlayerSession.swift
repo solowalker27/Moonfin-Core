@@ -1195,6 +1195,17 @@ final class NativePlayerSession {
                 return descriptor.identity
             }
             mediaTracks.synchronizeSelection(for: item)
+            let inheritedAudio = request.trackSelection?.jellyfinEpisodeStepHLS?.audio?.identity
+            #if os(iOS)
+            if selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil,
+               case .embeddedPGS(let bitmap) = activeJellyfinHLSAudioSubtitle(in: stream),
+               selectedStreamedJellyfinEmbeddedPGS == bitmap.id, authorizedSecondaryChoiceScope(for: stream) != nil,
+               let identity = JellyfinEpisodeStepStartup.embeddedPGSIdentity(bitmap),
+               JellyfinEpisodeStepStartup.exactHLSPrimaryPGS(identity, in: stream.information?.subtitles ?? []) == bitmap {
+                let chosen = activeJellyfinHLSAudioForHandoff(retaining: .embeddedPGS)
+                return .hls(audio: (chosen ?? inheritedAudio).flatMap(exactAudio), primarySubtitle: .embeddedPGS(identity))
+            }
+            #endif
             if selectedEmbeddedSubtitle == nil, selectedSecondaryExternalSubtitle == nil, selectedBurnedSubtitleID == nil,
                let sidecar = verifiedJellyfinHLSPrimarySubRip,
                case .externalSubRip(let loaded) = activeJellyfinHLSAudioSubtitle(in: stream), loaded == sidecar,
@@ -1204,8 +1215,7 @@ final class NativePlayerSession {
                 identity, in: stream.externalSubtitles, provider: stream.information?.subtitles ?? []
                ) == sidecar {
                 let chosen = activeJellyfinHLSAudioForHandoff(retaining: .externalSubRip)
-                let inherited = request.trackSelection?.jellyfinEpisodeStepHLS?.audio?.identity
-                return .hls(audio: (chosen ?? inherited).flatMap(exactAudio), primarySubRip: identity)
+                return .hls(audio: (chosen ?? inheritedAudio).flatMap(exactAudio), primarySubtitle: .externalSubRip(identity))
             }
             if let chosen = activeJellyfinHLSAudioForHandoff() {
                 return .hls(audio: exactAudio(chosen))
@@ -3187,6 +3197,13 @@ final class NativePlayerSession {
             let expected = request.trackSelection?.jellyfinExternalSubRip {
             await loadJellyfinHLSExternalSubRip(expected, from: stream)
         } else { nil }
+        #if os(iOS)
+        let startupEpisodePGS = request.trackSelection?.jellyfinEpisodeStepHLS?.primaryEmbeddedPGS
+        let episodeBitmap: PGSSubtitleTimeline? = if restoresSeriesPrimarySubtitle, restoresHLSAudioSubtitleOff,
+            let expected = startupEpisodePGS {
+            await loadJellyfinHLSEpisodeStepPGS(expected, from: stream)
+        } else { nil }
+        #endif
         #endif
         let appliesStartupSubtitle = seriesSubtitle != nil || prepared.jellyfinEmbeddedPGS != nil
             || explicitlyStartsWithSubtitlesOff || prepared.jellyfinNativeMovieEmbeddedText != nil
@@ -3384,6 +3401,12 @@ final class NativePlayerSession {
                         verifiedJellyfinHLSPrimarySubRip = sidecar
                     }
                 }
+                #if os(iOS)
+                if let episodeBitmap, let startupEpisodePGS {
+                    selectedExternalSubtitle = startupEpisodePGS.id
+                    setExternalSubtitle(nil, bitmap: episodeBitmap)
+                }
+                #endif
                 mediaTracks.synchronizeSelection(for: item)
             } else if prepared.jellyfinHLSReplacementSubtitleOff != nil || prepared.jellyfinNativeMovieSubtitleOff != nil {
                 isLoading = false
@@ -3438,6 +3461,23 @@ final class NativePlayerSession {
                                            itemID: request.itemID, mediaSourceID: resolvedSource)
         return try? await client.loadExactText(trackID: expected.id)
     }
+
+    #if os(iOS)
+    private func loadJellyfinHLSEpisodeStepPGS(_ expected: PlaybackInformation.Track, from stream: PlaybackServer.Stream)
+        async -> PGSSubtitleTimeline? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, let server,
+              let verified = request.trackSelection?.jellyfinEpisodeStepHLS,
+              server.matchesJellyfinHLSEpisodeStep(verified, in: stream),
+              authorizedSecondaryChoiceScope(for: stream) != nil,
+              let identity = JellyfinEpisodeStepStartup.embeddedPGSIdentity(expected),
+              let offered = JellyfinEpisodeStepStartup.exactHLSPrimaryPGS(identity, in: stream.information?.subtitles ?? []),
+              offered.id == expected.id, offered.language == expected.language,
+              offered.title == expected.title, offered.displayTitle == expected.displayTitle,
+              offered.isForced == expected.isForced, stream.jellyfinEmbeddedPGSTrack(offered.id) == offered,
+              let client = jellyfinPGSClient(for: stream) else { return nil }
+        return try? await client.loadPGS(trackID: offered.id)
+    }
+    #endif
     #endif
 
     private func plexEpisodeEmbeddedSelection(_ selection: PlaybackEpisodeTrackSelection.Subtitle?,

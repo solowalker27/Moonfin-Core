@@ -448,11 +448,21 @@ struct JellyfinSeriesAudioChoices {
 #if os(iOS) || os(tvOS)
 struct JellyfinEpisodeStepHLS: Hashable, Sendable {
     let audio: JellyfinMovieNativeAudio?
+    #if os(iOS)
+    var primaryEmbeddedPGS: PlaybackInformation.Track?
+    #endif
 }
 
 enum JellyfinEpisodeStepIntent {
+    enum HLSPrimarySubtitle {
+        case externalSubRip(PlaybackEpisodeTrackIdentity)
+        #if os(iOS)
+        case embeddedPGS(PlaybackEpisodeTrackIdentity)
+        #endif
+    }
+
     case direct(PlaybackEpisodeTrackSelection)
-    case hls(audio: PlaybackEpisodeTrackIdentity?, primarySubRip: PlaybackEpisodeTrackIdentity? = nil)
+    case hls(audio: PlaybackEpisodeTrackIdentity?, primarySubtitle: HLSPrimarySubtitle? = nil)
 }
 
 struct JellyfinEpisodeStepStartup {
@@ -499,7 +509,7 @@ struct JellyfinEpisodeStepStartup {
 
     static func approveHLS(_ audio: PlaybackEpisodeTrackIdentity?, from current: PlaybackRequest,
                            to next: PlaybackRequest, viewer: ServerSession,
-                           primarySubRip: PlaybackEpisodeTrackIdentity? = nil) async -> PlaybackTrackSelection? {
+                           primarySubtitle: JellyfinEpisodeStepIntent.HLSPrimarySubtitle? = nil) async -> PlaybackTrackSelection? {
         guard current.maxStreamingBitrate == nil, next.maxStreamingBitrate == nil,
               next.trackSelection?.audioIndex == nil, next.trackSelection?.subtitles.needsEncoding != true,
               let (_, source) = await exactSuccessor(from: current, to: next, viewer: viewer),
@@ -511,11 +521,42 @@ struct JellyfinEpisodeStepStartup {
         selection.audioIndex = descriptor?.index
         selection.subtitles = .off
         selection.jellyfinEpisodeStepHLS = JellyfinEpisodeStepHLS(audio: descriptor)
-        if let primarySubRip, let streams = source.subtitleStreams, let tracks = source.mediaInformation?.tracks {
-            selection.jellyfinExternalSubRip = exactHLSPrimarySubRip(primarySubRip, in: streams.tracks, provider: tracks)
+        let tracks = source.mediaInformation?.tracks ?? []
+        switch primarySubtitle {
+        case .externalSubRip(let identity):
+            if let streams = source.subtitleStreams {
+                selection.jellyfinExternalSubRip = exactHLSPrimarySubRip(identity, in: streams.tracks, provider: tracks)
+            }
+        #if os(iOS)
+        case .embeddedPGS(let identity):
+            selection.jellyfinEpisodeStepHLS?.primaryEmbeddedPGS = exactHLSPrimaryPGS(identity, in: tracks)
+        #endif
+        case nil:
+            break
         }
         return selection
     }
+
+    #if os(iOS)
+    static func embeddedPGSIdentity(_ track: PlaybackInformation.Track) -> PlaybackEpisodeTrackIdentity? {
+        guard track.kind == .subtitle, track.codec == "PGS", track.isExternal == false else { return nil }
+        let title = track.title ?? track.displayTitle
+        return PlaybackEpisodeTrackIdentity(language: track.language, title: title,
+                                            isForced: track.isForced || PlaybackEpisodeTrackIdentity.namesForcedSubtitles(title))
+    }
+
+    static func exactHLSPrimaryPGS(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackInformation.Track])
+        -> PlaybackInformation.Track? {
+        guard !identity.isForced else { return nil }
+        let matches = tracks.filter {
+            guard let candidate = embeddedPGSIdentity($0) else { return false }
+            return candidate.language == identity.language && candidate.isForced == identity.isForced
+        }
+        guard matches.count == 1, let match = matches.first, embeddedPGSIdentity(match) == identity,
+              tracks.filter({ $0.kind == .subtitle && $0.id == match.id }).count == 1 else { return nil }
+        return match
+    }
+    #endif
 
     static func exactHLSPrimarySubRip(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackSubtitleTrack],
                                       provider: [PlaybackInformation.Track]) -> PlaybackSubtitleTrack? {

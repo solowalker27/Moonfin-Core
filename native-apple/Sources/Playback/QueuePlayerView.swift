@@ -1273,9 +1273,9 @@ struct QueuePlayerView: View {
                         let startup = await JellyfinEpisodeStepStartup.approve(selection, from: request, to: target.request, viewer: viewer)
                         guard advance() else { return false }
                         if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
-                    case .hls(let audio, let primarySubRip):
+                    case .hls(let audio, let primarySubtitle):
                         let tracks = await JellyfinEpisodeStepStartup.approveHLS(
-                            audio, from: request, to: target.request, viewer: viewer, primarySubRip: primarySubRip
+                            audio, from: request, to: target.request, viewer: viewer, primarySubtitle: primarySubtitle
                         )
                         guard advance() else { return false }
                         if let tracks { hlsEpisodeStepStartup = (queue.playbackID, tracks) }
