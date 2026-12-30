@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**41 of 70 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**42 of 71 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 7 | 0 | 3 | 2 |
+| iPhone and shared playback | 7 | 1 | 3 | 2 |
 | iPhone and shared catalog | 11 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 13 | 1 | 3 | 1 |
+| Apple TV | 14 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **41** | **2** | **20** | **7** |
+| **Total** | **42** | **2** | **20** | **7** |
 
-**Active work** covers iPhone Discover Browse filters and Apple TV Artist Play. The next iPhone playback gap is being audited.
+**Active work** covers iPhone Discover Browse filters and active track labels in Playback Info. Artist Shuffle is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -33,6 +33,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Status | Feature | Scope or next checkpoint |
 | --- | --- | --- |
 | Complete | **Direct Play, HLS and EDL** | Original-time resume and reporting, HEVC and surround stream copy when compatible, and separate delivered video and audio in Playback Info. |
+| In progress | **Active tracks in Playback Info** | Mark the exact playing audio and loaded primary caption for an eligible iPhone stream. |
 | Complete | **Everyday playback controls** | Auto-hiding player controls, chapter and Timeline navigation on verified sources, speed, skip settings, intro and credits, Next Up and Still Watching. |
 | Complete | **Hold to fast-forward** | Hold the iPhone picture during eligible playback for temporary 2× speed, then release to restore the selected speed. |
 | Complete | **Brightness swipe** | Optional left-side iPhone gesture and readback indicator with verified ownership logic. Physical brightness remains in the hardware package. |
@@ -97,7 +98,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Picture subtitle carry between episodes** | Exact embedded PGS and independent AAC through eligible Apple TV HLS Previous and Next, with safe ambiguity fallback. |
 | Complete | **Calendar Agenda** | Native Siri Upcoming and Recently Aired, exact return from release Info, and separate Month Grid. |
 | Complete | **Calendar Go to Series** | Native Siri action opens the exact authorized Series, with same-release focus on Menu and inline refusal. |
-| In progress | **Artist Play** | Play the exact credited tracks from Apple TV Artist Details and keep the session in native Now Playing. |
+| Complete | **Artist Play** | Exact credited tracks from Apple TV Artist Details, with the same session in native Now Playing and exact Siri return. |
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Player focus after overlays** | Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -199,7 +200,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Private music-only playlists retain playback and duplicate occurrences on both platforms.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
-- iPhone Artist Play uses the exact track credits and keeps the authorized artist queue playing while browsing.
+- iPhone and Apple TV Artist Play uses exact track credits and keeps the authorized artist queue playing while browsing.
 - Jellyfin Watch Together rosters and refresh, Join or Leave, queue editing and playback modes on iPhone and Apple TV.
 - Stock SyncPlay reconnect, album Create and Join, authorized Apple TV Siri Play/Pause, and exact Group Queue focus.
 
