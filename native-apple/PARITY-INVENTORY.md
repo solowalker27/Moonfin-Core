@@ -843,7 +843,7 @@ The inventory compares the checked-in Flutter app, the native implementation, tr
 
 | Workstream | Current evidence | Remaining before integration |
 | --- | --- | --- |
-| **Jellyfin iPhone Search copy comparison and discovery** | Signed iPhone and Apple TV pair exact Movie and TV Show copies, with native choose, cancel, local Details, and linked confirmation verified across two stock origins. | Audit remaining useful chooser information or another stock Search or Discover workflow. |
+| **Jellyfin Apple TV Search copy comparison** | Signed iPhone shows exact per-copy file and watch facts without opening Details, and identifies a stock-revoked copy as unavailable. Both platforms have signed exact chooser navigation. | Verify those facts in the Apple TV chooser with stable Siri focus and authorization. |
 | **Jellyfin iPhone play from a selected music playlist entry** | Signed private Play All on iPhone and Apple TV preserves duplicate entries, the same session while browsing, and exact reopen and Stop. | Audit exact playback from the selected occurrence of a repeated song. |
 | **Jellyfin iPhone selected picture subtitle on HLS Episode steps** | Signed iPhone and Apple TV HLS carry exact app-rendered SubRip and independent AAC, with ambiguous targets Off. | Audit the authorized embedded PGS handoff and exact picture cues. |
 | **iPhone system playback actions on hardware** | Signed iPhone Direct Play and capped HLS verified one native AirPlay and Close with one-tap reveal. The application-owned toolbar retains signed coverage for the optional timeline, and an error can still close to Details. | Confirm physical receiver selection, Picture in Picture and iPhone hardware rotation. |
