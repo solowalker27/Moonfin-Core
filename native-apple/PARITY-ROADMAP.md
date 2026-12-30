@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**100 of 128 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**101 of 129 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 24 | 1 | 3 | 2 |
+| iPhone and shared playback | 25 | 0 | 3 | 2 |
 | iPhone and shared catalog | 32 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 0 | 3 | 1 |
-| iPad | 8 | 1 | 3 | 1 |
+| iPad | 8 | 2 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **100** | **2** | **19** | **7** |
+| **Total** | **101** | **2** | **19** | **7** |
 
-**Active work** covers iPhone download policy and iPad Search keyboard Back. iPad Agenda reminders are being audited.
+**Active work** covers iPad Search keyboard Back and Agenda reminders. The next Jellyfin Watch Together workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -58,8 +58,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
 | Complete | **Original downloads through terminal Next Up** | After an eligible iPhone Jellyfin Direct Play predecessor stops, terminal Next Up can start the exact saved episode at zero. |
 | Complete | **In-player series recording readback** | iPhone Jellyfin confirms exact series edits in the live player and its Guide, refreshing current and next timer status on the same stream. |
-| In progress | **Moonbase download policy** | Import and publish the iPhone viewer’s Mobile download quality, Wi-Fi and storage preferences for future transfers. |
-| Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
+| Complete | **Moonbase download policy** | iPhone Jellyfin imports and publishes Mobile quality, Wi-Fi and storage limits for future transfers, with read-only recovery after an interrupted publish. |
+| Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
 
@@ -169,6 +169,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Adaptive Search Quick Look** | iPad Jellyfin Movie Search keeps its exact preview and query when Quick Look changes between native sheet and drawer. |
 | Complete | **Adaptive Appearance previews** | iPad Detail Style and Home Rows show live samples beside wide layouts or above narrow controls and keep saved selections. |
 | Complete | **Wide Guide programme preview** | The wide iPad Jellyfin Guide shows the exact airing and keeps its selection, filter and window through rotation and Details Back. |
+| In progress | **Inline Agenda reminders** | Schedule and remove an exact owned Jellyfin release reminder from the iPad Agenda at both widths. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar reminder actions, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | In progress | **Search keyboard Back** | Let Escape close the current Jellyfin Movie Search preview or Details layer on iPad while preserving query and results. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -233,7 +234,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone in-player series edits.
 - Growing-recording playback and completion on covered routes, including native Apple TV continuation.
-- Original, preset, smart and followed downloads, transfer recovery, offline progress and local captions. iPhone supports matching Originals from Details and eligible terminal Next Up.
+- iPhone Jellyfin supports matching saved Originals from Details and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy.
 - Optional Aether offline Matroska and M2TS support, with exact extracted picture subtitles where Jellyfin provides them.
 
 ### Home, search and library
