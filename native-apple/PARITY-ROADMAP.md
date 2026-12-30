@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**70 of 100 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**71 of 100 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 16 | 1 | 3 | 2 |
+| iPhone and shared playback | 17 | 0 | 3 | 2 |
 | iPhone and shared catalog | 22 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 22 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **70** | **3** | **20** | **7** |
+| **Total** | **71** | **2** | **20** | **7** |
 
-**Active work** covers iPhone WebVTT with explicit AAC, Apple TV encoded album transport, and publishing iPhone Home shelf visibility.
+**Active work** covers Apple TV encoded album transport and publishing iPhone Home shelf visibility. Episode Details SubRip is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -48,7 +48,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **iPhone album Repeat** | Eligible local Jellyfin Direct Play albums offer Off, All and One, including natural track changes while minimized and mini-player Next. |
 | Complete | **WebVTT through terminal Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain exact WebVTT and independent audio through automatic Next Up after accepted Stop. |
 | Complete | **WebVTT selected in Episode Details** | Compatible iPhone Jellyfin MP4 episodes Direct Play with selected external WebVTT and Automatic audio, preserving authorized fallback when needed. |
-| In progress | **WebVTT with explicit AAC in Episode Details** | Keep eligible iPhone Jellyfin episodes in Direct Play with the exact authorized native audio and external caption choices. |
+| Complete | **WebVTT with explicit AAC in Episode Details** | Eligible iPhone Jellyfin episodes Direct Play with the exact AAC and external WebVTT choices and use the selected indices for authorized fallback. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
@@ -196,7 +196,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
 - Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
-- iPhone Jellyfin Direct Play supports selected WebVTT in compatible Movie and Episode Details, with carry through eligible episode controls and Next Up.
+- iPhone Jellyfin Direct Play supports selected WebVTT and eligible explicit AAC in Episode Details, with caption carry through episode controls and Next Up.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
