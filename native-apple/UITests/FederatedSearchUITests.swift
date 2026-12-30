@@ -2056,6 +2056,163 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneDragsOnlyTheExactOwnedPlaylistOccurrence() async throws {
+        struct Stock: Decodable {
+            let target: [String]
+            let stale: [String]
+            let repeated: [String]
+            let restricted: [String]
+        }
+        struct Receipt: Decodable {
+            struct Move: Decodable {
+                let index: Int
+                let entry: String
+                let status: Int
+                let authorized: Bool
+                let order: [[String]]
+            }
+            let moves: [Move]
+            let staleChanged: Bool
+            let unexpectedWrites: [String]
+            let playbackRequests: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_IPHONE_PLAYLIST_MOVE_"
+        guard let origin = environment[prefix + "URL"], let url = URL(string: origin), url.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let username = environment[prefix + "USER"],
+              let password = environment[prefix + "PASSWORD"], let raw = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Run the disposable stock iPhone playlist drag fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(raw.utf8))
+        func control(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            request.httpMethod = action == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let app = openStockBrowseLibraries(origin: origin, username: username, password: password)
+        defer { app.terminate() }
+        let playlists = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH %@)",
+                                                          "Playlists", "catalog.library.")).firstMatch
+        scrollTo(playlists, in: app)
+        tap(playlists)
+        let directory = app.navigationBars["Playlists"]
+        let details = app.navigationBars["Details"]
+        let direct = app.buttons["detail.playlist.reorder"].firstMatch
+        let editorReorder = app.buttons["library-list.edit.reorder"].firstMatch
+        let more = app.buttons["detail.moreActions"].firstMatch
+        let refresh = app.buttons["Refresh"].firstMatch
+        let handles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Reorder "))
+        func rowID(_ index: Int, _ entry: String) -> String { "library-list.edit.row.\(index).\(entry)" }
+        func editorRow(_ index: Int, _ entry: String) -> XCUIElement { app.buttons[rowID(index, entry)].firstMatch }
+        func playlistRow(_ index: Int) -> XCUIElement { app.buttons["detail.playlist.track.\(index)"].firstMatch }
+        func enterDetails(_ name: String) {
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+            let entry = app.buttons[name].firstMatch
+            scrollTo(entry, in: app)
+            tap(entry)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func openDrag(_ name: String) {
+            scrollTo(direct, in: app)
+            tap(direct)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(editorReorder.wait(for: \.label, toEqual: "Done Reordering", timeout: 8), app.debugDescription)
+        }
+        func openEdit(_ name: String) {
+            scrollTo(more, in: app)
+            tap(more)
+            tap(app.buttons["Edit Playlist"].firstMatch)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func closeEditor(_ name: String) {
+            tap(app.navigationBars[name].buttons["Done"].firstMatch)
+            XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func returnToDirectory() {
+            tap(details.buttons["BackButton"])
+            XCTAssertTrue(directory.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func dragFirst(after last: Int, entries: [String]) {
+            let first = app.cells.containing(.button, identifier: rowID(0, entries[0])).firstMatch
+            let target = app.cells.containing(.button, identifier: rowID(last, entries[last])).firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 8) && target.waitForExistence(timeout: 8), app.debugDescription)
+            let handle = first.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] %@", "Reorder ")).firstMatch
+            let source = handle.exists ? handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                : first.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+            let destination = target.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.91))
+            source.press(forDuration: 0.2, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.3)
+        }
+        func confirmNoDrag(_ name: String, entry: String) {
+            XCTAssertTrue(playlistRow(0).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(direct.exists, app.debugDescription)
+            openEdit(name)
+            XCTAssertTrue(editorRow(0, entry).waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertFalse(editorReorder.exists || handles.firstMatch.exists, app.debugDescription)
+            closeEditor(name)
+        }
+
+        let stale = "Changed Queue"
+        enterDetails(stale)
+        openDrag(stale)
+        let changed = try await control("change-order")
+        XCTAssertTrue(changed.staleChanged && changed.moves.isEmpty)
+        dragFirst(after: 1, entries: stock.stale)
+        XCTAssertTrue(refresh.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(editorRow(0, stock.stale[0]).exists, app.debugDescription)
+        XCTAssertTrue(editorRow(1, stock.stale[1]).exists, app.debugDescription)
+        let refused = try await control()
+        XCTAssertTrue(refused.moves.isEmpty && refused.unexpectedWrites.isEmpty)
+        tap(refresh)
+        XCTAssertTrue(editorRow(0, stock.stale[1]).waitForExistence(timeout: 8), app.debugDescription)
+        closeEditor(stale)
+        returnToDirectory()
+
+        let target = "Evening Queue"
+        enterDetails(target)
+        openDrag(target)
+        dragFirst(after: 2, entries: stock.target)
+        XCTAssertTrue(editorRow(2, stock.target[0]).waitForExistence(timeout: 8), app.debugDescription)
+        let moved = try await control()
+        XCTAssertEqual(moved.moves.map(\.index), [2])
+        XCTAssertEqual(moved.moves.first?.entry, stock.target[0])
+        XCTAssertEqual(moved.moves.first?.order.map { $0[1] }, [stock.target[1], stock.target[2], stock.target[0]])
+        closeEditor(target)
+        XCTAssertTrue(playlistRow(0).wait(for: \.label, toEqual: "Between Features", timeout: 8), app.debugDescription)
+        XCTAssertEqual(playlistRow(2).label, "Twice Featured")
+
+        let filter = app.buttons["detail.playlist.filter"].firstMatch
+        scrollTo(filter, in: app)
+        tap(filter)
+        tap(app.buttons["playlist-view.status.unplayed"].firstMatch)
+        tap(app.buttons["Apply"].firstMatch)
+        XCTAssertTrue(app.staticTexts["detail.playlist.count"].wait(for: \.label, toEqual: "3 of 3", timeout: 8), app.debugDescription)
+        confirmNoDrag(target, entry: stock.target[1])
+        returnToDirectory()
+
+        let repeated = "Repeated Media Queue"
+        enterDetails(repeated)
+        XCTAssertEqual(stock.repeated[0], stock.repeated[2])
+        confirmNoDrag(repeated, entry: stock.repeated[0])
+        returnToDirectory()
+
+        let restricted = "Restricted Queue"
+        enterDetails(restricted)
+        confirmNoDrag(restricted, entry: stock.restricted[0])
+        returnToDirectory()
+
+        let final = try await control()
+        XCTAssertEqual(final.moves.count, 1)
+        XCTAssertEqual(final.moves.first?.status, 204)
+        XCTAssertEqual(final.moves.first?.authorized, true)
+        XCTAssertTrue(final.unexpectedWrites.isEmpty && final.playbackRequests == 0)
+    }
+
+    @MainActor
     func testStockJellyfinIPhoneRenamesOnlyTheOwnedPrivatePlaylist() async throws {
         struct Receipt: Decodable {
             struct Write: Decodable { let name: String; let status: Int; let authorized: Bool }

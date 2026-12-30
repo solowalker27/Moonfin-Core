@@ -350,11 +350,15 @@ struct EditLibraryListView: View {
     var playlistRemovalScope: PlaylistEntryRemoval.Scope?
     var isPlaylistRemovalCurrent: (PlaylistEntryRemoval.Scope) -> Bool = { _ in false }
     var permitsPlaylistMoves = true
+    var startsReordering = false
 
     @State private var entries: [MediaItem]?
     @State private var pendingRemoval: RemovalSelection?
     @State private var saving = false
     @State private var error: String?
+    #if os(iOS)
+    @State private var playlistEditMode = EditMode.inactive
+    #endif
     #if os(iOS) || os(tvOS)
     @State private var verifiedMoveScope: PlaylistEntryRemoval.Scope?
     #endif
@@ -443,7 +447,13 @@ struct EditLibraryListView: View {
                             .accessibilityIdentifier(requiresExactPlaylistRemoval ? "library-list.edit.row.\(index).\(item.playlistEntryID ?? "")" : "")
                             #endif
                         }
+                        #if os(iOS)
+                        .moveDisabled(saving)
+                        #endif
                     }
+                    #if os(iOS)
+                    .onMove(perform: canDragOwnedEntries ? dragOwnedEntry : nil)
+                    #endif
                 } else if error == nil {
                     ProgressView()
                 }
@@ -452,8 +462,16 @@ struct EditLibraryListView: View {
                     Button("Refresh") { Task { await reload() } }
                 }
             }
+            #if os(iOS)
+            .environment(\.editMode, $playlistEditMode)
+            #endif
             .navigationTitle(list.name)
-            .task { await reload() }
+            .task {
+                await reload()
+                #if os(iOS)
+                if startsReordering && canDragOwnedEntries { playlistEditMode = .active }
+                #endif
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
@@ -462,6 +480,17 @@ struct EditLibraryListView: View {
                         .focused($editorFocus, equals: .done)
                         #endif
                 }
+                #if os(iOS)
+                if canDragOwnedEntries {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button(playlistEditMode.isEditing ? "Done Reordering" : "Reorder") {
+                            playlistEditMode = playlistEditMode.isEditing ? .inactive : .active
+                        }
+                        .disabled(saving)
+                        .accessibilityIdentifier("library-list.edit.reorder")
+                    }
+                }
+                #endif
             }
             .confirmationDialog(removalConfirmationTitle, isPresented: Binding(
                 get: { pendingRemoval != nil },
@@ -512,6 +541,19 @@ struct EditLibraryListView: View {
         }
     }
 
+    #if os(iOS)
+    private var canDragOwnedEntries: Bool {
+        guard canMoveOwnedEntries, let entries, entries.count > 1 else { return false }
+        return PlaylistEntryRemoval.uniqueEntryIDs(in: entries).count == entries.count
+    }
+
+    private func dragOwnedEntry(_ offsets: IndexSet, to insertion: Int) {
+        guard canDragOwnedEntries, let entries, let source = offsets.first,
+              let move = PlaylistEntryMove(entries: entries, moving: offsets, insertingAt: insertion) else { return }
+        moveOwnedEntry(move, visible: entries, from: source)
+    }
+    #endif
+
     #if os(iOS) || os(tvOS)
     private var canMoveOwnedEntries: Bool {
         guard permitsPlaylistMoves, let scope = verifiedMoveScope else { return false }
@@ -525,8 +567,16 @@ struct EditLibraryListView: View {
         }
         update {
             verifiedMoveScope = nil
-            let updated = try await client.moveOwnedPlaylistEntry(from: source, to: move.index, in: list,
-                                                                 visible: visible, whileCurrent: isCurrent)
+            let updated: [MediaItem]
+            do {
+                updated = try await client.moveOwnedPlaylistEntry(from: source, to: move.index, in: list,
+                                                                   visible: visible, whileCurrent: isCurrent)
+            } catch {
+                #if os(iOS)
+                playlistEditMode = .inactive
+                #endif
+                throw error
+            }
             guard isCurrent() else { return }
             entries = updated
             verifiedMoveScope = scope

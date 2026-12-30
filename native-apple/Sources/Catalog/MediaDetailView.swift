@@ -53,7 +53,7 @@ struct MediaDetailView: View {
     @State private var updating = false
     @State private var choosingDownloadQuality = false
     @State private var addingToList: LibraryListKind?
-    @State private var editingList = false
+    @State private var editingList: LibraryListEditingDestination?
     #if os(iOS) || os(tvOS)
     @State private var renamingPlaylist: PlaylistRenameSelection?
     @State private var approvedPlaylistRename: PlaylistEntryRemoval.Scope?
@@ -211,6 +211,12 @@ struct MediaDetailView: View {
         #endif
     }
 
+    private enum LibraryListEditingDestination: Hashable, Identifiable {
+        case edit, reorder
+
+        var id: Self { self }
+    }
+
     #if os(iOS)
     private struct PlaylistMovePreview: Equatable {
         let scope: PlaylistEntryRemoval.Scope
@@ -235,6 +241,12 @@ struct MediaDetailView: View {
     }
 
     private var usesPlaylistProjection: Bool { current.type == "Playlist" && !playlistBrowseOptions.isOriginalOrder }
+
+    private var offersPlaylistDrag: Bool {
+        guard !usesPlaylistProjection, let preview = currentPlaylistBrowse?.preview,
+              approvedPlaylistMove == preview, children.count > 1 else { return false }
+        return PlaylistEntryRemoval.uniqueEntryIDs(in: children).count == children.count
+    }
 
     private var projectedPlaylistOrdinals: [Int] {
         guard let entries = currentPlaylistBrowse?.entries else { return [] }
@@ -603,19 +615,20 @@ struct MediaDetailView: View {
         }
         .sheet(item: $renamingPlaylist, onDismiss: playlistRenameDismissed, content: playlistRenameSheet)
         #endif
-        .sheet(isPresented: $editingList, onDismiss: {
+        .sheet(item: $editingList, onDismiss: {
             Task {
                 await load()
                 #if os(tvOS)
                 if editPlaylistRemovalScope != nil { tvPlaybackActionFocus = .moreActions }
                 #endif
             }
-        }) {
+        }) { destination in
             if kidsModePolicy.allows(.editLibrary), let server = catalog.server, let kind = LibraryListKind(item: current) {
                 EditLibraryListView(client: LibraryListsClient(server: server), list: current, kind: kind,
                                     playlistRemovalScope: editPlaylistRemovalScope,
                                     isPlaylistRemovalCurrent: { editPlaylistRemovalScope == $0 },
-                                    permitsPlaylistMoves: permitsUnfilteredPlaylistMoves)
+                                    permitsPlaylistMoves: permitsUnfilteredPlaylistMoves,
+                                    startsReordering: destination == .reorder)
             }
         }
         .sheet(isPresented: $editingMetadata) {
@@ -2269,7 +2282,7 @@ struct MediaDetailView: View {
                 }
                 if catalog.server != nil {
                     if let kind = LibraryListKind(item: current) {
-                        Button("Edit \(kind.singular)", systemImage: "square.and.pencil") { editingList = true }
+                        Button("Edit \(kind.singular)", systemImage: "square.and.pencil") { editingList = .edit }
                         #if os(iOS) || os(tvOS)
                         if let scope = playlistRenameScope, approvedPlaylistRename == scope {
                             Button("Rename Playlist", systemImage: "pencil") {
@@ -2752,6 +2765,14 @@ struct MediaDetailView: View {
                 Button("Filter", systemImage: "line.3.horizontal.decrease") { playlistBrowsePanel = .filter }
                     .accessibilityIdentifier("detail.playlist.filter")
                     .disabled(currentPlaylistBrowse == nil)
+                if offersPlaylistDrag {
+                    Button("Reorder", systemImage: "line.3.horizontal") {
+                        guard offersPlaylistDrag else { return }
+                        editingList = .reorder
+                    }
+                    .disabled(updating)
+                    .accessibilityIdentifier("detail.playlist.reorder")
+                }
                 if usesPlaylistProjection {
                     Button("Reset", systemImage: "arrow.counterclockwise") { playlistBrowseOptions = .init() }
                         .accessibilityIdentifier("detail.playlist.reset")

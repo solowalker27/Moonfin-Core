@@ -39,6 +39,17 @@ struct PlaylistEntryMove {
         entryID = key
         index = target
     }
+
+    #if os(iOS)
+    init?(entries: [MediaItem], moving offsets: IndexSet, insertingAt insertion: Int) {
+        guard offsets.count == 1, let source = offsets.first, entries.indices.contains(source),
+              (0...entries.count).contains(insertion),
+              PlaylistEntryRemoval.uniqueEntryIDs(in: entries).count == entries.count else { return nil }
+        // SwiftUI reports the insertion point before removing the dragged occurrence.
+        let destination = insertion > source ? insertion - 1 : insertion
+        self.init(entries: entries, from: source, to: destination)
+    }
+    #endif
 }
 
 struct PlaylistEntryRemoval {

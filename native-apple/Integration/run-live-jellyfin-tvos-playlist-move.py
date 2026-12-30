@@ -26,6 +26,8 @@ BLOCKED = "Hidden Playlist Feature"
 TESTS = (SERIES["TV_SEED"], "MoonfinNativeTVUITests/MoonfinUITests/testStockJellyfinAppleTVMovesOnlyTheExactOwnedPlaylistOccurrence")
 IPHONE_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                "testStockJellyfinIPhoneMovesOnlyTheExactOwnedPlaylistOccurrence")
+IPHONE_DRAG_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                    "testStockJellyfinIPhoneDragsOnlyTheExactOwnedPlaylistOccurrence")
 
 
 def arrange_restricted(root, admin, owner, viewer, before):
@@ -95,9 +97,9 @@ class MoveRelay(BROWSE["LibraryRelay"]):
         if self.command in {"POST", "DELETE"} and path.startswith("/Playlists"):
             authorized = self.authorized()
             with server.lock:
-                next_index = len(server.receipt["moves"]) + 1
-                if (self.command != "POST" or next_index not in (1, 2) or not authorized or query or
-                        path != f"/Playlists/{server.target}/Items/{server.expected}/Move/{next_index}"):
+                received = len(server.receipt["moves"])
+                if (self.command != "POST" or received >= len(server.steps) or not authorized or query or
+                        path != f"/Playlists/{server.target}/Items/{server.expected}/Move/{server.steps[received][0]}"):
                     server.receipt["unexpectedWrites"].append(path)
                     return 403
         return None
@@ -117,21 +119,22 @@ class MoveRelay(BROWSE["LibraryRelay"]):
                     afterMoves=len(server.receipt["moves"]), afterStaleChange=server.receipt["staleChanged"]))
 
 
-def assert_receipt(receipt, initial, target, final, restricted, ambiguous, stale, peer):
+def assert_receipt(receipt, entry, steps, final, restricted, ambiguous, stale, peer):
     assert not receipt["unexpectedWrites"] and not receipt["playbackRequests"]
     assert receipt["staleChanged"]
-    assert len(receipt["moves"]) == 2
-    for move, index, order in zip(receipt["moves"], (1, 2), ([initial[0], initial[2], initial[1]], initial)):
-        assert move["entry"] == initial[2][1] and move["index"] == index and move["status"] == 204 and move["authorized"]
+    assert len(receipt["moves"]) == len(steps)
+    for count, (move, (index, order)) in enumerate(zip(receipt["moves"], steps), start=1):
+        assert move["entry"] == entry and move["index"] == index and move["status"] == 204 and move["authorized"]
         assert move["order"] == order
-        verified = [read for read in receipt["reads"] if read["afterMoves"] == index and read["kind"] in ("order", "members", "owner")]
+        verified = [read for read in receipt["reads"] if read["afterMoves"] == count and read["kind"] in ("order", "members", "owner")]
         assert {read["kind"] for read in verified} == {"order", "members", "owner"}
     assert all(read["authorized"] and read["viewerMatches"] and read["status"] == 200 for read in receipt["reads"])
     assert any(read["kind"] == "stale-members" and read["afterStaleChange"] for read in receipt["reads"])
     assert any(read["kind"] == "restricted-order" for read in receipt["reads"])
-    assert final["target"] == initial and final["restricted"] == restricted and final["ambiguous"] == ambiguous
+    expected = steps[-1][1]
+    assert final["target"] == expected and final["restricted"] == restricted and final["ambiguous"] == ambiguous
     assert final["stale"] == list(reversed(stale)) and final["peer"] == peer
-    assert target == final["rawTarget"]
+    assert [row[0] for row in expected] == final["rawTarget"]
 
 
 def run(root, address, args):
@@ -153,7 +156,11 @@ def run(root, address, args):
         relay.upstream = urlsplit(address)
         relay.fixture_key = secrets.token_urlsafe(24)
         relay.owner, relay.viewer_id = owner, viewer
-        relay.target, relay.expected = target, initial[2][1]
+        relay.target = target
+        relay.expected = initial[0 if args.iphone_drag else 2][1]
+        relay.steps = [(len(initial) - 1, initial[1:] + initial[:1])] if args.iphone_drag else [
+            (1, [initial[0], initial[2], initial[1]]), (2, initial),
+        ]
         relay.stale, relay.stale_initial = stale, stale_initial
         relay.lock, relay.tokens = Lock(), set()
         relay.read_paths = {
@@ -176,8 +183,8 @@ def run(root, address, args):
                      repeated=[row[1] for row in duplicate], restricted=[row[1] for row in restricted_initial])),
         })
         scheme, tests = "MoonfinNativeTV", TESTS
-        if args.iphone:
-            scheme, tests = "MoonfinNative", (IPHONE_TEST,)
+        if args.iphone or args.iphone_drag:
+            scheme, tests = "MoonfinNative", (IPHONE_DRAG_TEST if args.iphone_drag else IPHONE_TEST,)
             env.update({
                 "TEST_RUNNER_MOONFIN_IPHONE_PLAYLIST_MOVE_URL": url,
                 "TEST_RUNNER_MOONFIN_IPHONE_PLAYLIST_MOVE_USER": username,
@@ -203,7 +210,7 @@ def run(root, address, args):
                 ambiguous=entries(owner, viewer, repeated), stale=entries(owner, viewer, stale), peer=entries(peer, peer_id, peer_playlist),
                 rawTarget=owner.request(f"/Playlists/{target}")["ItemIds"])
             args.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
-        assert_receipt(relay.receipt, initial, [row[0] for row in initial], relay.receipt["final"],
+        assert_receipt(relay.receipt, relay.expected, relay.steps, relay.receipt["final"],
                        restricted_initial, duplicate, stale_initial, peer_initial)
         assert entries(owner, viewer, other) == other_initial and owner.request(f"/Playlists/{restricted}")["ItemIds"] == restricted_ids
 
@@ -211,7 +218,9 @@ def run(root, address, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
-    parser.add_argument("--iphone", action="store_true", help="Verify iPhone Details and Edit on the same stock fixture.")
+    platform = parser.add_mutually_exclusive_group()
+    platform.add_argument("--iphone", action="store_true", help="Verify iPhone adjacent Details and Edit moves.")
+    platform.add_argument("--iphone-drag", action="store_true", help="Verify one native iPhone List drag and stale rollback.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
