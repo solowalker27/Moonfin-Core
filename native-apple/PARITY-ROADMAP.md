@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**87 of 114 work packages complete. 27 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**87 of 116 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 21 | 0 | 3 | 2 |
+| iPhone and shared playback | 21 | 1 | 3 | 2 |
 | iPhone and shared catalog | 28 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 0 | 3 | 1 |
-| iPad | 4 | 0 | 3 | 1 |
+| iPad | 4 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **87** | **1** | **19** | **7** |
+| **Total** | **87** | **3** | **19** | **7** |
 
-**Active work** covers iPhone private playlist drag. The next Original download and iPad layout routes are being audited.
+**Active work** covers iPhone private playlist drag, local-first Episode Details, and iPad Calendar Agenda.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -55,6 +55,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
+| In progress | **Original downloads from Episode Details** | Start the matching saved Jellyfin episode on iPhone while keeping the authorized Series queue and exact Next Up. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -156,6 +157,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Shared player compatibility** | Targeted signed tablet playback controls, source-time and Playback Info flows on covered paths. |
 | Complete | **iPad cold launch on iOS 27** | A fresh iPad window scene opens native sign-in on iOS 27. |
 | Complete | **Adaptive Calendar Month** | iPad Jellyfin Month Calendar stacks or splits by available space and retains the selected day, filters and release Details across rotation. |
+| In progress | **Adaptive Calendar Agenda** | Show Upcoming and Recently Aired with an exact selected-release preview on wide iPad layouts and a native list on narrow ones. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar Agenda, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
