@@ -2,7 +2,7 @@
 
 ## Progress at a glance
 
-**95 of 124 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**96 of 124 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
@@ -10,12 +10,12 @@
 | iPhone and shared catalog | 30 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 27 | 0 | 3 | 1 |
-| iPad | 7 | 1 | 3 | 1 |
+| iPad | 8 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **95** | **3** | **19** | **7** |
+| **Total** | **96** | **2** | **19** | **7** |
 
-**Active work** covers iPhone in-player DVR edits, iPhone Seerr Request sorting, and the iPad Guide programme preview.
+**Active work** covers iPhone in-player DVR edits and Seerr Request sorting. The next iPad input workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -165,7 +165,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Adaptive Calendar Agenda** | iPad Jellyfin Agenda shows Upcoming and Recently Aired with an exact wide preview and a narrow list, retaining selection on rotation. |
 | Complete | **Adaptive Search Quick Look** | iPad Jellyfin Movie Search keeps its exact preview and query when Quick Look changes between native sheet and drawer. |
 | Complete | **Adaptive Appearance previews** | iPad Detail Style and Home Rows show live samples beside wide layouts or above narrow controls and keep saved selections. |
-| In progress | **Wide Guide programme preview** | Show the exact Jellyfin airing above the wide iPad Guide and preserve selection, filters and Details through rotation. |
+| Complete | **Wide Guide programme preview** | The wide iPad Jellyfin Guide shows the exact airing and keeps its selection, filter and window through rotation and Details Back. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish Calendar reminder actions, Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
 | Needs verification | **Tablet playback on hardware** | Verify rotation, same-title close, native controls, Picture in Picture, AirPlay, protected transport, transfers and receiver behavior. |
@@ -273,7 +273,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
-- iPad launches on iOS 27. Calendar, Movie Quick Look and live Appearance previews adapt across rotation and retain their state.
+- iPad launches on iOS 27. Calendar, Movie Quick Look, Appearance previews and the wide Guide retain their state across rotation.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links.
 - Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
