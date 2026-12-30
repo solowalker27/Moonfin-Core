@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**42 of 71 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
+**43 of 72 work packages complete. 29 remain.** Each row below counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 7 | 1 | 3 | 2 |
-| iPhone and shared catalog | 11 | 1 | 4 | 1 |
+| iPhone and shared catalog | 12 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 14 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **42** | **2** | **20** | **7** |
+| **Total** | **43** | **2** | **20** | **7** |
 
-**Active work** covers iPhone Discover Browse filters and active track labels in Playback Info. Artist Shuffle is being audited.
+**Active work** covers iPhone Artist Shuffle and active track labels in Playback Info. The Apple TV Discover filters are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -63,7 +63,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
 | Complete | **Private music playlist Shuffle** | iPhone Shuffle preserves every authorized occurrence and the same ordered queue on reopen. |
 | Complete | **Artist Play** | iPhone plays only the artist’s exact authorized track credits and keeps that queue available while browsing. |
-| In progress | **Discover Browse filters** | Add status and alphabet filters to the iPhone Movie and TV Show shortcuts for authorized Jellyfin-connected Seerr. |
+| Complete | **Discover Browse filters** | iPhone Seerr Movie and TV Show shortcuts offer status and alphabet filters while preserving the server filters. |
+| In progress | **Artist Shuffle** | Add the exact authorized credited tracks to a shuffled iPhone queue that stays active while browsing. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
@@ -188,6 +189,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
 - Discover and Requests foundations, including Seerr status, watchlists, issues, and Calendar art and filters.
+- Jellyfin-connected iPhone Seerr Movie and TV Show shortcuts include availability and alphabet filtering.
 - iPhone and Apple TV Calendar Agenda separate Upcoming and Recently Aired within one authorized date range.
 - iPhone Agenda adds and removes reminders directly on eligible release rows.
 - Apple TV Agenda offers Go to Series with exact authorization and Siri return focus.
