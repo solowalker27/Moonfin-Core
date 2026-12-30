@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**73 of 102 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**74 of 103 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 17 | 1 | 3 | 2 |
-| iPhone and shared catalog | 23 | 0 | 4 | 1 |
+| iPhone and shared playback | 18 | 0 | 3 | 2 |
+| iPhone and shared catalog | 23 | 1 | 4 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 23 | 1 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **73** | **2** | **20** | **7** |
+| **Total** | **74** | **2** | **20** | **7** |
 
-**Active work** covers iPhone Episode Details SubRip and Apple TV folder ancestry navigation. Home activity-pair sync is being audited.
+**Active work** covers Apple TV folder ancestry and iPhone Home activity-pair order sync. The next iPhone playback controls gap is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -49,7 +49,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **WebVTT through terminal Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain exact WebVTT and independent audio through automatic Next Up after accepted Stop. |
 | Complete | **WebVTT selected in Episode Details** | Compatible iPhone Jellyfin MP4 episodes Direct Play with selected external WebVTT and Automatic audio, preserving authorized fallback when needed. |
 | Complete | **WebVTT with explicit AAC in Episode Details** | Eligible iPhone Jellyfin episodes Direct Play with the exact AAC and external WebVTT choices and use the selected indices for authorized fallback. |
-| In progress | **SubRip selected in Episode Details** | Start compatible iPhone Jellyfin episodes with the exact external SubRip track and Automatic or eligible explicit AAC audio. |
+| Complete | **SubRip selected in Episode Details** | Compatible iPhone Jellyfin episodes Direct Play with external SubRip and Automatic or eligible explicit AAC, with exact authorized fallback. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
@@ -73,7 +73,8 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Built-in-only Home layouts** | Jellyfin iPhone imports and publishes the exact order of supported built-in shelves in an owned Moonbase mobile profile with independent rows. |
 | Complete | **Import Home shelf visibility** | iPhone Jellyfin imports present visibility values for supported shelves from an owned Moonbase profile, preserving the local order and omitted rows. |
 | Complete | **Publish Home shelf visibility** | iPhone Jellyfin publishes reviewed visibility edits to owned Moonbase shelves and verifies interrupted confirmation without resending. |
-| Planned | **Home companion layout synchronization** | Finish merged activity pairs and remaining conflict cases. |
+| In progress | **Home activity pair order** | Sync the exact Continue Watching and Next Up ranks in a verified owned iPhone Moonbase layout, preserving the merged or split grouping. |
+| Planned | **Home companion layout synchronization** | Finish remaining omitted-row and conflict cases. |
 | Complete | **People filmography** | Local Jellyfin Person pages on iPhone show movies, series, guest appearances and music videos, with exact roles, sorting and return to the same section. |
 | Planned | **Remaining catalog and title actions** | Extend exact playlist and title actions to remaining eligible entry points, and finish persistent People sort preferences, reviews, filters and provider-specific discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
@@ -198,7 +199,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Chapter-first Previous and Next on iPhone and Apple TV, with exact prior-session cleanup before changing episodes.
 - Exact Direct Play AAC, Primary Off and native embedded-text carry. Ambiguous choices use the verified per-platform fallback.
 - Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
-- iPhone Jellyfin Direct Play supports selected WebVTT and eligible explicit AAC in Episode Details, with caption carry through episode controls and Next Up.
+- iPhone Jellyfin Direct Play supports selected WebVTT or SubRip and eligible AAC in Episode Details. WebVTT also carries through covered episode changes.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
 - Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
