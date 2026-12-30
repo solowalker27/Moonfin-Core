@@ -2302,6 +2302,136 @@ final class FederatedSearchUITests: XCTestCase {
         let changedStock: Bool
     }
 
+    // The pinned Person filmography uses the exact locally credited Person and separate media sections.
+    @MainActor
+    func testStockJellyfinPersonFilmographyGroupsAndSortsExactAuthorizedCredits() async throws {
+        struct Stock: Decodable {
+            struct Credit: Decodable { let id: String; let name: String; let type: String; let roles: [String] }
+            let person: String
+            let other: String
+            let origin: String
+            let library: String
+            let authorized: [Credit]
+        }
+        struct Receipt: Decodable {
+            struct Page: Decodable { let query: [String: String]; let status: Int; let authorized: Bool }
+            let filmography: [Page]
+            let scopeReads: [String]
+            let detailIDs: [String]
+            let wrongScope: Int
+            let writes: [String]
+            let playback: [String]
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_PERSON_FILMOGRAPHY_URL"], let origin = URL(string: address),
+              origin.host == "127.0.0.1", let username = env["MOONFIN_PERSON_FILMOGRAPHY_USERNAME"],
+              let password = env["MOONFIN_PERSON_FILMOGRAPHY_PASSWORD"], let key = env["MOONFIN_PERSON_FILMOGRAPHY_KEY"],
+              let configuration = env["MOONFIN_PERSON_FILMOGRAPHY_STOCK"] else {
+            throw XCTSkip("Run the signed stock Jellyfin Person filmography integration.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(configuration.utf8))
+        let byTitle = Dictionary(uniqueKeysWithValues: stock.authorized.map { ($0.name, $0) })
+        continueAfterFailure = false
+        let app = openStockBrowseLibraries(origin: address, username: username, password: password)
+        defer { app.terminate() }
+
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<7 where !element.exists || !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.exists && element.isHittable, app.debugDescription)
+        }
+        func activate(_ element: XCUIElement) {
+            reveal(element)
+            element.tap()
+        }
+        func card(_ title: String) throws -> XCUIElement {
+            app.buttons["detail.person.credit." + (try XCTUnwrap(byTitle[title]?.id))].firstMatch
+        }
+        func choose(_ label: String, from menu: String) {
+            activate(app.buttons[menu].firstMatch)
+            let option = app.buttons[label].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5), app.debugDescription)
+            option.tap()
+        }
+        func order(_ names: [String]) throws {
+            let cards = try names.map(card)
+            for element in cards { XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription) }
+            XCTAssertTrue(zip(cards, cards.dropFirst()).allSatisfy { left, right in left.frame.midX < right.frame.midX },
+                          app.debugDescription)
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        activate(app.buttons["catalog.library." + stock.library].firstMatch)
+        activate(app.buttons["catalog.item." + stock.origin].firstMatch)
+        let details = app.navigationBars["Details"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8))
+        activate(app.buttons["catalog.item." + stock.person].firstMatch)
+        XCTAssertTrue(app.staticTexts["Morgan Reference"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        reveal(app.buttons["detail.person.creditType"].firstMatch)
+
+        let alphabetical = ["Amber Credits", "Brisk Credits", "Cinder Credits"]
+        try order(alphabetical)
+        XCTAssertTrue(app.staticTexts["Archive Guide"].firstMatch.exists)
+        XCTAssertFalse(app.staticTexts["Other Role"].exists)
+        XCTAssertFalse(app.buttons["Forbidden Credits"].exists)
+        XCTAssertFalse(try card("Beacon Series").exists)
+        let loaded = try await receipt()
+        XCTAssertEqual(loaded.filmography.count, 1)
+        XCTAssertEqual(loaded.scopeReads, ["person", "filmography"], "Require a fresh exact Person before its sole scoped page.")
+
+        choose("Release Order (Descending)", from: "detail.person.creditSort")
+        try order(["Brisk Credits", "Cinder Credits", "Amber Credits"])
+        choose("Release Order (Ascending)", from: "detail.person.creditSort")
+        try order(["Amber Credits", "Cinder Credits", "Brisk Credits"])
+
+        choose("Series", from: "detail.person.creditType")
+        XCTAssertTrue(try card("Beacon Series").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Series Lead"].exists)
+        XCTAssertFalse(try card("Amber Credits").exists)
+        choose("Music Videos", from: "detail.person.creditType")
+        XCTAssertTrue(try card("Echo Music Video").waitForExistence(timeout: 8))
+        XCTAssertTrue(app.staticTexts["Lead Performer"].exists)
+        choose("Guest Appearances", from: "detail.person.creditType")
+        XCTAssertTrue(try card("Guest Visit Episode").waitForExistence(timeout: 8))
+        XCTAssertFalse(try card("Regular Episode").exists)
+        XCTAssertTrue(app.staticTexts["Episode Guest"].exists)
+        try activate(card("Guest Visit Episode"))
+        let plot = app.staticTexts["The exact episode Guest Visit Episode."].firstMatch
+        XCTAssertTrue(plot.waitForExistence(timeout: 8), app.debugDescription)
+        details.buttons["BackButton"].tap()
+        XCTAssertTrue(app.staticTexts["Morgan Reference"].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(try card("Guest Visit Episode").waitForExistence(timeout: 8))
+        XCTAssertFalse(try card("Beacon Series").exists)
+        choose("Movies", from: "detail.person.creditType")
+        try order(["Amber Credits", "Cinder Credits", "Brisk Credits"])
+
+        let final = try await receipt()
+        let page = try XCTUnwrap(final.filmography.first)
+        XCTAssertEqual(final.filmography.count, 1, "Sorting, changing category and Back reuse the current authorized snapshot.")
+        XCTAssertEqual(final.scopeReads, loaded.scopeReads, "Back reuses the same verified Person and ordered results.")
+        XCTAssertTrue(page.authorized)
+        XCTAssertEqual(page.status, 200)
+        XCTAssertEqual(page.query["personids"], stock.person)
+        XCTAssertEqual(Set(page.query["includeitemtypes"]?.split(separator: ",").map(String.init) ?? []),
+                       Set(["Movie", "Series", "MusicVideo", "Episode"]))
+        XCTAssertEqual(page.query["sortby"], "PremiereDate")
+        XCTAssertEqual(page.query["sortorder"], "Descending")
+        XCTAssertEqual(page.query["limit"], "100")
+        XCTAssertEqual(page.query["recursive"], "true")
+        XCTAssertTrue(page.query["fields"]?.split(separator: ",").contains("People") == true)
+        XCTAssertTrue(final.detailIDs.contains(stock.person))
+        XCTAssertTrue(final.detailIDs.contains(try XCTUnwrap(byTitle["Guest Visit Episode"]?.id)))
+        XCTAssertFalse(final.detailIDs.contains(stock.other))
+        XCTAssertEqual(final.wrongScope, 0)
+        XCTAssertTrue(final.writes.isEmpty)
+        XCTAssertTrue(final.playback.isEmpty)
+    }
+
     @MainActor
     private func openStockBrowseLibraries(origin: String, username: String, password: String) -> XCUIApplication {
         let app = XCUIApplication()

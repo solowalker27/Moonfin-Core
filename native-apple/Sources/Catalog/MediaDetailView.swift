@@ -33,6 +33,13 @@ struct MediaDetailView: View {
     @State private var trackSelection = PlaybackTrackSelection()
     @State private var message: String?
     @State private var loadingChildren = false
+    #if os(iOS)
+    @State private var personFilmography: (scope: PersonFilmographyScope, person: MediaItem, snapshot: JellyfinPersonFilmography)?
+    @State private var failedPersonFilmography: PersonFilmographyScope?
+    @State private var retryPersonFilmography = 0
+    @State private var personCreditType = JellyfinPersonFilmography.Category.movies
+    @State private var personCreditSort = JellyfinPersonFilmography.Order.alphabetical
+    #endif
     @State private var updating = false
     @State private var choosingDownloadQuality = false
     @State private var addingToList: LibraryListKind?
@@ -159,7 +166,15 @@ struct MediaDetailView: View {
         let profileRevision: UUID
     }
 
-    private var current: MediaItem { catalog.resolved(fetched ?? item) }
+    private var current: MediaItem {
+        #if os(iOS)
+        if let scope = personFilmographyScope {
+            let person = personFilmography.flatMap { $0.scope == scope ? $0.person : nil }
+            return catalog.resolved(person ?? item)
+        }
+        #endif
+        return catalog.resolved(fetched ?? item)
+    }
 
     private var playlistRemovalScope: PlaylistEntryRemoval.Scope? {
         #if os(iOS)
@@ -331,6 +346,9 @@ struct MediaDetailView: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        let personLoad = PersonFilmographyLoad(itemID: item.id, scope: personFilmographyScope, retry: retryPersonFilmography)
+        #endif
         let content = Group {
             if kidsModePolicy.allows(current) {
                 detailScroll
@@ -401,7 +419,20 @@ struct MediaDetailView: View {
         #if os(iOS) || os(tvOS)
         .task(id: alternateJellyfinChapterScope) { await loadAlternateJellyfinChapters(alternateJellyfinChapterScope) }
         #endif
+        #if os(iOS)
+        .task(id: personLoad) {
+            guard !Task.isCancelled, personLoad.scope == personFilmographyScope else { return }
+            if let scope = personLoad.scope {
+                await loadPersonFilmography(scope)
+            } else {
+                personFilmography = nil
+                failedPersonFilmography = nil
+                await load()
+            }
+        }
+        #else
         .task(id: item.id) { await load() }
+        #endif
         .onChange(of: item.id) { resetTrackSelection() }
         .onChange(of: premiereSourceDetails?.sourceID, initial: true) { _, sourceID in
             trackSelection.changeSource(to: sourceID)
@@ -2114,7 +2145,149 @@ struct MediaDetailView: View {
         play(restarting)
     }
 
+    private var usesJellyfinPersonFilmography: Bool {
+        #if os(iOS)
+        personFilmographyScope != nil
+        #else
+        false
+        #endif
+    }
+
+    #if os(iOS)
+    private struct PersonFilmographyScope: Equatable {
+        let session: ServerSession
+        let profileRevision: UUID
+        let personID: String
+    }
+
+    private struct PersonFilmographyLoad: Equatable {
+        let itemID: String
+        let scope: PersonFilmographyScope?
+        let retry: Int
+    }
+
+    private var personFilmographyScope: PersonFilmographyScope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, item.type == "Person", !item.id.isEmpty,
+              !kidsModePolicy.enabled, let owner = catalog.server?.session, owner.kind == .jellyfin,
+              !owner.token.isEmpty, let accounts, !accounts.kidsMode.isEnabled, accounts.active == owner else { return nil }
+        return .init(session: owner, profileRevision: accounts.activeProfileRevision, personID: item.id)
+    }
+
+    private func loadPersonFilmography(_ scope: PersonFilmographyScope) async {
+        guard !Task.isCancelled, scope == personFilmographyScope, personFilmography?.scope != scope,
+              let server = catalog.server else { return }
+        failedPersonFilmography = nil
+        do {
+            let person = try await loadCatalogDetails()
+            guard !Task.isCancelled, scope == personFilmographyScope else { return }
+            guard person.type == "Person", person.id.caseInsensitiveCompare(scope.personID) == .orderedSame else {
+                throw MediaServerError.invalidResponse
+            }
+            let request = try server.request(path: ["Users", scope.session.userID, "Items"], query: [
+                URLQueryItem(name: "PersonIds", value: person.id),
+                URLQueryItem(name: "IncludeItemTypes", value: JellyfinPersonFilmography.itemTypes.joined(separator: ",")),
+                URLQueryItem(name: "Recursive", value: "true"),
+                URLQueryItem(name: "SortBy", value: "PremiereDate"),
+                URLQueryItem(name: "SortOrder", value: "Descending"),
+                URLQueryItem(name: "Limit", value: String(JellyfinPersonFilmography.limit)),
+                URLQueryItem(name: "Fields", value: "Overview,Genres,People,SeriesId"),
+            ])
+            let page = try JSONDecoder().decode(MediaPage.self, from: await server.send(request))
+            guard !Task.isCancelled, scope == personFilmographyScope else { return }
+            let snapshot = JellyfinPersonFilmography(items: kidsModePolicy.visibleItems(page.items), personID: scope.personID)
+            personFilmography = (scope, person, snapshot)
+        } catch where !Task.isCancelled && scope == personFilmographyScope {
+            failedPersonFilmography = scope
+        } catch {}
+    }
+
+    @ViewBuilder
+    private var personFilmographyContent: some View {
+        if let scope = personFilmographyScope, let filmography = personFilmography, filmography.scope == scope {
+            personCredits(filmography.snapshot, scope: scope)
+        } else if let scope = personFilmographyScope, failedPersonFilmography == scope {
+            Button("Try Again", systemImage: "arrow.clockwise") { retryPersonFilmography += 1 }
+                .padding(.horizontal, CatalogLayout.inset)
+        } else {
+            ProgressView("Loading Titles")
+                .padding(.horizontal, CatalogLayout.inset)
+        }
+    }
+
+    @ViewBuilder
+    private func personCredits(_ filmography: JellyfinPersonFilmography, scope: PersonFilmographyScope) -> some View {
+        let categories = filmography.categories
+        if let first = categories.first {
+            let category = categories.contains(personCreditType) ? personCreditType : first
+            let selection = Binding(
+                get: { category }, set: { personCreditType = $0 }
+            )
+            let credits = filmography.credits(in: category, orderedBy: personCreditSort)
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    if categories.count > 1 {
+                        Picker("Filmography", selection: selection) {
+                            ForEach(categories) { option in
+                                Text(option.title).tag(option)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .accessibilityIdentifier("detail.person.creditType")
+                    } else {
+                        Text(category.title)
+                            .font(.title2.bold())
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                    Spacer()
+                    Menu("Sort By", systemImage: "arrow.up.arrow.down") {
+                        Picker("Sort By", selection: $personCreditSort) {
+                            ForEach(JellyfinPersonFilmography.Order.allCases) { order in
+                                Text(order.title).tag(order)
+                            }
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .accessibilityIdentifier("detail.person.creditSort")
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                        ForEach(credits) { credit in
+                            MediaTile(catalog: catalog, item: credit.item,
+                                      accessibilityID: "detail.person.credit.\(credit.id)", subtitle: credit.role) { selected in
+                                guard personFilmographyScope == scope, kidsModePolicy.allows(selected) else { return }
+                                open(selected)
+                            }
+                            .frame(width: CatalogLayout.posterWidth(sizeClass))
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .padding(.horizontal, CatalogLayout.inset)
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .id(category.rawValue + personCreditSort.rawValue)
+            }
+        } else {
+            ContentUnavailableView("No Titles", systemImage: "film")
+                .padding(.horizontal, CatalogLayout.inset)
+        }
+    }
+    #endif
+
     @ViewBuilder private var childSection: some View {
+        #if os(iOS)
+        if usesJellyfinPersonFilmography {
+            personFilmographyContent
+        } else {
+            ordinaryChildSection
+        }
+        #else
+        ordinaryChildSection
+        #endif
+    }
+
+    @ViewBuilder private var ordinaryChildSection: some View {
         let heading = switch current.type {
         case "Series": "Seasons"
         case "Season": "Episodes"
@@ -2800,6 +2973,7 @@ struct MediaDetailView: View {
     }
 
     private func load() async {
+        guard !usesJellyfinPersonFilmography else { return }
         let collectionScope = genreCollectionScope
         guard kidsModePolicy.allows(item), collectionScope.map(authorizesGenreCollection) ?? true else { return }
         checkedTrailersFor = nil
@@ -3132,3 +3306,106 @@ private enum CatalogListActions {
         return item.isPlayable || ["Series", "Season", "MusicAlbum", "MusicArtist", "Photo"].contains(item.type)
     }
 }
+
+
+#if os(iOS)
+private struct JellyfinPersonFilmography {
+    static let itemTypes = ["Movie", "Series", "MusicVideo", "Episode"]
+    static let limit = 100
+
+    enum Category: String, CaseIterable, Identifiable {
+        case movies, series, guestAppearances, musicVideos
+
+        var id: Self { self }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .movies: LocalizedStringResource("Movies")
+            case .series: LocalizedStringResource("Series")
+            case .guestAppearances: LocalizedStringResource("Guest Appearances")
+            case .musicVideos: LocalizedStringResource("Music Videos")
+            }
+        }
+    }
+
+    enum Order: String, CaseIterable, Identifiable {
+        case alphabetical, newestFirst, oldestFirst
+
+        var id: Self { self }
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .alphabetical: LocalizedStringResource("Alphabetical")
+            case .newestFirst: LocalizedStringResource("Release Order (Descending)")
+            case .oldestFirst: LocalizedStringResource("Release Order (Ascending)")
+            }
+        }
+    }
+
+    struct Credit: Identifiable {
+        let item: MediaItem
+        let role: String?
+        let release: Date?
+        var id: String { item.id }
+    }
+
+    private let grouped: [Category: [Credit]]
+
+    init(items: [MediaItem], personID: String) {
+        var seen = Set<String>()
+        let media = items.prefix(Self.limit).filter {
+            Self.itemTypes.contains($0.type) && !$0.id.isEmpty && seen.insert($0.id.lowercased()).inserted
+        }
+        let seriesIDs = Set(media.lazy.filter { $0.type == "Series" }.map { $0.id.lowercased() })
+        var groups: [Category: [Credit]] = [:]
+        for item in media {
+            let category: Category = switch item.type {
+            case "Movie": .movies
+            case "Series": .series
+            case "MusicVideo": .musicVideos
+            default: .guestAppearances
+            }
+            if category == .guestAppearances, let parent = item.seriesID, seriesIDs.contains(parent.lowercased()) {
+                continue
+            }
+            let role = item.people?.lazy.filter { $0.id.caseInsensitiveCompare(personID) == .orderedSame }
+                .compactMap { credit -> String? in
+                    let lines = credit.role?.split(whereSeparator: \.isNewline)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty } ?? []
+                    return lines.isEmpty ? nil : lines.joined(separator: ", ")
+                }.first
+            groups[category, default: []].append(Credit(item: item, role: role, release: Self.releaseDate(item)))
+        }
+        grouped = groups
+    }
+
+    var categories: [Category] { Category.allCases.filter { grouped[$0] != nil } }
+
+    func credits(in category: Category, orderedBy order: Order) -> [Credit] {
+        (grouped[category] ?? []).sorted { lhs, rhs in
+            if order != .alphabetical {
+                switch (lhs.release, rhs.release) {
+                case let (left?, right?) where left != right:
+                    return order == .oldestFirst ? left < right : left > right
+                case (_?, nil): return true
+                case (nil, _?): return false
+                default: break
+                }
+            }
+            let name = lhs.item.name.localizedStandardCompare(rhs.item.name)
+            guard name != .orderedSame else { return lhs.id < rhs.id }
+            return order == .newestFirst && lhs.release != nil ? name == .orderedDescending : name == .orderedAscending
+        }
+    }
+
+    private static func releaseDate(_ item: MediaItem) -> Date? {
+        if let premiere = item.premiereDate {
+            let timestamp = premiere.count == 10 ? premiere + "T00:00:00Z" : premiere
+            let format = Date.ISO8601FormatStyle(includingFractionalSeconds: timestamp.contains("."))
+            if let date = try? format.parse(timestamp) { return date }
+        }
+        guard let year = item.productionYear else { return nil }
+        return Calendar(identifier: .gregorian).date(from: DateComponents(timeZone: .gmt, year: year, month: 1, day: 1))
+    }
+}
+#endif

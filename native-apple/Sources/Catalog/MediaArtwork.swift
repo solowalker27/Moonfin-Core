@@ -55,6 +55,7 @@ struct MediaTile: View {
     var playlistOccurrence: Int? = nil
     var boundsArtworkInteraction = false
     var accessibilityID: String? = nil
+    var subtitle: String? = nil
     let open: (MediaItem) -> Void
     @Environment(\.homeCardPresentation) private var homeCardPresentation
     @Environment(\.showsHomeUnwatchedCount) private var showsHomeUnwatchedCount
@@ -62,6 +63,7 @@ struct MediaTile: View {
 
     var body: some View {
         let current = catalog.resolved(item)
+        let caption = subtitle ?? current.metadata
         let progress = current.progress
         let showProgress = homeCardPresentation?.hidesWatchProgress != true && progress > 0 && current.userData?.played != true
         let unwatched = showsHomeUnwatchedCount && current.type == "Series" && current.userData?.played != true
@@ -114,8 +116,8 @@ struct MediaTile: View {
                     .nativeThemeFont(.subheadline, weight: .semibold)
                     .lineLimit(2)
                     .foregroundStyle(.primary)
-                if !current.metadata.isEmpty {
-                    Text(current.metadata)
+                if !caption.isEmpty {
+                    Text(caption)
                         .nativeThemeFont(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -131,7 +133,7 @@ struct MediaTile: View {
         #endif
         .accessibilityLabel(current.name)
         .accessibilityValue(accessibilityWatchValue(unwatched: unwatched, progress: showProgress ? progress : nil))
-        .accessibilityHint(current.metadata)
+        .accessibilityHint(caption)
         .accessibilityIdentifier(accessibilityID ?? identifier)
         .modifier(RemoteCatalogTileFocus(activate: activate))
     }
