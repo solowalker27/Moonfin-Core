@@ -5,13 +5,13 @@ enum JellyfinCollectionPlaylistSort: String, CaseIterable {
 }
 
 struct ContainerPlaybackPlan {
-    struct MusicPlaylistScope {
+    struct MusicBrowsingScope: Equatable {
         let owner: ServerSession
         let profileRevision: UUID
     }
 
     enum Kind: Equatable {
-        case episodic, album, playlist, collection
+        case episodic, album, artist, playlist, collection
 
         init?(_ item: MediaItem, serverKind: ServerKind? = nil) {
             switch item.type {
@@ -31,16 +31,16 @@ struct ContainerPlaybackPlan {
     let preceding: [MediaItem]
     let upcoming: [MediaItem]
     let resumeTicks: Int64
-    let musicPlaylistScope: MusicPlaylistScope?
+    let musicBrowsingScope: MusicBrowsingScope?
 
     init(kind: Kind, first: MediaItem, preceding: [MediaItem] = [], upcoming: [MediaItem], resumeTicks: Int64,
-         musicPlaylistScope: MusicPlaylistScope? = nil) {
+         musicBrowsingScope: MusicBrowsingScope? = nil) {
         self.kind = kind
         self.first = first
         self.preceding = preceding
         self.upcoming = upcoming
         self.resumeTicks = resumeTicks
-        self.musicPlaylistScope = musicPlaylistScope
+        self.musicBrowsingScope = musicBrowsingScope
     }
 }
 
@@ -62,12 +62,18 @@ enum ContainerPlaybackPlanner {
     }
 
     static func playlistRow(in entries: [MediaItem], at index: Int, now: Date = .now,
-                            musicPlaylistScope: ContainerPlaybackPlan.MusicPlaylistScope? = nil) -> ContainerPlaybackPlan? {
+                            musicBrowsingScope: ContainerPlaybackPlan.MusicBrowsingScope? = nil) -> ContainerPlaybackPlan? {
         guard entries.indices.contains(index), isPlayablePlaylistEntry(entries[index], now: now) else { return nil }
         return ContainerPlaybackPlan(kind: .playlist, first: entries[index],
                                      preceding: entries.prefix(index).filter { isPlayablePlaylistEntry($0, now: now) },
                                      upcoming: entries.dropFirst(index + 1).filter { isPlayablePlaylistEntry($0, now: now) },
-                                     resumeTicks: 0, musicPlaylistScope: musicPlaylistScope)
+                                     resumeTicks: 0, musicBrowsingScope: musicBrowsingScope)
+    }
+
+    static func artist(in orderedTracks: [MediaItem], scope: ContainerPlaybackPlan.MusicBrowsingScope) -> ContainerPlaybackPlan? {
+        guard let first = orderedTracks.first else { return nil }
+        return ContainerPlaybackPlan(kind: .artist, first: first, upcoming: Array(orderedTracks.dropFirst()),
+                                     resumeTicks: 0, musicBrowsingScope: scope)
     }
 
     static func plan(
@@ -110,6 +116,8 @@ enum ContainerPlaybackPlanner {
                 ($0.parentIndexNumber ?? 1, $0.indexNumber ?? Int.max) <
                 ($1.parentIndexNumber ?? 1, $1.indexNumber ?? Int.max)
             }
+        case .artist:
+            return nil
         case .playlist, .collection:
             playable = entries.filter { isPlayablePlaylistEntry($0, now: now) }
         }

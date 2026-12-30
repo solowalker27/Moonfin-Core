@@ -1438,6 +1438,60 @@ struct MediaDetailView: View {
         #endif
     }
 
+    #if os(iOS)
+    private var artistMusicBrowsingScope: ContainerPlaybackPlan.MusicBrowsingScope? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, item.type == "MusicArtist", current.type == "MusicArtist",
+              current.id.caseInsensitiveCompare(item.id) == .orderedSame, playContainer != nil,
+              let session = catalog.server?.session, session.kind == .jellyfin,
+              let accounts, accounts.active == session, kidsModePolicy.allows(.play), syncPlay?.group == nil else { return nil }
+        return .init(owner: session, profileRevision: accounts.activeProfileRevision)
+    }
+
+    private func prepareArtistPlayback(in scope: ContainerPlaybackPlan.MusicBrowsingScope) {
+        guard playbackPreparation == nil, artistMusicBrowsingScope == scope, let server = catalog.server,
+              let playContainer else { return }
+
+        @MainActor func isCurrent() -> Bool { artistMusicBrowsingScope == scope }
+
+        playbackPreparation = Task {
+            defer { playbackPreparation = nil }
+            do {
+                let tracks = try await server.jellyfinMusicTracks(for: item.id, whileCurrent: isCurrent)
+                guard !Task.isCancelled, isCurrent() else { return }
+                guard let plan = ContainerPlaybackPlanner.artist(in: tracks, scope: scope) else {
+                    message = String(localized: "No playable tracks found.")
+                    return
+                }
+                playContainer(plan)
+            } catch where Task.isCancelled || !isCurrent() {
+                return
+            } catch {
+                message = error.localizedDescription
+            }
+        }
+    }
+    #endif
+
+    private func loadCatalogDetails() async throws -> MediaItem {
+        #if os(iOS)
+        let scope = artistMusicBrowsingScope
+        do {
+            return try await catalog.details(for: item)
+        } catch MediaServerError.http(404) {
+            // Jellyfin can list a music artist for a folder-scoped user while its direct item route returns 404.
+            guard let scope, let server = catalog.server else { throw MediaServerError.http(404) }
+            try Task.checkCancellation()
+            guard artistMusicBrowsingScope == scope else { throw CancellationError() }
+            let artist = try await server.jellyfinMusicArtist(item.id)
+            try Task.checkCancellation()
+            guard artistMusicBrowsingScope == scope else { throw CancellationError() }
+            return catalog.resolved(artist)
+        }
+        #else
+        return try await catalog.details(for: item)
+        #endif
+    }
+
     @ViewBuilder private var mediaPlaybackAction: some View {
         if current.isPlayable {
             Button(action: startPrimaryPlayback) {
@@ -1463,6 +1517,22 @@ struct MediaDetailView: View {
             .focused($tvPlaybackActionFocus, equals: .primary)
             #endif
         }
+        #if os(iOS)
+        if let scope = artistMusicBrowsingScope {
+            Button {
+                prepareArtistPlayback(in: scope)
+            } label: {
+                if playbackPreparation != nil {
+                    ProgressView("Preparing Playback")
+                } else {
+                    Label("Play All", systemImage: "play.fill")
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(playbackPreparation != nil)
+            .accessibilityIdentifier("detail.artist.play")
+        }
+        #endif
     }
 
     private func startPrimaryPlayback() {
@@ -1662,9 +1732,9 @@ struct MediaDetailView: View {
                             await load()
                             return
                         }
-                        let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: session, profileRevision: revision)
+                        let owner = ContainerPlaybackPlan.MusicBrowsingScope(owner: session, profileRevision: revision)
                         result = ContainerPlaybackPlanner.playlistRow(in: entries.map(catalog.resolved), at: index,
-                                                                      musicPlaylistScope: owner)
+                                                                      musicBrowsingScope: owner)
                     } else if owned {
                         await refreshPlaylistRenameAvailability()
                         return
@@ -2035,10 +2105,10 @@ struct MediaDetailView: View {
                     throw MediaServerError.invalidResponse
                 }
                 guard isCurrent() else { return }
-                let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: scope.session, profileRevision: scope.profileRevision)
+                let owner = ContainerPlaybackPlan.MusicBrowsingScope(owner: scope.session, profileRevision: scope.profileRevision)
                 let queue = entries.map(catalog.resolved)
                 guard let plan = ContainerPlaybackPlanner.playlistRow(in: shuffles ? queue.shuffled() : queue, at: index,
-                                                                      musicPlaylistScope: owner) else { return }
+                                                                      musicBrowsingScope: owner) else { return }
                 playContainer(plan)
             } catch where Task.isCancelled || !isCurrent() {
                 return
@@ -2132,9 +2202,9 @@ struct MediaDetailView: View {
                                                                           whileCurrent: shuffleIsCurrent)
                         guard shuffleIsCurrent() else { return }
                         if let entries {
-                            let owner = ContainerPlaybackPlan.MusicPlaylistScope(owner: scope.session, profileRevision: scope.profileRevision)
+                            let owner = ContainerPlaybackPlan.MusicBrowsingScope(owner: scope.session, profileRevision: scope.profileRevision)
                             let queue = entries.map(catalog.resolved).shuffled()
-                            if let plan = ContainerPlaybackPlanner.playlistRow(in: queue, at: 0, musicPlaylistScope: owner) {
+                            if let plan = ContainerPlaybackPlanner.playlistRow(in: queue, at: 0, musicBrowsingScope: owner) {
                                 onReady(plan)
                             }
                             return
@@ -2172,10 +2242,10 @@ struct MediaDetailView: View {
                         let entries = authorized.map(catalog.resolved)
                         if let plan = ContainerPlaybackPlanner.plan(for: container, entries: entries, resume: resumePlayback) {
                             let start = entries.count - plan.upcoming.count - 1
-                            let scope = ContainerPlaybackPlan.MusicPlaylistScope(owner: server.session, profileRevision: profileRevision)
+                            let scope = ContainerPlaybackPlan.MusicBrowsingScope(owner: server.session, profileRevision: profileRevision)
                             onReady(ContainerPlaybackPlan(kind: .playlist, first: plan.first, preceding: Array(entries.prefix(start)),
                                                           upcoming: plan.upcoming, resumeTicks: plan.resumeTicks,
-                                                          musicPlaylistScope: scope))
+                                                          musicBrowsingScope: scope))
                             return
                         }
                     }
@@ -2569,7 +2639,7 @@ struct MediaDetailView: View {
         async let bonus = loadsRelatedItems ? catalog.extras(for: item) : []
         async let previews = loadsRelatedItems ? catalog.trailers(for: item) : []
         do {
-            var loaded = try await catalog.details(for: item)
+            var loaded = try await loadCatalogDetails()
             try Task.checkCancellation()
             if let collectionScope {
                 guard authorizesGenreCollection(collectionScope) else { return }
@@ -2584,7 +2654,7 @@ struct MediaDetailView: View {
             if homePlaybackIntent?.take(authorized: loaded, accountID: accountID, policy: kidsModePolicy) == true {
                 startPrimaryPlayback()
             }
-        } catch where Task.isCancelled {
+        } catch where Task.isCancelled || error is CancellationError {
             return
         } catch {
             message = error.localizedDescription

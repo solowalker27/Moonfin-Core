@@ -1336,7 +1336,7 @@ struct MoonfinLibraryShell: View {
 
     private func play(_ plan: ContainerPlaybackPlan) {
         guard kidsModePolicy.allows(plan.first), kidsModePolicy.allows(.play) else { return }
-        if let scope = plan.musicPlaylistScope {
+        if let scope = plan.musicBrowsingScope {
             guard session == scope.owner, accounts.active == scope.owner,
                   accounts.activeProfileRevision == scope.profileRevision, syncPlay?.group == nil else { return }
         }
@@ -1354,7 +1354,7 @@ struct MoonfinLibraryShell: View {
             episode: plan.kind == .episodic ? plan.first : nil,
             plannedUpcoming: kidsModePolicy.visibleItems(plan.upcoming), plannedPreceding: plan.preceding, containerKind: plan.kind,
             cinemaMode: cinemaMode(for: plan.first, request: request, openingTicks: plan.resumeTicks),
-            retainsMusicPlaylist: plan.musicPlaylistScope != nil
+            retainsScopedMusic: plan.musicBrowsingScope != nil
         )
     }
 
@@ -1478,7 +1478,7 @@ struct MoonfinLibraryShell: View {
         _ request: PlaybackRequest, episode: MediaItem? = nil, jellyfinAudiobookLeaf: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], plannedPreceding: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
         cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil,
-        savedSeason: SavedSeasonPlayback? = nil, retainsMusicPlaylist: Bool = false
+        savedSeason: SavedSeasonPlayback? = nil, retainsScopedMusic: Bool = false
     ) {
         guard (!request.isLive || kidsModePolicy.allows(.liveTV)),
               let automationSelection = accounts.playbackAutomationSelection(for: session) else { return }
@@ -1496,7 +1496,7 @@ struct MoonfinLibraryShell: View {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
            accounts.active == session, request.matchesServerSession(session), request.serverURL != nil, request.localURL == nil,
-           containerKind == .album || (containerKind == .playlist && retainsMusicPlaylist),
+           containerKind == .album || (retainsScopedMusic && (containerKind == .playlist || containerKind == .artist)),
            request.isAudio, !request.isAudiobook, !request.isLive, !kidsModePolicy.enabled,
            syncPlay == nil, watchParty == nil, self.syncPlay?.group == nil, quickLook == nil, guideRecordingsHandoff == nil {
             albumBrowsing = AlbumBrowsing(presentationID: presented.phonePresentationID, owner: session,
@@ -1507,7 +1507,7 @@ struct MoonfinLibraryShell: View {
         #elseif os(tvOS)
         if let session, session.kind == .jellyfin, accounts.active == session, request.matchesServerSession(session),
            request.serverURL != nil, request.localURL == nil,
-           containerKind == .album || (containerKind == .playlist && retainsMusicPlaylist), request.isAudio, !request.isAudiobook,
+           containerKind == .album || (containerKind == .playlist && retainsScopedMusic), request.isAudio, !request.isAudiobook,
            !request.isLive, !kidsModePolicy.enabled, syncPlay == nil, watchParty == nil, self.syncPlay?.group == nil, quickLook == nil {
             tvAlbumBrowsing = AlbumBrowsing(presentationID: presented.tvPresentationID, owner: session,
                                             revision: accounts.activeProfileRevision)

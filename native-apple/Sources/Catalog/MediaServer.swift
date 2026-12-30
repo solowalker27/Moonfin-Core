@@ -851,3 +851,105 @@ class ServerRedirects: NSObject, URLSessionDownloadDelegate, @unchecked Sendable
         completionHandler(redirected)
     }
 }
+#if os(iOS)
+extension MediaServer {
+    func jellyfinMusicArtist(_ artistID: String) async throws -> MediaItem {
+        guard session.kind == .jellyfin, !session.userID.isEmpty, !session.token.isEmpty, !artistID.isEmpty else {
+            throw MediaServerError.invalidResponse
+        }
+        let query = [
+            URLQueryItem(name: "Ids", value: artistID),
+            URLQueryItem(name: "IncludeItemTypes", value: "MusicArtist"),
+            URLQueryItem(name: "Recursive", value: "true"),
+            URLQueryItem(name: "Fields", value: "Overview,Genres,UserData"),
+            URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
+            URLQueryItem(name: "Limit", value: "2"),
+        ]
+        let search = try request(path: ["Users", session.userID, "Items"], query: query)
+        let page = try JSONDecoder().decode(MediaPage.self, from: try await send(search))
+        guard page.total == 1, page.items.count == 1, let artist = page.items.first, artist.type == "MusicArtist",
+              artist.id.caseInsensitiveCompare(artistID) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+        return artist
+    }
+
+    @MainActor
+    func jellyfinMusicTracks(for artistID: String, whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+        func checkScope() throws {
+            try Task.checkCancellation()
+            guard whileCurrent() else { throw CancellationError() }
+        }
+
+        try checkScope()
+        let artist = try await jellyfinMusicArtist(artistID)
+        try checkScope()
+        var offset = 0
+        var expectedTotal: Int?
+        var seen = Set<String>()
+        var tracks: [MediaItem] = []
+        repeat {
+            let query = [
+                URLQueryItem(name: "ArtistIds", value: artist.id),
+                URLQueryItem(name: "IncludeItemTypes", value: "Audio"),
+                URLQueryItem(name: "Recursive", value: "true"),
+                URLQueryItem(name: "SortBy", value: "Album,ParentIndexNumber,IndexNumber,SortName"),
+                URLQueryItem(name: "SortOrder", value: "Ascending"),
+                URLQueryItem(name: "Fields", value: "MediaSources,UserData"),
+                URLQueryItem(name: "StartIndex", value: String(offset)),
+                URLQueryItem(name: "Limit", value: String(Self.pageSize)),
+                URLQueryItem(name: "EnableTotalRecordCount", value: "true"),
+            ]
+            let listing = try request(path: ["Users", session.userID, "Items"], query: query)
+            let page = try JSONDecoder().decode(JellyfinArtistTrackPage.self, from: try await send(listing))
+            try checkScope()
+            guard expectedTotal == nil || expectedTotal == page.total, page.start == offset, page.total >= offset,
+                  page.items.count <= min(Self.pageSize, page.total - offset),
+                  !page.items.isEmpty || offset == page.total else { throw MediaServerError.invalidResponse }
+            expectedTotal = page.total
+            offset += page.items.count
+            for row in page.items {
+                let track = row.item
+                guard track.type == "Audio", !track.id.isEmpty, seen.insert(track.id.lowercased()).inserted else {
+                    throw MediaServerError.invalidResponse
+                }
+                // Jellyfin ArtistIds can also match the album artist. Require an explicit track credit.
+                guard row.artistIDs.contains(where: { $0.caseInsensitiveCompare(artist.id) == .orderedSame }),
+                      track.mediaType == "Audio", !track.hasChildren, !track.isAudiobook, track.locationType == "FileSystem",
+                      track.mediaSources?.contains(where: { !$0.id.isEmpty }) == true,
+                      EpisodeQueuePlanner.hasAvailableMedia(track) else { continue }
+                tracks.append(track)
+            }
+        } while offset < (expectedTotal ?? 0)
+        return tracks
+    }
+}
+
+private struct JellyfinArtistTrackPage: Decodable {
+    struct Row: Decodable {
+        let item: MediaItem
+        let artistIDs: [String]
+
+        private struct Credit: Decodable {
+            let id: String
+            enum CodingKeys: String, CodingKey { case id = "Id" }
+        }
+
+        enum CodingKeys: String, CodingKey { case credits = "ArtistItems" }
+
+        init(from decoder: Decoder) throws {
+            item = try MediaItem(from: decoder)
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            artistIDs = try fields.decodeIfPresent([Credit].self, forKey: .credits)?.map(\.id) ?? []
+        }
+    }
+
+    let items: [Row]
+    let start: Int
+    let total: Int
+
+    enum CodingKeys: String, CodingKey {
+        case items = "Items", start = "StartIndex", total = "TotalRecordCount"
+    }
+}
+#endif
