@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**82 of 111 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**83 of 111 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 20 | 1 | 3 | 2 |
 | iPhone and shared catalog | 27 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
-| Apple TV | 25 | 1 | 3 | 1 |
+| Apple TV | 26 | 0 | 3 | 1 |
 | iPad | 2 | 0 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **82** | **3** | **19** | **7** |
+| **Total** | **83** | **2** | **19** | **7** |
 
-**Active work** covers iPhone playlist filters and playback, searchable Apple TV library filters, and playing matching Original downloads from iPhone Movie Details.
+**Active work** covers iPhone playlist filtering and playback and matching Original downloads from Movie Details. The remaining Apple TV Siri and iPad layout work is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -139,7 +139,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Private music playlist Shuffle** | Every authorized music occurrence remains in the same shuffled queue while browsing and reopening Now Playing. |
 | Complete | **Folder ancestry navigation** | Siri Remote jumps to exact ancestors in local Jellyfin Libraries and restores child focus and library state. |
 | Complete | **People filmography on Siri Remote** | Apple TV local Jellyfin Cast opens typed credits with exact roles and sorting, and Menu restores the exact credit and Cast focus. |
-| In progress | **Search long library filters** | Find exact Jellyfin Genre and Tag values in long Apple TV library filters with native Siri navigation. |
+| Complete | **Search long library filters** | Apple TV searches long Jellyfin Genre and Tag lists with Siri Remote, preserves other filters and restores View Options focus. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
 | Needs verification | **Apple TV hardware and services** | Verify HDR, cadence, HDMI audio, Guide preview, system Now Playing and external remote, Aerial, sleep or wake, and Top Shelf invalidation with provisioning. |
@@ -227,7 +227,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
-- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing on eligible roots. Apple TV supports exact folder ancestor jumps.
+- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered.
 - Private playlist edits include exact adjacent iPhone moves in Details and Edit, ordered Series additions and authorized collection actions.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice.
