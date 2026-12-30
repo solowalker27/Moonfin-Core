@@ -28,6 +28,7 @@ IPHONE_TEXT_SELECTORS = [
     "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinNativeTextEpisodeStepsCarryExplicitAudioAndPrimarySubtitle",
 ]
 IPHONE_HLS_SUBRIP_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimarySubRip"
+APPLE_TV_HLS_PGS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryPGS"
 IPHONE_HLS_PGS_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryPGS"
 APPLE_TV_HLS_SUBRIP_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimarySubRip"
 APPLE_TV_HLS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryOff"
@@ -393,18 +394,23 @@ class HLSCarryRelay(CarryRelay):
             return
         position = (start["position"] or 0) / 10_000_000
         current = max((index for index, (time, _) in enumerate(segments) if time <= position), default=0)
-        try:
-            header = read(init) if init else b""
-            for _, segment in segments[current:current + 2]:
+        for attempt in range(server.pcm_sample_attempts):
+            if attempt:
+                sleep(0.3)
+            try:
+                header = read(init) if init else b""
+            except (OSError, ValueError, subprocess.CalledProcessError):
+                continue
+            for _, segment in segments[current:current + 2 + attempt]:
                 try:
                     frequency = server.frequency(header + read(segment))
                 except (OSError, ValueError, subprocess.CalledProcessError):
                     continue
                 with server.lock:
                     server.receipt["transport"].append(dict(event, event="pcm", frequency=frequency))
-                break
-        except (OSError, ValueError, subprocess.CalledProcessError):
-            return
+                return
+        if server.pcm_sample_attempts > 1:
+            print(f"Stock audio sample unavailable at {position:.3f}s for exact audio index {event['audioIndex']}.", flush=True)
 
 
 class HLSCaptionCarryRelay(HLSCarryRelay):
@@ -430,6 +436,8 @@ def verify(args, address, stock, password):
             relay.frequency = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-tvos-hls-audio.py"))["frequency"]
             relay.samples = cleanup.enter_context(ThreadPoolExecutor(max_workers=2))
             relay.sampled = set()
+            # A parked Apple TV replacement can publish its playlist before all neighboring segments are readable.
+            relay.pcm_sample_attempts = 3 if args.apple_tv and args.hls_pgs else 1
 
         relay.upstream, relay.viewer_id, relay.stock = urlsplit(address), stock["viewer"], stock
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -438,7 +446,10 @@ def verify(args, address, stock, password):
         relay.receipt = {"transport": [], "meter": [], "stock": {key: value for key, value in stock.items() if key != "viewer"}}
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
-        if args.apple_tv and args.hls_subrip:
+        if args.apple_tv and args.hls_pgs:
+            selectors = [STEPS["TV_SEED"], APPLE_TV_HLS_PGS_SELECTOR]
+            fixture_key = "MOONFIN_TV_HLS_PGS_EPISODE_STEP_CARRY"
+        elif args.apple_tv and args.hls_subrip:
             selectors = [STEPS["TV_SEED"], APPLE_TV_HLS_SUBRIP_SELECTOR]
             fixture_key = "MOONFIN_TV_HLS_SUBRIP_EPISODE_STEP_CARRY"
         elif args.apple_tv and args.native_text:
@@ -502,8 +513,8 @@ def main():
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--receipt", type=Path)
     args = parser.parse_args()
-    if args.hls_pgs and (not args.hls or args.apple_tv):
-        parser.error("Embedded PGS step carry uses iPhone clean HLS.")
+    if args.hls_pgs and not args.hls:
+        parser.error("Embedded PGS step carry uses clean HLS.")
     if args.hls_subrip and not args.hls:
         parser.error("External SubRip step carry uses clean HLS.")
     if args.native_text and args.hls:
