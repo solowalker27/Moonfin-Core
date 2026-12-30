@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**92 of 121 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**93 of 121 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 22 | 1 | 3 | 2 |
+| iPhone and shared playback | 23 | 0 | 3 | 2 |
 | iPhone and shared catalog | 30 | 0 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 26 | 1 | 3 | 1 |
 | iPad | 6 | 1 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **92** | **3** | **19** | **7** |
+| **Total** | **93** | **2** | **19** | **7** |
 
-**Active work** covers local-first iPhone Next Up, Apple TV People sort import, and adaptive iPad Appearance previews.
+**Active work** covers Apple TV People sort import and adaptive iPad Appearance previews. The next Jellyfin DVR or download workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -56,7 +56,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
-| In progress | **Original downloads through terminal Next Up** | Start an eligible saved immediate episode from the normal iPhone Jellyfin queue after the exact accepted predecessor Stop. |
+| Complete | **Original downloads through terminal Next Up** | After an eligible iPhone Jellyfin Direct Play predecessor stops, terminal Next Up can start the exact saved episode at zero. |
 | Planned | **Advanced downloads and DVR** | Finish download preference sync and remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -226,7 +226,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, future or current recordings, series modes and exact recording actions.
 - Growing-recording playback and completion on covered routes, including native Apple TV continuation.
-- Original, preset, smart and followed downloads, transfer recovery, offline progress and eligible local text or PGS. iPhone Movie and Episode Details can resume matching Originals.
+- Original, preset, smart and followed downloads, transfer recovery, offline progress and local captions. iPhone supports matching Originals from Details and eligible terminal Next Up.
 - Optional Aether offline Matroska and M2TS support, with exact extracted picture subtitles where Jellyfin provides them.
 
 ### Home, search and library
