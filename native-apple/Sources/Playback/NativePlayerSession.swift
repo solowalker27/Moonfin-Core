@@ -137,6 +137,9 @@ final class NativePlayerSession {
     private(set) var isCinemaPrerollPlaying = false
     private(set) var prompt: Prompt?
     private(set) var marker: PlaybackServer.Segment?
+    #if os(iOS)
+    private(set) var automaticCreditsLandedItem: AVPlayerItem?
+    #endif
     private(set) var navigation = PlaybackNavigationMetadata()
     #if os(tvOS)
     private var tvAlternateEditionChapters: [TitleChapter] = []
@@ -1195,9 +1198,11 @@ final class NativePlayerSession {
         onActivity?()
     }
 
-    func seekFromNavigation(to position: Double, reportsActivity: Bool = true) async {
+    /// Reports whether the current native player item completed the seek.
+    @discardableResult
+    func seekFromNavigation(to position: Double, reportsActivity: Bool = true) async -> Bool {
         guard !request.isLive, !seeking, !isFinished, prompt == nil,
-              position.isFinite, position >= 0 else { return }
+              position.isFinite, position >= 0 else { return false }
         unpauseRewindPosition = nil
         if reportsActivity, request.supportsTimedNextUpPreview || verifiedPlexNextUpFile != nil || verifiedPlexNextUpSplitChild != nil {
             nextUpWindow = .outside
@@ -1206,7 +1211,7 @@ final class NativePlayerSession {
         if let playback = compatibilityPlayback {
             let attempt = generation
             await playback.engine.seek(toSourceTime: position)
-            guard attempt == generation, compatibilityPlayback === playback else { return }
+            guard attempt == generation, compatibilityPlayback === playback else { return false }
             playback.sample()
             if request.localURL != nil {
                 updateSubtitleText()
@@ -1214,10 +1219,10 @@ final class NativePlayerSession {
             }
             if startedReporting { reportProgress() }
             if reportsActivity { onActivity?() }
-            return
+            return false
         }
         #endif
-        guard player.currentItem != nil else { return }
+        guard player.currentItem != nil else { return false }
         if reportsActivity { onActivity?() }
         let target = timeline.resolve(mediaTime: position)
         if !target.isFinished, let stream, let parts = stream.plexMedia {
@@ -1225,10 +1230,10 @@ final class NativePlayerSession {
             if index != stream.partIndex {
                 let shouldResume = player.timeControlStatus != .paused
                 await changePart(to: index, at: position, autoplay: shouldResume)
-                return
+                return false
             }
         }
-        await seek(to: target)
+        return await seek(to: target)
     }
 
     #if os(iOS) || os(tvOS)
@@ -2600,6 +2605,9 @@ final class NativePlayerSession {
         markerTask = nil
         automaticMarkerSeek?.cancel()
         automaticMarkerSeek = nil
+        #if os(iOS)
+        automaticCreditsLandedItem = nil
+        #endif
         markerState = PlaybackMarkerState()
         navigationTask?.cancel()
         navigationTask = nil
@@ -3254,6 +3262,9 @@ final class NativePlayerSession {
             title.extendedLanguageTag = "und"
             playerItem.externalMetadata.append(title)
         }
+        #endif
+        #if os(iOS)
+        automaticCreditsLandedItem = nil
         #endif
         player.replaceCurrentItem(with: item?.playerItem)
         previous?.cancelRequests()
@@ -4939,10 +4950,11 @@ final class NativePlayerSession {
         }
     }
 
-    private func seek(to position: PlaybackTimeline.Position, autoplay: Bool? = nil) async {
+    @discardableResult
+    private func seek(to position: PlaybackTimeline.Position, autoplay: Bool? = nil) async -> Bool {
         if position.isFinished {
             finish(at: position.mediaTime)
-            return
+            return false
         }
         let attempt = generation
         let shouldResume = autoplay ?? (player.rate > 0 || player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
@@ -4955,7 +4967,7 @@ final class NativePlayerSession {
         if timeline.policy?.hasActions == true { setEditMute(true) }
         for _ in 0..<2 {
             let landed = await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-            guard generation == attempt, !Task.isCancelled else { return }
+            guard generation == attempt, !Task.isCancelled else { return false }
             if landed, timeline.policy?.skipTarget(at: currentTime) == nil {
                 seeking = false
                 lastObservedPlaybackTime = currentTime
@@ -4968,7 +4980,7 @@ final class NativePlayerSession {
                 updateAudiobookPlaybackState(at: currentMediaTime)
                 if canReportPosition { reportPosition(currentMediaTime) }
                 if startedReporting { reportProgress() }
-                return
+                return true
             }
         }
         seeking = false
@@ -4979,6 +4991,7 @@ final class NativePlayerSession {
         } else {
             playbackFailed()
         }
+        return false
     }
 
     private func setEditMute(_ muted: Bool) {
@@ -5014,13 +5027,36 @@ final class NativePlayerSession {
             if let item, player.currentItem === item, !seeking, !isFinished, prompt == nil,
                segment.range.contains(currentMediaTime) {
                 reportCreditsSkip(segment)
-                await seekFromNavigation(to: segment.skipTarget, reportsActivity: false)
+                if await seekFromNavigation(to: segment.skipTarget, reportsActivity: false),
+                   generation == attempt, !Task.isCancelled {
+                    #if os(iOS)
+                    recordAutomaticCreditsLanding(segment, on: item)
+                    #endif
+                }
             }
             guard generation == attempt, !Task.isCancelled else { return }
             automaticMarkerSeek = nil
             updateMarker(at: currentMediaTime)
         }
     }
+
+    #if os(iOS)
+    private func recordAutomaticCreditsLanding(_ segment: PlaybackServer.Segment, on item: AVPlayerItem) {
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
+              request.localURL == nil, !request.authorization.isEmpty, startedReporting,
+              !player.isExternalPlaybackActive, creditsNextUpPlayerItem === item,
+              segment.type.caseInsensitiveCompare("Outro") == .orderedSame,
+              let stream, stream.method == "DirectPlay", !stream.usesServerEncoder, stream.liveStreamID == nil,
+              stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              stream.sessionID?.isEmpty == false, let origin = request.serverURL,
+              PlaybackHTTP.sameOrigin(origin, stream.url), let duration = nextUpTimeline.duration else { return }
+        let landing = nextUpTimeline.resolve(mediaTime: segment.skipTarget)
+        let playableEnd = timeline.policy?.lastPlayableBoundary(through: duration) ?? duration
+        guard !landing.isFinished, currentMediaTime >= landing.mediaTime,
+              playableEnd - currentMediaTime > 5 else { return }
+        automaticCreditsLandedItem = item
+    }
+    #endif
 
     private var allowsMarkers: Bool {
         request.supportsMediaSegments && !request.isLive && !request.isAudio && !startsPaused && request.cinemaPreroll == nil

@@ -866,6 +866,13 @@ struct NativePlayerView: View {
             .onChange(of: secondarySubtitleTimingTarget) { _, _ in
                 if activeSubtitleDelayTrack == .secondary { activeSubtitleDelayTrack = nil }
             }
+            #if os(iOS)
+            .onChange(of: session.automaticCreditsLandedItem.map(ObjectIdentifier.init)) { _, landing in
+                guard canPresentCreditsNextUp, let item = session.creditsNextUpPlayerItem,
+                      landing == ObjectIdentifier(item) else { return }
+                earlyCreditsPlayerItem = item
+            }
+            #endif
             .onChange(of: PlaybackNextUpPreview.Position(window: nextUpWindow,
                                                          plexSplitChild: session.verifiedPlexNextUpSplitChild)) { _, position in
                 guard !synchronized else { return }
@@ -3410,12 +3417,19 @@ struct NativePlayerView: View {
         return session.nextUpWindow
     }
 
-    private var creditsNextUpPlayerItem: AVPlayerItem? {
-        guard allowsCreditsNextUp, !dismissedNextUpPreview, !synchronized,
-              let item = session.creditsNextUpPlayerItem else { return nil }
+    private var canPresentCreditsNextUp: Bool {
+        guard allowsCreditsNextUp, !dismissedNextUpPreview, !synchronized else { return false }
         #if os(iOS)
-        guard !controlsLock.isLocked, !showsSubtitleAdjustmentPanel, !showsNavigation,
-              !showsPlaybackInformation, castReceiver == nil else { return nil }
+        return !controlsLock.isLocked && !showsSubtitleAdjustmentPanel && !showsNavigation
+            && !showsPlaybackInformation && castReceiver == nil
+        #else
+        return true
+        #endif
+    }
+
+    private var creditsNextUpPlayerItem: AVPlayerItem? {
+        guard canPresentCreditsNextUp, let item = session.creditsNextUpPlayerItem else { return nil }
+        #if os(iOS)
         let marker = session.marker
         #else
         let marker = tvJellyfinMarker

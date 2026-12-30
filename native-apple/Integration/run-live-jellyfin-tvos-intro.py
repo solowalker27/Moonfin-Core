@@ -45,7 +45,7 @@ def edl_rows(edl_start, extra_cut):
 
 
 def media(folder, credits, terminal, has_next, extra_cut=None, adjacent_markers=False, next_title=NEXT_TITLE,
-          pause_description=False):
+          pause_description=False, successor_edl_start=None):
     show = folder / "shows" / SERIES
     season = show / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -98,6 +98,8 @@ title={marker_title}
             "-i", "color=blue:size=320x180:rate=24:duration=65", "-f", "lavfi",
             "-i", "sine=frequency=625:duration=65", "-c:v", "libx264", "-preset", "ultrafast",
             "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", str(next_stem.with_suffix(".mp4")))
+        if successor_edl_start is not None:
+            (season / "edl" / f"{next_stem.name}.edl").write_text(f"0 {successor_edl_start} 0\n")
 
 
 def prepare(address, credits, terminal, has_next, holds_stop, extra_cut=None, adjacent_markers=False, next_title=NEXT_TITLE):
@@ -281,12 +283,13 @@ def server(options):
         with ZipFile(options.chapter_segments) as archive:
             for name in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
                 (chapters_dir / name).write_bytes(archive.read(name))
-        tracks_watched_state = options.case.startswith("watched-")
+        tracks_watched_state = options.case.startswith("watched-") or options.case == "early-iphone-auto-credits"
         is_phone_credits = options.case in ("skip-phone-progress", "skip-phone-none", "hide-phone-skip")
         credits = options.case.startswith(("credits-", "early-", "next-phone-")) or tracks_watched_state or is_phone_credits
         terminal = options.case in ("credits-next", "credits-refuse", "next-phone-terminal")
         has_next = credits and options.case != "early-no-next"
         holds_stop = terminal or options.case in ("early-next", "early-refuse", "early-iphone-countdown",
+                                                   "early-iphone-auto-credits",
                                                    "early-style-default", "early-style-timer", "early-style-none", "early-style-off",
                                                    "next-phone-default", "next-phone-timer", "next-phone-none", "next-phone-off")
         countdown_edit = options.case in ("countdown-edit", "early-style-default", "skip-phone-edit", "next-phone-default")
@@ -295,8 +298,9 @@ def server(options):
         next_title = LONG_NEXT_TITLE if options.case in ("next-phone-default", "next-phone-timer") else NEXT_TITLE
         pause_description = options.case in ("hide-phone-settings", "hide-phone-off", "hide-phone-five",
                                             "hide-phone-dismiss", "hide-phone-replacement")
+        successor_edl_start = 7 if options.case == "early-iphone-auto-credits" else None
         media(library, credits, terminal, has_next, extra_cut=extra_cut, adjacent_markers=adjacent_markers,
-              next_title=next_title, pause_description=pause_description)
+              next_title=next_title, pause_description=pause_description, successor_edl_start=successor_edl_start)
         container = RUN("docker", "run", "--detach", "--rm", "--publish", "127.0.0.1::8096",
                         "--label", "org.moonfin.fixture=stock-tvos-intro",
                         "--mount", f"type=bind,source={config},target=/config",
@@ -308,6 +312,13 @@ def server(options):
             stock, password, admin, viewer_id = prepare(stock_address, credits, terminal, has_next, holds_stop,
                                                        extra_cut=extra_cut, adjacent_markers=adjacent_markers,
                                                        next_title=next_title)
+            if successor_edl_start is not None:
+                viewer, _ = AUTHENTICATE(stock_address, "viewer", password)
+                query = urlencode({"mediaSourceId": stock["nextSource"]})
+                actual_edl = viewer.request(f"/Plugins/Edl/ByItem/{stock['next']}?{query}")
+                if actual_edl.decode().splitlines() != edl_rows(successor_edl_start, None):
+                    raise RuntimeError("The real EDL plugin did not publish the exact successor cut.")
+                stock["nextEdlStart"] = successor_edl_start * 10_000_000
             if countdown_edit:
                 stock["countdownCutStart"], stock["countdownCutEnd"] = (seconds * 10_000_000 for seconds in COUNTDOWN_CUT)
             if adjacent_markers:
@@ -366,6 +377,7 @@ def main():
                                              "credits-next", "credits-refuse", "early-next", "early-refuse",
                                              "early-back", "early-no-next", "early-settings",
                                              "early-dismiss", "early-off", "early-auto", "early-iphone-countdown",
+                                             "early-iphone-auto-credits",
                                              "watched-activate", "watched-cancel", "watched-refuse",
                                              "watched-auto", "watched-auto-refuse", "watched-auto-off",
                                              "watched-auto-stale", "countdown-default", "credits-countdown-progress",
@@ -445,6 +457,9 @@ def main():
                 elif options.case.startswith("skip-phone-"):
                     prefix = "MOONFIN_IPHONE_SKIP_COUNTDOWN"
                     iphone_test = "testStockJellyfinSkipCountdownOnIPhone"
+                elif options.case == "early-iphone-auto-credits":
+                    prefix = "MOONFIN_IPHONE_EARLY_NEXT"
+                    iphone_test = "testStockJellyfinAutomaticCreditsSeekThenOfferNextUpOnIPhone"
                 elif early:
                     prefix = "MOONFIN_IPHONE_EARLY_NEXT"
                     iphone_test = "testStockJellyfinEarlyNextUpOnIPhone"
