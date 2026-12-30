@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**101 of 129 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**101 of 130 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 25 | 0 | 3 | 2 |
-| iPhone and shared catalog | 32 | 0 | 3 | 1 |
+| iPhone and shared catalog | 32 | 1 | 3 | 1 |
 | iPhone and shared personal features | 4 | 0 | 2 | 1 |
 | Apple TV | 28 | 0 | 3 | 1 |
 | iPad | 8 | 2 | 3 | 1 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **101** | **2** | **19** | **7** |
+| **Total** | **101** | **3** | **19** | **7** |
 
-**Active work** covers iPad Search keyboard Back and Agenda reminders. The next Jellyfin Watch Together workflow is being audited.
+**Active work** covers iPhone Jellyfin Watch Together reconnect, iPad Search keyboard Back, and iPad Agenda reminders.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -101,6 +101,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Sort Seerr Requests** | iPhone offers Newest and Last Modified, preserving the authorized requester, status, exact paging and Details Back. |
 | Complete | **Calendar Countdown Go to Series** | An eligible iPhone Jellyfin Countdown episode opens its exact authorized parent Series and returns to the same release. |
 | Planned | **Discover and Calendar expansion** | Cover remaining server slider types, other calendar options, issue notification actions and supported deep links. |
+| In progress | **Watch Together reconnect after a missed seek** | Wait for the exact Jellyfin queue and original source time before an iPhone guest can resume the same paused occurrence. |
 | Planned | **Multi-device viewing and remote navigation** | Finish Jellyfin SyncPlay authority and recovery across late join and interrupted playback, and verify remaining authorized remote destinations. |
 | Needs verification | **Physical search and notification delivery** | Verify Voice Search recognition, external links and notification delivery or action after app termination. |
 
