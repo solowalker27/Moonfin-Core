@@ -38,6 +38,9 @@ struct MediaDetailView: View {
     @AppStorage(JellyfinDetailSections.Preferences.storageKey) private var detailSectionsData = Data()
     @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrContentData = Data()
     @State private var loadedMissingBoxSetMovies: (lookup: MissingBoxSetLookup, source: JellyfinBoxSetSeerrMovies?)?
+    @State private var loadedLocalIssue: (lookup: LocalIssueLookup, source: JellyfinLocalSeerrIssueSource?)?
+    @State private var localIssuePresentation: LocalIssuePresentation?
+    @State private var reportedLocalIssue: LocalIssueLookup?
     @State private var verifiedDetailTitle: (viewer: JellyfinDetailSections.Viewer, item: MediaItem)?
     @State private var loadedParentCollections: (lookup: ParentCollectionsLookup, shelves: [JellyfinParentCollections.Shelf])?
     #endif
@@ -450,7 +453,55 @@ struct MediaDetailView: View {
         return .init(accounts: accounts, session: catalog.server?.session, restricted: kidsModePolicy.enabled)
     }
 
-    private var verifiedDetailViewer: JellyfinDetailSections.Viewer? { detailSectionsViewer ?? ordinaryBoxSetViewer }
+    private var localIssueViewer: JellyfinDetailSections.Viewer? {
+        guard ["Movie", "Series", "Season", "Episode"].contains(item.type),
+              current.id == item.id, current.type == item.type, quickLookActions == nil,
+              kidsModePolicy.allows(.requests) else { return nil }
+        return .init(accounts: accounts, session: catalog.server?.session, restricted: kidsModePolicy.enabled)
+    }
+
+    private var verifiedDetailViewer: JellyfinDetailSections.Viewer? {
+        detailSectionsViewer ?? ordinaryBoxSetViewer ?? localIssueViewer
+    }
+
+    private struct LocalIssueLookup: Equatable {
+        let viewer: JellyfinDetailSections.Viewer
+        let itemID: String
+        let itemType: String
+        let seerrRevision: UUID?
+    }
+
+    private struct LocalIssuePresentation: Identifiable {
+        let id = UUID()
+        let lookup: LocalIssueLookup
+        let source: JellyfinLocalSeerrIssueSource
+    }
+
+    private var localIssueLookup: LocalIssueLookup? {
+        guard let viewer = localIssueViewer, let proof = verifiedDetailTitle, proof.viewer == viewer,
+              proof.item.id == item.id, proof.item.type == item.type else { return nil }
+        let scope = SeerrAccountScope(session: viewer.session, companion: nil)
+        let account = SeerrAccountState.shared
+        guard !account.blocks(scope) else { return nil }
+        return .init(viewer: viewer, itemID: proof.item.id, itemType: proof.item.type,
+                     seerrRevision: account.authorizationID(for: scope))
+    }
+
+    @ViewBuilder private var localIssueAction: some View {
+        if let lookup = localIssueLookup, let loadedLocalIssue, loadedLocalIssue.lookup == lookup,
+           let source = loadedLocalIssue.source, source.access.isCurrent({ localIssueLookup == lookup }) {
+            Button("Report an Issue", systemImage: "exclamationmark.bubble") {
+                guard source.access.isCurrent({ localIssueLookup == lookup }) else { return }
+                localIssuePresentation = .init(lookup: lookup, source: source)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityIdentifier("detail.jellyfin.report-issue")
+            if reportedLocalIssue == lookup {
+                Label("Issue Reported", systemImage: "checkmark.circle")
+                    .accessibilityIdentifier("detail.jellyfin.issue-reported")
+            }
+        }
+    }
 
     private struct MissingBoxSetLookup: Equatable {
         let viewer: JellyfinDetailSections.Viewer
@@ -767,6 +818,30 @@ struct MediaDetailView: View {
             }
             guard !Task.isCancelled, missingBoxSetLookup == lookup else { return }
             loadedMissingBoxSetMovies = (lookup, source)
+        }
+        .task(id: localIssueLookup) { [lookup = localIssueLookup] in
+            guard !Task.isCancelled else { return }
+            guard let lookup else {
+                loadedLocalIssue = nil
+                return
+            }
+            guard localIssueLookup == lookup, loadedLocalIssue?.lookup != lookup,
+                  let proof = verifiedDetailTitle?.item else { return }
+            let server = MediaServer(session: lookup.viewer.session)
+            let source = try? await JellyfinLocalSeerrIssueSource.load(item: proof, server: server) {
+                localIssueLookup == lookup
+            }
+            guard !Task.isCancelled, localIssueLookup == lookup else { return }
+            loadedLocalIssue = (lookup, source)
+        }
+        .sheet(item: $localIssuePresentation) { presentation in
+            let source = presentation.source
+            let scope = source.formScope { localIssueLookup == presentation.lookup }
+            SeerrIssueReportView(client: source.access.client, title: source.title, mediaID: source.mediaID,
+                                 kind: source.target.kind, scopedReport: scope) {
+                guard scope.isCurrent() else { return }
+                reportedLocalIssue = presentation.lookup
+            }
         }
         #endif
         .sheet(item: $spotlightSection, onDismiss: spotlightDismissed) { section in
@@ -1438,6 +1513,9 @@ struct MediaDetailView: View {
                     title
                     titleMetadata
                     playbackStatus
+                    #if os(iOS)
+                    localIssueAction
+                    #endif
                 }
                 .padding(.horizontal, CatalogLayout.inset)
                 titleTabs
@@ -1616,6 +1694,7 @@ struct MediaDetailView: View {
         #endif
         if detailStyle != .premiere { mediaVersionPicker }
         #if os(iOS)
+        localIssueAction
         if let scope = phonePreplayTrackScope, let details = premiereSourceDetails {
             JellyfinPhonePreplayTrackPicker(kind: .audio, sourceID: scope.sourceID, tracks: details.audio,
                                            isCurrent: { phonePreplayTrackScope == scope },

@@ -551,6 +551,17 @@ struct SeerrClient: Sendable {
         return status
     }
 
+    @MainActor
+    func confirmedJellyfinSeerrUser(isCurrent: @MainActor () -> Bool) async throws -> SeerrIssueUser? {
+        guard server.session.kind == .jellyfin, isCurrent() else { return nil }
+        let status = try await establishAccount()
+        guard isCurrent(), status.enabled == true, status.authenticated == true,
+              let userID = status.seerrUserId, userID > 0 else { return nil }
+        let user = try await send(.issueUser, as: SeerrIssueUser.self)
+        guard isCurrent(), user.id == userID else { return nil }
+        return user
+    }
+
     func signOut(authorized: @escaping @MainActor @Sendable () -> Bool) async throws {
         guard await authorized(), await SeerrAccountState.shared.beginSignOut(accountScope) else {
             throw CancellationError()

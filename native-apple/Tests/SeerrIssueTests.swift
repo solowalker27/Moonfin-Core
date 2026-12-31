@@ -60,6 +60,52 @@ final class SeerrIssueTests: XCTestCase {
         XCTAssertEqual(try payload(series)["problemEpisode"] as? Int, 0)
     }
 
+    #if os(iOS)
+    func testLocalJellyfinReportKeepsExactTypedTitlePartAndOwnedSeerrReceipt() throws {
+        let movie = try fixture(MediaItem.self, #"{"Id":"movie","Name":"Harbor Film","Type":"Movie","ProviderIds":{"Tmdb":"84"}}"#)
+        let series = try fixture(MediaItem.self, #"{"Id":"series","Name":"Harbor Series","Type":"Series","ProviderIds":{"Tmdb":"85"}}"#)
+        let season = try fixture(MediaItem.self, #"{"Id":"season","Name":"Harbor Season","Type":"Season","SeriesId":"series","IndexNumber":2}"#)
+        let otherSeason = try fixture(MediaItem.self, #"{"Id":"other","Name":"Other Season","Type":"Season","SeriesId":"series","IndexNumber":2}"#)
+        let episode = try fixture(MediaItem.self, #"{"Id":"episode","Name":"Harbor Episode","Type":"Episode","SeriesId":"series","SeasonId":"season","ParentIndexNumber":2,"IndexNumber":3}"#)
+        let invalidPart = try fixture(MediaItem.self, #"{"Id":"ep0","Name":"Unknown Episode","Type":"Episode","SeriesId":"series","SeasonId":"season","ParentIndexNumber":0,"IndexNumber":3}"#)
+        let film = try XCTUnwrap(JellyfinLocalSeerrIssueIdentity(item: movie))
+        let show = try XCTUnwrap(JellyfinLocalSeerrIssueIdentity(item: series))
+        let seasonTarget = try XCTUnwrap(JellyfinLocalSeerrIssueIdentity(item: season, series: series))
+        let episodeTarget = try XCTUnwrap(JellyfinLocalSeerrIssueIdentity(item: episode, series: series, season: season))
+        XCTAssertEqual([film.tmdbID, show.tmdbID, seasonTarget.tmdbID, episodeTarget.tmdbID], [84, 85, 85, 85])
+        XCTAssertEqual([film.kind, show.kind], [.movie, .tv])
+        XCTAssertEqual([film.season, film.episode, show.season, show.episode], [0, 0, 0, 0])
+        XCTAssertEqual([seasonTarget.season, seasonTarget.episode, episodeTarget.season, episodeTarget.episode], [2, 0, 2, 3])
+        XCTAssertEqual(episodeTarget.libraryTitleID, "series")
+        XCTAssertNil(JellyfinLocalSeerrIssueIdentity(item: episode, series: series, season: otherSeason))
+        XCTAssertNil(JellyfinLocalSeerrIssueIdentity(item: invalidPart, series: series, season: season))
+        XCTAssertNil(JellyfinLocalSeerrIssueIdentity(item: season, series: movie))
+        XCTAssertNil(JellyfinLocalSeerrIssueIdentity(item: episode))
+
+        let available = try fixture(SeerrTitle.self, #"{"id":85,"mediaType":"tv","name":"Exact Series","mediaInfo":{"id":905,"status":2,"status4k":5,"jellyfinMediaId":"series"}}"#)
+        let wrongMedia = try fixture(SeerrTitle.self, #"{"id":85,"mediaType":"tv","name":"Foreign Series","mediaInfo":{"id":905,"status":5,"jellyfinMediaId":"other"}}"#)
+        let unavailable = try fixture(SeerrTitle.self, #"{"id":85,"mediaType":"tv","name":"Pending Series","mediaInfo":{"id":905,"status":2}}"#)
+        XCTAssertEqual(episodeTarget.issueMediaID(for: available), 905)
+        XCTAssertNil(episodeTarget.issueMediaID(for: wrongMedia))
+        XCTAssertNil(episodeTarget.issueMediaID(for: unavailable))
+        XCTAssertNil(film.issueMediaID(for: available))
+
+        let report = SeerrIssueReport(mediaID: 905, kind: .tv, category: .subtitles,
+                                      message: "  Captions drift.  ", season: 2, episode: 3)
+        let receipt = try fixture(SeerrIssue.self, """
+            {"id":131,"status":1,"media":{"id":905,"mediaType":"tv","tmdbId":85},"createdBy":{"id":31},
+             "problemSeason":2,"problemEpisode":3,"issueType":3,"comments":[{"id":71,"message":"Captions drift."}]}
+            """)
+        XCTAssertTrue(receipt.confirmsLocalReport(report, issueID: 131, userID: 31, tmdbID: 85))
+        XCTAssertFalse(receipt.confirmsLocalReport(report, issueID: 132, userID: 31, tmdbID: 85))
+        XCTAssertFalse(receipt.confirmsLocalReport(report, issueID: 131, userID: 32, tmdbID: 85))
+        XCTAssertFalse(receipt.confirmsLocalReport(report, issueID: 131, userID: 31, tmdbID: 84))
+        XCTAssertFalse(receipt.confirmsLocalReport(.init(mediaID: 905, kind: .tv, category: .subtitles,
+                                                         message: "Captions drift.", season: 2, episode: 1),
+                                                   issueID: 131, userID: 31, tmdbID: 85))
+    }
+    #endif
+
     // test/data/services/seerr_permissions_test.dart and SeerrIssuesViewModel ownership checks.
     func testActionsRequirePermissionAndRespectThreadOwnership() throws {
         let thread = try fixture(SeerrIssue.self, """

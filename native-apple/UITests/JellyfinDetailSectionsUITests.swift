@@ -3,6 +3,165 @@ import XCTest
 
 final class JellyfinDetailSectionsUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinLocalIssueUsesExactMovieAndEpisodeAuthorityWithOneOwnedReceipt() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_LOCAL_ISSUE_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let stockData = env[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock Jellyfin and explicit Seerr local Details issue fixture.")
+        }
+        struct Stock: Decodable { let movies, shows, movie, pending, series, season, episode: String }
+        struct Trace: Decodable {
+            let reads: [String]
+            let reports: [[String: String]]
+            let wrongViewer: Int
+            let transport, writes: [String]
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        let report = app.buttons["detail.jellyfin.report-issue"]
+        let form = app.navigationBars["Report an Issue"]
+        let send = app.buttons["seerr.issue.reportSend"]
+        let message = app.descendants(matching: .any)["seerr.issue.reportMessage"].firstMatch
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func currentTitle(_ name: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", name))
+                .firstMatch
+        }
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<7 where !element.isHittable { app.swipeUp() }
+            for _ in 0..<7 where !element.isHittable { app.swipeDown() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func tabLibraries() {
+            let target = app.tabBars.buttons["Libraries"].firstMatch
+            let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            for _ in 0..<5 where !target.isHittable {
+                if collapsed.exists, collapsed.isHittable { collapsed.tap() }
+                else { app.swipeDown() }
+            }
+            tap(target)
+        }
+        func openLibrary(_ id: String, _ name: String) {
+            tap(app.descendants(matching: .any)["catalog.library.\(id)"].firstMatch)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func back() { tap(app.navigationBars.buttons["BackButton"].firstMatch) }
+        func readTrace(_ action: String = "state", waitFor condition: (Trace) -> Bool = { _ in true }) async throws -> Trace {
+            var request = URLRequest(url: origin.appending(path: "fixture/local-issue/\(action)"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if action != "state" { request.httpMethod = "POST" }
+            for _ in 0..<32 {
+                let (bytes, response) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                let trace = try JSONDecoder().decode(Trace.self, from: bytes)
+                if condition(trace) { return trace }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            throw NSError(domain: "Local Jellyfin issue fixture", code: 1)
+        }
+        func openForm() {
+            XCTAssertTrue(report.waitForExistence(timeout: 8), app.debugDescription)
+            tap(report)
+            XCTAssertTrue(form.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func cancelForm() {
+            tap(form.buttons["Cancel"].firstMatch)
+            XCTAssertTrue(form.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+        func picker(_ id: String, includes value: String) {
+            let target = app.descendants(matching: .any)[id].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 6), app.debugDescription)
+            XCTAssertTrue([target.label, target.value as? String ?? ""].joined(separator: " ").contains(value), app.debugDescription)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let prompt = app.sheets["Save Password?"].firstMatch
+        let notNow = prompt.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) {
+            notNow.tap()
+            if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        tabLibraries()
+        openLibrary(stock.movies, "Harbor Films")
+        tap(card(stock.movie))
+        XCTAssertTrue(currentTitle("Harbor Lantern").waitForExistence(timeout: 8), app.debugDescription)
+        openForm()
+        XCTAssertTrue(app.staticTexts["Harbor Lantern"].exists)
+        XCTAssertFalse(app.buttons["seerr.issue.season"].exists)
+        cancelForm()
+        XCTAssertTrue(currentTitle("Harbor Lantern").exists)
+        let movieCancel = try await readTrace()
+        XCTAssertTrue(movieCancel.reports.isEmpty)
+        back()
+
+        tap(card(stock.pending))
+        XCTAssertTrue(currentTitle("Harbor Neighbor").waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await readTrace(waitFor: { $0.reads.contains("/movie/841013") })
+        XCTAssertFalse(report.exists)
+        back()
+        back()
+
+        openLibrary(stock.shows, "Harbor Shows")
+        tap(card(stock.series))
+        XCTAssertTrue(currentTitle("Harbor Series").waitForExistence(timeout: 8), app.debugDescription)
+        openForm()
+        picker("seerr.issue.season", includes: "All Seasons")
+        cancelForm()
+        tap(card(stock.season))
+        XCTAssertTrue(currentTitle("Season 2").waitForExistence(timeout: 8), app.debugDescription)
+        openForm()
+        picker("seerr.issue.season", includes: "Season 2")
+        picker("seerr.issue.episode", includes: "All Episodes")
+        cancelForm()
+        tap(card(stock.episode))
+        XCTAssertTrue(currentTitle("Third Harbor Episode").waitForExistence(timeout: 8), app.debugDescription)
+
+        openForm()
+        picker("seerr.issue.season", includes: "Season 2")
+        picker("seerr.issue.episode", includes: "Episode 3")
+        tap(message)
+        message.typeText("  Picture skips on this episode.  ")
+        _ = try await readTrace("revoke")
+        tap(send)
+        XCTAssertTrue(app.staticTexts["Issue Reporting Unavailable"].waitForExistence(timeout: 8), app.debugDescription)
+        let refused = try await readTrace()
+        XCTAssertTrue(refused.reports.isEmpty)
+        _ = try await readTrace("restore")
+        tap(send)
+        XCTAssertTrue(form.waitForNonExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["detail.jellyfin.issue-reported"].firstMatch.waitForExistence(timeout: 8),
+                      app.debugDescription)
+        back()
+        XCTAssertTrue(currentTitle("Season 2").waitForExistence(timeout: 8), app.debugDescription)
+
+        let final = try await readTrace()
+        XCTAssertEqual(final.reports, [["mediaId": "881012", "issueType": "1", "message": "Picture skips on this episode.",
+                                       "problemSeason": "2", "problemEpisode": "3"]])
+        XCTAssertTrue(final.reads.contains("/issue/131"))
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.writes.isEmpty && final.transport.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinHidesExactDetailsSectionsAndReviewRequests() async throws {
         let env = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_JELLYFIN_DETAIL_SECTIONS_"

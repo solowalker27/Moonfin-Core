@@ -102,6 +102,27 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Issue Reported": {
+        "de": "Problem gemeldet",
+        "es": "Problema notificado",
+        "fr": "Problème signalé",
+        "it": "Problema segnalato",
+        "ja": "問題を報告しました",
+    },
+    "Issue Reporting Unavailable": {
+        "de": "Problemmeldung nicht verfügbar",
+        "es": "No se puede notificar el problema",
+        "fr": "Signalement indisponible",
+        "it": "Segnalazione non disponibile",
+        "ja": "問題を報告できません",
+    },
+    "Issue Receipt Unavailable": {
+        "de": "Bestätigung der Meldung nicht verfügbar",
+        "es": "No se pudo confirmar el informe",
+        "fr": "Confirmation du signalement indisponible",
+        "it": "Conferma della segnalazione non disponibile",
+        "ja": "報告の受領を確認できません",
+    },
     "Missing Collection Movies": {
         "de": "Fehlende Filme der Sammlung",
         "es": "Películas que faltan en la colección",

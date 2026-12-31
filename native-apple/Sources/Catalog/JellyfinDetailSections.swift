@@ -108,7 +108,7 @@ struct JellyfinDetailSectionsSettings: View {
         .task(id: owner.revision) {
             seerrViewer = nil
             let client = SeerrClient(server: MediaServer(session: owner.session))
-            guard let _ = try? await JellyfinBoxSetSeerrMovies.confirmedUser(client, isCurrent: isCurrent),
+            guard let _ = try? await client.confirmedJellyfinSeerrUser(isCurrent: isCurrent),
                   !Task.isCancelled, isCurrent() else { return }
             seerrViewer = owner
         }

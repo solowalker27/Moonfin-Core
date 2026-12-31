@@ -196,6 +196,89 @@ struct SeerrIssueReport {
     }
 }
 
+#if os(iOS)
+struct JellyfinLocalSeerrIssueIdentity: Equatable {
+    let itemID: String
+    let itemType: String
+    let libraryTitleID: String
+    let kind: SeerrKind
+    let tmdbID: Int
+    let season: Int
+    let episode: Int
+
+    init?(item: MediaItem, series: MediaItem? = nil, season seasonItem: MediaItem? = nil) {
+        guard !item.id.isEmpty else { return nil }
+        let root: MediaItem
+        switch item.type {
+        case "Movie", "Series":
+            root = item
+            season = 0
+            episode = 0
+        case "Season":
+            guard let series, series.type == "Series", series.id == item.seriesID, series.id != item.id,
+                  let number = item.indexNumber, number > 0 else { return nil }
+            root = series
+            season = number
+            episode = 0
+        case "Episode":
+            guard let series, series.type == "Series", series.id == item.seriesID, series.id != item.id,
+                  let seasonItem, seasonItem.type == "Season", seasonItem.seriesID == series.id,
+                  seasonItem.id == item.seasonID, !seasonItem.id.isEmpty,
+                  seasonItem.id != item.id, seasonItem.id != series.id,
+                  let seasonNumber = item.parentIndexNumber, seasonNumber > 0, seasonItem.indexNumber == seasonNumber,
+                  let episodeNumber = item.indexNumber, episodeNumber > 0 else { return nil }
+            root = series
+            season = seasonNumber
+            episode = episodeNumber
+        default:
+            return nil
+        }
+
+        guard !root.id.isEmpty,
+              let providers = root.providerIDs?.filter({ $0.key.caseInsensitiveCompare("Tmdb") == .orderedSame }),
+              providers.count == 1, let value = providers.first?.value,
+              let id = Int(value.trimmingCharacters(in: .whitespacesAndNewlines)), id > 0 else { return nil }
+        itemID = item.id
+        itemType = item.type
+        libraryTitleID = root.id
+        kind = root.type == "Movie" ? .movie : .tv
+        tmdbID = id
+    }
+
+    func issueMediaID(for title: SeerrTitle) -> Int? {
+        guard title.kind == kind, title.tmdbID == tmdbID else { return nil }
+        if let linked = title.mediaInfo?.jellyfinMediaId, !linked.isEmpty, linked != libraryTitleID { return nil }
+        return title.issueMediaID
+    }
+
+    @MainActor
+    static func resolve(_ item: MediaItem, server: MediaServer,
+                        isCurrent: @MainActor () -> Bool) async throws -> Self? {
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        if item.type == "Movie" || item.type == "Series" { return Self(item: item) }
+        guard ["Season", "Episode"].contains(item.type), let seriesID = item.seriesID, !seriesID.isEmpty else { return nil }
+        let series = try await server.item(seriesID)
+        guard isCurrent(), !Task.isCancelled, series.id == seriesID, series.type == "Series" else { return nil }
+        if item.type == "Season" { return Self(item: item, series: series) }
+        guard let seasonID = item.seasonID, !seasonID.isEmpty else { return nil }
+        let season = try await server.item(seasonID)
+        guard isCurrent(), !Task.isCancelled else { return nil }
+        return Self(item: item, series: series, season: season)
+    }
+}
+
+extension SeerrIssue {
+    func confirmsLocalReport(_ report: SeerrIssueReport, issueID: Int, userID: Int, tmdbID: Int) -> Bool {
+        guard issueID > 0, id == issueID, userID > 0, createdBy?.id == userID,
+              status == .open, media?.id == report.mediaID, media?.kind == report.kind, media?.tmdbId == tmdbID,
+              issueType == report.category.rawValue, (problemSeason ?? 0) == report.season,
+              (problemEpisode ?? 0) == report.episode,
+              let message = try? validatedSeerrIssueMessage(report.message) else { return false }
+        return comments.first?.message == message
+    }
+}
+#endif
+
 func validatedSeerrIssueMessage(_ value: String) throws -> String {
     let message = value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !message.isEmpty else { throw SeerrIssueError.emptyMessage }

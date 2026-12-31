@@ -1054,6 +1054,10 @@ Run `python3 native-apple/Integration/run-plex-smart-search-fixture.py` with sep
 
 The same fixture covers delayed People results and Live TV searches. It releases the People response after Movies is selected and verifies that the app preserves the selected category after People appears.
 
+## Jellyfin Details Seerr issue fixture
+
+Run `python3 native-apple/Integration/run-live-jellyfin-iphone-local-issue.py --receipt RECEIPT` to verify the exact authorized Movie, Series, Season and Episode directly against disposable stock Jellyfin. Supply the simulator UDID and fresh `--derived-data` and `--result-bundle` paths for the focused hosted and iPhone checks. Those checks use an explicit authorized Seerr contract for available media, issue permission, one exact report and its matching receipt.
+
 ## Jellyfin BoxSet missing movies fixture
 
 Run \`python3 native-apple/Integration/run-live-jellyfin-iphone-boxset-missing.py --receipt RECEIPT\` for the disposable stock BoxSet membership probe. Supply an iPhone simulator UDID, fresh \`--derived-data\` and \`--result-bundle\` paths for the two focused signed hosted and UI checks. Actual Jellyfin returns the authorized local members across two pages. An explicit Seerr contract verifies the opt-in request confirmation for the exact missing movie and the profile’s visibility control.

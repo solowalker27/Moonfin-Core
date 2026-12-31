@@ -179,7 +179,7 @@ struct JellyfinBoxSetSeerrMovies {
         }
 
         guard authorizes(),
-              let user = try await confirmedUser(client, isCurrent: authorizes),
+              let user = try await client.confirmedJellyfinSeerrUser(isCurrent: authorizes),
               let access = SeerrDiscoverShelfAccess(client: client, user: user, revision: revision),
               authorizes(), let membership = try await JellyfinParentCollections(server: server)
                 .completeMovieMembership(of: boxSet, isCurrent: authorizes), authorizes(),
@@ -209,20 +209,10 @@ struct JellyfinBoxSetSeerrMovies {
         return nil
     }
 
-    static func confirmedUser(_ client: SeerrClient, isCurrent: @MainActor () -> Bool) async throws -> SeerrIssueUser? {
-        guard isCurrent() else { return nil }
-        let status = try await client.establishAccount()
-        guard isCurrent(), status.enabled == true, status.authenticated == true,
-              let userID = status.seerrUserId, userID > 0 else { return nil }
-        let user = try await client.send(.issueUser, as: SeerrIssueUser.self)
-        guard isCurrent(), user.id == userID else { return nil }
-        return user
-    }
-
     func prepareRequest(movie: SeerrTitle, quality: SeerrRequestQuality,
                         isCurrent: @escaping @MainActor @Sendable () -> Bool) async throws {
         let client = access.client
-        guard isCurrent(), let user = try await Self.confirmedUser(client, isCurrent: isCurrent),
+        guard isCurrent(), let user = try await client.confirmedJellyfinSeerrUser(isCurrent: isCurrent),
               user.id == access.user.id else { throw SeerrRequestCreationError.permission }
 
         let currentBoxSet = try await client.server.item(boxSet.id)
