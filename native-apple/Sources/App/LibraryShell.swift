@@ -1280,7 +1280,7 @@ struct MoonfinLibraryShell: View {
             if kidsModePolicy.allows(.libraries) {
                 Tab("Libraries", systemImage: "rectangle.stack", value: DestinationTab.libraries) {
                     CatalogNavigation(initialItem: selectedTab == .libraries ? initialFederatedItem : nil,
-                                      opensInitialLinkedLibraryDetails: session?.kind == .jellyfin,
+                                      iPadMovieFolderCatalog: catalog, opensInitialLinkedLibraryDetails: session?.kind == .jellyfin,
                                       initialDetailStyle: preferredDetailStyle,
                                       detail: detail, remote: librariesRemote, remoteEnabled: remoteControlActive,
                                       notifiedItem: notifiedItem(for: .libraries), canOpenNotifiedItem: canOpenNotificationLibraryItem) { open in
@@ -2641,6 +2641,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     #endif
     @Binding private var notifiedItem: NotifiedLibraryItem?
     let genreCatalog: CatalogModel?
+    let iPadMovieFolderCatalog: CatalogModel?
     let detail: (MediaItem, @escaping (MediaItem) -> Void) -> Detail
     let remote: RemoteCatalogFocus?
     let remoteEnabled: Bool
@@ -2654,7 +2655,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
 
     init(initialItem: MediaItem? = nil, initialGenre: GenreCategory? = nil,
          initialPlayback: NativeMediaBarActivation.Intent? = nil, genreCatalog: CatalogModel? = nil,
-         opensInitialHomeActivityDetails: Bool = false,
+         iPadMovieFolderCatalog: CatalogModel? = nil, opensInitialHomeActivityDetails: Bool = false,
          opensInitialLinkedLibraryDetails: Bool = false,
          adaptsIPadSearchTitleQuickLook: Bool = false,
          initialDetailStyle: NativeDetailStyle,
@@ -2664,6 +2665,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
          canOpenNotifiedItem: @escaping (NotifiedLibraryItem) -> Bool = { _ in false },
          content: @escaping (@escaping (MediaItem) -> Void) -> Content) {
         self.genreCatalog = genreCatalog
+        self.iPadMovieFolderCatalog = iPadMovieFolderCatalog
         self.detail = detail
         self.remote = remote
         self.remoteEnabled = remoteEnabled
@@ -2693,7 +2695,7 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            content { item in
+            let root = content { item in
                 let adaptive = adaptsIPadSearchTitleQuickLook && path.isEmpty
                     && ["Movie", "Series", "Episode"].contains(item.type)
                 open(item, adaptsIPadSearchTitle: adaptive) { openPage(item) }
@@ -2725,6 +2727,11 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
                                          genre: genre, genreScope: .moviesAndShows)
                     }
                 }
+            #if os(iOS)
+            root.navigationDestination(for: IPadMovieFolderRoute.self, destination: iPadMovieFolderDestination)
+            #else
+            root
+            #endif
         }
         .environment(\.catalogDetailDestination, { item in AnyView(destination(item)) })
         #if os(iOS) || os(tvOS)
@@ -2768,12 +2775,61 @@ private struct CatalogNavigation<Content: View, Detail: View>: View {
     private func destination(_ item: MediaItem, seasonHasSeriesBack: Bool = false) -> some View {
         if kidsModePolicy.allows(item) {
             detail(item, { child in openChild(child, from: item) })
+                #if os(iOS)
+                .environment(\.openIPadMovieFolder, iPadMovieFolderAction(for: item))
+                #endif
                 .environment(\.permitsEpisodeCardSeriesNavigation,
                              supportsEpisodeCardSeries && item.type == "Season" && !seasonHasSeriesBack)
         } else {
             ContentUnavailableView("Unavailable in Kids Mode", systemImage: "lock")
         }
     }
+
+    #if os(iOS)
+    private func iPadMovieFolderAction(for item: MediaItem) -> (@MainActor (IPadMovieFolderRoute) -> Void)? {
+        guard UIDevice.current.userInterfaceIdiom == .pad, iPadMovieFolderCatalog != nil, item.type == "CollectionFolder",
+              JellyfinFolderBrowse.LibraryKind(collectionType: item.collectionType) == .movies else { return nil }
+        return { route in
+            guard route.libraryID == item.id else { return }
+            openIPadMovieFolder(route)
+        }
+    }
+
+    private func iPadMovieFolderScope(_ route: IPadMovieFolderRoute) -> JellyfinFolderBrowse.Scope? {
+        guard UIDevice.current.userInterfaceIdiom == .pad, !kidsModePolicy.enabled,
+              let catalog = iPadMovieFolderCatalog, let session = catalog.server?.session, session.kind == .jellyfin,
+              accounts?.active == session, route.accountID == session.accountID,
+              route.profileRevision == accounts?.activeProfileRevision,
+              route.folder.type == "Folder", !route.folder.id.isEmpty, kidsModePolicy.allows(route.folder),
+              catalog.libraries.contains(where: {
+                  $0.id == route.libraryID && $0.type == "CollectionFolder" &&
+                      JellyfinFolderBrowse.LibraryKind(collectionType: $0.collectionType) == .movies
+              }) else { return nil }
+        return .init(session: session, profileRevision: route.profileRevision)
+    }
+
+    private func openIPadMovieFolder(_ route: IPadMovieFolderRoute) {
+        guard iPadMovieFolderScope(route) != nil else { return }
+        path.append(route)
+    }
+
+    @ViewBuilder private func iPadMovieFolderDestination(_ route: IPadMovieFolderRoute) -> some View {
+        if let catalog = iPadMovieFolderCatalog, let scope = iPadMovieFolderScope(route) {
+            JellyfinFolderView(catalog: catalog, folder: route.folder, scope: scope) { child in
+                guard iPadMovieFolderScope(route) != nil else { return }
+                if child.type == "Folder", child.id != route.folder.id {
+                    var next = route
+                    next.folder = child
+                    openIPadMovieFolder(next)
+                } else if child.type != "Folder" {
+                    openChild(child, from: route.folder)
+                }
+            }
+        } else {
+            ContentUnavailableView("Library Unavailable", systemImage: "lock")
+        }
+    }
+    #endif
 
     #if os(tvOS)
     private func permitsFolderRoute(_ route: TVJellyfinFolderRoute) -> Bool {
@@ -2881,6 +2937,9 @@ extension EnvironmentValues {
     @Entry var catalogOpenFullDetails: (@MainActor (MediaItem) -> Void)? = nil
     @Entry var permitsEpisodeCardSeriesNavigation = false
     @Entry var catalogIsAtRoot: Bool = true
+    #if os(iOS)
+    @Entry var openIPadMovieFolder: (@MainActor (IPadMovieFolderRoute) -> Void)? = nil
+    #endif
     @Entry var catalogPlayLibraryMovie: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     @Entry var catalogPlayLibrarySeries: (@MainActor (NativeMediaBarActivation.Intent) async -> Bool)? = nil
     #if os(tvOS)

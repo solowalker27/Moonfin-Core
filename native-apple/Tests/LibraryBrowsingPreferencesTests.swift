@@ -544,6 +544,30 @@ final class LibraryBrowsingPreferencesTests: XCTestCase {
 
     #if os(iOS) && targetEnvironment(simulator)
     @MainActor
+    func testSeedStockIPadMovieLibraryViewer() async throws {
+        let fixture = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard fixture[prefix + "SEEDED_IPAD"] == "1", let address = fixture[prefix + "URL"],
+              let url = URL(string: address), url.host() == "127.0.0.1",
+              let username = fixture[prefix + "USER"], let password = fixture[prefix + "PASSWORD"],
+              let viewerID = fixture[prefix + "VIEWER_ID"] else {
+            throw XCTSkip("Use the stock Jellyfin fixture for the iPad Movie Library.")
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(false, forKey: "mergeOpenServerLibraries")
+        defaults.removeObject(forKey: LibraryBrowsingPreferences.storageKey)
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let viewer = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: username,
+                                                 password: password, deviceID: accounts.deviceID)
+        XCTAssertEqual(viewer.userID, viewerID)
+        try accounts.add(viewer)
+        accounts.setStartupBehavior(.useThisProfile)
+        XCTAssertEqual(accounts.active, viewer)
+    }
+
+    @MainActor
     func testSeedStockIPhoneLibraryGroupingViewers() async throws {
         let fixture = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_BROWSE_SEARCH_"

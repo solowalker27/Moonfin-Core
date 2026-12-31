@@ -1787,6 +1787,136 @@ final class FederatedSearchUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPadMovieFolderViewKeepsExactLibraryAndBack() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_BROWSE_SEARCH_"
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let origin = environment[prefix + "URL"], let url = URL(string: origin), url.host() == "127.0.0.1",
+              let key = environment[prefix + "KEY"], environment[prefix + "SEEDED_IPAD"] == "1" else {
+            throw XCTSkip("Run the owned stock Jellyfin iPad Movie Folder View fixture.")
+        }
+        func id(_ name: String) throws -> String { try XCTUnwrap(environment[prefix + "PREFERENCE_" + name]) }
+        let movieLibrary = try id("MOVIE_LIBRARY")
+        let folderID = try id("MOVIE_FOLDER")
+        let movieID = try id("MOVIE_TITLE")
+        let rootID = try id("MOVIE_ROOT_TITLE")
+        let otherLibrary = try id("PEER_MOVIE_LIBRARY")
+        let otherFolderID = try id("PEER_MOVIE_FOLDER")
+        let otherMovieID = try id("PEER_MOVIE_TITLE")
+
+        struct Receipt: Decodable {
+            let pages: [FolderBrowseReceipt.Page]
+            let details: [String]
+            let activityRequests: [String]
+            let wrongViewer: Int
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        device.orientation = .portrait
+        app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-mergeOpenServerLibraries", "NO"]
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+        func until(_ condition: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let wait = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in condition() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 12), .completed, app.debugDescription, file: file, line: line)
+        }
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func enter(_ id: String, _ title: String) -> XCUIElement {
+            tap(app.buttons["catalog.library." + id].firstMatch)
+            let bar = app.navigationBars[title].firstMatch
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+            return bar
+        }
+        func toggleFolderView() {
+            let options = app.buttons["catalog.view-options"].firstMatch
+            if !options.exists { tap(app.buttons["OverflowBarButtonItem"].firstMatch) }
+            tap(options.exists ? options : app.buttons["View Options"].firstMatch)
+            tap(app.buttons["Folder View"].firstMatch)
+        }
+
+        until { app.navigationBars["Home"].exists }
+        tap(app.buttons["rectangle.stack"].firstMatch)
+
+        let library = enter(movieLibrary, "Movie Archive")
+        let folder = card(folderID)
+        let movie = card(movieID)
+        let root = card(rootID)
+        let otherFolder = card(otherFolderID)
+        let otherMovie = card(otherMovieID)
+        until { movie.isHittable && root.isHittable && !folder.exists && !otherMovie.exists }
+        toggleFolderView()
+        until { folder.isHittable && root.isHittable && !movie.exists && !otherFolder.exists }
+        let rootRows = app.buttons.matching(NSPredicate(format: "identifier IN %@", [folder.identifier, root.identifier]))
+        XCTAssertEqual(rootRows.allElementsBoundByIndex.map(\.identifier), [folder.identifier, root.identifier])
+        tap(folder)
+        let child = app.navigationBars["Zulu Workprints"].firstMatch
+        until { child.exists && movie.isHittable && !root.exists && !otherMovie.exists }
+        func openMovieAndReturn() {
+            movie.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5)).tap()
+            let details = app.navigationBars["Details"].firstMatch
+            until { details.exists && app.staticTexts["A Film Study"].firstMatch.exists }
+            tap(details.buttons["BackButton"].firstMatch)
+            until { child.exists && movie.isHittable && !root.exists && !otherMovie.exists }
+        }
+        let narrow = app.frame
+        XCTAssertLessThan(narrow.width, narrow.height)
+        openMovieAndReturn()
+        let beforeRotation = try await receipt()
+        XCTAssertEqual(Set(beforeRotation.details), [movieID])
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > narrow.width && child.exists && movie.isHittable && !root.exists && !otherMovie.exists }
+        print("iPad Movie Folder View portrait \(narrow), landscape \(app.frame), child \(movie.frame)")
+        openMovieAndReturn()
+        tap(child.buttons["BackButton"].firstMatch)
+        until { library.exists && folder.isHittable && root.isHittable && !movie.exists }
+        tap(library.buttons["BackButton"].firstMatch)
+
+        let peer = enter(otherLibrary, "Peer Movie Archive")
+        until { otherMovie.isHittable && !otherFolder.exists && !folder.exists && !movie.exists }
+        tap(peer.buttons["BackButton"].firstMatch)
+        _ = enter(movieLibrary, "Movie Archive")
+        until { folder.isHittable && !movie.exists && !otherMovie.exists }
+        toggleFolderView()
+        until { library.exists && root.isHittable && movie.isHittable && !folder.exists && !otherMovie.exists }
+
+        let final = try await receipt()
+        func pages(_ parent: String) -> [FolderBrowseReceipt.Page] { final.pages.filter { $0.parent == parent } }
+        let movies = pages("movie_library")
+        let sibling = pages("peer_movie_library")
+        let children = pages("movie_folder")
+        let directories = "Folder,CollectionFolder,UserView,PhotoAlbum"
+        XCTAssertEqual(Set(final.details.dropFirst(beforeRotation.details.count)), [movieID])
+        XCTAssertTrue(final.activityRequests.isEmpty)
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertEqual(movies.first?.recursive, "true")
+        XCTAssertEqual(movies.last?.recursive, "true")
+        XCTAssertTrue(movies.filter { $0.recursive == "true" }.allSatisfy {
+            $0.includeitemtypes == "Movie" && $0.excludeitemtypes == "BoxSet" && $0.sortby == "SortName"
+        })
+        XCTAssertTrue(movies.contains { $0.recursive == "false" && $0.includeitemtypes == directories })
+        XCTAssertTrue(movies.contains { $0.recursive == "false" && $0.excludeitemtypes == directories && $0.limit == "60" })
+        XCTAssertFalse(sibling.isEmpty)
+        XCTAssertTrue(sibling.allSatisfy { $0.recursive == "true" && $0.sortby == "SortName" && $0.includeitemtypes == "Movie" })
+        XCTAssertTrue(children.contains { $0.recursive == "false" && $0.includeitemtypes == directories })
+        XCTAssertTrue(children.contains { $0.recursive == "false" && $0.excludeitemtypes == directories && $0.limit == "60" })
+        XCTAssertTrue(pages("peer_movie_folder").isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let origin = environment["MOONFIN_BROWSE_SEARCH_URL"],
@@ -1915,8 +2045,10 @@ final class FederatedSearchUITests: XCTestCase {
         let device = XCUIDevice.shared
         let app = XCUIApplication()
         device.orientation = .portrait
+        let seeded = environment["MOONFIN_BROWSE_SEARCH_SEEDED_IPAD"] == "1"
         app.launchArguments = ["-finishedWelcome", "YES", "-alwaysAuthenticateSavedProfiles", "NO",
-                               "-startupAccountBehavior", "chooseEveryTime", "-mergeOpenServerLibraries", "NO"]
+                               "-mergeOpenServerLibraries", "NO"]
+        if !seeded { app.launchArguments += ["-startupAccountBehavior", "chooseEveryTime"] }
         app.launch()
         defer {
             app.terminate()
@@ -1943,20 +2075,24 @@ final class FederatedSearchUITests: XCTestCase {
             tap(app.buttons[title].firstMatch)
         }
 
-        for (field, value) in [(app.textFields["login.address"], origin), (app.textFields["login.username"], username),
-                               (app.secureTextFields["login.password"], password)] {
-            scrollTo(field, in: app)
-            tap(field)
-            field.typeText(value)
-        }
-        let signIn = app.buttons["login.signIn"]
-        scrollTo(signIn, in: app)
-        tap(signIn)
-        until { app.navigationBars["Home"].exists }
-        let notNow = app.buttons["Not Now"].firstMatch
-        if notNow.waitForExistence(timeout: 4) {
-            tap(notNow)
-            XCTAssertTrue(notNow.waitForNonExistence(timeout: 8), app.debugDescription)
+        if !seeded {
+            for (field, value) in [(app.textFields["login.address"], origin), (app.textFields["login.username"], username),
+                                   (app.secureTextFields["login.password"], password)] {
+                scrollTo(field, in: app)
+                tap(field)
+                field.typeText(value)
+            }
+            let signIn = app.buttons["login.signIn"]
+            scrollTo(signIn, in: app)
+            tap(signIn)
+            until { app.navigationBars["Home"].exists }
+            let notNow = app.buttons["Not Now"].firstMatch
+            if notNow.waitForExistence(timeout: 4) {
+                tap(notNow)
+                XCTAssertTrue(notNow.waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+        } else {
+            until { app.navigationBars["Home"].exists }
         }
         tap(app.buttons["rectangle.stack"].firstMatch)
         tap(app.buttons["catalog.library." + library].firstMatch)
@@ -2041,7 +2177,7 @@ final class FederatedSearchUITests: XCTestCase {
         XCTAssertEqual(final.wrongViewer, 0)
         XCTAssertTrue(final.activityRequests.isEmpty)
         XCTAssertEqual(final.letterPages.last?.years, "2025")
-        XCTAssertEqual(final.letterPages.last?.sortby, "DateCreated")
+        XCTAssertEqual(final.letterPages.last?.sortby, "DateCreated,SortName")
     }
 
     private struct ClearFiltersReceipt: Decodable {

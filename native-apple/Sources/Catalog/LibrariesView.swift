@@ -549,6 +549,15 @@ extension EnvironmentValues {
 }
 #endif
 
+#if os(iOS)
+struct IPadMovieFolderRoute: Hashable {
+    var folder: MediaItem
+    let libraryID: String
+    let accountID: String
+    let profileRevision: UUID
+}
+#endif
+
 struct JellyfinFolderView: View {
     let catalog: CatalogModel
     let folder: MediaItem
@@ -820,6 +829,7 @@ struct LibraryItemsView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
+    @Environment(\.openIPadMovieFolder) private var openIPadMovieFolder
     @State private var selectedLibraryCategory: String?
     @State private var iPadAlphabetPosition = ScrollPosition(idType: String.self)
     @AppStorage(LibraryPosterPreferences.storageKey) private var libraryPosterData = Data()
@@ -1030,7 +1040,7 @@ struct LibraryItemsView: View {
               initialFilter == .all, !kidsModePolicy.enabled,
               let kind = JellyfinFolderBrowse.LibraryKind(collectionType: library.collectionType) else { return nil }
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        guard UIDevice.current.userInterfaceIdiom == .phone || supportsIPadMovieFolderView else { return nil }
         #endif
         return .init(kind: kind, options: options, allowsCollectionGrouping: allowsCollectionGrouping,
                      collectionGroupingDefault: collectionGroupingDefault)
@@ -1048,11 +1058,16 @@ struct LibraryItemsView: View {
         })
     }
 
-    private var allowsCollectionGrouping: Bool {
+    private var supportsTypedLibraryGrouping: Bool {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return false }
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        true
         #endif
-        return options.filters == LibraryBrowseFilters() &&
+    }
+
+    private var allowsCollectionGrouping: Bool {
+        supportsTypedLibraryGrouping && options.filters == LibraryBrowseFilters() &&
             searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -1195,7 +1210,8 @@ struct LibraryItemsView: View {
 
     private var canGroupLibrary: Bool {
         genreGroupingProfileRevision != nil ||
-            (folderProfileRevision != nil && folderMode?.kind.titleItemType != nil && folderMode?.folderView == false)
+            (supportsTypedLibraryGrouping && folderProfileRevision != nil &&
+                folderMode?.kind.titleItemType != nil && folderMode?.folderView == false)
     }
 
     private var groupsTypedGenreCollections: Bool {
@@ -1270,6 +1286,14 @@ struct LibraryItemsView: View {
     }
 
     #if os(iOS)
+    private var supportsIPadMovieFolderView: Bool {
+        guard UIDevice.current.userInterfaceIdiom == .pad, openIPadMovieFolder != nil,
+              let session = catalog.server?.session, session.kind == .jellyfin, accounts?.active == session,
+              let library, !library.id.isEmpty, library.type == "CollectionFolder",
+              JellyfinFolderBrowse.LibraryKind(collectionType: library.collectionType) == .movies else { return false }
+        return catalog.libraries.contains { $0.id == library.id && $0.type == library.type && $0.collectionType == library.collectionType }
+    }
+
     private var supportsLocalIPadAlphabetRail: Bool {
         guard UIDevice.current.userInterfaceIdiom == .pad, searchScope != nil else { return false }
         let kind = GenreScope.library(library?.collectionType)
@@ -1600,7 +1624,7 @@ struct LibraryItemsView: View {
             }
             if folderProfileRevision != nil {
                 Toggle("Folder View", isOn: folderViewSelection)
-                if folderMode?.folderView == false, folderMode?.kind.titleItemType != nil {
+                if supportsTypedLibraryGrouping, folderMode?.folderView == false, folderMode?.kind.titleItemType != nil {
                     Toggle("Group Items into Collections", isOn: collectionGroupingSelection)
                         .disabled(!allowsCollectionGrouping)
                         .accessibilityIdentifier("catalog.library.group-collections")
@@ -1865,6 +1889,16 @@ struct LibraryItemsView: View {
     #endif
 
     private func openFlatBrowseItem(_ item: MediaItem) {
+        #if os(iOS)
+        if supportsIPadMovieFolderView, item.type == "Folder" {
+            guard folderMode?.folderView == true, loadedQuery == query, !item.id.isEmpty,
+                  visibleItems.contains(where: { $0.id == item.id && $0.type == item.type }),
+                  let library, let scope = searchScope, let viewer = catalog.server?.session else { return }
+            openIPadMovieFolder?(IPadMovieFolderRoute(folder: item, libraryID: library.id, accountID: viewer.accountID,
+                                                     profileRevision: scope.profileRevision))
+            return
+        }
+        #endif
         #if os(tvOS)
         if let scope = tvFavoriteScope, let type = scope.type.mediaType {
             let current = query
@@ -1923,6 +1957,7 @@ struct LibraryItemsView: View {
         let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
             || phoneMovieActionScope != nil || seriesCardScope != nil
         let boundsGridArtworkInteraction = boundsArtworkInteraction || (showsAlphabet && supportsLocalIPadAlphabetRail)
+            || (supportsIPadMovieFolderView && folderMode?.folderView == true)
         #else
         let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
         let boundsGridArtworkInteraction = boundsArtworkInteraction

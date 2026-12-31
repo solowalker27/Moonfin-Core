@@ -29,6 +29,10 @@ FOLDER_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                "testStockJellyfinFolderShowsDirectoriesBeforePagedMediaAndPreservesParentSearch")
 FOLDER_VIEW_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                     "testStockJellyfinFolderViewDefaultsAndRemembersTheExactLibrary")
+IPAD_MOVIE_VIEWER_SEED = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                         "testSeedStockIPadMovieLibraryViewer")
+IPAD_MOVIE_FOLDER_VIEW_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
+                              "testStockJellyfinIPadMovieFolderViewKeepsExactLibraryAndBack")
 CLEAR_FILTERS_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                       "testStockJellyfinClearFiltersRestoresOnlyTheSelectedLibrary")
 IPAD_LETTER_INDEX_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
@@ -1690,6 +1694,28 @@ class FolderRelay(LibraryRelay):
         return None
 
 
+class IPadMovieFolderRelay(FolderRelay):
+    def observe_response(self, path, query, body, status):
+        items = f"/Users/{self.server.viewer_id}/Items"
+        item = path.removeprefix(items + "/")
+        if status == 200 and self.command == "GET" and re.fullmatch(r"[0-9a-f]{32}", item) and self.is_viewer(items):
+            with self.server.lock:
+                self.server.receipt["details"].append(item)
+
+    def request_rejection(self, path, query, body):
+        is_media = path.startswith(("/Sessions/Playing", "/Videos/", "/Audio/")) or path.endswith("/PlaybackInfo")
+        is_write = self.command in {"POST", "DELETE", "PUT"} and path not in {
+            "/Users/AuthenticateByName", "/Sessions/Capabilities", "/Sessions/Capabilities/Full"}
+        if is_media or is_write:
+            with self.server.lock:
+                self.server.receipt["activityRequests"].append(f"{self.command} {path}")
+            return 403
+        return super().request_rejection(path, query, body)
+
+    do_DELETE = LibraryRelay.exchange
+    do_PUT = LibraryRelay.exchange
+
+
 class FilterRelay(FolderRelay):
     captured_keys = FolderRelay.captured_keys + ("filters", "hassubtitles", "tags", "years")
 
@@ -1726,9 +1752,11 @@ def main():
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--xctestrun", type=Path, help="Use an existing signed test build.")
     parser.add_argument("--receipt", type=Path, help="Save the disposable relay receipt.")
+    parser.add_argument("--seed-ipad-viewer", action="store_true", help="Prepare the exact stock iPad Alphabet viewer before opening the UI.")
     parser.add_argument("--plugin-build", type=Path, help="Locally compiled Jellyfin EDL plugin for the scoped TV Movie queue.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--folders", action="store_true", help="Exercise direct stock folder browsing.")
+    mode.add_argument("--ipad-movie-folder-view", action="store_true", help="Exercise the exact iPad Movie Folder View.")
     mode.add_argument("--folder-view", action="store_true", help="Exercise the per-library stock Folder View preference.")
     mode.add_argument("--clear-filters", action="store_true", help="Exercise clearing a stock library's combined filters.")
     mode.add_argument("--ipad-letter-index", action="store_true", help="Exercise iPad stock touch alphabet scrubbing.")
@@ -1793,6 +1821,9 @@ def main():
     mode.add_argument("--tv-playlist-terminal-next", choices=("chapter-close", "chapter-finish", "chapterless"),
                       help="Exercise the authorized last Apple TV playlist video and its ordinary completion.")
     options = parser.parse_args()
+    if options.seed_ipad_viewer and not options.ipad_letter_index:
+        parser.error("--seed-ipad-viewer requires --ipad-letter-index.")
+    seeds_ipad_viewer = options.ipad_movie_folder_view or options.seed_ipad_viewer
     options.tv_clear_filters = options.tv_clear_filters or options.tv_facet_search
     tv_library_collections = options.tv_library_collections or options.tv_library_collection_default or options.tv_genre_collections
     collection_default = options.iphone_library_collection_default or options.tv_library_collection_default
@@ -1918,6 +1949,8 @@ def main():
         fixture, test, handler = "tv-typed-folder-defaults", TV_TYPED_FOLDER_DEFAULTS_TEST, FolderRelay
     elif options.tv_folder_view:
         fixture, test, handler = "tv-folder-view", TV_FOLDER_VIEW_TEST, FolderRelay
+    elif options.ipad_movie_folder_view:
+        fixture, test, handler = "ipad-movie-folder-view", IPAD_MOVIE_FOLDER_VIEW_TEST, IPadMovieFolderRelay
     elif options.folder_view:
         fixture, test, handler = "folder-view", FOLDER_VIEW_TEST, FolderRelay
     elif options.tv_folders:
@@ -1927,6 +1960,7 @@ def main():
     else:
         fixture, test, handler = "library-browse-search", TEST, LibraryRelay
     alphabet_catalog = options.ipad_letter_index or options.tv_letter_index or options.tv_library_search
+    folder_view = options.folder_view or options.ipad_movie_folder_view or options.tv_folder_view or options.tv_typed_folder_defaults
     with tempfile.TemporaryDirectory(prefix=f"moonfin-live-{fixture}-") as temporary:
         root = Path(temporary)
         for folder in ("media", "config", "cache"):
@@ -2126,9 +2160,9 @@ def main():
             elif options.clear_filters:
                 filter_ids = arrange_clear_filters(root, administrator, viewer, viewer_id)
                 fixture_values = {"CLEAR_" + key: value for key, value in filter_ids.items()}
-            elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
+            elif folder_view:
                 folder_ids = arrange_folder_view(root, administrator, viewer, viewer_id,
-                                                with_movie_peer=options.tv_folder_view,
+                                                with_movie_peer=options.tv_folder_view or options.ipad_movie_folder_view,
                                                 with_typed_children=options.tv_typed_folder_defaults)
                 fixture_values = {"PREFERENCE_" + key: value for key, value in folder_ids.items()}
             elif options.folders or options.tv_folders:
@@ -2232,8 +2266,13 @@ def main():
                         relay.receipt.update(writes=[], scopedPages=[], initialState=initial_state, initialSource=initial_source)
                 elif options.clear_filters or options.tv_clear_filters:
                     relay.known_parents = {filter_ids[key]: key.lower() for key in ("SELECTED", "OUTSIDE")}
-                elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
+                elif folder_view:
                     relay.known_parents = {folder_ids[key]: key.lower() for key in folder_ids if not key.endswith("_TITLE")}
+                    if options.ipad_movie_folder_view:
+                        resources = dict(container=container, stockPort=urlsplit(address).port, relayPort=relay.server_port,
+                                         directory=str(root))
+                        relay.receipt.update(details=[], activityRequests=[], resources=resources)
+                        print("Owned iPad Movie Folder View fixture " + json.dumps(resources), flush=True)
                 elif options.folders or options.tv_folders:
                     parents = ("LIBRARY", "TARGET", "NESTED", "OTHER", "INNER", "APPENDIX")
                     relay.known_parents = {folder_ids[key]: key.lower() for key in parents if key in folder_ids}
@@ -2274,7 +2313,7 @@ def main():
                     print("Stock viewer verified Year 2024, an empty Year plus Tags combination, and an outside decoy.", flush=True)
                 elif options.clear_filters:
                     print("Stock ordinary-viewer browse proved the populated library and an empty Played + Subtitles + tag result.", flush=True)
-                elif options.folder_view or options.tv_folder_view or options.tv_typed_folder_defaults:
+                elif folder_view:
                     print("Stock ordinary-viewer browse proved alternate direct and recursive results in mixed, home-video and movie libraries.", flush=True)
                 elif options.folders or options.tv_folders:
                     print("Stock ordinary-viewer browse proved the exact folder, real directory, and 60+1 direct media.", flush=True)
@@ -2284,6 +2323,8 @@ def main():
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_URL": f"http://127.0.0.1:{relay.server_port}",
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_KEY": relay.fixture_key,
                     "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_USER": username,
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_SEEDED_IPAD": "1" if seeds_ipad_viewer else "",
+                    "TEST_RUNNER_MOONFIN_BROWSE_SEARCH_VIEWER_ID": viewer_id if seeds_ipad_viewer else "",
                     "TEST_RUNNER_MOONFIN_IPHONE_HOME_GENRE_LIBRARY_FILTER":
                         "1" if options.iphone_home_genre_library_filter else "",
                     "TEST_RUNNER_MOONFIN_TV_HOME_GENRE_LIBRARY_FILTER":
@@ -2314,6 +2355,8 @@ def main():
                           options.tv_search_movie_context))
                 scheme = "MoonfinNativeTV" if tv else "MoonfinNative"
                 tests = [test]
+                if seeds_ipad_viewer:
+                    tests.append(IPAD_MOVIE_VIEWER_SEED)
                 if options.iphone_search_movie_context:
                     tests.append(IPHONE_SEARCH_MOVIE_SCOPE_TEST)
                 if options.tv_letter_index or options.tv_library_search:
