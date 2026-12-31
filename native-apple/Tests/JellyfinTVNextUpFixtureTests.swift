@@ -5,6 +5,72 @@ import XCTest
 @testable import MoonfinNative
 
 final class JellyfinTVNextUpFixtureTests: XCTestCase {
+    // packages/playback_core/lib/src/queue_service.dart:160–189.
+    func testAlbumShufflePreservesOccurrencesAndRestoresOriginalOrderWithAppendedTracks() throws {
+        func request(_ id: String) -> PlaybackRequest {
+            PlaybackRequest(title: id, itemID: id, serverURL: URL(string: "https://example.test"),
+                            userID: "viewer", authorization: "fixture", accessToken: "fixture", usesJellyfinEDL: false,
+                            isAudio: true, serverKind: .jellyfin, accountID: "viewer")
+        }
+
+        let repeated = request("same-song")
+        let third = request("third")
+        let radio = request("authorized-radio")
+        let nextRadio = request("another-radio")
+        var queue = PlaybackQueue(request: repeated)
+        queue.append([repeated, third], allowRepeats: true)
+
+        let secondID = try XCTUnwrap(queue.adjacentOccurrence(.next)?.id)
+        XCTAssertTrue(queue.playAdjacentOccurrence(.next, matching: secondID))
+        let firstID = try XCTUnwrap(queue.adjacentOccurrence(.previous)?.id)
+        let thirdID = try XCTUnwrap(queue.adjacentOccurrence(.next)?.id)
+        XCTAssertNotEqual(secondID, firstID)
+        let secondPlayback = queue.playbackID
+
+        queue.setAlbumShuffle(true)
+        XCTAssertTrue(queue.isAlbumShuffled)
+        XCTAssertEqual(queue.playbackID, secondPlayback)
+        XCTAssertEqual(queue.current.itemID, repeated.itemID)
+        XCTAssertNil(queue.adjacentOccurrence(.previous))
+        queue.append([radio, nextRadio])
+
+        var traversal = queue
+        var futureIDs: [UUID] = []
+        var futureItems: [String] = []
+        while let next = traversal.adjacentOccurrence(.next) {
+            futureIDs.append(next.id)
+            futureItems.append(next.request.itemID)
+            XCTAssertTrue(traversal.playAdjacentOccurrence(.next, matching: next.id))
+        }
+        XCTAssertTrue(futureIDs.contains(firstID))
+        XCTAssertTrue(futureIDs.contains(thirdID))
+        XCTAssertFalse(futureIDs.contains(secondID))
+        XCTAssertEqual(futureItems.sorted(), [repeated.itemID, third.itemID, radio.itemID, nextRadio.itemID].sorted())
+
+        queue.setAlbumShuffle(false)
+        XCTAssertFalse(queue.isAlbumShuffled)
+        XCTAssertEqual(queue.playbackID, secondPlayback)
+        XCTAssertEqual(queue.adjacentOccurrence(.previous)?.id, firstID)
+        XCTAssertEqual(queue.adjacentOccurrence(.next)?.id, thirdID)
+        XCTAssertEqual(queue.upcoming.map(\.itemID), [third.itemID, radio.itemID, nextRadio.itemID])
+
+        queue.setAlbumShuffle(true)
+        while let next = queue.adjacentOccurrence(.next), queue.current.itemID != third.itemID {
+            XCTAssertTrue(queue.playAdjacentOccurrence(.next, matching: next.id))
+        }
+        XCTAssertEqual(queue.current.itemID, third.itemID)
+        let thirdPlayback = queue.playbackID
+        queue.setAlbumShuffle(false)
+        XCTAssertEqual(queue.current.itemID, third.itemID)
+        XCTAssertEqual(queue.playbackID, thirdPlayback)
+        XCTAssertEqual(queue.adjacentOccurrence(.previous)?.id, secondID)
+        XCTAssertEqual(queue.upcoming.map(\.itemID), [radio.itemID, nextRadio.itemID])
+
+        var one = PlaybackQueue(request: repeated)
+        one.setAlbumShuffle(true)
+        XCTAssertFalse(one.isAlbumShuffled)
+    }
+
     func testMarkerCountdownUsesSourceBoundsAndThePinnedRingLayouts() throws {
         XCTAssertEqual(PlaybackMarkerCountdownStyle.defaultValue, .both)
         let short = try XCTUnwrap(PlaybackMarkerCountdown(style: .both, range: 4..<36, position: 6.5))

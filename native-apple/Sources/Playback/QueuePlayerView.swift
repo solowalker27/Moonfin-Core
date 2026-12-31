@@ -886,6 +886,20 @@ struct QueuePlayerView: View {
         #endif
     }
 
+    private func albumShuffleControl(for playbackID: UUID) -> Binding<Bool>? {
+        #if os(tvOS)
+        guard let scope = playingAlbumTrackScope, scope.playbackID == playbackID, queue.canShuffleAlbum else { return nil }
+        return Binding(get: { queue.isAlbumShuffled }, set: { enabled in
+            guard playingAlbumTrackScope == scope, albumBrowsing?.scope.command == nil,
+                  episodeTransition == nil, nextUpTransition == nil, albumRepeatTransition == nil,
+                  !playbackStopUnconfirmed, !queueSelectionStopRejected, !showsQueue, !showsEpisodes, !showsMusicLyrics else { return }
+            queue.setAlbumShuffle(enabled)
+        })
+        #else
+        nil
+        #endif
+    }
+
     private var isSteppingAlbum: Bool {
         #if os(iOS) || os(tvOS)
         episodeTransition != nil && authorizesAlbumTransport()
@@ -1416,6 +1430,7 @@ struct QueuePlayerView: View {
         }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing, albumBrowsingPlaybackID: playbackID,
            onOpenMusicLyrics: musicLyricsAction(for: request, playbackID: playbackID),
            onAddPlayingAudioToPlaylist: addPlayingAudioToPlaylist,
+           albumShuffle: albumShuffleControl(for: playbackID),
            albumRepeat: albumRepeatControl(for: playbackID), albumSleepTimer: albumSleepControl(for: playbackID),
            holdsTrackAfterSleep: holdsAlbumAutoplayForSleep, allowsFinishedTVEncodedAlbumReplay: allowsFinishedTVEncodedAlbumReplay,
            blocksQueueReplay: blocksTVAlbumRadioReplay, requiresExactTVAlbumRadioStop: {

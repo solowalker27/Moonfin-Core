@@ -475,6 +475,7 @@ struct NativePlayerView: View {
     let albumBrowsingPlaybackID: UUID?
     let onOpenMusicLyrics: (() -> Void)?
     let onAddPlayingAudioToPlaylist: (() -> Void)?
+    let albumShuffle: Binding<Bool>?
     let albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
     let albumSleepTimer: Binding<MusicSleepTimer.Option>?
     let holdsTrackAfterSleep: Bool
@@ -542,6 +543,7 @@ struct NativePlayerView: View {
         albumBrowsingPlaybackID: UUID? = nil,
         onOpenMusicLyrics: (() -> Void)? = nil,
         onAddPlayingAudioToPlaylist: (() -> Void)? = nil,
+        albumShuffle: Binding<Bool>? = nil,
         albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil,
         albumSleepTimer: Binding<MusicSleepTimer.Option>? = nil,
         holdsTrackAfterSleep: Bool = false,
@@ -617,6 +619,7 @@ struct NativePlayerView: View {
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
         self.onOpenMusicLyrics = onOpenMusicLyrics
         self.onAddPlayingAudioToPlaylist = onAddPlayingAudioToPlaylist
+        self.albumShuffle = albumShuffle
         self.albumRepeat = albumRepeat
         self.albumSleepTimer = albumSleepTimer
         self.holdsTrackAfterSleep = holdsTrackAfterSleep
@@ -1300,6 +1303,17 @@ struct NativePlayerView: View {
 
             let trailingActions = HStack {
                 #if os(tvOS)
+                if let albumShuffle, showsJellyfinMusicNowPlaying {
+                    let enabled = albumShuffle.wrappedValue
+                    let value: LocalizedStringKey = enabled ? "On" : "Off"
+                    Button("Shuffle", systemImage: "shuffle") { albumShuffle.wrappedValue.toggle() }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.glass)
+                        .tint(enabled ? .accentColor : nil)
+                        .accessibilityValue(Text(value))
+                        .accessibilityAddTraits(enabled ? .isSelected : [])
+                        .accessibilityIdentifier("playback.music.shuffle")
+                }
                 if let albumTransport, canShowTVAlbumTransport {
                     HStack {
                         tvAlbumTransportButton(.previous, albumTransport)

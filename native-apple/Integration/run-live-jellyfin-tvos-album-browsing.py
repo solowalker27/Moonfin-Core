@@ -20,6 +20,8 @@ ACCESSORY = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-al
 SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVReturnsToTheSamePlayingAlbumFromNowPlaying"
 REPEAT_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVRepeatsTheExactOrdinaryAlbumOccurrences"
 MANUAL_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVManuallyStepsTheExactOrdinaryAlbumOccurrences"
+SHUFFLE_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVShufflesAndRestoresTheExactPlayingJellyfinAlbum"
+SHUFFLE_QUEUE_TEST = "MoonfinNativeTVTests/JellyfinTVNextUpFixtureTests/testAlbumShufflePreservesOccurrencesAndRestoresOriginalOrderWithAppendedTracks"
 CHAPTER_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVAlbumTransportStepsExactEmbeddedChaptersBeforeOccurrences"
 ENCODED_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVEncodedAlbumAwaitsBothRetirementReceipts"
 LYRICS_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVKeepsAlbumLyricsOpenAcrossTheExactNaturalTrackChange"
@@ -321,6 +323,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--repeat", action="store_true")
     scenario.add_argument("--manual", action="store_true")
+    scenario.add_argument("--shuffle", action="store_true")
     scenario.add_argument("--chapters", action="store_true")
     scenario.add_argument("--encoded", action="store_true")
     scenario.add_argument("--lyrics", action="store_true")
@@ -332,7 +335,7 @@ def main():
         durations = dict(first_track_duration=60, remaining_track_duration=7) if args.repeat else {}
         if args.encoded:
             durations = dict(first_track_duration=75, remaining_track_duration=19)
-        resources = {} if args.lyrics or args.favorite else None
+        resources = {} if args.lyrics or args.favorite or args.shuffle else None
         if args.lyrics:
             durations = dict(first_track_duration=48, remaining_track_duration=100)
         admin, address, viewer, viewer_id, _, peer, _, library, album, tracks = album_fixture["stock"](
@@ -361,6 +364,8 @@ def main():
         relay.tokens = {token}
         relay.lock = Lock()
         relay.repeat_stop_item = tracks[0]["Id"] if args.chapters or args.lyrics else tracks[-1]["Id"] if args.repeat else None
+        if args.shuffle:
+            relay.repeat_stop_item = tracks[1]["Id"]
         relay.release_repeat_stop = Event()
         relay.manual_stop_item = tracks[0]["Id"] if args.manual else None
         relay.refuse_manual_stop = Event()
@@ -376,6 +381,11 @@ def main():
         if args.manual:
             relay.receipt["manualStopAttempts"] = 0
         suite = CHAPTER_TEST if args.chapters else MANUAL_SUITE if args.manual else REPEAT_SUITE if args.repeat else SUITE
+        if args.shuffle:
+            suite = SHUFFLE_TEST
+            resources["relayPort"] = relay.server_port
+            print("Owned active Album Shuffle resources: " + json.dumps(resources), flush=True)
+            relay.receipt.update(resources=resources, heldRepeatStop=False)
         if args.lyrics:
             suite = LYRICS_TEST
             relay.lyrics_successor = tracks[1]["Id"]
@@ -417,25 +427,28 @@ def main():
             cleanup.callback(relay.release_repeat_stop.set)
         if args.favorite:
             cleanup.callback(relay.favorite_hold_release.set)
+        if args.shuffle:
+            cleanup.callback(relay.release_repeat_stop.set)
         relay_url = f"http://127.0.0.1:{relay.server_port}"
         env = dict(os.environ, TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_URL=relay_url,
                    TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_USER=viewer_id, TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_KEY=relay.fixture_key,
                    TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_URL=relay_url, TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_USER=viewer_id,
                    TEST_RUNNER_MOONFIN_SYNCPLAY_LEAVE_TOKEN=token)
+        tests = (SEED, SHUFFLE_QUEUE_TEST, suite) if args.shuffle else (SEED, suite)
         try:
             status = subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
                 "-scheme", "MoonfinNativeTV", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + SEED, "-only-testing:" + suite,
+                *("-only-testing:" + test for test in tests),
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")
         if status == 0:
             summary = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle.resolve())]))
-            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (2, 0, 0)
+            assert (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) == (len(tests), 0, 0)
             assert not relay.receipt["unexpectedWrites"]
         return status
 

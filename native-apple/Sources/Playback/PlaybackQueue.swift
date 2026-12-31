@@ -277,6 +277,9 @@ struct PlaybackQueue {
     private(set) var playbackID = UUID()
     private var isFinished = false
     private var nextUpDismissed = false
+    #if os(tvOS)
+    private var originalAlbumOrder: [UUID]?
+    #endif
     private var plexEpisodePlayback: (file: PlexDirectEpisodeFile, tracks: PlaybackEpisodeTrackSelection?)?
     private var plexCappedSplitEpisode: PlexSplitEpisode?
     private var plexDirectSplitEpisode: PlexSplitEpisode?
@@ -303,6 +306,9 @@ struct PlaybackQueue {
             guard file == nil, split == nil, PlexEpisodeOriginal(direct: requests[index]) == directOriginal else { return false }
         }
         items = requests.map(Entry.init(request:))
+        #if os(tvOS)
+        originalAlbumOrder = nil
+        #endif
         #if os(iOS)
         currentDownloadedOriginal = nil
         #endif
@@ -519,6 +525,33 @@ struct PlaybackQueue {
         isFinished = true
         return true
     }
+
+    #if os(tvOS)
+    var canShuffleAlbum: Bool { items.count > 1 && !isFinished }
+    var isAlbumShuffled: Bool { originalAlbumOrder != nil }
+
+    mutating func setAlbumShuffle(_ enabled: Bool) {
+        guard canShuffleAlbum, enabled != isAlbumShuffled else { return }
+        let current = items[position]
+        if enabled {
+            originalAlbumOrder = items.map(\.id)
+            var remaining = items
+            remaining.remove(at: position)
+            items = [current] + remaining.shuffled()
+            position = 0
+        } else if let originalAlbumOrder {
+            let entriesByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
+            let originalIDs = Set(originalAlbumOrder)
+            // Radio may have appended new occurrences while Shuffle was enabled.
+            let restored = originalAlbumOrder.compactMap { entriesByID[$0] }
+                + items.filter { !originalIDs.contains($0.id) }
+            guard let currentPosition = restored.firstIndex(where: { $0.id == current.id }) else { return }
+            items = restored
+            position = currentPosition
+            self.originalAlbumOrder = nil
+        }
+    }
+    #endif
 
     #if os(iOS) || os(tvOS)
     enum AlbumManualStep {
