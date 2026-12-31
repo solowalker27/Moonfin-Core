@@ -624,6 +624,14 @@ struct NativePlayerView: View {
         return active.accountID
     }
 
+    private var iPhoneCaptionTextEffects: CaptionTextEffects? {
+        guard let accountID = jellyfinIPhoneCaptionAccountID, session.request.cinemaPreroll == nil,
+              session.request.activeRecording == nil, !synchronized, !hasCompatibilityPlayback,
+              castReceiver == nil, !session.player.isExternalPlaybackActive else { return nil }
+        let profiles = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+        return profiles.textEffects(for: accountID) ?? (primaryCaptionAppearance.paletteOutline == nil ? nil : CaptionTextEffects())
+    }
+
     private struct IPhonePrimaryTextAppearanceTarget: Equatable {
         let caption: NativePlayerSession.IPhonePrimaryTextCaptionTarget
         let accountID: String
@@ -1401,7 +1409,8 @@ struct NativePlayerView: View {
                                   secondaryColor: iPhoneSecondaryCaptionColor,
                                   secondarySizeAdjustment: iPhoneSecondaryCaptionSizeAdjustment,
                                   secondarySpacing: iPhoneSecondaryCaptionSpacing,
-                                  usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil)
+                                  usesJellyfinIPhoneTextLayout: jellyfinIPhoneCaptionAccountID != nil,
+                                  textEffects: iPhoneCaptionTextEffects)
             #endif
         }
         .overlay(alignment: .top) {

@@ -736,6 +736,7 @@ struct NativeSubtitleOverlay: View {
     var secondarySizeAdjustment: Double? = nil
     var secondarySpacing: Double? = nil
     var usesJellyfinIPhoneTextLayout = false
+    var textEffects: CaptionTextEffects?
     @AppStorage(SecondarySubtitleAppearance.storageKey) private var stored = Data()
 
     var body: some View {
@@ -765,7 +766,8 @@ struct NativeSubtitleOverlay: View {
                                 secondaryText(secondary, appearance: appearance, scale: scale)
                             }
                             if let primary = session.subtitleText {
-                                NativeCaptionText(text: primary, appearance: primaryAppearance, textSizeScale: scale)
+                                NativeCaptionText(text: primary, appearance: primaryAppearance,
+                                                  textSizeScale: scale, effects: textEffects)
                                     .accessibilityIdentifier("playback.subtitleText")
                             }
                         }
@@ -843,7 +845,7 @@ struct NativeSubtitleOverlay: View {
     private func secondaryText(_ cue: String, appearance: SecondarySubtitleAppearance, scale: CGFloat) -> some View {
         NativeCaptionText(text: cue, appearance: appearance.style(basedOn: primaryAppearance, color: secondaryColor,
                                                                  sizeAdjustment: secondarySizeAdjustment),
-                          textSizeScale: scale)
+                          textSizeScale: scale, effects: textEffects)
             .accessibilityIdentifier("playback.secondarySubtitleText")
     }
 }

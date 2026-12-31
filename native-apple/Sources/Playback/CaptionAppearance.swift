@@ -27,9 +27,13 @@ enum CaptionPaletteColor: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    var color: Color {
+    var opacity: Double { Double(argb >> 24) / 255 }
+    var color: Color { color(opacity: opacity) }
+    var opaqueColor: Color { color(opacity: 1) }
+
+    private func color(opacity: Double) -> Color {
         Color(.sRGB, red: Double((argb >> 16) & 255) / 255, green: Double((argb >> 8) & 255) / 255,
-              blue: Double(argb & 255) / 255, opacity: Double(argb >> 24) / 255)
+              blue: Double(argb & 255) / 255, opacity: opacity)
     }
 
     var title: LocalizedStringResource {
@@ -61,6 +65,32 @@ enum CaptionPaletteColor: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+struct CaptionTextEffects: Codable, Equatable {
+    enum StrokeWidth: Int, Codable, CaseIterable {
+        case standard = 100, medium = 150, large = 200
+
+        var title: LocalizedStringResource {
+            switch self {
+            case .standard: "Default"
+            case .medium: "Medium"
+            case .large: "Large"
+            }
+        }
+
+        var scale: Double { Double(rawValue) / 100 }
+    }
+
+    var strokeWidth: StrokeWidth = .standard
+    var castsShadow = false
+    var shadowIntensity = 80
+    var shadowOffset = 2
+    var shadowBlur = 2
+
+    var shadowOpacity: Double { castsShadow ? Double(min(100, max(10, shadowIntensity))) / 100 : 0 }
+    var shadowOffsetScale: CGFloat { CGFloat(min(8, max(0, shadowOffset))) * 0.02 }
+    var shadowBlurScale: CGFloat { CGFloat(min(8, max(0, shadowBlur))) * 0.02 }
+}
+
 struct CaptionAppearance: Codable, Equatable {
     enum Foreground: String, Codable, CaseIterable, Identifiable {
         case white, yellow, cyan
@@ -88,6 +118,7 @@ struct CaptionAppearance: Codable, Equatable {
     var verticalOffset = 0.0
     var paletteForeground: CaptionPaletteColor?
     var paletteBackground: CaptionPaletteColor?
+    var paletteOutline: CaptionPaletteColor?
 
     init() {}
 
@@ -106,6 +137,7 @@ struct CaptionAppearance: Codable, Equatable {
             paletteForeground = color
         }
         paletteBackground = try? values.decode(CaptionPaletteColor.self, forKey: .paletteBackground)
+        paletteOutline = try? values.decode(CaptionPaletteColor.self, forKey: .paletteOutline)
     }
 
     var data: Data { (try? JSONEncoder().encode(self)) ?? Data() }
@@ -116,7 +148,7 @@ struct CaptionAppearance: Codable, Equatable {
     var renderedOffset: Double { min(Self.maximumVerticalOffset, max(0, verticalOffset)) }
 
     private enum CodingKeys: String, CodingKey {
-        case textSize, foreground, emphasis, backgroundOpacity, verticalOffset, paletteForeground, paletteBackground
+        case textSize, foreground, emphasis, backgroundOpacity, verticalOffset, paletteForeground, paletteBackground, paletteOutline
     }
 }
 
@@ -218,6 +250,7 @@ struct JellyfinIPhoneCaptionProfiles {
         var standard: CaptionAppearance?
         var hdr: CaptionAppearance?
         var separatesHDR: Bool?
+        var textEffects: CaptionTextEffects?
     }
 
     private var profiles: [String: Profile]
@@ -257,6 +290,12 @@ struct JellyfinIPhoneCaptionProfiles {
             updated.verticalOffset = min(CaptionAppearance.maximumVerticalOffset, max(0, offset))
         }
         save(updated, for: accountID, isHDR: isHDR && separatesHDR(for: accountID, legacy: legacy))
+    }
+
+    func textEffects(for accountID: String) -> CaptionTextEffects? { profiles[accountID]?.textEffects }
+
+    mutating func setTextEffects(_ effects: CaptionTextEffects?, for accountID: String) {
+        profiles[accountID, default: Profile()].textEffects = effects
     }
 
     mutating func setSeparatesHDR(_ enabled: Bool, for accountID: String) {
@@ -373,17 +412,85 @@ struct NativeCaptionText: View {
     let text: String
     let appearance: CaptionAppearance
     var textSizeScale: CGFloat = 1
+    var effects: CaptionTextEffects?
     @ScaledMetric(relativeTo: .title3) private var baseSize = 20.0
 
-    var body: some View {
+    private var pointSize: CGFloat { baseSize * appearance.renderedTextSize / 20 * textSizeScale }
+
+    private var label: some View {
         Text(verbatim: text)
-            .font(.system(size: baseSize * appearance.renderedTextSize / 20 * textSizeScale,
-                          weight: appearance.emphasis ? .semibold : .regular))
+            .font(.system(size: pointSize, weight: appearance.emphasis ? .semibold : .regular))
             .multilineTextAlignment(.center)
-            .foregroundStyle(appearance.renderedForeground)
-            .padding(8)
-            .background(appearance.renderedBackground, in: .rect(cornerRadius: 8))
-            .shadow(color: .black.opacity(0.8), radius: 1, x: 1, y: 1)
+    }
+
+    var body: some View {
+        if let effects {
+            label
+                .foregroundStyle(.white)
+                .textRenderer(CaptionGlyphRenderer(fill: appearance.renderedForeground,
+                                                    outline: appearance.paletteOutline ?? .black,
+                                                    effects: effects, pointSize: pointSize))
+                .padding(8)
+                .background(appearance.renderedBackground, in: .rect(cornerRadius: 8))
+        } else {
+            label
+                .foregroundStyle(appearance.renderedForeground)
+                .padding(8)
+                .background(appearance.renderedBackground, in: .rect(cornerRadius: 8))
+                .shadow(color: .black.opacity(0.8), radius: 1, x: 1, y: 1)
+        }
+    }
+}
+
+private struct CaptionGlyphRenderer: TextRenderer {
+    let fill: Color
+    let outline: CaptionPaletteColor
+    let effects: CaptionTextEffects
+    let pointSize: CGFloat
+
+    // Draw the contour from the same shaped lines as the fill so wrapping and fallback glyphs match.
+    private static let outlineDirections = (0..<16).map { index in
+        let angle = Double(index) * .pi / 8
+        return CGSize(width: cos(angle), height: sin(angle))
+    }
+
+    private var outlineRadius: CGFloat {
+        outline.opacity == 0 ? 0 : max(1, pointSize * 0.024) * effects.strokeWidth.scale
+    }
+
+    private var shadowRadius: CGFloat { effects.shadowBlurScale * pointSize }
+    private var shadowOffset: CGFloat { effects.shadowOffsetScale * pointSize }
+
+    var displayPadding: EdgeInsets {
+        let margin = ceil(outlineRadius + (effects.castsShadow ? shadowRadius * 3 + shadowOffset : 0))
+        return EdgeInsets(top: margin, leading: margin, bottom: margin, trailing: margin)
+    }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        var glyphs = context
+        if effects.castsShadow {
+            glyphs.addFilter(.shadow(color: .black.opacity(effects.shadowOpacity),
+                                     radius: shadowRadius, x: shadowOffset, y: shadowOffset))
+        }
+        glyphs.drawLayer { content in
+            if outlineRadius > 0 {
+                var contour = content
+                contour.opacity = outline.opacity
+                contour.addFilter(.colorMultiply(outline.opaqueColor))
+                contour.drawLayer { mask in
+                    for direction in Self.outlineDirections {
+                        var displaced = mask
+                        displaced.translateBy(x: direction.width * outlineRadius, y: direction.height * outlineRadius)
+                        for line in layout { displaced.draw(line) }
+                    }
+                }
+            }
+            var face = content
+            face.addFilter(.colorMultiply(fill))
+            face.drawLayer { face in
+                for line in layout { face.draw(line) }
+            }
+        }
     }
 }
 
@@ -452,6 +559,16 @@ struct CaptionSettingsView: View {
         #endif
     }
 
+    private var previewTextEffects: CaptionTextEffects? {
+        #if os(iOS)
+        if let accountID = jellyfinIPhoneAccountID {
+            let saved = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles).textEffects(for: accountID)
+            return saved ?? (style.paletteOutline == nil ? nil : CaptionTextEffects())
+        }
+        #endif
+        return nil
+    }
+
     var body: some View {
         Form {
             Section {
@@ -460,7 +577,7 @@ struct CaptionSettingsView: View {
                     GeometryReader { geometry in
                         VStack {
                             Spacer(minLength: 0)
-                            NativeCaptionText(text: "Subtitles appear here.", appearance: style)
+                            NativeCaptionText(text: "Subtitles appear here.", appearance: style, effects: previewTextEffects)
                                 .padding(.bottom, 8 + geometry.size.height * style.renderedOffset)
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -468,7 +585,9 @@ struct CaptionSettingsView: View {
                 }
                 .frame(height: 145)
                 .clipShape(.rect(cornerRadius: 12))
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Subtitle Preview")
+                .accessibilityIdentifier("settings.captions.preview")
             } footer: {
                 Text("These options apply to external text subtitles. Built-in tracks follow the device’s caption settings.")
             }
@@ -485,6 +604,11 @@ struct CaptionSettingsView: View {
             }
             Section("Appearance") {
                 foregroundSetting
+                #if os(iOS)
+                if let accountID = jellyfinIPhoneAccountID {
+                    textOutlineSettings(for: accountID)
+                }
+                #endif
                 Toggle("Bold Text", isOn: value(\.emphasis))
                 numberPicker("Text Size", values: textSizes, number: textSize, label: { $0.formatted() })
                     .accessibilityIdentifier("settings.captions.textSize")
@@ -495,6 +619,13 @@ struct CaptionSettingsView: View {
                     .accessibilityIdentifier("settings.captions.verticalOffset")
                     .accessibilityValue(Text(style.renderedOffset.formatted(.percent)))
             }
+            #if os(iOS)
+            if let accountID = jellyfinIPhoneAccountID {
+                Section {
+                    textShadowSettings(for: accountID)
+                }
+            }
+            #endif
             Section {
                 Button("Restore Defaults", systemImage: "arrow.counterclockwise", action: restoreDefaults)
             }
@@ -547,6 +678,62 @@ struct CaptionSettingsView: View {
         }
         #endif
     }
+
+    #if os(iOS)
+    @ViewBuilder private func textOutlineSettings(for accountID: String) -> some View {
+        let selection = value(\.paletteOutline)
+        Picker("Text Stroke Color", selection: Binding(get: { selection.wrappedValue ?? .black },
+                                                       set: { selection.wrappedValue = $0 })) {
+            ForEach(CaptionPaletteColor.allCases) { color in
+                swatch(color).tag(color)
+            }
+        }
+        .accessibilityIdentifier("settings.captions.outlineColor")
+        Picker("Text Stroke Width", selection: textEffect(\.strokeWidth, for: accountID)) {
+            ForEach(CaptionTextEffects.StrokeWidth.allCases, id: \.self) { width in
+                Text(width.title).tag(width)
+            }
+        }
+        .accessibilityIdentifier("settings.captions.outlineWidth")
+    }
+
+    @ViewBuilder private func textShadowSettings(for accountID: String) -> some View {
+        let shadow = textEffect(\.castsShadow, for: accountID)
+        Toggle("Text Shadow", isOn: shadow)
+            .accessibilityIdentifier("settings.captions.shadow")
+        if shadow.wrappedValue {
+            Picker("Shadow Intensity", selection: textEffect(\.shadowIntensity, for: accountID)) {
+                ForEach(Array(stride(from: 10, through: 100, by: 10)), id: \.self) { amount in
+                    Text(Double(amount) / 100, format: .percent).tag(amount)
+                }
+            }
+            .accessibilityIdentifier("settings.captions.shadowIntensity")
+            Picker("Shadow Offset", selection: textEffect(\.shadowOffset, for: accountID)) {
+                ForEach(0...8, id: \.self) { Text($0, format: .number).tag($0) }
+            }
+            .accessibilityIdentifier("settings.captions.shadowOffset")
+            Picker("Shadow Blur", selection: textEffect(\.shadowBlur, for: accountID)) {
+                ForEach(0...8, id: \.self) { Text($0, format: .number).tag($0) }
+            }
+            .accessibilityIdentifier("settings.captions.shadowBlur")
+        }
+    }
+
+    private func textEffect<Value>(_ field: WritableKeyPath<CaptionTextEffects, Value>, for accountID: String) -> Binding<Value> {
+        let revision = accounts?.activeProfileRevision
+        return Binding(get: {
+            let profiles = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+            return (profiles.textEffects(for: accountID) ?? CaptionTextEffects())[keyPath: field]
+        }, set: { new in
+            guard jellyfinIPhoneAccountID == accountID, accounts?.activeProfileRevision == revision else { return }
+            var profiles = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+            var effects = profiles.textEffects(for: accountID) ?? CaptionTextEffects()
+            effects[keyPath: field] = new
+            profiles.setTextEffects(effects, for: accountID)
+            jellyfinIPhoneCaptionProfiles = profiles.data
+        })
+    }
+    #endif
 
     private var legacyForegroundPicker: some View {
         Picker("Text Color", selection: value(\.foreground)) {
@@ -693,7 +880,10 @@ struct CaptionSettingsView: View {
             if isHDR { defaults.paletteForeground = .gray }
             defaults.paletteBackground = JellyfinIPhoneCaptionProfiles.defaultBackground
             defaults.verticalOffset = JellyfinIPhoneCaptionProfiles.defaultVerticalOffset
-            saveIPhone(defaults, for: accountID, isHDR: isHDR)
+            var updated = JellyfinIPhoneCaptionProfiles(data: jellyfinIPhoneCaptionProfiles)
+            updated.save(defaults, for: accountID, isHDR: isHDR)
+            updated.setTextEffects(nil, for: accountID)
+            jellyfinIPhoneCaptionProfiles = updated.data
             return
         }
         #elseif os(tvOS)

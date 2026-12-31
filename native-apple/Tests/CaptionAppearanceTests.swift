@@ -109,6 +109,44 @@ final class CaptionAppearanceTests: XCTestCase {
         XCTAssertFalse(CaptionProfiles.isHDR(range: "HDR10", isTranscoding: true))
     }
 
+    // ios/RunnerTests/RunnerTests.swift exercises the shared stroke and shadow on actual Apple text.
+    func testIPhoneTextEffectsKeepOutlineByOutputAndShadowByViewer() {
+        let legacy = CaptionProfiles(standard: Data(#"{"foreground":"cyan","textSize":26}"#.utf8), separateHDR: true)
+        let old = Data(#"{"viewer":{"standard":{"textSize":24},"hdr":{"textSize":28}}}"#.utf8)
+        var profiles = JellyfinIPhoneCaptionProfiles(data: old)
+        XCTAssertNil(profiles.textEffects(for: "viewer"))
+        XCTAssertNil(profiles.appearance(for: "viewer", isHDR: false, legacy: legacy).paletteOutline)
+        XCTAssertEqual(profiles.appearance(for: "viewer", isHDR: false, legacy: legacy).textSize, 24)
+
+        var standard = profiles.appearance(for: "viewer", isHDR: false, legacy: legacy)
+        var hdr = profiles.appearance(for: "viewer", isHDR: true, legacy: legacy)
+        standard.paletteOutline = .green
+        hdr.paletteOutline = .transparent
+        profiles.save(standard, for: "viewer", isHDR: false)
+        profiles.save(hdr, for: "viewer", isHDR: true)
+        var effects = CaptionTextEffects()
+        XCTAssertFalse(effects.castsShadow)
+        XCTAssertEqual(effects.strokeWidth, .standard)
+        effects.strokeWidth = .large
+        effects.castsShadow = true
+        effects.shadowIntensity = 100
+        effects.shadowOffset = 8
+        effects.shadowBlur = 0
+        profiles.setTextEffects(effects, for: "viewer")
+
+        var restored = JellyfinIPhoneCaptionProfiles(data: profiles.data)
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: false, legacy: legacy), standard)
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: true, legacy: legacy), hdr)
+        XCTAssertEqual(restored.textEffects(for: "viewer"), effects)
+        XCTAssertNil(restored.textEffects(for: "peer"))
+        XCTAssertNil(restored.appearance(for: "peer", isHDR: true, legacy: legacy).paletteOutline)
+        restored.setSeparatesHDR(false, for: "viewer")
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: true, legacy: legacy).paletteOutline, .green)
+        XCTAssertEqual(restored.textEffects(for: "viewer"), effects)
+        restored.setSeparatesHDR(true, for: "viewer")
+        XCTAssertEqual(restored.appearance(for: "viewer", isHDR: true, legacy: legacy).paletteOutline, .transparent)
+    }
+
     func testJellyfinPhoneBackgroundKeepsExplicitLegacyOpacityAndDefaultsUnsavedOutputToTransparent() {
         let legacy = CaptionProfiles(
             standard: Data(#"{"textSize":26,"backgroundOpacity":0.25}"#.utf8),

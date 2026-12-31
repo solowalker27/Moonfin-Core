@@ -4968,6 +4968,259 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertTrue(savedOffset.label.hasSuffix("16%") || savedOffset.value as? String == "16%", app.debugDescription)
     }
 
+    @MainActor
+    func testStockJellyfinIPhoneCaptionOutlineAndShadowRenderTheSameAuthorizedOriginal() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["MOONFIN_IPHONE_CAPTION_EDGES"] == "1",
+              let address = environment["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment["MOONFIN_BROWSE_SEARCH_KEY"], let username = environment["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = environment["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let item = environment["MOONFIN_TV_PLAYBACK_INFO_ITEM"], let source = environment["MOONFIN_TV_PLAYBACK_INFO_SOURCE"],
+              let edition = environment["MOONFIN_TV_PLAYBACK_INFO_CUT"],
+              let tracks = environment["MOONFIN_TV_PRIMARY_TEXT_TRACKS"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock iPhone text outline and shadow fixture.")
+        }
+        struct TextTracks: Decodable {
+            let primary: Int
+            let primaryName: String
+            let secondary: Int
+            let secondaryName: String
+        }
+        let expected = try JSONDecoder().decode(TextTracks.self, from: tracks)
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO", "-applyEDL", "YES",
+                               "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: username, password: password)
+
+        let preview = app.descendants(matching: .any)["settings.captions.preview"].firstMatch
+        let outline = app.buttons["settings.captions.outlineColor"].firstMatch
+        let width = app.buttons["settings.captions.outlineWidth"].firstMatch
+        let shadow = app.switches["settings.captions.shadow"].firstMatch
+        let shadowIntensity = app.buttons["settings.captions.shadowIntensity"].firstMatch
+        let shadowOffset = app.buttons["settings.captions.shadowOffset"].firstMatch
+        let shadowBlur = app.buttons["settings.captions.shadowBlur"].firstMatch
+
+        func tap(_ element: XCUIElement) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+        }
+        func choose(_ value: String, from menu: XCUIElement) {
+            reveal(menu)
+            tap(menu)
+            let button = app.buttons[value].firstMatch
+            if button.waitForExistence(timeout: 2) { tap(button) }
+            else { tap(app.staticTexts[value].firstMatch) }
+        }
+        func openSettings() {
+            openStockTab("Settings", in: app)
+            let open = app.buttons["settings.search.result.subtitles"].firstMatch
+            if !open.isHittable {
+                let search = app.searchFields.firstMatch
+                tap(search)
+                if search.value as? String != "Subtitle Appearance" { search.typeText("Subtitle Appearance") }
+            }
+            tap(open)
+            XCTAssertTrue(app.navigationBars["Subtitle Appearance"].waitForExistence(timeout: 8))
+        }
+        func showPreview() {
+            let navigation = app.navigationBars["Subtitle Appearance"]
+            func showsWholeCard() -> Bool {
+                preview.exists && preview.isHittable && preview.frame.minY >= navigation.frame.maxY
+            }
+            for _ in 0..<6 where !showsWholeCard() { app.swipeDown() }
+            XCTAssertTrue(showsWholeCard(), app.debugDescription)
+        }
+        func measurePreview() throws -> (fill: Int, outline: Int, shadow: Int) {
+            showPreview()
+            return try captionEdgePixels(in: preview.frame, app: app)
+        }
+        func isSelected(_ value: String, in element: XCUIElement) {
+            let condition = NSPredicate { _, _ in
+                element.exists && (element.value as? String == value || element.label.hasSuffix(value)
+                                   || element.staticTexts[value].exists)
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: condition, object: element)],
+                                         timeout: 4), .completed, element.debugDescription)
+        }
+        func setSwitch(_ control: XCUIElement, to enabled: Bool) {
+            let value = enabled ? "1" : "0"
+            XCTAssertTrue(control.isHittable, app.debugDescription)
+            if control.value as? String != value {
+                let toggle = control.switches.firstMatch
+                if toggle.exists { tap(toggle) }
+                else { control.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+            }
+            XCTAssertEqual(control.value as? String, value, control.debugDescription)
+        }
+
+        openSettings()
+        reveal(shadow)
+        XCTAssertEqual(shadow.value as? String, "0")
+        showPreview()
+        choose("Green", from: outline)
+        let normal = try measurePreview()
+        XCTAssertGreaterThan(normal.fill, 100)
+        XCTAssertGreaterThan(normal.outline, 60, "Default width must draw actual Green contour pixels.")
+        choose("Large", from: width)
+        let wide = try measurePreview()
+        print("Caption outline pixels, Default \(normal.outline), Large \(wide.outline).")
+        XCTAssertGreaterThan(Double(wide.outline), Double(normal.outline) * 1.18)
+        XCTAssertEqual(Double(wide.fill), Double(normal.fill), accuracy: Double(normal.fill) * 0.04)
+
+        reveal(shadow)
+        setSwitch(shadow, to: true)
+        choose("100%", from: shadowIntensity)
+        choose("8", from: shadowOffset)
+        choose("0", from: shadowBlur)
+        let shaded = try measurePreview()
+        print("Caption shadow pixels, Off \(wide.shadow), On \(shaded.shadow).")
+        XCTAssertGreaterThan(shaded.shadow, wide.shadow + 120, "The enabled drop shadow must visibly follow the same sample.")
+        attach(XCUIScreen.main.screenshot(), named: "iPhone caption preview with the Large green outline and black shadow")
+        reveal(shadow)
+        setSwitch(shadow, to: false)
+        let unshaded = try measurePreview()
+        XCTAssertEqual(Double(unshaded.shadow), Double(wide.shadow), accuracy: 120)
+        reveal(shadow)
+        setSwitch(shadow, to: true)
+
+        let unopened = try await stockSubtitleReports(address: address, key: key)
+        XCTAssertTrue(unopened.allSatisfy {
+            !["negotiate", "start", "subtitle"].contains($0.event)
+        })
+
+        tap(app.navigationBars["Subtitle Appearance"].buttons.firstMatch)
+        let title = "Playback Diagnostics Fixture"
+        openStockResultFromSearch(title, item: item, in: app)
+        let version = app.buttons["detail.version"].firstMatch
+        reveal(version)
+        tap(version)
+        tap(app.buttons[edition].firstMatch)
+        let editionSelected = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label ENDSWITH[c] %@ OR value CONTAINS[c] %@", edition, edition), object: version
+        )
+        XCTAssertEqual(XCTWaiter.wait(for: [editionSelected], timeout: 6), .completed)
+        for _ in 0..<5 where !app.buttons["detail.play"].firstMatch.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+
+        func reports() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func wait(_ message: String, after count: Int = 0, matching condition: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(15)
+            repeat {
+                if let report = try await reports().dropFirst(count).first(where: condition) { return report }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, message)
+        }
+
+        let start = try await wait("Start the selected edition at its original EDL position.") {
+            $0.event == "start" && $0.item == item && $0.source == source && $0.status == 204 && $0.authorized
+        }
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.ticks, 80_000_000)
+        let session = try XCTUnwrap(start.session)
+        let captions = app.buttons["playback.externalSubtitles"].firstMatch
+        func openCaptions() {
+            if !captions.isHittable { tapPicture(in: app) }
+            tap(captions)
+        }
+        openCaptions()
+        tap(app.buttons[expected.primaryName].firstMatch)
+        openCaptions()
+        tap(app.buttons["playback.secondarySubtitle"].firstMatch)
+        tap(app.buttons[expected.secondaryName].firstMatch)
+
+        let primary = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondary = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+        XCTAssertTrue(primary.waitForExistence(timeout: 18), app.debugDescription)
+        XCTAssertTrue(secondary.waitForExistence(timeout: 8))
+        XCTAssertEqual(primary.label, "SIZE SAMPLE")
+        XCTAssertEqual(secondary.label, "Independent secondary cue")
+        let beforePause = try await reports().count
+        tapIPhonePGSNativeTransport(in: app)
+        let paused = try await wait("Pause the exact original with both authored cues showing.", after: beforePause) {
+            $0.event == "progress" && $0.session == session && $0.paused == true && ($0.ticks ?? 0) >= 155_000_000
+        }
+        XCTAssertEqual(paused.source, source)
+        XCTAssertTrue(paused.authorized)
+        let primaryInk = try captionEdgePixels(in: primary.frame, app: app)
+        let secondaryInk = try captionEdgePixels(in: secondary.frame, app: app)
+        print("Stock primary and secondary text pixels, primary \(primaryInk), secondary \(secondaryInk).")
+        for ink in [primaryInk, secondaryInk] {
+            XCTAssertGreaterThan(ink.fill, 150)
+            XCTAssertGreaterThan(ink.outline, 100, "The actual SDR caption must inherit the Green outline and shared width.")
+            XCTAssertGreaterThan(ink.shadow, 120, "The actual caption must cast the selected black shadow over the navy original.")
+        }
+        XCTAssertGreaterThan(primary.frame.minY - secondary.frame.maxY, 0)
+        attach(XCUIScreen.main.screenshot(), named: "iPhone outline and shadow on both exact stock Jellyfin cues")
+        let measured = try await reports().last { $0.event == "progress" && $0.session == session }
+        XCTAssertEqual(measured?.ticks, paused.ticks)
+        XCTAssertEqual(measured?.paused, true)
+
+        await closeNativePlayer(in: app, returningTo: title, checksClosePixels: true)
+        let stop = try await wait("Close must stop the same paused original exactly once.") {
+            $0.event == "stop" && $0.session == session && $0.status == 204 && $0.authorized
+        }
+        XCTAssertEqual(stop.item, item)
+        XCTAssertEqual(stop.source, source)
+        XCTAssertEqual(stop.ticks, paused.ticks)
+        let final = try await reports()
+        for name in ["negotiate", "edl", "start", "stop"] {
+            XCTAssertEqual(final.filter { $0.event == name }.count, 1)
+        }
+        let reads = final.filter { $0.event == "subtitle" }
+        XCTAssertEqual(reads.compactMap(\.subtitleIndex), [expected.primary, expected.secondary])
+        XCTAssertTrue(reads.allSatisfy { $0.source == source && $0.status == 200 && $0.authorized })
+        XCTAssertFalse(final.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+
+        openSettings()
+        isSelected("Green", in: outline)
+        isSelected("Large", in: width)
+        reveal(shadow)
+        XCTAssertEqual(shadow.value as? String, "1")
+    }
+
+    @MainActor
+    private func captionEdgePixels(in frame: CGRect, app: XCUIApplication) throws -> (fill: Int, outline: Int, shadow: Int) {
+        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let region = frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+        let x = CGFloat(image.width) / app.frame.width
+        let y = CGFloat(image.height) / app.frame.height
+        let area = CGRect(x: region.minX*x, y: region.minY*y, width: region.width*x, height: region.height*y).integral
+        let crop = try XCTUnwrap(image.cropping(to: area))
+        var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: crop.width, height: crop.height,
+                                          bitsPerComponent: 8, bytesPerRow: crop.width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        var fill = 0
+        var outline = 0
+        var shadow = 0
+        for index in stride(from: 0, to: pixels.count, by: 4) {
+            let (red, green, blue) = (pixels[index], pixels[index + 1], pixels[index + 2])
+            if red > 215, green > 215, blue > 215 { fill += 1 }
+            if red < 80, green > 180, blue < 100 { outline += 1 }
+            if red < 35, green < 35, blue < 35 { shadow += 1 }
+        }
+        return (fill, outline, shadow)
+    }
+
     private enum IPhoneCaptionProfileCheck: String { case fill, background, position, size }
 
     // The reference saves subtitle appearance and position for each viewer and output.
