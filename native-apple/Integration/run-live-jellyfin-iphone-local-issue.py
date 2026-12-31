@@ -14,7 +14,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import sleep
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 NATIVE = Path(__file__).resolve().parents[1]
 DETAIL = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-detail-sections.py"))
@@ -28,6 +28,8 @@ MESSAGE = "Picture skips on this episode."
 UNIT = "MoonfinNativeTests/SeerrIssueTests/testLocalJellyfinReportKeepsExactTypedTitlePartAndOwnedSeerrReceipt"
 UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
       "testStockJellyfinLocalIssueUsesExactMovieAndEpisodeAuthorityWithOneOwnedReceipt")
+WATCHLIST_UI = ("MoonfinNativeUITests/JellyfinDetailSectionsUITests/"
+                "testStockJellyfinLocalWatchlistChangesOnlyExactTitlesAndVerifiesAnUncertainWrite")
 
 
 def media(root):
@@ -185,8 +187,60 @@ class Relay(LIBRARY["LibraryRelay"]):
                 self.server.receipt["writes"].append(path)
 
 
+class WatchlistRelay(Relay):
+    def companion(self, path):
+        fixture = self.server
+        stock = fixture.stock
+        query = parse_qs(urlsplit(self.path).query)
+        titles = {
+            f"movie/{MOVIE_TMDB}": ("title", DETAIL["MOVIE"], stock["movie"]),
+            f"movie/{PENDING_TMDB}": ("title", DETAIL["SIMILAR"], stock["series"]),
+            f"tv/{SERIES_TMDB}": ("name", DETAIL["SERIES"], stock["series"]),
+        }
+        key = path.lstrip("/")
+        with fixture.lock:
+            if self.command == "GET" and key in titles:
+                fixture.receipt["reads"].append(path)
+                if fixture.fail_readback == key:
+                    fixture.fail_readback = None
+                    fixture.receipt["refusedReadbacks"] += 1
+                    return self.reply(503)
+                label, title, linked = titles[key]
+                kind, raw_id = key.split("/")
+                result = {"id": int(raw_id), label: title, "mediaType": kind,
+                          "onUserWatchlist": key in fixture.membership,
+                          "mediaInfo": {"status": 4, "jellyfinMediaId": linked}}
+                return self.reply(200, json.dumps(result).encode())
+            if self.command == "POST" and path == "/watchlist" and not query:
+                document = json.loads(self.rfile.read(int(self.headers.get("Content-Length", "0"))))
+                kind, item_id = document.get("mediaType"), document.get("tmdbId")
+                key = f"{kind}/{item_id}"
+                expected = {f"movie/{MOVIE_TMDB}": DETAIL["MOVIE"], f"tv/{SERIES_TMDB}": DETAIL["SERIES"]}
+                step = f"POST {key}"
+                if (key in expected and document == {"tmdbId": item_id, "mediaType": kind, "title": expected[key]}
+                        and step not in fixture.receipt["watchlistMutations"]):
+                    fixture.membership.add(key)
+                    fixture.receipt["watchlistMembership"] = sorted(fixture.membership)
+                    fixture.receipt["watchlistMutations"].append(step)
+                    if kind == "tv":
+                        fixture.fail_readback = key
+                        return self.reply(503)
+                    return self.reply(201, b"{}")
+                fixture.receipt["writes"].append("Unexpected Seerr Watchlist POST " + key)
+                return self.reply(422)
+            if (self.command == "DELETE" and path == f"/watchlist/{MOVIE_TMDB}" and query == {"mediaType": ["movie"]}
+                    and f"movie/{MOVIE_TMDB}" in fixture.membership):
+                key = f"movie/{MOVIE_TMDB}"
+                fixture.membership.remove(key)
+                fixture.receipt["watchlistMembership"] = sorted(fixture.membership)
+                fixture.receipt["watchlistMutations"].append(f"DELETE {key}")
+                return self.reply(200, b"{}")
+        return super().companion(path)
+
+
 def signed_run(args, origin, stock, password):
-    with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
+    handler = WatchlistRelay if args.watchlist else Relay
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as relay:
         relay.upstream = urlsplit(origin)
         relay.viewer_id = stock["viewer"]
         relay.stock = stock
@@ -194,15 +248,20 @@ def signed_run(args, origin, stock, password):
         relay.released = Event()
         relay.tokens = set()
         relay.fixture_key = secrets.token_urlsafe(24)
-        relay.can_report = True
+        relay.can_report = not args.watchlist
         relay.receipt = dict(reads=[], reports=[], wrongViewer=0, transport=[], writes=[])
+        if args.watchlist:
+            relay.membership = set()
+            relay.fail_readback = None
+            relay.receipt.update(watchlistMutations=[], watchlistMembership=[], refusedReadbacks=0)
         worker = Thread(target=relay.serve_forever, daemon=True)
         worker.start()
         data = dict(URL=f"http://127.0.0.1:{relay.server_port}", USER=VIEWER, PASSWORD=password,
                     KEY=relay.fixture_key, STOCK=json.dumps(stock))
-        env = dict(os.environ, **{"TEST_RUNNER_MOONFIN_JELLYFIN_LOCAL_ISSUE_" + key: value
+        profile = "WATCHLIST" if args.watchlist else "ISSUE"
+        env = dict(os.environ, **{f"TEST_RUNNER_MOONFIN_JELLYFIN_LOCAL_{profile}_{key}": value
                                 for key, value in data.items()})
-        selectors = [UI] if args.ui_only else [UNIT, UI]
+        selectors = [WATCHLIST_UI] if args.watchlist else ([UI] if args.ui_only else [UNIT, UI])
         try:
             subprocess.run(["xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
                             "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
@@ -214,8 +273,15 @@ def signed_run(args, origin, stock, password):
             result = json.loads(subprocess.check_output(["xcrun", "xcresulttool", "get", "test-results", "summary",
                                                          "--path", str(args.result_bundle)]))
             assert (result["passedTests"], result["failedTests"], result["skippedTests"]) == (len(selectors), 0, 0)
-            assert relay.receipt["reports"] == [{key: str(value) for key, value in expected_report().items()}]
-            assert relay.receipt["reads"].count(f"/issue/{REPORT_ID}") == 1
+            if args.watchlist:
+                assert relay.receipt["watchlistMutations"] == [
+                    f"POST movie/{MOVIE_TMDB}", f"DELETE movie/{MOVIE_TMDB}", f"POST tv/{SERIES_TMDB}",
+                ]
+                assert relay.receipt["watchlistMembership"] == [f"tv/{SERIES_TMDB}"]
+                assert relay.receipt["refusedReadbacks"] == 1 and not relay.receipt["reports"]
+            else:
+                assert relay.receipt["reports"] == [{key: str(value) for key, value in expected_report().items()}]
+                assert relay.receipt["reads"].count(f"/issue/{REPORT_ID}") == 1
             assert not relay.receipt["wrongViewer"] and not relay.receipt["transport"] and not relay.receipt["writes"]
         finally:
             relay.shutdown()
@@ -230,6 +296,7 @@ def main():
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
     parser.add_argument("--ui-only", action="store_true")
+    parser.add_argument("--watchlist", action="store_true", help="Run the local Details Watchlist workflow.")
     args = parser.parse_args()
     if args.device and (args.derived_data is None or args.result_bundle is None or args.result_bundle.exists()):
         parser.error("Supply derived data and a fresh result bundle for the signed iPhone workflow.")

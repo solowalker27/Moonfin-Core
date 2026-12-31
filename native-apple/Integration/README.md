@@ -1062,6 +1062,8 @@ Run `python3 native-apple/Integration/run-live-jellyfin-iphone-reader-read-state
 
 Run `python3 native-apple/Integration/run-live-jellyfin-iphone-local-issue.py --receipt RECEIPT` to verify the exact authorized Movie, Series, Season and Episode directly against disposable stock Jellyfin. Supply the simulator UDID and fresh `--derived-data` and `--result-bundle` paths for the focused hosted and iPhone checks. Those checks use an explicit authorized Seerr contract for available media, issue permission, one exact report and its matching receipt.
 
+Pass `--watchlist` for the focused iPhone action in local Jellyfin Details. It uses the same stock title and parent proof with an explicit Seerr Watchlist contract. The signed test adds and removes the exact Movie, refuses an incorrect linked title, and adds the exact Series from Episode Details. An accepted but interrupted action verifies through a fresh read without a second write. No playback or issue permission is used.
+
 ## Jellyfin BoxSet missing movies fixture
 
 Run \`python3 native-apple/Integration/run-live-jellyfin-iphone-boxset-missing.py --receipt RECEIPT\` for the disposable stock BoxSet membership probe. Supply an iPhone simulator UDID, fresh \`--derived-data\` and \`--result-bundle\` paths for the two focused signed hosted and UI checks. Actual Jellyfin returns the authorized local members across two pages. An explicit Seerr contract verifies the opt-in request confirmation for the exact missing movie and the profile’s visibility control.

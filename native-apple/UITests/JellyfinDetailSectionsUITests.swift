@@ -162,6 +162,142 @@ final class JellyfinDetailSectionsUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinLocalWatchlistChangesOnlyExactTitlesAndVerifiesAnUncertainWrite() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_LOCAL_WATCHLIST_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let stockData = env[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock Jellyfin and explicit Seerr Watchlist fixture.")
+        }
+        struct Stock: Decodable {
+            struct MediaIDs: Decodable { let movie, series: Int }
+            let movies, shows, movie, pending, series, season, episode: String
+            let tmdb: MediaIDs
+        }
+        struct Trace: Decodable {
+            let reads, watchlistMutations, watchlistMembership, transport, writes: [String]
+            let refusedReadbacks, wrongViewer: Int
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        let watchlist = app.buttons["detail.jellyfin.seerr-watchlist"].firstMatch
+        let verify = app.buttons["detail.jellyfin.seerr-watchlist.verify"].firstMatch
+        let report = app.buttons["detail.jellyfin.report-issue"].firstMatch
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func title(_ value: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@",
+                                                 "detail.style.", value)).firstMatch
+        }
+        func tap(_ element: XCUIElement) {
+            for _ in 0..<7 where !element.isHittable { app.swipeUp() }
+            for _ in 0..<7 where !element.isHittable { app.swipeDown() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+            element.tap()
+        }
+        func expectAction(_ label: String) {
+            let exact = app.buttons.matching(identifier: "detail.jellyfin.seerr-watchlist")
+                .matching(NSPredicate(format: "label == %@", label)).firstMatch
+            XCTAssertTrue(exact.waitForExistence(timeout: 10), app.debugDescription)
+        }
+        func openLibrary(_ id: String, _ name: String) {
+            tap(app.descendants(matching: .any)["catalog.library.\(id)"].firstMatch)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func back() { tap(app.navigationBars.buttons["BackButton"].firstMatch) }
+        func readTrace() async throws -> Trace {
+            var request = URLRequest(url: origin.appending(path: "fixture/local-issue/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (bytes, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Trace.self, from: bytes)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let notNow = app.sheets["Save Password?"].firstMatch.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
+        let libraries = app.tabBars.buttons["Libraries"].firstMatch
+        let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+        if !libraries.isHittable, collapsed.isHittable { collapsed.tap() }
+        tap(libraries)
+
+        openLibrary(stock.movies, "Harbor Films")
+        tap(card(stock.movie))
+        XCTAssertTrue(title("Harbor Lantern").waitForExistence(timeout: 8))
+        expectAction("Add to Watchlist")
+        XCTAssertFalse(report.exists, "The viewer can use their Watchlist without issue permission.")
+        tap(watchlist)
+        expectAction("Remove from Watchlist")
+        tap(watchlist)
+        expectAction("Add to Watchlist")
+        back()
+        XCTAssertTrue(app.navigationBars["Harbor Films"].exists)
+
+        tap(card(stock.pending))
+        XCTAssertTrue(title("Harbor Neighbor").waitForExistence(timeout: 8))
+        for _ in 0..<32 {
+            if try await readTrace().reads.contains("/movie/841013") { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        let refused = try await readTrace()
+        XCTAssertTrue(refused.reads.contains("/movie/841013"))
+        XCTAssertFalse(watchlist.waitForExistence(timeout: 3), app.debugDescription)
+        XCTAssertEqual(refused.watchlistMutations, ["POST movie/\(stock.tmdb.movie)", "DELETE movie/\(stock.tmdb.movie)"])
+        back()
+        back()
+
+        openLibrary(stock.shows, "Harbor Shows")
+        tap(card(stock.series))
+        XCTAssertTrue(title("Harbor Series").waitForExistence(timeout: 8))
+        expectAction("Add to Watchlist")
+        tap(card(stock.season))
+        XCTAssertTrue(title("Season 2").waitForExistence(timeout: 8))
+        expectAction("Add to Watchlist")
+        tap(card(stock.episode))
+        XCTAssertTrue(title("Third Harbor Episode").waitForExistence(timeout: 8))
+        expectAction("Add to Watchlist")
+        tap(watchlist)
+        XCTAssertTrue(verify.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<40 {
+            if verify.isEnabled { break }
+            try await Task.sleep(for: .milliseconds(250))
+        }
+        XCTAssertTrue(verify.isEnabled, app.debugDescription)
+        XCTAssertFalse(watchlist.exists)
+        let uncertain = try await readTrace()
+        XCTAssertEqual(uncertain.refusedReadbacks, 1)
+        XCTAssertEqual(uncertain.watchlistMembership, ["tv/\(stock.tmdb.series)"])
+        tap(verify)
+        expectAction("Remove from Watchlist")
+        XCTAssertFalse(verify.exists)
+        back()
+        XCTAssertTrue(title("Season 2").waitForExistence(timeout: 8))
+        expectAction("Remove from Watchlist")
+        back()
+        XCTAssertTrue(title("Harbor Series").waitForExistence(timeout: 8))
+        expectAction("Remove from Watchlist")
+
+        let observed = try await readTrace()
+        XCTAssertEqual(observed.watchlistMutations, ["POST movie/\(stock.tmdb.movie)", "DELETE movie/\(stock.tmdb.movie)",
+                                                "POST tv/\(stock.tmdb.series)"])
+        XCTAssertEqual(observed.watchlistMembership, ["tv/\(stock.tmdb.series)"])
+        XCTAssertEqual(observed.wrongViewer, 0)
+        XCTAssertTrue(observed.transport.isEmpty && observed.writes.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinHidesExactDetailsSectionsAndReviewRequests() async throws {
         let env = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_JELLYFIN_DETAIL_SECTIONS_"

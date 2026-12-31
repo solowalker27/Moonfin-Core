@@ -102,6 +102,13 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Verify Watchlist": {
+        "de": "Merkliste prüfen",
+        "es": "Comprobar lista de seguimiento",
+        "fr": "Vérifier la liste de suivi",
+        "it": "Verifica la lista da guardare",
+        "ja": "ウォッチリストを確認",
+    },
     "Issue Reported": {
         "de": "Problem gemeldet",
         "es": "Problema notificado",

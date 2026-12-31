@@ -487,6 +487,14 @@ struct MediaDetailView: View {
                      seerrRevision: account.authorizationID(for: scope))
     }
 
+    @ViewBuilder private var localSeerrWatchlistAction: some View {
+        if let lookup = localIssueLookup, let proof = verifiedDetailTitle {
+            JellyfinLocalSeerrWatchlistControl(viewer: lookup.viewer, item: proof.item, authorizationID: lookup.seerrRevision) {
+                localIssueLookup == lookup
+            }
+        }
+    }
+
     @ViewBuilder private var localIssueAction: some View {
         if let lookup = localIssueLookup, let loadedLocalIssue, loadedLocalIssue.lookup == lookup,
            let source = loadedLocalIssue.source, source.access.isCurrent({ localIssueLookup == lookup }) {
@@ -1515,6 +1523,7 @@ struct MediaDetailView: View {
                     playbackStatus
                     #if os(iOS)
                     localIssueAction
+                    localSeerrWatchlistAction
                     #endif
                 }
                 .padding(.horizontal, CatalogLayout.inset)
@@ -1714,6 +1723,7 @@ struct MediaDetailView: View {
         if detailStyle != .premiere { mediaVersionPicker }
         #if os(iOS)
         localIssueAction
+        localSeerrWatchlistAction
         if let scope = phonePreplayTrackScope, let details = premiereSourceDetails {
             JellyfinPhonePreplayTrackPicker(kind: .audio, sourceID: scope.sourceID, tracks: details.audio,
                                            isCurrent: { phonePreplayTrackScope == scope },
