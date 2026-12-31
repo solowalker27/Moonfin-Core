@@ -126893,6 +126893,71 @@
         }
       }
     },
+    "Mute During Playback": {
+      "extractionState": "manual",
+      "localizations": {
+        "ca": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silencia durant la reproducció"
+          }
+        },
+        "fi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mykistä toiston aikana"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couper pendant la lecture"
+          }
+        },
+        "it": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silenzia Durante la Riproduzione"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "재생 중 알림 끄기"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wycisz podczas odtwarzania"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silenciar durante a reprodução"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Silenciar durante a reprodução"
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Утишај током репродукције"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Oynatma Sırasında Sessize Al"
+          }
+        }
+      }
+    },
     "MyAnimeList": {
       "extractionState": "manual",
       "localizations": {
@@ -202131,37 +202196,67 @@
         }
       }
     },
-    "Show a banner for new messages while Messages is open.": {
+    "Show a banner when a friend messages you": {
       "extractionState": "manual",
       "localizations": {
-        "de": {
+        "ca": {
           "stringUnit": {
             "state": "translated",
-            "value": "Neue Nachrichten als Banner anzeigen, solange Nachrichten geöffnet ist."
+            "value": "Mostra un bàner quan un amic t'enviï un missatge"
           }
         },
-        "es": {
+        "fi": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostrar un aviso de mensajes nuevos mientras Mensajes está abierto."
+            "value": "Näytä banneri, kun kaverit lähettää sinulle viestin"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Afficher une bannière pour les nouveaux messages lorsque Messages est ouvert."
+            "value": "Affiche une bannière lorsqu'un ami vous envoie un message"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Mostra un banner per i nuovi messaggi quando Messaggi è aperto."
+            "value": "Mostra un banner quando un amico ti scrive"
           }
         },
-        "ja": {
+        "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "「メッセージ」を開いている間、新着メッセージをバナーで表示します。"
+            "value": "친구가 메시지를 보내면 배너를 표시합니다"
+          }
+        },
+        "pl": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Wyświetlaj baner gdy znajomy napisze wiadomość"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Receba notificações de novas mensagens"
+          }
+        },
+        "pt-PT": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar um banner quando um amigo te enviar uma mensagem"
+          }
+        },
+        "sr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Прикажи банер када вам пријатељ пошаље поруку"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bir arkadaşınız size mesaj gönderdiğinde afiş gösterir"
           }
         }
       }

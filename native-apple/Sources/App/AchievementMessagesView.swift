@@ -81,7 +81,7 @@ struct AchievementIncomingMessageTracker {
         lastTimestamp = nil
     }
 
-    mutating func observe(_ inbox: AchievementMessagesInbox) -> AchievementIncomingMessage? {
+    mutating func observe(_ inbox: AchievementMessagesInbox, excluding openThreads: Set<String> = []) -> AchievementIncomingMessage? {
         guard inbox.isComplete, inbox.threads.isEmpty || inbox.blocked != nil else {
             reset()
             return nil
@@ -94,7 +94,8 @@ struct AchievementIncomingMessageTracker {
         }
         guard let previous else { return nil }
         let ordered = inbox.threads.sorted { ($0.lastAt ?? .distantPast) > ($1.lastAt ?? .distantPast) }
-        for thread in ordered where !thread.lastFromMe && thread.unreadCount > 0 && inbox.showsPreview(for: thread) {
+        for thread in ordered where !openThreads.contains(thread.id) && !thread.lastFromMe &&
+            thread.unreadCount > 0 && inbox.showsPreview(for: thread) {
             let isNew: Bool
             if let before = previous[thread.id] {
                 guard before.kind == thread.kind, before.directPartnerID == thread.directPartnerID,
@@ -131,14 +132,20 @@ final class AchievementMessagesState {
     private var requestID: UUID?
     private var unlistedDirect: AchievementMessageThread?
 
-    func load(client: AchievementsClient, configuration: AchievementConfiguration, whileCurrent: () -> Bool) async {
+    func load(client: AchievementsClient, configuration: AchievementConfiguration, whileCurrent: () -> Bool,
+              readInbox: (() async -> AchievementMessagesInbox?)? = nil) async {
         guard configuration.showsFriends, whileCurrent(), !Task.isCancelled else { return }
         let id = UUID()
         requestID = id
         unlistedDirect = nil
-        let latest = await AchievementMessagesInbox.fetch(client: client, whileCurrent: {
-            self.requestID == id && whileCurrent()
-        })
+        let latest: AchievementMessagesInbox?
+        if let readInbox {
+            latest = await readInbox()
+        } else {
+            latest = await AchievementMessagesInbox.fetch(client: client, whileCurrent: {
+                self.requestID == id && whileCurrent()
+            })
+        }
         guard requestID == id, whileCurrent(), !Task.isCancelled else { return }
         inbox = latest
         hasLoaded = true
@@ -223,10 +230,7 @@ struct AchievementMessagesView: View {
     @State private var state = AchievementMessagesState()
     @State private var opensNewGroup = false
     #if os(iOS)
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var inboxVisible = false
-    @State private var announcementRun: UUID?
-    @State private var announcement: AchievementIncomingMessage?
+    @Environment(\.foregroundAchievementMessages) private var foregroundMessages
     #endif
 
     var body: some View {
@@ -278,84 +282,25 @@ struct AchievementMessagesView: View {
                                     creation: groupCreation, messages: state, delivery: delivery, groupInfo: groupInfo)
         }
         .task { if !state.hasLoaded { await load() } }
-        #if os(iOS)
-        .onAppear { inboxVisible = true }
-        .onDisappear {
-            inboxVisible = false
-            announcementRun = nil
-            announcement = nil
-        }
-        .task(id: canObserveMessages) {
-            if canObserveMessages { await observeMessages() }
-        }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if canObserveMessages, let announcement { incomingMessageBanner(announcement) }
-        }
-        #endif
     }
 
     private var allowsProfile: Bool { configuration.showsFriends && profileScope.allows(in: accounts) }
 
     private func load() async {
+        #if os(iOS)
+        if let foregroundMessages, foregroundMessages.scope == profileScope {
+            await state.load(client: client, configuration: configuration, whileCurrent: { allowsProfile }, readInbox: {
+                await foregroundMessages.snapshot(for: profileScope) {
+                    await AchievementMessagesInbox.fetch(client: client, whileCurrent: {
+                        profileScope.allows(in: accounts) && foregroundMessages.scope == profileScope
+                    })
+                }
+            })
+            return
+        }
+        #endif
         await state.load(client: client, configuration: configuration, whileCurrent: { allowsProfile })
     }
-
-    #if os(iOS)
-    private var canObserveMessages: Bool {
-        UIDevice.current.userInterfaceIdiom == .phone && allowsProfile && inboxVisible && scenePhase == .active
-    }
-
-    private func observeMessages() async {
-        let run = UUID()
-        announcementRun = run
-        defer {
-            if announcementRun == run {
-                announcementRun = nil
-                announcement = nil
-            }
-        }
-        var tracker = AchievementIncomingMessageTracker()
-        func isCurrent() -> Bool { canObserveMessages && announcementRun == run && !Task.isCancelled }
-        while isCurrent() {
-            guard await client.friendPrivacy()?[.messageNotifications] == true, isCurrent() else { return }
-            if let latest = await AchievementMessagesInbox.fetch(client: client, whileCurrent: isCurrent), isCurrent() {
-                if let announcement, !latest.permits(announcement) { self.announcement = nil }
-                if let newMessage = tracker.observe(latest) { announcement = newMessage }
-            } else {
-                tracker.reset()
-                if isCurrent() { announcement = nil }
-            }
-            do {
-                try await Task.sleep(for: .seconds(6))
-            } catch {
-                return
-            }
-        }
-    }
-
-    private func incomingMessageBanner(_ message: AchievementIncomingMessage) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "bubble.left.fill").foregroundStyle(.tint).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(message.title).font(.headline)
-                Text(message.preview).font(.subheadline).lineLimit(2)
-            }
-            Spacer()
-            Button {
-                announcement = nil
-            } label: {
-                Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
-            }
-            .accessibilityIdentifier("achievements.messages.incoming.dismiss")
-        }
-        .padding(12)
-        .background(.regularMaterial, in: .rect(cornerRadius: 16))
-        .padding(.horizontal)
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("achievements.messages.incoming")
-    }
-    #endif
 
     private func threadRow(_ thread: AchievementMessageThread, inbox: AchievementMessagesInbox) -> some View {
         HStack(alignment: .firstTextBaseline) {
@@ -459,6 +404,9 @@ struct AchievementMessageDetailsView: View {
             }
         }
         .navigationTitle(title)
+        #if os(iOS)
+        .modifier(AchievementOpenThreadScope(threadID: selectedThread.id, profile: profileScope))
+        #endif
         .task { await load() }
         .onAppear {
             if exitsDetails {
@@ -548,3 +496,242 @@ private extension AchievementMessageThread {
         return lastFromMe ? Text("You: \(content)") : content
     }
 }
+
+#if os(iOS)
+extension EnvironmentValues {
+    @Entry var foregroundAchievementMessages: AchievementForegroundMessages? = nil
+}
+
+@MainActor
+@Observable
+final class AchievementForegroundMessages {
+    static let muteStorageKey = "muteFriendMessagesDuringPlayback"
+
+    enum Surface: Equatable {
+        case browsing
+        case movie(UUID)
+        case covered
+    }
+
+    struct Banner: Identifiable {
+        let id = UUID()
+        let message: AchievementIncomingMessage
+        let surface: Surface
+    }
+
+    private(set) var scope: AchievementProfileScope?
+    private(set) var banner: Banner?
+    private(set) var preferenceRevision = UUID()
+    @ObservationIgnored private var transfer: (id: UUID, task: Task<AchievementMessagesInbox?, Never>)?
+    @ObservationIgnored private var recent: (time: ContinuousClock.Instant, inbox: AchievementMessagesInbox)?
+    @ObservationIgnored private var tracker = AchievementIncomingMessageTracker()
+    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private var surface = Surface.browsing
+    @ObservationIgnored private var openThreads: [UUID: String] = [:]
+
+    func activate(_ next: AchievementProfileScope?) {
+        if scope != next {
+            surface = .browsing
+            openThreads.removeAll()
+        }
+        scope = next
+        generation = UUID()
+        transfer?.task.cancel()
+        transfer = nil
+        recent = nil
+        tracker.reset()
+        banner = nil
+    }
+
+    func snapshot(for scope: AchievementProfileScope, reusesRecent: Bool = false,
+                  read: @escaping @MainActor () async -> AchievementMessagesInbox?) async -> AchievementMessagesInbox? {
+        guard self.scope == scope, !Task.isCancelled else { return nil }
+        let generation = self.generation
+        if let transfer {
+            let result = await transfer.task.value
+            return self.scope == scope && self.generation == generation && !Task.isCancelled ? result : nil
+        }
+        if reusesRecent, let recent, recent.time.duration(to: .now) < .seconds(1) { return recent.inbox }
+        let id = UUID()
+        let task = Task { await read() }
+        transfer = (id, task)
+        let result = await task.value
+        guard self.scope == scope, self.generation == generation, transfer?.id == id else { return nil }
+        transfer = nil
+        if let result {
+            recent = (.now, result)
+        } else {
+            recent = nil
+        }
+        return Task.isCancelled ? nil : result
+    }
+
+    func observe(_ inbox: AchievementMessagesInbox, scope: AchievementProfileScope, muteDuringPlayback: Bool) {
+        guard self.scope == scope else { return }
+        if let banner, !inbox.permits(banner.message) { self.banner = nil }
+        let arrival = tracker.observe(inbox, excluding: Set(openThreads.values))
+        guard let arrival, surface != .covered else { return }
+        if case .movie = surface, muteDuringPlayback { return }
+        banner = Banner(message: arrival, surface: surface)
+    }
+
+    func loseSummaryAuthority(for scope: AchievementProfileScope) {
+        guard self.scope == scope else { return }
+        tracker.reset()
+        banner = nil
+    }
+
+    func refreshPreference(for scope: AchievementProfileScope) {
+        guard self.scope == scope else { return }
+        loseSummaryAuthority(for: scope)
+        preferenceRevision = UUID()
+    }
+
+    func setSurface(_ next: Surface, scope: AchievementProfileScope) {
+        guard self.scope == scope, surface != next else { return }
+        surface = next
+        banner = nil
+    }
+
+    func openThread(_ id: String, visit: UUID, scope: AchievementProfileScope) {
+        guard self.scope == scope else { return }
+        openThreads[visit] = id
+        if banner?.message.thread.id == id { banner = nil }
+    }
+
+    func closeThread(visit: UUID) {
+        openThreads[visit] = nil
+    }
+
+    func dismiss(_ id: UUID) {
+        if banner?.id == id { banner = nil }
+    }
+}
+
+struct AchievementForegroundMessagesHost: ViewModifier {
+    private struct Check: Equatable {
+        let scope: AchievementProfileScope?
+        let preferenceRevision: UUID
+    }
+
+    let accounts: Accounts
+    let demo: Bool
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(AchievementForegroundMessages.muteStorageKey) private var muteDuringPlayback = true
+    @State private var messages = AchievementForegroundMessages()
+
+    private var scope: AchievementProfileScope? {
+        guard !demo, UIDevice.current.userInterfaceIdiom == .phone, scenePhase == .active,
+              let active = accounts.active, active.kind == .jellyfin, !active.token.isEmpty, !active.userID.isEmpty
+        else { return nil }
+        let scope = AchievementProfileScope(session: active, revision: accounts.activeProfileRevision)
+        return scope.allows(in: accounts) ? scope : nil
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.foregroundAchievementMessages, UIDevice.current.userInterfaceIdiom == .phone ? messages : nil)
+            .task(id: Check(scope: scope, preferenceRevision: messages.preferenceRevision)) {
+                let current = scope
+                let revision = messages.preferenceRevision
+                messages.activate(current)
+                guard let current else { return }
+                await observe(for: current, revision: revision)
+            }
+            .task(id: messages.banner?.id) {
+                guard let id = messages.banner?.id else { return }
+                do {
+                    try await Task.sleep(for: .seconds(8))
+                    messages.dismiss(id)
+                } catch {}
+            }
+    }
+
+    private func observe(for current: AchievementProfileScope, revision: UUID) async {
+        func isCurrent() -> Bool {
+            scope == current && messages.scope == current && messages.preferenceRevision == revision && !Task.isCancelled
+        }
+        let client = AchievementsClient(server: MediaServer(session: current.session))
+        guard isCurrent(), await client.configuration()?.showsFriends == true, isCurrent() else { return }
+        while isCurrent() {
+            guard await client.friendPrivacy()?[.messageNotifications] == true, isCurrent() else {
+                if isCurrent() { messages.loseSummaryAuthority(for: current) }
+                return
+            }
+            let inbox = await messages.snapshot(for: current, reusesRecent: true) {
+                await AchievementMessagesInbox.fetch(client: client, whileCurrent: {
+                    current.allows(in: accounts) && scope == current &&
+                        messages.scope == current && messages.preferenceRevision == revision
+                })
+            }
+            guard isCurrent() else { return }
+            if let inbox {
+                messages.observe(inbox, scope: current, muteDuringPlayback: muteDuringPlayback)
+            } else {
+                messages.loseSummaryAuthority(for: current)
+            }
+            do {
+                try await Task.sleep(for: .seconds(30))
+            } catch {
+                return
+            }
+        }
+    }
+}
+
+struct AchievementOpenThreadScope: ViewModifier {
+    let threadID: String
+    let profile: AchievementProfileScope
+    @Environment(\.foregroundAchievementMessages) private var messages
+    @Environment(Accounts.self) private var accounts
+    @State private var visit = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { register() }
+            .onChange(of: messages?.scope) { _, _ in register() }
+            .onChange(of: threadID) { _, _ in register() }
+            .onDisappear { messages?.closeThread(visit: visit) }
+    }
+
+    private func register() {
+        guard profile.allows(in: accounts) else { return }
+        messages?.openThread(threadID, visit: visit, scope: profile)
+    }
+}
+
+struct AchievementForegroundBannerLayer: View {
+    let surface: AchievementForegroundMessages.Surface
+    @Environment(\.foregroundAchievementMessages) private var messages
+    @Environment(Accounts.self) private var accounts
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(AchievementForegroundMessages.muteStorageKey) private var muteDuringPlayback = true
+
+    var body: some View {
+        if let messages, let banner = messages.banner, banner.surface == surface,
+           messages.scope?.allows(in: accounts) == true, scenePhase == .active,
+           surface == .browsing || !muteDuringPlayback {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: "bubble.left.fill").foregroundStyle(.tint).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(banner.message.title).font(.headline)
+                    Text(banner.message.preview).font(.subheadline).lineLimit(2)
+                }
+                Spacer()
+                Button {
+                    messages.dismiss(banner.id)
+                } label: {
+                    Label("Dismiss", systemImage: "xmark").labelStyle(.iconOnly)
+                }
+                .accessibilityIdentifier("achievements.messages.incoming.dismiss")
+            }
+            .padding(12)
+            .background(.regularMaterial, in: .rect(cornerRadius: 16))
+            .padding(.horizontal)
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("achievements.messages.incoming")
+        }
+    }
+}
+#endif

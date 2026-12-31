@@ -269,6 +269,9 @@ private struct MoonfinRootView: View {
                 WelcomeView(skip: nil) { finishedWelcome = true }
             }
         }
+        #if os(iOS)
+        .modifier(AchievementForegroundMessagesHost(accounts: accounts, demo: demo))
+        #endif
         .task(id: canRestoreStartupAccount) {
             guard canRestoreStartupAccount else { return }
             #if os(iOS)

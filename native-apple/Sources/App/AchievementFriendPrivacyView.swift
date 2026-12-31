@@ -100,6 +100,10 @@ struct AchievementFriendPrivacyView: View {
     let friends: AchievementFriendsState
     private var state: AchievementFriendPrivacyState { friends.privacy }
     @Environment(Accounts.self) private var accounts
+    #if os(iOS)
+    @Environment(\.foregroundAchievementMessages) private var foregroundMessages
+    @AppStorage(AchievementForegroundMessages.muteStorageKey) private var muteDuringPlayback = true
+    #endif
 
     var body: some View {
         Group {
@@ -142,6 +146,15 @@ struct AchievementFriendPrivacyView: View {
                             .accessibilityIdentifier("achievements.friends.privacy.\(option.rawValue)")
                     }
                 }
+                #if os(iOS)
+                if supportsIncomingAnnouncements, privacy[.messageNotifications] == true {
+                    Toggle("Mute During Playback", isOn: Binding(get: { muteDuringPlayback }, set: { enabled in
+                        guard allowsProfile else { return }
+                        muteDuringPlayback = enabled
+                    }))
+                    .accessibilityIdentifier("achievements.friends.privacy.muteDuringPlayback")
+                }
+                #endif
             }
             Section { blockedUsersLink }
             if state.isSaving {
@@ -174,6 +187,11 @@ struct AchievementFriendPrivacyView: View {
             Task {
                 await friends.changePrivacy(option, to: enabled, client: client, configuration: configuration,
                                             whileCurrent: { allowsProfile })
+                #if os(iOS)
+                if option == .messageNotifications, allowsProfile {
+                    foregroundMessages?.refreshPreference(for: profileScope)
+                }
+                #endif
             }
         }
     }
@@ -205,7 +223,7 @@ private extension AchievementFriendPrivacy.Option {
         case .messageNotifications:
             VStack(alignment: .leading, spacing: 4) {
                 Text("Message Notifications")
-                Text("Show a banner for new messages while Messages is open.")
+                Text("Show a banner when a friend messages you")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }

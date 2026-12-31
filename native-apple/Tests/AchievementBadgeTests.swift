@@ -509,6 +509,78 @@ final class AchievementBadgeTests: XCTestCase {
         XCTAssertThrowsError(try client(.plex).request(.removeFriend("target")))
     }
 
+    #if os(iOS)
+    @MainActor
+    func testForegroundFriendsCoalescesSummaryAndConsumesMutedOrOpenThreadArrivals() async throws {
+        let client = client(.jellyfin)
+        let scope = AchievementProfileScope(session: client.server.session, revision: UUID())
+        let other = AchievementProfileScope(session: client.server.session, revision: UUID())
+        let friend = String(repeating: "a", count: 32)
+        let id = String(repeating: "1", count: 32)
+        let blocked = try decode(AchievementBlockedUsers.self, #"{"Blocked":[]}"#)
+
+        func snapshot(_ day: Int) throws -> AchievementMessagesInbox {
+            let row = try decode(AchievementMessageThread.self, """
+                {"conversationId":"\(id)","type":"dm","otherUserId":"\(friend)","participants":[{"userId":"\(friend)"}],
+                 "lastAt":"2026-12-0\(day)T00:00:00Z","lastMessage":"Authorized \(day)","unreadCount":\(day)}
+                """)
+            return AchievementMessagesInbox(threads: [row], names: [friend: "Friend"], blocked: blocked, isComplete: true)
+        }
+        let first = try snapshot(1)
+        let muted = try snapshot(2)
+        let movie = try snapshot(3)
+        let open = try snapshot(4)
+        let state = AchievementForegroundMessages()
+        state.activate(scope)
+        var reads = 0
+        let transfer: @MainActor () async -> AchievementMessagesInbox? = {
+            reads += 1
+            try? await Task.sleep(for: .milliseconds(40))
+            return first
+        }
+        async let one = state.snapshot(for: scope, read: transfer)
+        async let two = state.snapshot(for: scope, read: transfer)
+        let (a,b) = await (one,two)
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(a?.threads.first?.id, id)
+        XCTAssertEqual(b?.threads.first?.id, id)
+
+        state.observe(first, scope: scope, muteDuringPlayback: true)
+        XCTAssertNil(state.banner)
+        let playerID = UUID()
+        state.setSurface(.movie(playerID), scope: scope)
+        state.observe(muted, scope: scope, muteDuringPlayback: true)
+        XCTAssertNil(state.banner)
+        state.setSurface(.browsing, scope: scope)
+        state.observe(muted, scope: scope, muteDuringPlayback: true)
+        XCTAssertNil(state.banner)
+
+        state.setSurface(.movie(playerID), scope: scope)
+        state.observe(movie, scope: scope, muteDuringPlayback: false)
+        XCTAssertEqual(state.banner?.message.preview, "Authorized 3")
+        XCTAssertEqual(state.banner?.surface, .movie(playerID))
+        let threadVisit = UUID()
+        state.openThread(id, visit: threadVisit, scope: scope)
+        XCTAssertNil(state.banner)
+        state.observe(open, scope: scope, muteDuringPlayback: false)
+        XCTAssertNil(state.banner)
+        state.closeThread(visit: threadVisit)
+        state.observe(open, scope: scope, muteDuringPlayback: false)
+        XCTAssertNil(state.banner)
+
+        state.activate(other)
+        state.observe(try snapshot(5), scope: scope, muteDuringPlayback: false)
+        XCTAssertNil(state.banner)
+        state.observe(try snapshot(5), scope: other, muteDuringPlayback: false)
+        XCTAssertNil(state.banner)
+        state.observe(try snapshot(6), scope: other, muteDuringPlayback: false)
+        XCTAssertEqual(state.banner?.message.preview, "Authorized 6")
+        state.activate(nil)
+        XCTAssertNil(state.banner)
+    }
+
+    #endif
+
     func testIncomingMessageAnnouncementsRequireFreshVisibleNewUnreadThreads() throws {
         let visible = String(repeating: "a", count: 32)
         let blocked = String(repeating: "b", count: 32)

@@ -1,7 +1,7 @@
 import Charts
 import SwiftUI
 
-struct AchievementProfileScope {
+struct AchievementProfileScope: Equatable {
     let session: ServerSession
     let revision: UUID
 

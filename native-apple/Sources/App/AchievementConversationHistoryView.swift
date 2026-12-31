@@ -300,6 +300,9 @@ struct AchievementConversationHistoryView: View {
             }
         }
         .navigationTitle("History")
+        #if os(iOS)
+        .modifier(AchievementOpenThreadScope(threadID: thread.id, profile: profileScope))
+        #endif
         .toolbar {
             if allowsHistory, state.canLoadEarlier, !blockRunning, !isBlockUnconfirmed {
                 ToolbarItem {

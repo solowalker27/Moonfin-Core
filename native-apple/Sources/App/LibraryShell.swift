@@ -80,6 +80,8 @@ struct MoonfinLibraryShell: View {
     #endif
     #if os(iOS)
     @Environment(DownloadLibrary.self) private var downloads
+    @Environment(\.foregroundAchievementMessages) private var foregroundAchievementMessages
+    @State private var foregroundMovieID: UUID?
     @State private var plexDownloadsAllowed = false
     @State private var guideRecordingsHandoff: GuideRecordingsHandoff?
     @State private var albumBrowsing: AlbumBrowsing?
@@ -257,7 +259,7 @@ struct MoonfinLibraryShell: View {
 
     var body: some View {
         #if os(iOS)
-        sessionSurface
+        achievementObservedSurface
             .environment(\.authorizesAutoDownload, authorizesAutoDownload)
             .onChange(of: followedEventSession, initial: true) { _, source in
                 followedEvents.configure(session: source, canCheck: canCheckDownloadEvents, perform: runFollowedEventCheck)
@@ -615,9 +617,8 @@ struct MoonfinLibraryShell: View {
             }
         }
         .preferredColorScheme(showingAlbum ? .dark : nil)
-        .fullScreenCover(item: browsingPlayback, onDismiss: playbackDismissed) { playback in
-            player(for: playback).id(playback.id)
-        }
+        .overlay(alignment: .top) { AchievementForegroundBannerLayer(surface: .browsing) }
+        .fullScreenCover(item: browsingPlayback, onDismiss: playbackDismissed, content: normalPlaybackCover)
         .fullScreenCover(item: presentedGuideRecordings, content: guideRecordingsScreen)
         .confirmationDialog("Playback Controls", isPresented: Binding(
             get: { inlineAlbumMenu != nil },
@@ -698,6 +699,43 @@ struct MoonfinLibraryShell: View {
     }
 
     #if os(iOS)
+    private var achievementObservedSurface: some View {
+        sessionSurface
+            .onChange(of: achievementMessageSurface, initial: true) { _, _ in updateAchievementMessageSurface() }
+            .onChange(of: foregroundAchievementMessages?.scope) { _, _ in updateAchievementMessageSurface() }
+    }
+
+    private func normalPlaybackCover(_ playback: PresentedPlayback) -> some View {
+        player(for: playback).id(playback.id)
+            .overlay(alignment: .top) {
+                if foregroundMovieID == playback.phonePresentationID {
+                    AchievementForegroundBannerLayer(surface: .movie(playback.phonePresentationID))
+                }
+            }
+            .onAppear {
+                guard let session, playback.request.isMovie, playback.request.matchesServerSession(session),
+                      playback.request.localURL == nil, playback.cinemaMode == nil,
+                      playback.syncPlay == nil, playback.watchParty == nil else { return }
+                foregroundMovieID = playback.phonePresentationID
+            }
+            .onDisappear {
+                if foregroundMovieID == playback.phonePresentationID { foregroundMovieID = nil }
+            }
+    }
+
+    private var achievementMessageSurface: AchievementForegroundMessages.Surface {
+        if let playback {
+            return foregroundMovieID == playback.phonePresentationID ? .movie(playback.phonePresentationID) : .covered
+        }
+        return .browsing
+    }
+
+    private func updateAchievementMessageSurface() {
+        guard let session, let foregroundAchievementMessages, let scope = foregroundAchievementMessages.scope,
+              scope.session == session, scope.allows(in: accounts) else { return }
+        foregroundAchievementMessages.setSurface(achievementMessageSurface, scope: scope)
+    }
+
     private func authorizesAlbumBrowsing(_ album: AlbumBrowsing) -> Bool {
         albumBrowsing === album && playback?.phonePresentationID == album.presentationID
             && session == album.owner && accounts.active == album.owner && accounts.activeProfileRevision == album.revision

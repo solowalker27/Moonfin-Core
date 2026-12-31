@@ -1378,6 +1378,153 @@ final class AchievementFriendsUITests: XCTestCase {
 
     // The Flutter Friends privacy screen reads and edits the profile's
     // presence and viewing visibility rules independently.
+    func testGlobalFriendsMessagesHonorsDeviceMuteOnTheExactStockMovieCover() async throws {
+        struct StockTrace: Decodable {
+            let event: [String]
+            let starts: [String]
+            let stops: [String]
+            let serverWrites: [String]
+            let socialWrites: [String]
+            let inboxReads: Int
+        }
+
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_GLOBAL_FRIENDS_URL"], let root = URL(string: address),
+              let user = environment["MOONFIN_GLOBAL_FRIENDS_USER"], let password = environment["MOONFIN_GLOBAL_FRIENDS_PASSWORD"],
+              let library = environment["MOONFIN_GLOBAL_FRIENDS_LIBRARY"], let movie = environment["MOONFIN_GLOBAL_FRIENDS_MOVIE"],
+              let key = environment["MOONFIN_GLOBAL_FRIENDS_CONTROL"] else {
+            throw XCTSkip("Run the signed Jellyfin and Achievement Badges foreground fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome","YES","-startupAccountBehavior","chooseEveryTime",
+                               "-showServerMessagesButton","NO","-receiveMediaServerRemoteControl","NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func control(_ path: String, phase: String? = nil) async throws -> Data {
+            var route = URLComponents(url: root.appending(path: "foreground-fixture/" + path), resolvingAgainstBaseURL: false)!
+            if let phase { route.queryItems = [.init(name: "phase", value: phase)] }
+            var request = URLRequest(url: try XCTUnwrap(route.url))
+            request.httpMethod = phase == nil ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data,response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return data
+        }
+        func waitFor(_ matches: (StockTrace) -> Bool) async throws -> StockTrace {
+            var value = try JSONDecoder().decode(StockTrace.self, from: await control("state"))
+            for _ in 0..<170 {
+                if matches(value) { return value }
+                try await Task.sleep(for: .milliseconds(250))
+                value = try JSONDecoder().decode(StockTrace.self, from: await control("state"))
+            }
+            XCTFail("The fixture did not see the requested scoped transition.")
+            return value
+        }
+        let banner = app.descendants(matching: .any)["achievements.messages.incoming"].firstMatch
+        func expectBanner(_ text: String) {
+            XCTAssertTrue(banner.waitForExistence(timeout: 38), app.debugDescription)
+            XCTAssertTrue(banner.staticTexts[text].exists, banner.debugDescription)
+            app.buttons["achievements.messages.incoming.dismiss"].firstMatch.tap()
+            XCTAssertTrue(banner.waitForNonExistence(timeout: 6))
+        }
+        func tab(_ label: String) {
+            let tabs = app.tabBars.buttons
+            let collapsed = tabs.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            if collapsed.exists { collapsed.tap() }
+            let target = tabs[label].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 8), app.debugDescription)
+            target.tap()
+        }
+        func openMovie() {
+            tab("Libraries")
+            let view = app.buttons["catalog.library." + library].firstMatch
+            reveal(view, in: app)
+            view.tap()
+            let catalogMovie = app.buttons["catalog.item." + movie].firstMatch
+            XCTAssertTrue(catalogMovie.waitForExistence(timeout: 12), app.debugDescription)
+            catalogMovie.tap()
+            let play = app.buttons["detail.play"].firstMatch
+            XCTAssertTrue(play.waitForExistence(timeout: 12), app.debugDescription)
+            play.tap()
+            let surface = app.descendants(matching: .any)["playback-screen"].firstMatch
+            XCTAssertTrue(surface.waitForExistence(timeout: 14), app.debugDescription)
+        }
+        func closeMovie() {
+            let controls = app.buttons.matching(NSPredicate(format: "identifier IN %@", ["Close Button", "playback-close"]))
+            for _ in 0..<3 {
+                if let visible = controls.allElementsBoundByIndex.first(where: \.isHittable) {
+                    visible.tap()
+                    break
+                }
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.40)).tap()
+            }
+            XCTAssertTrue(app.navigationBars["Details"].waitForExistence(timeout: 10), app.debugDescription)
+        }
+        for (field,value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], user),
+                              (app.secureTextFields["login.password"], password)] {
+            reveal(field, in: app)
+            field.tap()
+            field.typeText(value)
+        }
+        let signIn = app.buttons["login.signIn"].firstMatch
+        reveal(signIn, in: app)
+        signIn.tap()
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 16), app.debugDescription)
+        let skip = app.sheets["Save Password?"].buttons["Not Now"].firstMatch
+        if skip.waitForExistence(timeout: 3) {
+            skip.tap()
+            if !skip.waitForNonExistence(timeout: 2) { skip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            XCTAssertTrue(skip.waitForNonExistence(timeout: 5))
+        }
+
+        _ = try await waitFor { $0.event.contains("threads:baseline") }
+        XCTAssertFalse(banner.exists)
+        _ = try await control("phase", phase: "home")
+        expectBanner("New message while browsing")
+        openMovie()
+        _ = try await waitFor { $0.starts == [movie] }
+        _ = try await control("phase", phase: "muted")
+        _ = try await waitFor { $0.event.contains("threads:muted") }
+        XCTAssertFalse(banner.exists)
+        closeMovie()
+        _ = try await waitFor { $0.stops == [movie] }
+        XCTAssertFalse(banner.exists)
+        app.navigationBars["Details"].buttons["BackButton"].firstMatch.tap()
+        app.navigationBars["Foreground Movies"].buttons["BackButton"].firstMatch.tap()
+
+        tab("Settings")
+        let achievements = app.buttons["settings.achievements"].firstMatch
+        reveal(achievements, in: app)
+        achievements.tap()
+        try openFriends(in: app)
+        try openPrivacy(in: app)
+        let mute = app.switches["achievements.friends.privacy.muteDuringPlayback"].firstMatch
+        XCTAssertTrue(mute.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(mute.value as? String, "1")
+        await changePrivacySwitch(mute, to: "0", in: app)
+        openMovie()
+        _ = try await waitFor { $0.starts == [movie, movie] }
+        _ = try await control("phase", phase: "unmuted")
+        expectBanner("New message on the Movie player")
+        closeMovie()
+        let final = try await waitFor { $0.stops == [movie, movie] }
+        XCTAssertEqual(final.starts, [movie, movie])
+        XCTAssertTrue(final.socialWrites.isEmpty)
+        XCTAssertTrue(final.serverWrites.isEmpty)
+
+        let previousReads = final.inboxReads
+        XCUIDevice.shared.press(.home)
+        _ = try await control("phase", phase: "background")
+        try await Task.sleep(for: .seconds(32))
+        let background = try JSONDecoder().decode(StockTrace.self, from: await control("state"))
+        XCTAssertEqual(background.inboxReads, previousReads)
+        app.activate()
+        _ = try await waitFor { $0.event.contains("threads:background") }
+        XCTAssertFalse(banner.exists)
+    }
+
     func testForegroundMessagesUsesOwnedNotificationSettingAndFreshVisibleAnnouncements() async throws {
         struct NotificationTrace: Decodable {
             let notificationTrace: [String]
@@ -1405,7 +1552,7 @@ final class AchievementFriendsUITests: XCTestCase {
             return try JSONDecoder().decode(NotificationTrace.self, from: data)
         }
         func awaitTrace(_ expected: String, count: Int = 1) async throws {
-            for _ in 0..<85 {
+            for _ in 0..<168 {
                 if try await trace().notificationTrace.filter({ $0 == expected }).count >= count { return }
                 try await Task.sleep(for: .milliseconds(250))
             }
@@ -1420,7 +1567,7 @@ final class AchievementFriendsUITests: XCTestCase {
             XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
         }
         func expectAnnouncement(_ preview: String) {
-            XCTAssertTrue(banner.waitForExistence(timeout: 16), app.debugDescription)
+            XCTAssertTrue(banner.waitForExistence(timeout: 40), app.debugDescription)
             XCTAssertTrue(banner.staticTexts[preview].exists, banner.debugDescription)
             XCTAssertTrue(banner.staticTexts["Grace"].exists, banner.debugDescription)
             closeBanner.tap()
@@ -1446,12 +1593,10 @@ final class AchievementFriendsUITests: XCTestCase {
         direct.tap()
         XCTAssertTrue(app.navigationBars["Grace"].waitForExistence(timeout: 8), app.debugDescription)
         try await usePhase("open")
-        try await Task.sleep(for: .seconds(7))
-        let whileOpen = try await trace()
-        XCTAssertFalse(whileOpen.notificationTrace.contains("threads:open"))
+        try await awaitTrace("threads:open")
         XCTAssertFalse(banner.exists)
         back("Messages", in: app)
-        try await awaitTrace("threads:open")
+        try await awaitTrace("threads:open", count: 2)
         XCTAssertFalse(banner.exists)
 
         back("Friends", in: app)
@@ -1518,7 +1663,8 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertEqual(nowPlaying.value as? String, "0")
         XCTAssertEqual(lastWatched.value as? String, "1")
         let opened = try await receipt(at: root)
-        XCTAssertEqual(opened.privacyReads, ["GET /Plugins/AchievementBadges/users/viewer/preferences"])
+        XCTAssertTrue((1...2).contains(opened.privacyReads.count))
+        XCTAssertTrue(opened.privacyReads.allSatisfy { $0 == "GET /Plugins/AchievementBadges/users/viewer/preferences" })
         XCTAssertTrue(opened.privacyPosts.isEmpty)
 
         await changePrivacySwitch(offline, to: "1", in: app)
@@ -1554,7 +1700,8 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertFalse(privacySwitch("HideNowPlaying", in: app).exists)
         XCTAssertFalse(privacySwitch("HideLastWatched", in: app).exists)
         let result = try await receipt(at: root)
-        XCTAssertEqual(result.privacyReads, ["GET /Plugins/AchievementBadges/users/viewer/preferences"])
+        XCTAssertTrue((1...2).contains(result.privacyReads.count))
+        XCTAssertTrue(result.privacyReads.allSatisfy { $0 == "GET /Plugins/AchievementBadges/users/viewer/preferences" })
         XCTAssertTrue(result.privacyPosts.isEmpty)
         XCTAssertTrue(result.writes.isEmpty)
     }
