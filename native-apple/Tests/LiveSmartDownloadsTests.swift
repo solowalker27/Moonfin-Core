@@ -6,6 +6,35 @@ import XCTest
 
 final class LiveSmartDownloadsTests: XCTestCase {
     @MainActor
+    func testSeedStockEpisodeBatchViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_EPISODE_BATCH_"
+        guard let origin = environment[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let owner = environment[prefix + "OWNER"], let peer = environment[prefix + "PEER"] else {
+            throw XCTSkip("Seed only the disposable Jellyfin Series and Season download fixture.")
+        }
+        continueAfterFailure = false
+        let defaults = UserDefaults.standard
+        let accounts = Accounts(demo: false, defaults: defaults)
+        var sessions: [ServerSession] = []
+        for (role, expected) in [("OWNER", owner), ("PEER", peer)] {
+            let name = try XCTUnwrap(environment[prefix + role + "_NAME"])
+            let password = try XCTUnwrap(environment[prefix + role + "_PASSWORD"])
+            let session = try await MediaServer.signIn(baseURL: origin, kind: .jellyfin, username: name,
+                                                       password: password, deviceID: accounts.deviceID)
+            XCTAssertEqual(session.userID, expected)
+            XCTAssertEqual(session.userName, name)
+            sessions.append(session)
+        }
+        XCTAssertNotEqual(sessions[0].accountID, sessions[1].accountID)
+        try AccountKeychain().save(sessions)
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(AccountStartupBehavior.lastUsed.rawValue, forKey: "startupAccountBehavior")
+        defaults.set(sessions[0].accountID, forKey: "activeAccount")
+    }
+
+    @MainActor
     func testSeedStockSavedShowsWithPlayableOriginals() async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_SAVED_SHOW_URL"],

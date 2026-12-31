@@ -77,6 +77,8 @@ struct MediaDetailView: View {
     #if os(iOS)
     @State private var visiblePlaylistVisit: UUID?
     @State private var visibleOriginalVisit: UUID?
+    @State private var episodeDownloadVisit: UUID?
+    @State private var episodeDownloadPresentation: EpisodeDownloadPresentation?
     @State private var approvedPlaylistMove: PlaylistMovePreview?
     @State private var verifiedPlaylistBrowse: PlaylistBrowseSnapshot?
     @State private var checkedPlaylistBrowse: PlaylistMovePreview?
@@ -896,6 +898,17 @@ struct MediaDetailView: View {
             if item.type == "Movie" || item.type == "Episode", playDownloadedOriginal != nil { visibleOriginalVisit = UUID() }
         }
         .onDisappear { visibleOriginalVisit = nil }
+        .onAppear {
+            if item.type == "Series" || item.type == "Season" { episodeDownloadVisit = UUID() }
+        }
+        .onDisappear {
+            episodeDownloadVisit = nil
+            episodeDownloadPresentation = nil
+        }
+        .onChange(of: episodeDownloadContext) {
+            if episodeDownloadPresentation != episodeDownloadContext { episodeDownloadPresentation = nil }
+        }
+        .sheet(item: $episodeDownloadPresentation, content: episodeDownloadSheet)
         .task(id: playlistMovePreview) { await refreshPlaylistBrowse() }
         .sheet(item: $playlistBrowsePanel) { panel in
             if let snapshot = currentPlaylistBrowse {
@@ -991,6 +1004,36 @@ struct MediaDetailView: View {
             && !accounts.kidsMode.isEnabled && artworkSession == selection.session
             && current.id == selection.itemID && current.type == selection.itemType
     }
+
+    #if os(iOS)
+    private struct EpisodeDownloadPresentation: Equatable, Identifiable {
+        let id: UUID
+        let target: JellyfinEpisodeDownloadTarget
+        let owner: ServerSession
+        let profileRevision: UUID
+    }
+
+    private var episodeDownloadContext: EpisodeDownloadPresentation? {
+        guard UIDevice.current.userInterfaceIdiom == .phone, quickLookActions == nil, download != nil,
+              kidsModePolicy.allows(.download), kidsModePolicy.allows(current), current.id == item.id,
+              let owner = catalog.server?.session, owner.kind == .jellyfin, let accounts, accounts.active == owner,
+              let visit = episodeDownloadVisit, let target = JellyfinEpisodeDownloadTarget(title: current) else { return nil }
+        return EpisodeDownloadPresentation(id: visit, target: target, owner: owner, profileRevision: accounts.activeProfileRevision)
+    }
+
+    private func episodeDownloadSheet(_ presentation: EpisodeDownloadPresentation) -> some View {
+        JellyfinEpisodeDownloadSheet(client: JellyfinEpisodeDownloadBatchClient(server: MediaServer(session: presentation.owner)),
+                                     target: presentation.target, isCurrent: {
+                                         episodeDownloadPresentation == presentation && episodeDownloadContext == presentation
+                                     }, enqueue: { episodes, quality in
+                                         guard episodeDownloadPresentation == presentation, episodeDownloadContext == presentation,
+                                               let download else { return }
+                                         for episode in episodes where kidsModePolicy.allows(episode) {
+                                             download(episode, quality)
+                                         }
+                                     })
+    }
+    #endif
 
     private func downloadSelected(_ quality: OfflineDownloadQuality) {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(current) else { return }
@@ -2603,6 +2646,19 @@ struct MediaDetailView: View {
            TitlePersonalRating.supports(item: current, kind: session.kind, kidsMode: kidsModePolicy.enabled) {
             PersonalRatingButton(catalog: catalog, item: current, session: session)
         }
+        #if os(iOS)
+        if let presentation = episodeDownloadContext {
+            Button {
+                episodeDownloadPresentation = presentation
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+                    .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityLabel("Download")
+            .accessibilityIdentifier("detail.episode-downloads.open")
+        }
+        #endif
         if kidsModePolicy.allows(.download), download != nil, current.isPlayable || current.type == "Book" {
             Button {
                 if OfflineDownloadQuality.canTranscode(kind: catalog.server?.session.kind, type: current.type) {
@@ -4060,6 +4116,110 @@ private struct MediaDetailLayout: View {
         }
     }
 }
+
+#if os(iOS)
+private struct JellyfinEpisodeDownloadSheet: View {
+    let client: JellyfinEpisodeDownloadBatchClient
+    let target: JellyfinEpisodeDownloadTarget
+    let isCurrent: @MainActor () -> Bool
+    let enqueue: @MainActor ([MediaItem], OfflineDownloadQuality) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var batch: JellyfinEpisodeDownloadBatch?
+    @State private var scope: JellyfinEpisodeDownloadBatch.Scope?
+    @State private var requestedQuality: OfflineDownloadQuality?
+    @State private var failure = false
+    @State private var attempt = 0
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if failure {
+                    ContentUnavailableView("Could not load items to download", systemImage: "arrow.down.circle")
+                        .accessibilityIdentifier("detail.episode-downloads.error")
+                    Button("Retry") {
+                        requestedQuality = nil
+                        scope = nil
+                        batch = nil
+                        failure = false
+                        attempt += 1
+                    }
+                } else if let batch, let scope {
+                    ForEach(batch.qualities(for: scope)) { quality in
+                        Button {
+                            requestedQuality = quality
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(quality.title)
+                                if let bytes = batch.estimatedSize(for: scope, quality: quality) {
+                                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                        .font(.subheadline).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        .accessibilityIdentifier("detail.episode-downloads.quality." + quality.rawValue)
+                        .disabled(requestedQuality != nil)
+                    }
+                    if requestedQuality != nil { ProgressView("Loading items...") }
+                } else if let batch {
+                    ForEach(JellyfinEpisodeDownloadBatch.Scope.allCases) { choice in
+                        let count = batch.entries(for: choice).count
+                        Button {
+                            scope = choice
+                        } label: {
+                            VStack(alignment: .leading) {
+                                Text(choice.title)
+                                Text(DownloadCatalog.Series.episodeCountLabel(count))
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }
+                        .accessibilityValue(Text(String(count)))
+                        .accessibilityIdentifier("detail.episode-downloads.scope." + choice.rawValue)
+                        .disabled(count == 0)
+                    }
+                } else {
+                    ProgressView("Loading items...")
+                }
+            }
+            .navigationTitle(scope == nil ? Text("What to download") : Text("Download Quality"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                        .accessibilityIdentifier("detail.episode-downloads.cancel")
+                }
+            }
+        }
+        .task(id: attempt) {
+            do {
+                let loaded = try await client.load(target)
+                guard !Task.isCancelled, isCurrent() else { return }
+                batch = loaded
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                failure = true
+            }
+        }
+        .task(id: requestedQuality) {
+            guard let quality = requestedQuality, let batch, let scope, isCurrent() else { return }
+            do {
+                let verified = try await client.load(target)
+                let entries = verified.entries(for: scope)
+                guard !Task.isCancelled, isCurrent() else { return }
+                guard entries.map(\.identity) == batch.entries(for: scope).map(\.identity),
+                      verified.qualities(for: scope).contains(quality) else {
+                    failure = true
+                    return
+                }
+                enqueue(entries.map(\.item), quality)
+                dismiss()
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                failure = true
+            }
+        }
+    }
+}
+#endif
 
 private struct MediaDetailStackedScroll: View {
     let header: AnyView

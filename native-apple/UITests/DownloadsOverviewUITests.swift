@@ -1153,6 +1153,180 @@ final class DownloadsOverviewUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinDownloadsTheExactSeriesAndSeasonBatch() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_EPISODE_BATCH_"
+        guard let origin = environment[prefix + "URL"].flatMap(URL.init(string:)), origin.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let profile = environment[prefix + "OWNER_NAME"] else {
+            throw XCTSkip("Run the signed stock iPhone Series and Season download fixture.")
+        }
+        continueAfterFailure = false
+        executionTimeAllowance = 360
+
+        struct Receipt: Decodable {
+            struct Scope: Decodable {
+                let series: String
+                let title: String
+                let season: String
+                let all: [String]
+                let seasonItems: [String]
+                let unwatched: [String]
+                let mobile: String
+                let excluded: String
+            }
+            struct Transfer: Decodable {
+                let item: String
+                let source: String?
+                let route: String
+                let status: Int
+                let authorized: Bool
+                let width: String?
+            }
+            struct Page: Decodable {
+                let series: String
+                let start: Int
+                let season: String?
+                let authorized: Bool
+                let owner: Bool
+            }
+            struct Saved: Decodable {
+                let item: String
+                let source: String?
+                let quality: String?
+            }
+            let contract: Scope
+            let transfers: [Transfer]
+            let pages: [Page]
+            let saved: [Saved]
+            let deniedPolicyReads: Int
+        }
+
+        func stock(_ action: String? = nil) async throws -> Receipt {
+            let path = "fixture/episode-batch" + (action.map { "/" + $0 } ?? "")
+            var request = URLRequest(url: origin.appending(path: path))
+            request.httpMethod = action == nil ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForStock(_ message: String, after predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(75)
+            var receipt = try await stock()
+            while !predicate(receipt), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(250))
+                receipt = try await stock()
+            }
+            XCTAssertTrue(predicate(receipt), message)
+            return receipt
+        }
+
+        let scope = try await stock().contract
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0",
+                               "-detailStyleDefault", "classic"]
+        app.launch()
+        defer { app.terminate() }
+        let home = app.navigationBars["Home"]
+        if !home.waitForExistence(timeout: 4) {
+            let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", profile + ",")).firstMatch
+            tap(row, in: app)
+        }
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        selectTab("Settings", in: app)
+        let reporting = app.switches["settings.downloads.reportActivity"].firstMatch
+        if !reporting.exists {
+            let downloadsSettings = app.buttons["settings.downloads"].firstMatch
+            for _ in 0..<9 where !downloadsSettings.isHittable { app.swipeUp() }
+            tap(downloadsSettings, in: app)
+        }
+        XCTAssertTrue(reporting.waitForExistence(timeout: 8), app.debugDescription)
+        if reporting.value as? String != "0" {
+            let control = reporting.switches.firstMatch
+            if control.exists { tap(control, in: app) }
+            else { reporting.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        }
+        XCTAssertEqual(reporting.value as? String, "0", app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        let entry = search.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
+        entry.tap()
+        if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { entry.tap() }
+        search.typeText(scope.title)
+        tap(app.buttons["catalog.item." + scope.series].firstMatch, in: app)
+        let full = app.buttons["detail.quickLook.fullDetails"].firstMatch
+        if full.waitForExistence(timeout: 2), full.isHittable { tap(full, in: app) }
+
+        let action = app.buttons["detail.episode-downloads.open"].firstMatch
+        let all = app.buttons["detail.episode-downloads.scope.all"].firstMatch
+        let unwatched = app.buttons["detail.episode-downloads.scope.unwatched"].firstMatch
+        let original = app.buttons["detail.episode-downloads.quality.original"].firstMatch
+        let mobile = app.buttons["detail.episode-downloads.quality.mobile360p"].firstMatch
+        let cancel = app.buttons["detail.episode-downloads.cancel"].firstMatch
+        let failure = app.descendants(matching: .any)["detail.episode-downloads.error"].firstMatch
+
+        func chooseScope(_ selection: XCUIElement, allCount: Int, unwatchedCount: Int) {
+            for _ in 0..<7 where !action.isHittable { app.swipeDown() }
+            tap(action, in: app)
+            XCTAssertTrue(all.waitForExistence(timeout: 15), app.debugDescription)
+            XCTAssertEqual(all.value as? String, String(allCount))
+            XCTAssertEqual(unwatched.value as? String, String(unwatchedCount))
+            tap(selection, in: app)
+            XCTAssertTrue(original.waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        chooseScope(unwatched, allCount: scope.all.count, unwatchedCount: scope.unwatched.count)
+        tap(cancel, in: app)
+        let canceled = try await stock()
+        XCTAssertTrue(canceled.transfers.isEmpty && canceled.saved.isEmpty)
+
+        chooseScope(all, allCount: scope.all.count, unwatchedCount: scope.unwatched.count)
+        _ = try await stock("deny")
+        tap(original, in: app)
+        XCTAssertTrue(failure.waitForExistence(timeout: 10), app.debugDescription)
+        let refused = try await stock()
+        XCTAssertGreaterThan(refused.deniedPolicyReads, 0)
+        XCTAssertTrue(refused.transfers.isEmpty && refused.saved.isEmpty)
+        tap(cancel, in: app)
+        _ = try await stock("allow")
+
+        let season = app.buttons["catalog.item." + scope.season].firstMatch
+        for _ in 0..<9 where !season.isHittable { app.swipeUp() }
+        tap(season, in: app)
+        chooseScope(unwatched, allCount: scope.seasonItems.count, unwatchedCount: 1)
+        tap(mobile, in: app)
+        let converted = try await waitForStock("The exact unwatched episode of the selected Season must be saved.") { receipt in
+            receipt.saved.count == 1 && receipt.saved.first?.item == scope.mobile
+        }
+        XCTAssertEqual(converted.saved.first?.quality, "mobile360p")
+        XCTAssertEqual(converted.saved.first?.source, scope.mobile)
+        XCTAssertEqual(converted.transfers.map(\.item), [scope.mobile])
+        XCTAssertEqual(converted.transfers.first?.route, "stream.mp4")
+        XCTAssertEqual(converted.transfers.first?.width, "640")
+
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+        chooseScope(all, allCount: scope.all.count, unwatchedCount: scope.unwatched.count)
+        tap(original, in: app)
+        let complete = try await waitForStock("The Series should finish every remaining exact Original.") { receipt in
+            Set(receipt.saved.map(\.item)) == Set(scope.all)
+        }
+        XCTAssertEqual(complete.transfers.count, scope.all.count, "The already saved Mobile episode is not transferred again.")
+        XCTAssertEqual(Set(complete.transfers.map(\.item)), Set(scope.all))
+        XCTAssertFalse(complete.saved.contains { $0.item == scope.excluded })
+        XCTAssertTrue(complete.transfers.allSatisfy { $0.item == $0.source && $0.authorized && [200, 206].contains($0.status) })
+        XCTAssertTrue(complete.saved.allSatisfy { $0.item == $0.source && $0.quality == ($0.item == scope.mobile ? "mobile360p" : "original") })
+        XCTAssertTrue(complete.pages.contains { $0.series == scope.series && $0.season == scope.season && $0.start > 0 && $0.owner && $0.authorized })
+        XCTAssertTrue(complete.pages.contains { $0.series == scope.series && $0.season == nil && $0.start > 0 && $0.owner && $0.authorized })
+        selectTab("Downloads", in: app)
+        XCTAssertTrue(app.buttons["downloads.series." + scope.series].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+    }
+
+    @MainActor
     private func openStockSavedShows(at address: String) throws -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment
         let app = XCUIApplication()
