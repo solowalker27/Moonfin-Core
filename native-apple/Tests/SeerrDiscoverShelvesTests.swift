@@ -322,6 +322,54 @@ final class SeerrDiscoverCategoryTests: XCTestCase {
         }
     }
 
+    func testAnchoredGenreBrowseKeepsIdentityAndOnlyDropsTypeSpecificOptions() throws {
+        let anchor = try XCTUnwrap(SeerrGenreBrowseAnchor(kind: .movie, id: 18))
+        XCTAssertNil(SeerrGenreBrowseAnchor(kind: .movie, id: 0))
+        XCTAssertTrue(anchor.supports(.movie, genres: []))
+        XCTAssertFalse(anchor.supports(.tv, genres: [.init(id: 10759, name: "Action & Adventure", backdrops: nil)]))
+        XCTAssertTrue(anchor.supports(.tv, genres: [.init(id: 18, name: "Drama", backdrops: nil)]))
+        XCTAssertFalse(anchor.supports(.tv, genres: [.init(id: 18, name: " ", backdrops: nil), .init(id: 28, name: "Drama", backdrops: nil)]))
+
+        var options = SeerrBrowseOptions()
+        options.sort = .releaseDate
+        options.ascending = true
+        options.genreIDs = [28, 18, 0]
+        options.language = "fr"
+        options.minimumVotes = 100
+        options.runtime = .underHalfHour
+        options.releaseWindow = .twenties
+        options.tvStatuses = [.ended]
+        let client = try makeAccess(userID: 31).client
+        let movie = try client.request(.browse(kind: .movie, options: anchor.applying(to: options), page: 3))
+        let seriesOptions = options.changingMediaKind(to: .tv)
+        let series = try client.request(.browse(kind: .tv, options: anchor.applying(to: seriesOptions), page: 2))
+        let resetOptions = seriesOptions.clearingFilters()
+        let reset = try client.request(.browse(kind: .tv, options: anchor.applying(to: resetOptions), page: 1))
+        func query(_ request: URLRequest) throws -> [String: String] {
+            let url = try XCTUnwrap(request.url)
+            let parameters = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
+            return Dictionary(uniqueKeysWithValues: parameters.map { ($0.name, $0.value ?? "") })
+        }
+        XCTAssertEqual(movie.url?.path, "/media/Moonfin/Seerr/Api/discover/movies")
+        XCTAssertEqual(try query(movie), ["page": "3", "sortBy": "primary_release_date.asc", "genre": "18,28",
+                                         "language": "fr", "voteCountGte": "100", "withRuntimeLte": "30",
+                                         "primaryReleaseDateGte": "2020-01-01"])
+        XCTAssertEqual(series.url?.path, "/media/Moonfin/Seerr/Api/discover/tv")
+        XCTAssertEqual(try query(series), ["page": "2", "sortBy": "first_air_date.asc", "genre": "18",
+                                          "language": "fr", "voteCountGte": "100", "withRuntimeLte": "30",
+                                          "firstAirDateGte": "2020-01-01"])
+        XCTAssertEqual(try query(reset), ["page": "1", "sortBy": "first_air_date.asc", "genre": "18"])
+        XCTAssertTrue(seriesOptions.tvStatuses.isEmpty)
+        XCTAssertTrue(seriesOptions.genreIDs.isEmpty)
+        options.sort = .revenue
+        XCTAssertEqual(options.changingMediaKind(to: .tv).sort, .popularity)
+        XCTAssertNil(options.changingMediaKind(to: .tv).ascending)
+        for request in [movie, series, reset] {
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("fixture-token") == true)
+        }
+    }
+
     func testGenreTilesPreserveUniqueOrderAndOnlyUseSafeProviderArtwork() throws {
         let data = Data("""
             [{"id":28,"name":"Fixture Action","backdrops":["https://elsewhere.test/a.png","/first.jpg"]},

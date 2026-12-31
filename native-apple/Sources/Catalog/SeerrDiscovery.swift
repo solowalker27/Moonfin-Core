@@ -109,6 +109,24 @@ struct SeerrBrowseOptions: Hashable, Sendable {
     var tvStatuses: Set<TVStatus> = []
     var language = ""
 
+    func clearingFilters() -> Self {
+        var cleared = Self()
+        cleared.sort = sort
+        cleared.ascending = ascending
+        return cleared
+    }
+
+    func changingMediaKind(to kind: SeerrKind) -> Self {
+        var updated = self
+        updated.genreIDs = []
+        updated.tvStatuses = []
+        if kind == .tv, sort == .revenue {
+            updated.sort = .popularity
+            updated.ascending = nil
+        }
+        return updated
+    }
+
     func query(kind: SeerrKind, page: Int) -> [URLQueryItem] {
         let field = sort.field(for: kind)
         let direction = (ascending ?? sort.defaultsToAscending) ? "asc" : "desc"
@@ -137,6 +155,30 @@ struct SeerrBrowseOptions: Hashable, Sendable {
             list.append(URLQueryItem(name: dateField + "Lte", value: "\(through)-12-31"))
         }
         return list
+    }
+}
+
+struct SeerrGenreBrowseAnchor: Hashable, Sendable {
+    let kind: SeerrKind
+    let id: Int
+
+    init?(kind: SeerrKind, id: Int) {
+        guard id > 0 else { return nil }
+        self.kind = kind
+        self.id = id
+    }
+
+    func supports(_ kind: SeerrKind, genres: [SeerrDiscoveryGenre]) -> Bool {
+        kind == self.kind || genres.contains {
+            $0.id == id && !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+    }
+
+    func applying(to options: SeerrBrowseOptions) -> SeerrBrowseOptions {
+        var scoped = options
+        scoped.genreIDs = Set(options.genreIDs.filter { $0 > 0 })
+        scoped.genreIDs.insert(id)
+        return scoped
     }
 }
 

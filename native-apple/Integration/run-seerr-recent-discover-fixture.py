@@ -78,6 +78,10 @@ class Fixture(BaseHTTPRequestHandler):
     shortcuts = False
     browse_result_filters = False
     owned_issue_status = False
+    genre_browse = False
+    genre_held = Event()
+    genre_released = Event()
+    genre_finished = Event()
     issues = {
         81: issue(81, "viewer", 1, "movie", "Exact Film Issue", "Originally reported picture judder."),
         82: issue(82, "reviewer", 1, "tv", "Another Viewer's Issue", "Another viewer's report."),
@@ -166,7 +170,11 @@ class Fixture(BaseHTTPRequestHandler):
                 with self.state_lock:
                     self.respond({"reads": self.reads, "mutations": self.mutations, "unauthorized": self.unauthorized,
                                   "held": self.watchlist_held.is_set(), "managedHeld": self.managed_page_held.is_set(),
-                                  "managedFinished": self.managed_page_finished.is_set()})
+                                  "managedFinished": self.managed_page_finished.is_set(),
+                                  "genreHeld": self.genre_held.is_set(), "genreFinished": self.genre_finished.is_set()})
+            elif self.genre_browse and choice == "release-genre":
+                self.genre_released.set()
+                self.respond({"released": True})
             elif choice == "hold":
                 self.hold_watchlist.set()
                 self.respond({"holding": True})
@@ -191,7 +199,7 @@ class Fixture(BaseHTTPRequestHandler):
         auth = self.headers.get("Authorization", "")
         username = next((name for name in USERS if f'Token="fixture-{name}"' in auth), None)
         if username is None:
-            if (self.category_shelves or self.inline_managed_shelves) and path.startswith(ROOT + "/"):
+            if (self.category_shelves or self.inline_managed_shelves or self.genre_browse) and path.startswith(ROOT + "/"):
                 with self.state_lock:
                     self.unauthorized.append(path.removeprefix(ROOT))
             self.respond({}, 401)
@@ -243,6 +251,16 @@ class Fixture(BaseHTTPRequestHandler):
             self.managed_page(username, path.removeprefix(ROOT), parse_qs(url.query))
         elif self.inline_managed_shelves and path == ROOT + "/movie/965":
             self.respond({"id": 965, "title": "Exact Inline Managed Film Details"})
+        elif self.genre_browse and path.removeprefix(ROOT) in ("/discover/genreslider/movie", "/genres/movie"):
+            self.respond([{"id": 18, "name": "Drama"}, {"id": 28, "name": "Action"}])
+        elif self.genre_browse and path.removeprefix(ROOT) in ("/discover/genreslider/tv", "/genres/tv"):
+            self.respond([{"id": 18, "name": "Drama"}, {"id": 10759, "name": "Action & Adventure"}])
+        elif self.genre_browse and path == ROOT + "/languages":
+            self.respond([{"iso_639_1": "en", "name": "English"}])
+        elif self.genre_browse and path in (ROOT + "/discover/movies", ROOT + "/discover/tv"):
+            self.genre_page(path.removeprefix(ROOT), parse_qs(url.query))
+        elif self.genre_browse and path == ROOT + "/tv/9811":
+            self.respond({"id": 9811, "name": "Exact Anchored Series Details"})
         elif self.inline_managed_shelves and path.removeprefix(ROOT) in CATEGORY_GENRES:
             self.respond([])
         elif self.category_shelves and path.removeprefix(ROOT) in CATEGORY_GENRES:
@@ -377,6 +395,47 @@ class Fixture(BaseHTTPRequestHandler):
                     item["status"] = 2
                 self.issue_events.append({"method": "GET", "id": item_id, "viewer": True, "status": item["status"]})
                 self.respond(item)
+
+    def genre_page(self, path, query):
+        if query == {"page": ["1"]}:
+            self.respond({"page": 1, "totalPages": 1, "results": []})
+            return
+        options = tuple((query.get(key) or [""])[0] for key in ("page", "sortBy", "genre"))
+        if set(query) != {"page", "sortBy", "genre"}:
+            self.respond({}, 422)
+            return
+        movie = path == "/discover/movies"
+        entries = {
+            (True, "1", "popularity.desc", "18"): (1, [{"id": 9800, "title": "Anchored Drama Film"}]),
+            (True, "1", "vote_average.desc", "18,28"): (2, [{"id": 9802, "title": "Ranked Drama Action Film"}]),
+            (True, "2", "vote_average.desc", "18,28"): (2, [{"id": 9801, "title": "Late Former Movie Page"}]),
+            (True, "1", "popularity.desc", "28"): (1, [{"id": 9820, "title": "Anchored Action Film"}]),
+            (False, "1", "vote_average.desc", "18"): (2, [{"id": 9810, "name": "Anchored Drama Series"}]),
+            (False, "2", "vote_average.desc", "18"): (2, [
+                {"id": 9810, "name": "Duplicate Drama Series"},
+                {"id": 9811, "name": "Second Drama Series"},
+                {"id": 9813, "name": "Blocked Drama Series", "mediaInfo": {"status": 6}},
+                {"id": 9814, "title": "Wrong Kind Drama", "mediaType": "movie"},
+            ]),
+            (False, "1", "vote_average.desc", "18,10759"): (1, [{"id": 9812, "name": "Ranked Drama Adventure Series"}]),
+        }
+        entry = entries.get((movie, *options))
+        if not entry:
+            self.respond({}, 422)
+            return
+        held = movie and options == ("2", "vote_average.desc", "18,28")
+        if held:
+            self.genre_held.set()
+            self.genre_released.wait(timeout=90)
+        pages, results = entry
+        try:
+            self.respond({"page": int(options[0]), "totalPages": pages, "results": results})
+        except (BrokenPipeError, ConnectionResetError):
+            if not held:
+                raise
+        finally:
+            if held:
+                self.genre_finished.set()
 
     def category_page(self, path, query):
         for (route, parameter, value), (identifier, label, name_key, kind) in CATEGORY_FILTERS.items():
@@ -525,6 +584,7 @@ if __name__ == "__main__":
     parser.add_argument("--owned-issue-status", action="store_true")
     parser.add_argument("--popular-upcoming-shelves", action="store_true")
     parser.add_argument("--category-shelves", action="store_true")
+    parser.add_argument("--genre-browse", action="store_true")
     parser.add_argument("--inline-managed-shelves", action="store_true")
     parser.add_argument("--inline-managed-continuation", action="store_true")
     parser.add_argument("--managed-rail-retry", action="store_true")
@@ -534,12 +594,14 @@ if __name__ == "__main__":
     Fixture.inline_managed_continuation = args.inline_managed_continuation
     Fixture.managed_rail_retry = args.managed_rail_retry
     Fixture.discover_shelves = (args.discover_shelves or args.popular_upcoming_shelves or args.category_shelves
-                                or args.inline_managed_shelves or args.discover_shortcuts or args.browse_result_filters)
+                                or args.inline_managed_shelves or args.discover_shortcuts or args.browse_result_filters
+                                or args.genre_browse)
     Fixture.shortcuts = args.discover_shortcuts or args.browse_result_filters
     Fixture.browse_result_filters = args.browse_result_filters
     Fixture.owned_issue_status = args.owned_issue_status
     Fixture.expanded_shelves = args.popular_upcoming_shelves or args.category_shelves or args.inline_managed_shelves
     Fixture.category_shelves = args.category_shelves
+    Fixture.genre_browse = args.genre_browse
     Fixture.inline_managed_shelves = args.inline_managed_shelves
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
         print(f"MOONFIN_SEERR_RECENT_DISCOVER_FIXTURE_URL=http://127.0.0.1:{server.server_address[1]}", flush=True)

@@ -553,11 +553,18 @@ private struct SeerrDiscoverCategoryShelfPreview: View {
     private func categoryLink(_ category: SeerrDiscoverCategory) -> some View {
         NavigationLink {
             let navigation = SeerrTitleNavigation(client: access.client, user: access.user, watchlist: watchlist)
-            SeerrPagedTitlesView(title: category.name, navigation: navigation, kind: category.filter.mediaKind,
-                                 moreIdentifier: "seerr.category.more",
-                                 isCurrent: { access.isCurrent(accountIsCurrent) }) { page in
-                .categoryBrowse(category.filter, page: page)
+            #if os(iOS)
+            if UIDevice.current.userInterfaceIdiom == .phone, access.client.server.session.kind == .jellyfin,
+               case .genre(let kind, let id) = category.filter, let anchor = SeerrGenreBrowseAnchor(kind: kind, id: id) {
+                SeerrFilteredBrowseView(title: category.name, kind: kind,
+                                        navigation: navigation, genreAnchor: anchor,
+                                        isCurrent: { access.isCurrent(accountIsCurrent) })
+            } else {
+                fixedCategoryBrowse(category, navigation: navigation)
             }
+            #else
+            fixedCategoryBrowse(category, navigation: navigation)
+            #endif
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 AsyncImage(url: category.artwork) { phase in
@@ -582,6 +589,14 @@ private struct SeerrDiscoverCategoryShelfPreview: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("\(identifier).\(category.id)")
+    }
+
+    private func fixedCategoryBrowse(_ category: SeerrDiscoverCategory, navigation: SeerrTitleNavigation) -> some View {
+        SeerrPagedTitlesView(title: category.name, navigation: navigation, kind: category.filter.mediaKind,
+                             moreIdentifier: "seerr.category.more",
+                             isCurrent: { access.isCurrent(accountIsCurrent) }) { page in
+            .categoryBrowse(category.filter, page: page)
+        }
     }
 }
 

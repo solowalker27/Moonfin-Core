@@ -624,6 +624,116 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
     }
 
     @MainActor
+    func testDiscoverGenreFiltersRetainTheExactProviderAnchorAcrossTypesResetAndBack() async throws {
+        guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_GENRE_BROWSE_FIXTURE"] == "1" else {
+            throw XCTSkip("Run with the authenticated typed Seerr Genre Browse fixture.")
+        }
+        let fixture = try discoverShelvesFixture()
+        let app = try openDiscover(username: "viewer")
+        choose("Shelves", in: app)
+        let filters = app.buttons["seerr.discovery.genre.filters"]
+        let apply = app.buttons["seerr.discovery.filters.apply"]
+        let more = app.buttons["seerr.category.more"]
+        let types = app.segmentedControls["seerr.discovery.genre.mediaType"]
+        let unavailable = app.staticTexts["seerr.discovery.genre.unavailable"]
+        func item(_ kind: String, _ id: Int) -> XCUIElement {
+            app.buttons["seerr.related.item.\(kind):\(id)"]
+        }
+        func browseReads(_ receipt: ShelfReceipt) -> [ShelfReceipt.Read] {
+            receipt.reads.filter { ["/discover/movies", "/discover/tv"].contains($0.path) && $0.query?["sortBy"] != nil }
+        }
+        func openGenre(_ id: Int) {
+            tapVisible(app.buttons["seerr.discovery.shelf.movieGenres.\(id)"], in: app)
+        }
+
+        openGenre(18)
+        XCTAssertTrue(item("movie", 9800).waitForExistence(timeout: 8), app.debugDescription)
+        tapVisible(filters, in: app)
+        let sort = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Sort By")).firstMatch
+        XCTAssertTrue(sort.waitForExistence(timeout: 8), app.debugDescription)
+        sort.tap()
+        tapVisible(app.buttons["Rating"].firstMatch, in: app)
+        tapVisible(app.buttons["Genres"].firstMatch, in: app)
+        let addition = app.descendants(matching: .any)["seerr.genre.28"].firstMatch
+        XCTAssertTrue(addition.waitForExistence(timeout: 8), app.debugDescription)
+        addition.switches.firstMatch.tap()
+        tapVisible(apply, in: app)
+        XCTAssertTrue(item("movie", 9802).waitForExistence(timeout: 8), app.debugDescription)
+        tapVisible(more, in: app)
+        _ = try await shelfReceipt(fixture) { $0.genreHeld == true }
+
+        tapVisible(filters, in: app)
+        tapVisible(types.buttons["TV Shows"], in: app)
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: apply)
+        await fulfillment(of: [ready], timeout: 8)
+        tapVisible(apply, in: app)
+        XCTAssertTrue(item("tv", 9810).waitForExistence(timeout: 8), app.debugDescription)
+        let (_, release) = try await URLSession.shared.data(from: fixture.appendingPathComponent("shelf-fixture/release-genre"))
+        XCTAssertEqual((release as? HTTPURLResponse)?.statusCode, 200)
+        _ = try await shelfReceipt(fixture) { $0.genreFinished == true }
+        XCTAssertFalse(item("movie", 9801).exists)
+        XCTAssertFalse(item("movie", 9802).exists)
+
+        tapVisible(more, in: app)
+        XCTAssertFalse(item("tv", 9813).exists)
+        XCTAssertFalse(item("movie", 9814).exists)
+        tapVisible(item("tv", 9811), in: app)
+        XCTAssertTrue(app.navigationBars["Exact Anchored Series Details"].waitForExistence(timeout: 8), app.debugDescription)
+        let details = try await shelfReceipt(fixture)
+        back(in: app)
+        XCTAssertTrue(item("tv", 9811).waitForExistence(timeout: 8), app.debugDescription)
+        let returned = try await shelfReceipt(fixture)
+        XCTAssertEqual(browseReads(returned).count, browseReads(details).count)
+
+        tapVisible(filters, in: app)
+        XCTAssertTrue(types.buttons["TV Shows"].isSelected)
+        tapVisible(app.buttons["Genres"].firstMatch, in: app)
+        let seriesAddition = app.descendants(matching: .any)["seerr.genre.10759"].firstMatch
+        XCTAssertTrue(seriesAddition.waitForExistence(timeout: 8), app.debugDescription)
+        seriesAddition.switches.firstMatch.tap()
+        tapVisible(apply, in: app)
+        XCTAssertTrue(item("tv", 9812).waitForExistence(timeout: 8), app.debugDescription)
+
+        tapVisible(filters, in: app)
+        tapVisible(app.buttons["Reset Filters"].firstMatch, in: app)
+        XCTAssertTrue(types.buttons["TV Shows"].isSelected)
+        tapVisible(apply, in: app)
+        XCTAssertTrue(item("tv", 9810).waitForExistence(timeout: 8), app.debugDescription)
+        back(in: app)
+
+        openGenre(28)
+        XCTAssertTrue(item("movie", 9820).waitForExistence(timeout: 8), app.debugDescription)
+        tapVisible(filters, in: app)
+        tapVisible(types.buttons["TV Shows"], in: app)
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(apply.isEnabled)
+        tapVisible(app.buttons["Cancel"].firstMatch, in: app)
+        XCTAssertTrue(item("movie", 9820).exists)
+
+        let final = try await shelfReceipt(fixture)
+        let reads = browseReads(final)
+        XCTAssertEqual(reads.map(\.path), [
+            "/discover/movies", "/discover/movies", "/discover/movies",
+            "/discover/tv", "/discover/tv", "/discover/tv", "/discover/tv", "/discover/movies",
+        ])
+        XCTAssertEqual(reads.map { $0.query }, [
+            ["page": "1", "sortBy": "popularity.desc", "genre": "18"],
+            ["page": "1", "sortBy": "vote_average.desc", "genre": "18,28"],
+            ["page": "2", "sortBy": "vote_average.desc", "genre": "18,28"],
+            ["page": "1", "sortBy": "vote_average.desc", "genre": "18"],
+            ["page": "2", "sortBy": "vote_average.desc", "genre": "18"],
+            ["page": "1", "sortBy": "vote_average.desc", "genre": "18,10759"],
+            ["page": "1", "sortBy": "vote_average.desc", "genre": "18"],
+            ["page": "1", "sortBy": "popularity.desc", "genre": "28"],
+        ])
+        XCTAssertTrue(reads.allSatisfy { $0.user == "viewer" })
+        XCTAssertEqual(final.calls("/tv/9811", user: "viewer"), 1)
+        XCTAssertEqual(final.calls("/movie/9811", user: "viewer"), 0)
+        XCTAssertEqual(final.unauthorized, [])
+        XCTAssertTrue(final.mutations.isEmpty)
+    }
+
+    @MainActor
     func testCategoryShelvesOpenExactPagedResultsAndRecoverOneGenreIndependently() async throws {
         guard ProcessInfo.processInfo.environment["MOONFIN_SEERR_CATEGORY_SHELVES_FIXTURE"] == "1" else {
             throw XCTSkip("Run with the opt-in Discover Category Shelves fixture.")
@@ -776,6 +886,8 @@ final class SeerrRecentDiscoveryUITests: XCTestCase {
         let held: Bool
         let managedHeld: Bool?
         let managedFinished: Bool?
+        let genreHeld: Bool?
+        let genreFinished: Bool?
 
         var categoryPages: [Read] {
             reads.filter { entry in ["genre", "studio", "network"].contains { entry.query?[$0] != nil } }

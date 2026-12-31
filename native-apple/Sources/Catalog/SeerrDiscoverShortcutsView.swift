@@ -80,7 +80,7 @@ struct SeerrDiscoverShortcutsView: View {
         if isCurrent {
             switch shortcut {
             case .movies, .series:
-                SeerrShortcutBrowseView(title: shortcut.title, kind: shortcut == .movies ? .movie : .tv,
+                SeerrFilteredBrowseView(title: String(localized: shortcut.title), kind: shortcut == .movies ? .movie : .tv,
                                        navigation: .init(client: access.client, user: access.user, watchlist: watchlist),
                                        isCurrent: { isCurrent })
             case .requests:
@@ -95,19 +95,37 @@ struct SeerrDiscoverShortcutsView: View {
     }
 }
 
-private struct SeerrShortcutBrowseView: View {
-    let title: LocalizedStringResource
-    let kind: SeerrKind
+struct SeerrFilteredBrowseView: View {
+    let title: String
     let navigation: SeerrTitleNavigation
     let isCurrent: @MainActor () -> Bool
+    private let genreAnchor: SeerrGenreBrowseAnchor?
 
-    @State private var options = SeerrBrowseOptions()
+    @State private var selection: BrowseSelection
     @State private var showsFilters = false
     @State private var resultFilter = SeerrBrowseResultFilter()
 
-    private struct BrowseIdentity: Hashable {
+    init(title: String, kind: SeerrKind, navigation: SeerrTitleNavigation,
+         genreAnchor: SeerrGenreBrowseAnchor? = nil, isCurrent: @escaping @MainActor () -> Bool) {
+        self.title = title
+        self.navigation = navigation
+        self.genreAnchor = genreAnchor
+        self.isCurrent = isCurrent
+        _selection = State(initialValue: BrowseSelection(kind: kind, options: .init()))
+    }
+
+    private struct BrowseSelection: Hashable {
+        let kind: SeerrKind
         let options: SeerrBrowseOptions
+    }
+
+    private struct BrowseIdentity: Hashable {
+        let selection: BrowseSelection
         let resultFilter: SeerrBrowseResultFilter?
+    }
+
+    private var browseIdentity: BrowseIdentity {
+        .init(selection: selection, resultFilter: supportsResultFilters ? resultFilter : nil)
     }
 
     private var supportsResultFilters: Bool {
@@ -121,13 +139,18 @@ private struct SeerrShortcutBrowseView: View {
     }
 
     private var browseResults: some View {
-        let filter = supportsResultFilters ? resultFilter : nil
-        return SeerrPagedTitlesView(title: String(localized: title), navigation: navigation, kind: kind,
-                            moreIdentifier: "seerr.discovery.shortcut.more", browseResultFilter: filter,
-                            isCurrent: isCurrent) { page in
+        let identity = browseIdentity
+        let kind = identity.selection.kind
+        let options = genreAnchor?.applying(to: identity.selection.options) ?? identity.selection.options
+        return SeerrPagedTitlesView(
+            title: title, navigation: navigation, kind: kind,
+            moreIdentifier: genreAnchor == nil ? "seerr.discovery.shortcut.more" : "seerr.category.more",
+            browseResultFilter: identity.resultFilter,
+            isCurrent: { isCurrent() && (genreAnchor == nil || browseIdentity == identity) }
+        ) { page in
             .browse(kind: kind, options: options, page: page)
         }
-        .id(BrowseIdentity(options: options, resultFilter: filter))
+        .id(identity)
     }
 
     var body: some View {
@@ -138,13 +161,18 @@ private struct SeerrShortcutBrowseView: View {
                     Button("Sort and Filter", systemImage: "line.3.horizontal.decrease.circle") {
                         showsFilters = true
                     }
-                    .accessibilityIdentifier("seerr.discovery.shortcut.filters")
+                    .accessibilityIdentifier(
+                        genreAnchor == nil ? "seerr.discovery.shortcut.filters" : "seerr.discovery.genre.filters"
+                    )
                 }
             }
         }
         .sheet(isPresented: $showsFilters) {
             if isCurrent() {
-                SeerrDiscoveryFiltersView(client: navigation.client, kind: kind, options: options) { options = $0 }
+                SeerrDiscoveryFiltersView(client: navigation.client, kind: selection.kind, options: selection.options,
+                                          genreAnchor: genreAnchor, isCurrent: isCurrent) { kind, options in
+                    selection = BrowseSelection(kind: kind, options: options)
+                }
             }
         }
     }
@@ -157,7 +185,7 @@ private struct SeerrShortcutBrowseView: View {
                 resultFilterControls
                 browseResults
             }
-            .navigationTitle(title)
+            .navigationTitle(Text(verbatim: title))
         } else {
             browseResults
         }
