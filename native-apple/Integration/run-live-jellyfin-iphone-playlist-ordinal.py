@@ -19,6 +19,7 @@ VIEWER = "playlist-ordinal-viewer"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistStartsAtTheExactSelectedRepeat"
 SHUFFLE = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistShuffleRetainsEveryOccurrence"
 REPEAT = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneRepeatsExactPrivateMusicPlaylistOccurrences"
+REPEAT_ACCESSORY = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistAccessoryNextHonorsRepeat"
 
 
 def ordered_rows(viewer, user, playlist, count):
@@ -61,18 +62,20 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--shuffle", action="store_true")
     scenario.add_argument("--repeat", action="store_true")
+    scenario.add_argument("--repeat-accessory", action="store_true")
     args = parser.parse_args()
+    verifies_repeat = args.repeat or args.repeat_accessory
 
     with ExitStack() as cleanup:
-        durations = dict(track_durations=(43, 70, 150)) if args.repeat else {}
+        durations = dict(track_durations=(43, 70, 150)) if verifies_repeat else {}
         admin, address, viewer, user, password, album, tracks, movie = PLAYLIST["stock_catalog"](cleanup, VIEWER, **durations)
-        catalog = PLAYLIST["seed_playlists"](admin, viewer, user, album, tracks, movie, duplicate_tail=args.repeat)
+        catalog = PLAYLIST["seed_playlists"](admin, viewer, user, album, tracks, movie, duplicate_tail=verifies_repeat)
         playlist = catalog["music"]["id"]
         third_track_id = tracks[2]["Id"]
         original = ordered_rows(viewer, user, playlist, 3)
-        order = (1, 0, 0) if args.repeat else (0, 0, 1)
+        order = (1, 0, 0) if verifies_repeat else (0, 0, 1)
         assert [row["id"] for row in original] == [tracks[index]["Id"] for index in order]
-        duplicate_index = 1 if args.repeat else 0
+        duplicate_index = 1 if verifies_repeat else 0
         assert original[duplicate_index] == original[duplicate_index + 1]
         playlist_library, = [item["Id"] for item in viewer.request(f"/Users/{user}/Views")["Items"]
                              if item.get("CollectionType") == "playlists"]
@@ -83,7 +86,7 @@ def main():
             assert updated[:3] == original and updated[3]["id"] == third_track_id
             return updated
 
-        handler = RepeatRelay if args.repeat else OrdinalRelay
+        handler = RepeatRelay if verifies_repeat else OrdinalRelay
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         relay.upstream = urlsplit(address)
         relay.viewer_id = user
@@ -96,7 +99,7 @@ def main():
                              playlistTitle=catalog["music"]["title"], playlistLibrary=playlist_library,
                              original=original, updated=[], mixed=catalog["mixed"], signedIn=[], events=[],
                              unexpectedWrites=[], playlistReads=[], artwork=[])
-        if args.repeat:
+        if verifies_repeat:
             relay.phase = "allow"
             relay.refuse_held_stop = False
             relay.release_stop = Event()
@@ -111,12 +114,12 @@ def main():
         thread.start()
         cleanup.callback(thread.join)
         cleanup.callback(relay.shutdown)
-        if args.repeat:
+        if verifies_repeat:
             cleanup.callback(relay.release_stop.set)
         relay_url = f"http://127.0.0.1:{relay.server_port}"
         env = dict(os.environ, TEST_RUNNER_MOONFIN_PLAYLIST_ORDINAL_URL=relay_url,
                    TEST_RUNNER_MOONFIN_PLAYLIST_ORDINAL_PASSWORD=password, TEST_RUNNER_MOONFIN_PLAYLIST_ORDINAL_KEY=relay.fixture_key)
-        target = REPEAT if args.repeat else SHUFFLE if args.shuffle else TEST
+        target = REPEAT_ACCESSORY if args.repeat_accessory else REPEAT if args.repeat else SHUFFLE if args.shuffle else TEST
         try:
             status = subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),

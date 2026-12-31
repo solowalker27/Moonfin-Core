@@ -355,7 +355,7 @@ struct QueuePlayerView: View {
             next = nil
         } else {
             #if os(iOS)
-            if albumRepeatMode != .off, authorizesAlbumTransport(),
+            if albumRepeatMode != .off, authorizesMusicRepeat(),
                browsing.scope.playbackID == queue.playbackID, let player = browsing.scope.player,
                player.offersChapterlessAlbumTransport, !player.player.isExternalPlaybackActive {
                 next = repeatingAlbumAccessoryNext(mode: albumRepeatMode)
@@ -404,7 +404,7 @@ struct QueuePlayerView: View {
                     return adjacentAlbumAccessoryNext(browsing) == target
                 case .repeating(_, let mode), .finishRepeating(let mode):
                     #if os(iOS)
-                    return authorizesAlbumTransport() && albumRepeatMode == mode && repeatingAlbumAccessoryNext(mode: mode) == target
+                    return authorizesMusicRepeat() && albumRepeatMode == mode && repeatingAlbumAccessoryNext(mode: mode) == target
                     #else
                     return false
                     #endif
