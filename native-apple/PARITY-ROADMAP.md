@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**176 of 207 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**177 of 208 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 45 | 1 | 3 | 2 |
-| iPhone and shared catalog | 53 | 0 | 3 | 1 |
+| iPhone and shared catalog | 53 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 45 | 1 | 3 | 1 |
+| Apple TV | 46 | 0 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **176** | **2** | **19** | **10** |
+| **Total** | **177** | **2** | **19** | **10** |
 
-**Active work** covers iPhone PGS sidecars for converted downloads and Apple TV Books Authors. Shared Home release row enablement is being audited.
+**Active work** covers iPhone PGS sidecars for converted downloads and Mobile Home release-row visibility. The next Apple TV Siri workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -139,6 +139,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Upcoming Releases Merge** | iPhone gates new merge selection on both Home rows and reviews exact Mobile merge transfers while preserving the viewer’s row choices. |
 | Complete | **Per-viewer Calendar layout and scope** | iPhone Jellyfin keeps Calendar and shared Home view settings per viewer, offers deliberate legacy adoption and transfers supported Mobile values through Moonbase. |
 | Complete | **Featured Countdown reminders** | iPhone Countdown can schedule or remove an exact eligible featured Movie or Episode reminder and verifies the viewer’s result. |
+| In progress | **Mobile Home release-row visibility** | Verify and transfer the viewer’s exact Radarr and Sonarr Home row switches while respecting the owned Mobile layout. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -210,7 +211,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Apple TV Details section preferences** | Apple TV Jellyfin Movie and Series Details retain the viewer’s Siri-selected Cast, Crew, Studios, Extras and More Like This visibility. |
 | Complete | **Books Favorites on Apple TV** | Siri browses the viewer’s exact authorized favorite Books, Audiobooks and Comics and restores the selected format through Details Back. |
 | Complete | **Apple TV Guide last-channel focus** | Fresh Apple TV Jellyfin Guide entry focuses the last authorized, visible tuned channel for the current viewer without retuning. |
-| In progress | **Books Authors on Apple TV** | Browse exact authorized author credits in the selected Jellyfin Books library and return with Siri focus. |
+| Complete | **Books Authors on Apple TV** | Siri browses exact authorized per-title author credits in a Jellyfin Books library and restores author, title and toolbar focus after returning. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
@@ -358,7 +359,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes. iPad Jellyfin Settings uses adaptive native categories.
 - iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads offers wide navigation, local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
-- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. Both platforms filter exact Books Favorites. iPhone marks Jellyfin books Read or Unread while retaining bookmarks. Apple TV shows viewer progress and exact Siri return.
+- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. Both platforms filter exact Books Favorites. Apple TV also browses verified author credits. iPhone marks Jellyfin books Read or Unread while retaining bookmarks. Apple TV shows viewer progress and exact Siri return.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
 - Plex, Emby and Silo sign-in and user-facing catalog and playback foundations.
 - Jellyfin and Emby administrator dashboards and verified scoped management actions.
