@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**170 of 201 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**171 of 202 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 44 | 1 | 3 | 2 |
-| iPhone and shared catalog | 51 | 0 | 3 | 1 |
+| iPhone and shared playback | 45 | 0 | 3 | 2 |
+| iPhone and shared catalog | 51 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
 | Apple TV | 42 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **170** | **2** | **19** | **10** |
+| **Total** | **171** | **2** | **19** | **10** |
 
-**Active work** covers iPhone Music Sleep Timer and Apple TV Album Radio. Per-viewer Calendar layout and scope settings are being audited.
+**Active work** covers Apple TV Album Radio and per-viewer iPhone Calendar layout and scope. The next Jellyfin playback or DVR workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -63,7 +63,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Private music playlist Repeat on iPhone** | Eligible Jellyfin Direct Play preserves exact duplicate occurrences and Repeat One, All and Off through iPhone full-screen and minimized playback. |
 | Complete | **Repeat-aware Next in the iPhone mini-player** | Next honors the eligible Jellyfin playlist’s exact One, All or Off mode and preserves the current occurrence when Jellyfin refuses Stop. |
 | Complete | **Jellyfin album Radio continuation on iPhone** | Eligible foreground Jellyfin albums in Repeat Off append authorized distinct Instant Mix tracks and continue after the exact accepted predecessor Stop. |
-| In progress | **iPhone Jellyfin Music Sleep Timer** | Use native Off, timed or End of Track choices on an eligible exact album without stopping a successor occurrence. |
+| Complete | **iPhone Jellyfin Music Sleep Timer** | Eligible iPhone Jellyfin albums offer Off, 15, 30 or 60 minutes and End of Track, preserving the exact existing occurrence. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
@@ -136,6 +136,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Moonbase Calendar appearance and action transfer** | iPhone imports and reviews Mobile Calendar appearance and action changes, with exact verified publishing and unrelated filters retained. |
 | Complete | **Moonbase Upcoming Releases settings transfer** | iPhone imports and publishes the viewer’s shared Home and Calendar release settings, preserving omitted preferences and verifying uncertain updates. |
 | Complete | **Upcoming Releases Merge** | iPhone gates new merge selection on both Home rows and reviews exact Mobile merge transfers while preserving the viewer’s row choices. |
+| In progress | **Per-viewer Calendar layout and scope** | Preserve private iPhone Calendar layout and scope per Jellyfin viewer and transfer the exact supported Mobile fields. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -338,7 +339,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV Lyrics stay open through eligible Jellyfin album track changes and display the current song’s lyrics.
 - Expanded and inline iPhone artwork, Play/Pause, Repeat-aware Next for eligible albums and playlists, and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing, Now Playing reopens the same session, and Siri can favorite the exact playing album track.
-- iPhone and Apple TV offer Previous, Next and Repeat on eligible Jellyfin Direct Play albums. Apple TV also supports chapters and eligible Opus-to-AAC HLS transport.
+- iPhone and Apple TV offer Previous, Next and Repeat on eligible Jellyfin Direct Play albums. iPhone adds Music Sleep Timer. Apple TV also supports chapters and eligible Opus-to-AAC HLS transport.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms, with Repeat on eligible Direct Play playlists.
 - iPhone context Play and Apple TV row Play start from the exact private playlist occurrence and reject stale ordering.
 - iPhone and Apple TV private music playlist Shuffle keeps every occurrence and the same native queue while browsing.
