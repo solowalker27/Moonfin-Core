@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**138 of 167 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**139 of 168 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 34 | 0 | 3 | 2 |
+| iPhone and shared playback | 34 | 1 | 3 | 2 |
 | iPhone and shared catalog | 43 | 0 | 3 | 1 |
-| iPhone and shared personal features | 6 | 1 | 2 | 1 |
+| iPhone and shared personal features | 7 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 14 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **138** | **2** | **19** | **8** |
+| **Total** | **139** | **2** | **19** | **8** |
 
-**Active work** covers iPhone Jellyfin Book Read and Unread and the iPad Downloads pane. The next Jellyfin playback or caption workflow is being audited.
+**Active work** covers iPhone caption emphasis and the iPad Downloads pane. Jellyfin Library poster display settings are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -53,6 +53,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Selected tracks through Credits Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain the exact external WebVTT caption and independent AAC across Play Next and the Credits countdown. |
 | Complete | **SubRip in Episodes and Credits Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain the exact SubRip caption and independent AAC choice through the Episodes picker and Credits Next Up. Ambiguous SubRip choices use Off. |
 | Complete | **iPhone caption outlines and shadows** | Eligible app-rendered Jellyfin text on iPhone has configurable outline and shadow on primary and secondary cues, with independent Standard and HDR outline preferences. |
+| In progress | **Portable text caption emphasis** | Preserve authored bold, italic and underline for eligible iPhone Jellyfin SubRip and WebVTT cues. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
@@ -134,7 +135,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Appearance and family settings** | Theme and artwork controls, Kids Mode and profile-aware screensavers, and bundled language support. |
 | Complete | **Jellyfin Books series browsing** | iPhone groups authorized issues across all catalog pages and offers viewer-scoped folder grouping, with exact issue Details and return. |
 | Complete | **Jellyfin Books format filtering** | iPhone Books Titles filters authorized Books, Audiobooks and Comics and retains the selected format through exact title Details and Back. |
-| In progress | **Jellyfin Book Read and Unread** | Change the exact text Book’s read state on iPhone from native Details or Reader Hub while retaining the viewer’s cursor and bookmarks. |
+| Complete | **Jellyfin Book Read and Unread** | Native iPhone Details and Reader Hub update the exact Book read state while retaining the viewer’s cursor and named bookmarks. |
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
@@ -318,7 +319,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes. iPad Jellyfin Settings uses adaptive native categories.
 - iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads supports local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
-- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. Apple TV shows viewer progress and exact Siri return.
+- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. iPhone can mark exact Jellyfin books Read or Unread without losing bookmarks. Apple TV shows viewer progress and exact Siri return.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
 - Plex, Emby and Silo sign-in and user-facing catalog and playback foundations.
 - Jellyfin and Emby administrator dashboards and verified scoped management actions.
