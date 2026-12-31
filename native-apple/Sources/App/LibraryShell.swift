@@ -90,7 +90,13 @@ struct MoonfinLibraryShell: View {
     @State private var tvGuidePlaybackReturn: LiveTVGuidePlaybackReturn?
     @State private var tvAlbumBrowsing: AlbumBrowsing?
     @State private var tvAlbumReturnTab = DestinationTab.home
+    @State private var tvRemoteSearchReturn: TVRemoteSearchReturn?
     @FocusedValue(\.tvAlbumBrowseTab) private var focusedTVAlbumBrowseTab
+
+    private struct TVRemoteSearchReturn {
+        let viewer: ServerSession
+        let profileRevision: UUID
+    }
     #endif
     @State private var quickLook: PresentedQuickLook?
     @State private var quickLookPlacement = NativeQuickLookPlacement.sheet
@@ -396,13 +402,23 @@ struct MoonfinLibraryShell: View {
             }
             #endif
             .onChange(of: selectedTab) { _, tab in
-                if tab != .search { remoteSearchInput = nil }
+                if tab != .search {
+                    remoteSearchInput = nil
+                    #if os(tvOS)
+                    tvRemoteSearchReturn = nil
+                    #endif
+                }
                 #if os(iOS)
                 discardStaleTabletQuickLook()
                 #endif
             }
             .onChange(of: remoteControlActive) { _, active in
-                if !active { remoteSearchInput = nil }
+                if !active {
+                    remoteSearchInput = nil
+                    #if os(tvOS)
+                    tvRemoteSearchReturn = nil
+                    #endif
+                }
             }
             .onChange(of: receivesRemoteControl) { _, enabled in
                 if !enabled, let remoteClient {
@@ -539,6 +555,7 @@ struct MoonfinLibraryShell: View {
             if let tvAlbumBrowsing, tvAlbumBrowsing.presentationID != playback?.tvPresentationID { clearTVAlbumBrowsing() }
         }
         .onChange(of: accounts.activeProfileRevision) {
+            tvRemoteSearchReturn = nil
             if let tvAlbumBrowsing, !authorizesTVAlbumBrowsing(tvAlbumBrowsing) {
                 if playback?.tvPresentationID == tvAlbumBrowsing.presentationID { playback = nil }
                 clearTVAlbumBrowsing()
@@ -1795,6 +1812,9 @@ struct MoonfinLibraryShell: View {
             remoteActivity = UUID()
             playback = nil
             remoteSearchInput = nil
+            #if os(tvOS)
+            tvRemoteSearchReturn = nil
+            #endif
             homeRemote.reset()
             selectedTab = .home
         case .search(let inputID):
@@ -1820,11 +1840,37 @@ struct MoonfinLibraryShell: View {
             guard !screensaverShowing else { return }
             if remoteNotice != nil { remoteNotice = nil }
             else if playback != nil { playback = nil }
-            else if selectedRemoteCatalog?.back() != true { selectedTab = .home }
+            else if selectedRemoteCatalog?.back() != true {
+                #if os(tvOS)
+                if returnFromTVRemoteSearch() { return }
+                #endif
+                selectedTab = .home
+            }
         }
     }
 
+    #if os(tvOS)
+    private func returnFromTVRemoteSearch() -> Bool {
+        guard selectedTab == .search, remoteSearchInput != nil, let origin = tvRemoteSearchReturn else { return false }
+        tvRemoteSearchReturn = nil
+        guard origin.viewer == session, origin.viewer == accounts.active,
+              origin.profileRevision == accounts.activeProfileRevision, kidsModePolicy.allows(.libraries) else { return false }
+        remoteSearchInput = nil
+        selectedTab = .libraries
+        return true
+    }
+    #endif
+
     private func openRemoteSearch(_ input: RemoteSearchInput) {
+        #if os(tvOS)
+        if selectedTab != .search {
+            tvRemoteSearchReturn = nil
+            if selectedTab == .libraries, playback == nil, quickLook == nil,
+               let session, session.kind == .jellyfin, session == accounts.active, kidsModePolicy.allows(.libraries) {
+                tvRemoteSearchReturn = TVRemoteSearchReturn(viewer: session, profileRevision: accounts.activeProfileRevision)
+            }
+        }
+        #endif
         remoteActivity = UUID()
         playback = nil
         searchRemote.reset()

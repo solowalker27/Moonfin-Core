@@ -6020,6 +6020,152 @@ final class MoonfinUITests: XCTestCase {
         XCTAssertTrue(final.transport.isEmpty)
     }
 
+    // Pinned session_remote_command_test.dart pushes remote Search from ordinary catalog Details.
+    @MainActor
+    func testStockJellyfinAppleTVRemoteSearchBackRestoresInterruptedLibraryDetails() async throws {
+        struct Stock: Decodable {
+            let movie: String
+            let series: String
+            let person: String
+            let synopsis: String
+        }
+        struct Receipt: Decodable {
+            let receiverReady: Bool
+            let accepted: [String]
+            let receiverPlaying: Bool
+            let unexpectedTargetAttempts: Int
+        }
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_TV_REMOTE_SEARCH_RETURN_"
+        guard let address = environment[prefix + "CONTROL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let encoded = environment[prefix + "STOCK"] else {
+            throw XCTSkip("Run with the ordinary same-viewer stock Jellyfin remote Search return fixture.")
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: Data(encoded.utf8))
+        func receive(_ action: String? = nil) async throws -> Receipt {
+            var request = URLRequest(url: address.appending(path: action.map { "fixture/" + $0 } ?? "fixture/state"))
+            if action != nil { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func command(_ action: String) async throws {
+            let state = try await receive(action)
+            XCTAssertEqual(state.accepted.last, action)
+            XCTAssertTrue(state.receiverReady && !state.receiverPlaying && state.unexpectedTargetAttempts == 0)
+        }
+
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments += ["-receiveMediaServerRemoteControl", "YES"]
+        app.launch()
+        defer { app.terminate() }
+        let remote = XCUIRemote.shared
+        let homeTab = app.tabBars.buttons["Home"].firstMatch
+        let librariesTab = app.tabBars.buttons["Libraries"].firstMatch
+        let home = app.navigationBars["Home"].firstMatch
+        let libraries = app.navigationBars["Libraries"].firstMatch
+        let movieLibrary = app.cells["Search Movies"].firstMatch
+        let movieLibraryBar = app.navigationBars["Search Movies"].firstMatch
+        let movie = app.buttons["catalog.item." + stock.movie].firstMatch
+        let series = app.buttons["catalog.item." + stock.series].firstMatch
+        let movieSynopsis = app.staticTexts[stock.synopsis].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let search = app.searchFields.firstMatch
+        let play = app.buttons["detail.play"].firstMatch
+        let cast = app.buttons["catalog.item." + stock.person].firstMatch
+
+        func focused(_ item: XCUIElement) -> Bool {
+            guard item.exists, item.frame.intersects(app.frame) else { return false }
+            if item.hasFocus || item.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus) { return true }
+            let cell = item.identifier.isEmpty ? app.cells[item.label].firstMatch
+                : app.cells.containing(.any, identifier: item.identifier).firstMatch
+            return cell.exists && (cell.hasFocus || cell.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func focus(_ item: XCUIElement, _ direction: XCUIRemote.Button, moves: Int = 12) {
+            for _ in 0..<moves where !focused(item) { remote.press(direction) }
+            XCTAssertTrue(focused(item), "Expected Siri focus on \(item.identifier).\\n" + app.debugDescription)
+        }
+        func waitUntilFocused(_ item: XCUIElement) async throws {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while !focused(item), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(100)) }
+            XCTAssertTrue(focused(item), app.debugDescription)
+        }
+        func checkQuery(_ text: String) {
+            XCTAssertTrue(search.waitForExistence(timeout: 10), app.debugDescription)
+            let value = search.value as? String
+            XCTAssertEqual(value?.components(separatedBy: ", ").first, text, app.debugDescription)
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        var registered = try await receive()
+        let registrationDeadline = ContinuousClock.now + .seconds(14)
+        while !registered.receiverReady, ContinuousClock.now < registrationDeadline {
+            try await Task.sleep(for: .milliseconds(180))
+            registered = try await receive()
+        }
+        XCTAssertTrue(registered.receiverReady && registered.accepted.isEmpty && !registered.receiverPlaying)
+        for _ in 0..<16 where !focused(homeTab) && !focused(librariesTab) { remote.press(.up) }
+        focus(librariesTab, .right, moves: 7)
+        if !libraries.waitForExistence(timeout: 2) { remote.press(.select) }
+        XCTAssertTrue(libraries.waitForExistence(timeout: 8), app.debugDescription)
+        focus(movieLibrary, .down)
+        remote.press(.select)
+        XCTAssertTrue(movieLibraryBar.waitForExistence(timeout: 8), app.debugDescription)
+        focus(movie, .down)
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8) && movieSynopsis.exists, app.debugDescription)
+
+        try await command("begin-old")
+        try await command("old-movie")
+        XCTAssertTrue(movie.waitForExistence(timeout: 10), app.debugDescription)
+        checkQuery("aperture")
+        try await command("begin-new")
+        try await command("new-series")
+        XCTAssertTrue(series.waitForExistence(timeout: 10), app.debugDescription)
+        checkQuery("station")
+        try await command("obsolete-edit")
+        XCTAssertFalse(movie.exists)
+        checkQuery("station")
+        try await command("focus-result")
+        XCTAssertTrue(series.wait(for: \.isSelected, toEqual: true, timeout: 8), app.debugDescription)
+        try await command("select-result")
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Quartz Station"].firstMatch.exists)
+        XCTAssertFalse(movieSynopsis.exists)
+        try await command("back")
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8) && series.exists, app.debugDescription)
+        checkQuery("station")
+        try await command("back")
+        XCTAssertTrue(details.waitForExistence(timeout: 8) && movieSynopsis.exists, app.debugDescription)
+        XCTAssertFalse(search.exists || home.exists)
+        XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<12 where !focused(play) && !focused(cast) { remote.press(.down) }
+        XCTAssertTrue(focused(play) || focused(cast), app.debugDescription)
+        remote.press(.menu)
+        XCTAssertTrue(details.waitForNonExistence(timeout: 8) && movieLibraryBar.exists, app.debugDescription)
+        try await waitUntilFocused(movie)
+
+        remote.press(.select)
+        XCTAssertTrue(details.waitForExistence(timeout: 8) && movieSynopsis.exists, app.debugDescription)
+        try await command("begin-home")
+        try await command("home-search")
+        XCTAssertTrue(series.waitForExistence(timeout: 10), app.debugDescription)
+        try await command("go-home")
+        XCTAssertTrue(home.waitForExistence(timeout: 8) && search.waitForNonExistence(timeout: 8), app.debugDescription)
+        try await command("begin-from-home")
+        try await command("from-home-search")
+        XCTAssertTrue(series.waitForExistence(timeout: 10), app.debugDescription)
+        try await command("back")
+        XCTAssertTrue(home.waitForExistence(timeout: 8) && !movieSynopsis.exists, app.debugDescription)
+        let final = try await receive()
+        XCTAssertEqual(final.accepted, ["begin-old", "old-movie", "begin-new", "new-series", "obsolete-edit", "focus-result", "select-result", "back", "back",
+                                        "begin-home", "home-search", "go-home", "begin-from-home", "from-home-search", "back"])
+        XCTAssertTrue(final.receiverReady && !final.receiverPlaying && final.unexpectedTargetAttempts == 0)
+        print("Apple TV stock Jellyfin remote Search Back restored the latest query, exact interrupted library Details and Siri return card, then retired the origin on GoHome.")
+    }
+
     @MainActor
     // Translates the visible lifecycle in the reference's tv_keyboard_back_test.dart.
     func testStockJellyfinAppleTVKeyboardBackPreservesNewerRemoteSearch() async throws {
