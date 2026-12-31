@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**139 of 168 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**140 of 169 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 34 | 1 | 3 | 2 |
-| iPhone and shared catalog | 43 | 0 | 3 | 1 |
+| iPhone and shared catalog | 43 | 1 | 3 | 1 |
 | iPhone and shared personal features | 7 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 14 | 1 | 3 | 2 |
+| iPad | 15 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **139** | **2** | **19** | **8** |
+| **Total** | **140** | **2** | **19** | **8** |
 
-**Active work** covers iPhone caption emphasis and the iPad Downloads pane. Jellyfin Library poster display settings are being audited.
+**Active work** covers iPhone caption emphasis and Jellyfin Library poster settings. The iPad Library alphabet rail is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -102,6 +102,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Collections in title Details** | iPhone Movie and Series Details show authorized parent Jellyfin Collections and their members in release order, with a per-viewer visibility control. |
 | Complete | **Missing movies in Jellyfin Collections** | iPhone BoxSet Details verifies complete authorized membership before showing missing movies and offers exact supported Seerr requests. |
 | Complete | **Seerr issues from Jellyfin Details** | Eligible iPhone Jellyfin titles open the exact authorized Seerr issue form, including verified Season and Episode values. |
+| In progress | **Jellyfin Library poster controls** | Independently show or hide watch progress and unwatched counts in eligible iPhone Library grids. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -208,7 +209,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Adaptive Series and Episode Quick Look** | iPad Jellyfin Search retains the exact Series or Episode, query and selection as Quick Look changes between sheet and drawer. |
 | Complete | **Larger text in the iPad Guide** | The standalone Jellyfin Guide scales its rail, rows and time headers with Dynamic Type while retaining exact airings, filters and Details return. |
 | Complete | **Settings category navigation on iPad** | iPad Jellyfin Settings adapts its native category list or picker and preserves the category through width changes, leaf Details and Search Back. |
-| In progress | **Downloads navigation pane on iPad** | Keep eligible Jellyfin storage, exact media filters and Active Downloads beside the saved list on wide iPad layouts. |
+| Complete | **Downloads navigation pane on iPad** | Wide iPad Jellyfin layouts keep storage, media filters and Active Downloads beside the saved list and retain the exact selection in compact width. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish remaining Settings and sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -317,7 +318,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 - Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs. Apple TV Home opens the exact saved-account chooser.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes. iPad Jellyfin Settings uses adaptive native categories.
-- iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads supports local season queues and scoped removal.
+- iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads offers wide navigation, local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
 - Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. iPhone can mark exact Jellyfin books Read or Unread without losing bookmarks. Apple TV shows viewer progress and exact Siri return.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
