@@ -3,6 +3,166 @@ import XCTest
 
 final class JellyfinParentCollectionsUITests: XCTestCase {
     @MainActor
+    func testStockJellyfinBoxSetShowsOnlyConfirmedSeerrMissingMoviesAndRequestsTheExactPart() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_JELLYFIN_BOXSET_MISSING_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"], let stockData = env[prefix + "STOCK"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the stock Jellyfin BoxSet fixture and the authorized Seerr contract.")
+        }
+        struct Stock: Decodable {
+            let boxes, ordinary, first, late, deniedMovie: String
+            let collections: [String: String]
+        }
+        struct Trace: Decodable {
+            let membership: [String]
+            let companionReads: [String]
+            let requests: [[String: String]]
+            let wrongViewer: Int
+            let transport, writes: [String]
+            let held: Bool
+        }
+        let stock = try JSONDecoder().decode(Stock.self, from: stockData)
+        let collection = try XCTUnwrap(stock.collections["Harbor Franchise BoxSet"])
+        let unrelated = try XCTUnwrap(stock.collections["Mixed Harbor BoxSet"])
+        let inaccessible = try XCTUnwrap(stock.collections["Restricted Franchise BoxSet"])
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ target: XCUIElement) {
+            for _ in 0..<7 where !target.isHittable { app.swipeUp() }
+            for _ in 0..<7 where !target.isHittable { app.swipeDown() }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+        func tab(_ title: String) {
+            let target = app.tabBars.buttons[title].firstMatch
+            let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            for _ in 0..<5 where !target.isHittable {
+                if collapsed.exists, collapsed.isHittable { collapsed.tap() }
+                else { app.swipeDown() }
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+        func back() { tap(app.navigationBars.buttons["BackButton"].firstMatch) }
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item.\(id)"].firstMatch }
+        func currentTitle(_ name: String) -> XCUIElement {
+            app.staticTexts.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND label == %@", "detail.style.", name)).firstMatch
+        }
+        func readTrace(_ action: String = "state", waitFor condition: (Trace) -> Bool = { _ in true }) async throws -> Trace {
+            var request = URLRequest(url: origin.appending(path: "fixture/\(action)"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if action == "release" { request.httpMethod = "POST" }
+            for _ in 0..<40 {
+                let (bytes, response) = try await URLSession.shared.data(for: request)
+                XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+                let trace = try JSONDecoder().decode(Trace.self, from: bytes)
+                if condition(trace) { return trace }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            throw NSError(domain: "Jellyfin BoxSet fixture", code: 1)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let prompt = app.sheets["Save Password?"].firstMatch
+        let notNow = prompt.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 3) {
+            notNow.tap()
+            if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        tab("Libraries")
+        tap(app.descendants(matching: .any)["catalog.library.\(stock.boxes)"].firstMatch)
+        XCTAssertTrue(card(collection).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(card(inaccessible).exists)
+        tap(card(collection))
+        XCTAssertTrue(currentTitle("Harbor Franchise BoxSet").waitForExistence(timeout: 8), app.debugDescription)
+        let missing = app.buttons["detail.boxset.missing-movie.841103"]
+        let held = try await readTrace(waitFor: { $0.held })
+        XCTAssertTrue(held.membership.contains(collection + ":0"))
+        XCTAssertFalse(held.companionReads.contains("/collection/841100"))
+        XCTAssertTrue(card(stock.ordinary).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(missing.exists || card(stock.deniedMovie).exists)
+        _ = try await readTrace("release")
+        _ = try await readTrace(waitFor: { $0.companionReads.contains("/collection/841100") })
+        for _ in 0..<5 where !missing.isHittable { app.swipeUp() }
+        XCTAssertTrue(missing.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(app.buttons["detail.boxset.missing-movie.841012"].exists)
+        XCTAssertFalse(app.buttons["detail.boxset.missing-movie.841104"].exists)
+        tap(missing)
+        XCTAssertTrue(app.navigationBars["Harbor Missing Release"].waitForExistence(timeout: 8), app.debugDescription)
+        tap(app.buttons["seerr.request.hd"])
+        let send = app.buttons["seerr.request.send"]
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: send)
+        await fulfillment(of: [ready], timeout: 8)
+        tap(app.buttons["Cancel"].firstMatch)
+        let cancelled = try await readTrace()
+        XCTAssertTrue(cancelled.requests.isEmpty)
+        tap(app.buttons["seerr.request.hd"])
+        let confirm = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: send)
+        await fulfillment(of: [confirm], timeout: 8)
+        tap(send)
+        XCTAssertTrue(app.descendants(matching: .any)["seerr.request.sent"].firstMatch.waitForExistence(timeout: 8),
+                      app.debugDescription)
+        back()
+        XCTAssertTrue(currentTitle("Harbor Franchise BoxSet").waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(missing.exists)
+        back()
+        let beforeUnrelated = try await readTrace()
+        let priorCollectionReads = beforeUnrelated.companionReads.count { $0 == "/collection/841100" }
+        tap(card(unrelated))
+        XCTAssertTrue(currentTitle("Mixed Harbor BoxSet").waitForExistence(timeout: 8), app.debugDescription)
+        _ = try await readTrace { trace in
+            trace.membership.contains(unrelated + ":0")
+                && trace.companionReads.count { $0 == "/collection/841100" } > priorCollectionReads
+        }
+        XCTAssertFalse(missing.exists)
+        back()
+
+        tab("Settings")
+        let search = app.searchFields.firstMatch
+        tap(search)
+        search.typeText("details sections")
+        tap(app.buttons["settings.search.result.detail-sections"])
+        let toggle = app.switches["settings.details-sections.missingCollectionMovies"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(toggle.value as? String, "1")
+        let control = toggle.switches.firstMatch
+        (control.exists ? control.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                        : toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))).tap()
+        XCTAssertEqual(toggle.value as? String, "0")
+        back()
+        let beforeHidden = try await readTrace()
+        tab("Libraries")
+        tap(card(collection))
+        XCTAssertTrue(currentTitle("Harbor Franchise BoxSet").waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(card(stock.ordinary).waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertFalse(missing.exists)
+        let final = try await readTrace()
+        XCTAssertEqual(final.membership, beforeHidden.membership)
+        XCTAssertEqual(final.companionReads.filter { $0.hasPrefix("/collection/") },
+                       beforeHidden.companionReads.filter { $0.hasPrefix("/collection/") })
+        XCTAssertEqual(final.requests, [["mediaId": "841103", "mediaType": "movie", "is4k": "false"]])
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertTrue(final.writes.isEmpty && final.transport.isEmpty)
+    }
+
+    @MainActor
     func testStockJellyfinDetailsShowsExactParentCollectionsAndHonorsVisibility() async throws {
         let env = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_JELLYFIN_PARENT_COLLECTIONS_"

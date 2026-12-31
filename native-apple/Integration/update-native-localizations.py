@@ -102,6 +102,13 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Missing Collection Movies": {
+        "de": "Fehlende Filme der Sammlung",
+        "es": "Películas que faltan en la colección",
+        "fr": "Films manquants dans la collection",
+        "it": "Film mancanti nella collezione",
+        "ja": "コレクションにない映画",
+    },
     "Review and Publish Calendar Filters": {
         "de": "Kalenderfilter prüfen und veröffentlichen",
         "es": "Revisar y publicar filtros del calendario",

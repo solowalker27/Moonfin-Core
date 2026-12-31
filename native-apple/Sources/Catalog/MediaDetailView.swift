@@ -36,6 +36,8 @@ struct MediaDetailView: View {
     @State private var loadedReviews: (lookup: ReviewLookup, reviews: [TitleReview])?
     #if os(iOS)
     @AppStorage(JellyfinDetailSections.Preferences.storageKey) private var detailSectionsData = Data()
+    @AppStorage(SeerrDiscoveryPreferences.storageKey) private var seerrContentData = Data()
+    @State private var loadedMissingBoxSetMovies: (lookup: MissingBoxSetLookup, source: JellyfinBoxSetSeerrMovies?)?
     @State private var verifiedDetailTitle: (viewer: JellyfinDetailSections.Viewer, item: MediaItem)?
     @State private var loadedParentCollections: (lookup: ParentCollectionsLookup, shelves: [JellyfinParentCollections.Shelf])?
     #endif
@@ -442,6 +444,56 @@ struct MediaDetailView: View {
         return JellyfinDetailSections.Preferences(data: detailSectionsData).visibility(accountID: viewer.session.accountID)
     }
 
+    private var ordinaryBoxSetViewer: JellyfinDetailSections.Viewer? {
+        guard item.type == "BoxSet", current.id == item.id, current.type == item.type,
+              libraryGenreCollectionScope == nil, quickLookActions == nil else { return nil }
+        return .init(accounts: accounts, session: catalog.server?.session, restricted: kidsModePolicy.enabled)
+    }
+
+    private var verifiedDetailViewer: JellyfinDetailSections.Viewer? { detailSectionsViewer ?? ordinaryBoxSetViewer }
+
+    private struct MissingBoxSetLookup: Equatable {
+        let viewer: JellyfinDetailSections.Viewer
+        let itemID: String
+        let seerrRevision: UUID?
+        let hidesAdultContent: Bool
+    }
+
+    private var missingBoxSetLookup: MissingBoxSetLookup? {
+        guard let viewer = ordinaryBoxSetViewer, let proof = verifiedDetailTitle, proof.viewer == viewer,
+              proof.item.id == item.id, proof.item.type == "BoxSet", kidsModePolicy.allows(.requests),
+              JellyfinDetailSections.Preferences(data: detailSectionsData)
+                .visibility(accountID: viewer.session.accountID).shows(.missingCollectionMovies) else { return nil }
+        let scope = SeerrAccountScope(session: viewer.session, companion: nil)
+        let localAccount = SeerrAccountState.shared
+        guard !localAccount.blocks(scope) else { return nil }
+        let hidesAdultContent = SeerrDiscoveryPreferences(data: seerrContentData)
+            .hidesAdultContent(accountID: viewer.session.accountID)
+        return .init(viewer: viewer, itemID: proof.item.id,
+                     seerrRevision: localAccount.authorizationID(for: scope), hidesAdultContent: hidesAdultContent)
+    }
+
+    @ViewBuilder private var missingBoxSetMoviesShelf: some View {
+        if let lookup = missingBoxSetLookup, let loadedMissingBoxSetMovies, loadedMissingBoxSetMovies.lookup == lookup,
+           let source = loadedMissingBoxSetMovies.source {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Missing Collection Movies")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                ForEach(source.movies) { movie in
+                    NavigationLink {
+                        JellyfinBoxSetMissingMovieView(source: source, movie: movie,
+                                                      isCurrent: { source.access.isCurrent { missingBoxSetLookup == lookup } })
+                    } label: {
+                        SeerrTitleRow(item: movie)
+                    }
+                    .accessibilityIdentifier("detail.boxset.missing-movie.\(movie.tmdbID)")
+                }
+            }
+            .padding(.horizontal, CatalogLayout.inset)
+        }
+    }
+
     private struct ParentCollectionsLookup: Equatable {
         let viewer: JellyfinDetailSections.Viewer
         let itemID: String
@@ -699,6 +751,22 @@ struct MediaDetailView: View {
             let shelves = try? await client.shelves(for: lookup.itemID, type: lookup.itemType) { parentCollectionsLookup == lookup }
             guard !Task.isCancelled, parentCollectionsLookup == lookup, let shelves else { return }
             loadedParentCollections = (lookup, shelves)
+        }
+        .task(id: missingBoxSetLookup) { [lookup = missingBoxSetLookup] in
+            guard !Task.isCancelled else { return }
+            guard let lookup else {
+                loadedMissingBoxSetMovies = nil
+                return
+            }
+            guard lookup == missingBoxSetLookup, loadedMissingBoxSetMovies?.lookup != lookup,
+                  let boxSet = verifiedDetailTitle?.item else { return }
+            let client = MediaServer(session: lookup.viewer.session)
+            let policy = SeerrDiscoverContentPolicy(hidesAdultContent: lookup.hidesAdultContent)
+            let source = try? await JellyfinBoxSetSeerrMovies.load(server: client, boxSet: boxSet, policy: policy) {
+                missingBoxSetLookup == lookup
+            }
+            guard !Task.isCancelled, missingBoxSetLookup == lookup else { return }
+            loadedMissingBoxSetMovies = (lookup, source)
         }
         #endif
         .sheet(item: $spotlightSection, onDismiss: spotlightDismissed) { section in
@@ -2954,6 +3022,9 @@ struct MediaDetailView: View {
             collectionMemberShelf(heading)
         } else {
             shelf(heading, items: children)
+            #if os(iOS)
+            if current.type == "BoxSet" { missingBoxSetMoviesShelf }
+            #endif
         }
     }
 
@@ -3745,7 +3816,7 @@ struct MediaDetailView: View {
         let collectionScope = genreCollectionScope
         guard kidsModePolicy.allows(item), collectionScope.map(authorizesGenreCollection) ?? true else { return }
         #if os(iOS)
-        let detailViewer = detailSectionsViewer
+        let detailViewer = verifiedDetailViewer
         #endif
         checkedTrailersFor = nil
         let showChildren = item.hasChildren
@@ -3768,7 +3839,7 @@ struct MediaDetailView: View {
             loaded.seasonContextNumber = item.seasonContextNumber
             fetched = loaded
             #if os(iOS)
-            if let detailViewer, detailViewer == detailSectionsViewer, loaded.id == item.id, loaded.type == item.type {
+            if let detailViewer, detailViewer == verifiedDetailViewer, loaded.id == item.id, loaded.type == item.type {
                 verifiedDetailTitle = (detailViewer, loaded)
             }
             #endif

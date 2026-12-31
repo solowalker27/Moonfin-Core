@@ -69,7 +69,13 @@ struct SeerrRequestForm: View {
     let kind: SeerrKind
     let quality: SeerrRequestQuality
     let initialPolicy: SeerrRequestPolicy
+    var scopedAuthority: ScopedAuthority? = nil
     let submitted: (SeerrRequestSelection) -> Void
+
+    struct ScopedAuthority {
+        let isCurrent: @MainActor () -> Bool
+        let prepare: @MainActor () async throws -> Void
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var quota: SeerrRequestQuota?
@@ -84,6 +90,8 @@ struct SeerrRequestForm: View {
         policy.quota = quota
         return policy
     }
+
+    private var isCurrent: Bool { scopedAuthority?.isCurrent() ?? true }
 
     private var validated: Result<SeerrRequestSelection, Error> {
         Result { try policy.selection(quality, seasonNumbers: allSeasons ? nil : selected) }
@@ -134,7 +142,7 @@ struct SeerrRequestForm: View {
                     Button("Send Request") {
                         Task { await submit() }
                     }
-                    .disabled(checkingQuota || sending || (try? validated.get()) == nil)
+                    .disabled(!isCurrent || checkingQuota || sending || (try? validated.get()) == nil)
                     .accessibilityIdentifier("seerr.request.send")
                 }
             }
@@ -154,21 +162,28 @@ struct SeerrRequestForm: View {
     }
 
     private func loadQuota() async {
+        guard isCurrent else { return }
         if let user = initialPolicy.user {
             let result = try? await client.send(.quota(userID: user.id), as: SeerrRequestQuota.self)
-            if !Task.isCancelled { quota = result }
+            if !Task.isCancelled, isCurrent { quota = result }
         }
-        if !Task.isCancelled { checkingQuota = false }
+        if !Task.isCancelled, isCurrent { checkingQuota = false }
     }
 
     private func submit() async {
-        guard !checkingQuota, !sending, let selection = try? validated.get() else { return }
+        guard isCurrent, !checkingQuota, !sending, let selection = try? validated.get() else { return }
         sending = true
         error = nil
         defer { sending = false }
         do {
+            if let scopedAuthority {
+                try await scopedAuthority.prepare()
+                try Task.checkCancellation()
+                guard isCurrent else { return }
+            }
             try await client.submitRequest(kind: kind, id: initialPolicy.title.tmdbID, quality: quality, selection: selection)
             try Task.checkCancellation()
+            guard isCurrent else { return }
             submitted(selection)
             dismiss()
         } catch where !Task.isCancelled {

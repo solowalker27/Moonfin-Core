@@ -23,6 +23,50 @@ final class SeerrCollectionTests: XCTestCase {
         XCTAssertThrowsError(try client.request(.collection(id: 0)))
     }
 
+    #if os(iOS)
+    func testJellyfinBoxSetNeedsTypedAuthorizedOverlapBeforeShowingMissingMovies() throws {
+        func item(_ id: String, _ type: String, tmdb: Int? = nil) throws -> MediaItem {
+            let fields = tmdb.map { #","ProviderIds":{"Tmdb":"\#($0)"}"# } ?? ""
+            return try decode(MediaItem.self, #"{"Id":"\#(id)","Name":"\#(id)","Type":"\#(type)"\#(fields)}"#)
+        }
+        let box = try item("box", "BoxSet", tmdb: 601)
+        let first = try item("first", "Movie", tmdb: 1)
+        let late = try item("late", "Movie", tmdb: 2)
+        let series = try item("series", "Series", tmdb: 3)
+        let unrelated = try item("other", "Movie", tmdb: 100)
+        let unknown = try item("unknown", "Movie")
+        let collection = try decode(SeerrCollection.self, """
+            {"id":601,"parts":[
+               {"id":2,"title":"Late local member"},
+               {"id":1,"title":"First local member"},
+               {"id":4,"title":"Confirmed missing movie","mediaInfo":{"status":1}},
+               {"id":4,"title":"Duplicate missing movie"},
+               {"id":5,"title":"Blocked","mediaInfo":{"status":6}},
+               {"id":6,"title":"Hidden adult","adult":true},
+               {"id":7,"mediaType":"tv","name":"Wrong kind"},
+               {"id":0,"title":"Invalid"}
+            ]}
+            """)
+        let policy = SeerrDiscoverContentPolicy(hidesAdultContent: true)
+        let verified = try XCTUnwrap(JellyfinBoxSetMovieMembership(boxSet: box, members: [first, series, late]))
+        XCTAssertEqual(verified.collectionID, 601)
+        XCTAssertEqual(verified.probeIDs, [1, 2])
+        XCTAssertEqual(verified.missingMovies(in: collection, confirmedID: 601, policy: policy).map(\.tmdbID), [4])
+        XCTAssertTrue(verified.missingMovies(in: collection, confirmedID: 602, policy: policy).isEmpty)
+        XCTAssertTrue(try XCTUnwrap(JellyfinBoxSetMovieMembership(boxSet: box, members: [first, unrelated]))
+            .missingMovies(in: collection, confirmedID: 601, policy: policy).isEmpty)
+        XCTAssertEqual(try XCTUnwrap(JellyfinBoxSetMovieMembership(boxSet: box, members: [first, series]))
+            .missingMovies(in: collection, confirmedID: 601, policy: policy).map(\.tmdbID), [2, 4])
+        XCTAssertNil(JellyfinBoxSetMovieMembership(boxSet: box, members: [first, unknown]))
+        XCTAssertNil(JellyfinBoxSetMovieMembership(boxSet: box, members: [series]))
+        XCTAssertNil(JellyfinBoxSetMovieMembership(boxSet: first, members: [first]))
+        let fallback = try XCTUnwrap(JellyfinBoxSetMovieMembership(boxSet: item("unidentified-box", "BoxSet"),
+                                                                   members: [first, late]))
+        XCTAssertNil(fallback.collectionID)
+        XCTAssertEqual(fallback.probeIDs, [1, 2])
+    }
+    #endif
+
     // test/data/viewmodels/seerr_collection_requestable_test.dart
     func testDeletedAndUnknownPartsAreEligibleWithinTheirOwnQualityAndBlockedTitlesStayHidden() throws {
         let collection = try decode(SeerrCollection.self, """

@@ -3,7 +3,7 @@ import SwiftUI
 
 struct JellyfinDetailSections {
     enum Section: String, CaseIterable, Identifiable {
-        case cast, crew, studios, extras, collections, moreLikeThis, reviews
+        case cast, crew, studios, extras, collections, moreLikeThis, reviews, missingCollectionMovies
 
         var id: String { rawValue }
 
@@ -16,6 +16,7 @@ struct JellyfinDetailSections {
             case .collections: "Collections"
             case .moreLikeThis: "More Like This"
             case .reviews: "Reviews"
+            case .missingCollectionMovies: "Missing Collection Movies"
             }
         }
     }
@@ -77,6 +78,7 @@ struct JellyfinDetailSectionsSettings: View {
     let isCurrent: @MainActor () -> Bool
     @AppStorage(JellyfinDetailSections.Preferences.storageKey) private var preferencesData = Data()
     @State private var capableViewer: JellyfinDetailSections.Viewer?
+    @State private var seerrViewer: JellyfinDetailSections.Viewer?
 
     private var preference: JellyfinDetailSections.Visibility {
         JellyfinDetailSections.Preferences(data: preferencesData).visibility(accountID: owner.session.accountID)
@@ -85,9 +87,9 @@ struct JellyfinDetailSectionsSettings: View {
     var body: some View {
         Form {
             if isCurrent() {
-                ForEach(JellyfinDetailSections.Section.allCases.filter { $0 != .reviews || capableViewer == owner }) { section in
+                ForEach(JellyfinDetailSections.Section.allCases.filter(isAvailable)) { section in
                     Toggle(section.title, isOn: Binding(get: { preference.shows(section) }, set: { visible in
-                        guard isCurrent(), section != .reviews || capableViewer == owner else { return }
+                        guard isCurrent(), isAvailable(section) else { return }
                         var settings = JellyfinDetailSections.Preferences(data: preferencesData)
                         settings.setVisible(visible, section: section, accountID: owner.session.accountID)
                         preferencesData = settings.data
@@ -102,6 +104,24 @@ struct JellyfinDetailSectionsSettings: View {
             guard isCurrent(), await TitleReviewClient(server: MediaServer(session: owner.session)).supportsJellyfinReviews(),
                   !Task.isCancelled, isCurrent() else { return }
             capableViewer = owner
+        }
+        .task(id: owner.revision) {
+            seerrViewer = nil
+            let client = SeerrClient(server: MediaServer(session: owner.session))
+            guard let _ = try? await JellyfinBoxSetSeerrMovies.confirmedUser(client, isCurrent: isCurrent),
+                  !Task.isCancelled, isCurrent() else { return }
+            seerrViewer = owner
+        }
+    }
+
+    private func isAvailable(_ section: JellyfinDetailSections.Section) -> Bool {
+        switch section {
+        case .reviews: capableViewer == owner
+        case .missingCollectionMovies:
+            seerrViewer == owner && !SeerrAccountState.shared.blocks(
+                SeerrAccountScope(session: owner.session, companion: nil)
+            )
+        default: true
         }
     }
 }
