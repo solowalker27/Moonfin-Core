@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**110 of 139 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**111 of 140 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 26 | 1 | 3 | 2 |
 | iPhone and shared catalog | 35 | 0 | 3 | 1 |
-| iPhone and shared personal features | 4 | 1 | 2 | 1 |
-| Apple TV | 30 | 0 | 3 | 1 |
+| iPhone and shared personal features | 5 | 0 | 2 | 1 |
+| Apple TV | 30 | 1 | 3 | 1 |
 | iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **110** | **2** | **19** | **8** |
+| **Total** | **111** | **2** | **19** | **8** |
 
-**Active work** covers iPhone SubRip continuity and Jellyfin Books series browsing. The next Apple TV Settings or catalog workflow is being audited.
+**Active work** covers iPhone SubRip continuity and typed Apple TV Favorites. The next iPhone catalog or personal workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -117,7 +117,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Reading and audiobooks foundations** | Local and supported server reader formats, bookmarks and reading progress, and audiobook chapters, bookmarks and playback controls. |
 | Complete | **Games and personal activity foundations** | Authenticated Games and RomM catalogs, supported cores and saves, and Jellyfin achievement, recap and personal statistics views. |
 | Complete | **Appearance and family settings** | Theme and artwork controls, Kids Mode and profile-aware screensavers, and bundled language support. |
-| In progress | **Jellyfin Books series browsing** | Group authorized issues by series and offer viewer-scoped folder grouping on iPhone. |
+| Complete | **Jellyfin Books series browsing** | iPhone groups authorized issues across all catalog pages and offers viewer-scoped folder grouping, with exact issue Details and return. |
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
@@ -157,6 +157,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Import People sort on Apple TV** | Siri Remote can import the exact owned Moonbase TV sort or its inherited Global value for the current viewer. |
 | Complete | **Sort Seerr Requests with Siri** | Apple TV switches between Newest and Last Modified with exact requester, status, paging and Menu focus. |
 | Complete | **Calendar library settings** | Apple TV saves the viewer’s authorized Jellyfin library selection across Agenda, Countdown and Month, with a restore to All Libraries. |
+| In progress | **Typed Favorites in Saved Titles** | Browse the active Jellyfin viewer’s Movie, Series and Episode favorites by type on Apple TV and retain Siri return focus. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -290,7 +291,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
 - iPad launches on iOS 27. Calendar, Movie Quick Look, Appearance, Guide and saved episodes retain their state across rotation. Downloads supports local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links.
-- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync.
+- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone Jellyfin Books groups authorized issues by series or optional folders.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
 - Plex, Emby and Silo sign-in and user-facing catalog and playback foundations.
 - Jellyfin and Emby administrator dashboards and verified scoped management actions.
