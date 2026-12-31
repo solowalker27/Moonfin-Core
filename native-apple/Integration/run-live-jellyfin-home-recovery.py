@@ -37,6 +37,9 @@ HOME_PRESENTATION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                           "testStockJellyfinHomeDescriptionAndProgressStayIndependentAndViewerScoped")
 HOME_UNWATCHED_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                        "testStockJellyfinLibraryAndHomePostersUseIndependentViewerVisibility")
+TV_HOME_VISIBILITY_TEST = ("MoonfinNativeTVUITests/HomeVisibilityUITests/"
+                           "testAppleTVStockJellyfinHomeCardVisibilityIsIndependentAndViewerScoped")
+TV_HOME_VISIBILITY_SEED = "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVStockHomeVisibilityViewers"
 LIBRARY_POSTER_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
                            "testJellyfinLibraryPosterPreferencesAndExactViewerWatchData")
 HOME_PRESENTATION_PLOT = "The lighthouse lamp paints one stripe across the water."
@@ -411,9 +414,10 @@ def current_viewer_playback(administrator, viewer_id):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("device", help="The dedicated booted iPhone simulator identifier.")
+    parser.add_argument("device", help="The dedicated booted iPhone or Apple TV simulator identifier.")
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
+    parser.add_argument("--resource-journal", type=Path, help="Write exact owned temporary fixture identities.")
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--hosted", dest="case", action="store_const", const=HOSTED_TEST,
                            help="Run the signed model case without UI gestures.")
@@ -429,11 +433,14 @@ def main():
                            help="Verify exact stock Home card description and watch-progress visibility on iPhone.")
     selection.add_argument("--favorite-shows-unwatched", dest="case", action="store_const", const=HOME_UNWATCHED_TEST,
                            help="Verify exact viewer-scoped progress and counts in iPhone Library and Home.")
+    selection.add_argument("--tvos-home-visibility", dest="case", action="store_const", const=TV_HOME_VISIBILITY_TEST,
+                           help="Verify independent exact Home card visibility and Siri focus on Apple TV.")
     parser.set_defaults(case=TEST)
     options = parser.parse_args()
     result = options.result_bundle.resolve()
-    home_presentation = options.case == HOME_PRESENTATION_TEST
-    home_unwatched = options.case == HOME_UNWATCHED_TEST
+    tv_home_visibility = options.case == TV_HOME_VISIBILITY_TEST
+    home_presentation = options.case == HOME_PRESENTATION_TEST or tv_home_visibility
+    home_unwatched = options.case == HOME_UNWATCHED_TEST or tv_home_visibility
     activity_actions = options.case == ACTIVITY_ACTION_TEST
     next_up = options.case in {NEXT_UP_TEST, NEXT_UP_HOSTED_TEST, ACTIVITY_ACTION_TEST}
     if result.exists():
@@ -451,8 +458,14 @@ def main():
             "ghcr.io/jellyfin/jellyfin:12.4",
         ], text=True).strip()
         try:
+            resources = {"container": container, "temporary": temporary}
+            if options.resource_journal:
+                options.resource_journal.write_text(json.dumps(resources) + "\n")
             port = subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             address = "http://" + port
+            resources["stockPort"] = urlsplit(address).port
+            if options.resource_journal:
+                options.resource_journal.write_text(json.dumps(resources) + "\n")
             administrator = DVR["Jellyfin"](address)
             DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
             password = secrets.token_urlsafe(18)
@@ -536,6 +549,9 @@ def main():
                 server_info = administrator.request("/System/Info/Public")
                 print("Stock Jellyfin " + server_info["Version"], flush=True)
                 control_url = f"http://127.0.0.1:{relay.server_port}"
+                resources["relayPort"] = relay.server_port
+                if options.resource_journal:
+                    options.resource_journal.write_text(json.dumps(resources) + "\n")
                 environment = dict(os.environ, **{
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_URL": address if activity_actions else control_url,
                     "TEST_RUNNER_MOONFIN_HOME_RECOVERY_USER": USERNAME,
@@ -573,10 +589,22 @@ def main():
                         "TEST_RUNNER_MOONFIN_HOME_PLAY_RESUME_SOURCE": fixture.old["MediaSources"][0]["Id"],
                         "TEST_RUNNER_MOONFIN_HOME_PLAY_EPISODE_SOURCE": episode["MediaSources"][0]["Id"],
                     })
+                selectors = [options.case]
+                if tv_home_visibility:
+                    selectors.insert(0, TV_HOME_VISIBILITY_SEED)
+                    environment.update({
+                        "TEST_RUNNER_MOONFIN_TV_HOME_ACCOUNT_URL": control_url,
+                        "TEST_RUNNER_MOONFIN_TV_HOME_ACCOUNT_EAST_NAME": USERNAME,
+                        "TEST_RUNNER_MOONFIN_TV_HOME_ACCOUNT_EAST_PASSWORD": password,
+                        "TEST_RUNNER_MOONFIN_TV_HOME_ACCOUNT_WEST_NAME": peer_name,
+                        "TEST_RUNNER_MOONFIN_TV_HOME_ACCOUNT_WEST_PASSWORD": peer_password,
+                    })
+                elif home_unwatched:
+                    selectors.append(LIBRARY_POSTER_CONTRACT)
+                scheme = "MoonfinNativeTV" if tv_home_visibility else "MoonfinNative"
                 try:
-                    selectors = [options.case, LIBRARY_POSTER_CONTRACT] if home_unwatched else [options.case]
                     subprocess.run([
-                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
+                        "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", scheme,
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
                         *["-only-testing:" + selector for selector in selectors], "-resultBundlePath", str(result),

@@ -607,6 +607,33 @@ final class LiveTVChannelPickerTests: XCTestCase {
     }
 
     @MainActor
+    func testSeedAppleTVStockHomeVisibilityViewers() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let tvLibrary = environment["MOONFIN_HOME_UNWATCHED_LIBRARY"],
+              let movieLibrary = environment["MOONFIN_POSTER_MOVIE_LIBRARY"] else {
+            throw XCTSkip("Seed only the exact stock Home visibility libraries.")
+        }
+        try await testSeedAppleTVStockHomeAccountViewers()
+        let viewers = try AccountKeychain().load()
+        XCTAssertEqual(viewers.count, 2)
+        let favoriteShows = HomeSupplement.favoriteShows.id
+        let visibleRows = [HomeLayout.resume, favoriteShows]
+        let otherRows = [HomeLayout.featured, HomeLayout.pinnedLibraries, HomeLayout.nextUp, HomeLayout.latest,
+                         HomeLayout.rewatch, HomeLayout.latestInLibrary(tvLibrary), HomeLayout.latestInLibrary(movieLibrary)]
+        var layout = HomeLayout()
+        for viewer in viewers {
+            for row in otherRows { layout.setEnabled(false, row: row, accountID: viewer.accountID) }
+            layout.setDisplaysFavoriteRows(true, accountID: viewer.accountID)
+            layout.setFavoriteRowEnabledInLayout(true, row: favoriteShows, accountID: viewer.accountID)
+            layout.move(row: favoriteShows, after: HomeLayout.resume, defaults: visibleRows, accountID: viewer.accountID)
+        }
+        let defaults = UserDefaults.standard
+        defaults.set(layout.data, forKey: HomeLayout.storageKey)
+        defaults.set(NativeHomeRowsStyle.carousel.rawValue, forKey: NativeHomeRowsStyle.storageKey)
+        defaults.set(false, forKey: "showServerMessagesButton")
+    }
+
+    @MainActor
     func testSeedAppleTVStockKnownJellyfinServerAccounts() async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let url = fixture["MOONFIN_TV_KNOWN_SERVER_FIXTURE"].flatMap(URL.init(string:)), url.host == "127.0.0.1",

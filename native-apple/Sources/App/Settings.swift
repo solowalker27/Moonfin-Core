@@ -1622,9 +1622,14 @@ struct MoonfinSettingsView: View {
     }
 
     private var homeRowsSettingsList: some View {
-        List {
+        #if os(tvOS)
+        let supportsCardPresentation = true
+        #else
+        let supportsCardPresentation = isPhone
+        #endif
+        return List {
             homeRowsChoices
-            if isPhone, let owner = accounts.active, owner.kind == .jellyfin, !owner.token.isEmpty {
+            if supportsCardPresentation, let owner = accounts.active, owner.kind == .jellyfin, !owner.token.isEmpty {
                 let revision = accounts.activeProfileRevision
                 Toggle("Hide Media Description", isOn: homeCardPresentation(\.hidesDescription, owner: owner, revision: revision))
                     .accessibilityIdentifier("settings.homeRows.hideDescription")

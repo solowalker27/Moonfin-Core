@@ -911,4 +911,250 @@ final class HomeVisibilityUITests: XCTestCase {
         let nextUpDenials: Int
     }
 }
+#elseif os(tvOS)
+final class HomeVisibilityUITests: XCTestCase {
+    // Flutter Home Looks exposes independent description, progress, and unwatched settings.
+    @MainActor
+    func testAppleTVStockJellyfinHomeCardVisibilityIsIndependentAndViewerScoped() async throws {
+        struct Receipt: Decodable {
+            struct Bookmark: Decodable {
+                let bookmark: Int
+                let played: Bool
+            }
+            struct Counts: Decodable {
+                let target: Int
+                let finished: Int
+            }
+            struct Bookmarks: Decodable {
+                let viewer: Bookmark
+                let peer: Bookmark
+                let writes: [String]
+                let playback: [String]
+            }
+            struct Unwatched: Decodable {
+                let viewer: Counts
+                let peer: Counts
+                let favoriteReads: [String]
+                let signedIn: [String]
+            }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let endpoint = env["MOONFIN_HOME_RECOVERY_URL"].flatMap(URL.init(string:)), endpoint.host == "127.0.0.1",
+              let key = env["MOONFIN_HOME_RECOVERY_KEY"], let movieID = env["MOONFIN_HOME_RECOVERY_OLD_ITEM"],
+              let seriesID = env["MOONFIN_HOME_UNWATCHED_SERIES"], let finishedID = env["MOONFIN_HOME_UNWATCHED_FINISHED"],
+              let plot = env["MOONFIN_HOME_PRESENTATION_PLOT"], let viewer = env["MOONFIN_HOME_RECOVERY_USER"],
+              let peer = env["MOONFIN_HOME_PRESENTATION_PEER"] else {
+            throw XCTSkip("Use the isolated stock Apple TV Home card visibility fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let remote = XCUIRemote.shared
+        app.launch()
+        defer { app.terminate() }
+        let home = app.navigationBars["Home"].firstMatch
+        let account = home.buttons["Switch or Add Account"].firstMatch
+        let accountPicker = app.navigationBars["Connect to a Server"].firstMatch
+        let rowSetting = app.buttons["settings.homeRows"].firstMatch
+        let rowsBar = app.navigationBars["Home Rows"].firstMatch
+        let details = app.navigationBars["Details"].firstMatch
+        let flags = ["hideDescription", "hideWatchProgress", "hideUnwatchedCount"]
+
+        func node(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+        func control(_ flag: String) -> XCUIElement { node("settings.homeRows." + flag) }
+        func card(_ id: String) -> XCUIElement { app.buttons["catalog.item." + id].firstMatch }
+        func focused(_ target: XCUIElement) -> Bool {
+            guard target.exists, target.frame.intersects(app.frame) else { return false }
+            if target.hasFocus || target.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus) { return true }
+            let row = target.identifier.isEmpty ? app.cells[target.label].firstMatch
+                : app.cells.containing(.any, identifier: target.identifier).firstMatch
+            return row.exists && (row.hasFocus || row.otherElements.allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func waitForFocus(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            let event = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in focused(target) }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [event], timeout: 5), .completed, app.debugDescription, file: file, line: line)
+        }
+        func move(_ direction: XCUIRemote.Button, to target: XCUIElement, limit: Int = 16,
+                  file: StaticString = #filePath, line: UInt = #line) {
+            for _ in 0..<limit where !focused(target) { remote.press(direction) }
+            waitForFocus(target, file: file, line: line)
+        }
+        func tab(_ name: String) {
+            let bar = app.tabBars.firstMatch
+            let target = bar.buttons[name].firstMatch
+            func selectedTab() -> XCUIElement? { bar.buttons.allElementsBoundByIndex.first(where: \.hasFocus) }
+            for _ in 0..<16 where selectedTab() == nil { remote.press(.up) }
+            for _ in 0..<8 where !focused(target) {
+                guard let current = selectedTab() else { break }
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            waitForFocus(target)
+            if name == "Home" {
+                XCTAssertTrue(home.waitForExistence(timeout: 8), app.debugDescription)
+            }
+        }
+        func openRows() {
+            tab("Settings")
+            let cell = app.cells.containing(.button, identifier: "settings.homeRows").firstMatch
+            for _ in 0..<28 where !rowSetting.hasFocus && !cell.hasFocus { remote.press(.down) }
+            waitForFocus(rowSetting)
+            remote.press(.select)
+            XCTAssertTrue(rowsBar.waitForExistence(timeout: 8) && control(flags[0]).waitForExistence(timeout: 8),
+                          app.debugDescription)
+        }
+        func closeRows() {
+            remote.press(.menu)
+            XCTAssertTrue(rowsBar.waitForNonExistence(timeout: 8), app.debugDescription)
+            waitForFocus(rowSetting)
+            // One root Menu returns to the native tab bar from a previously scrolled Settings list.
+            remote.press(.menu)
+            tab("Home")
+        }
+        func expectValue(_ flag: String, _ hidden: Bool) {
+            let target = control(flag)
+            let value = hidden ? "1" : "0"
+            let event = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in target.value as? String == value }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [event], timeout: 5), .completed, flag + " " + app.debugDescription)
+        }
+        func hide(_ flag: String) {
+            let target = control(flag)
+            let controls = flags.map(control)
+            for _ in 0..<9 where !focused(target) {
+                if let current = controls.first(where: focused) {
+                    remote.press(current.frame.midY < target.frame.midY ? .down : .up)
+                } else {
+                    remote.press(.down)
+                }
+            }
+            waitForFocus(target)
+            expectValue(flag, false)
+            remote.press(.select)
+            expectValue(flag, true)
+            waitForFocus(target)
+        }
+        func selectStyle(_ id: String, in direction: XCUIRemote.Button) {
+            let style = app.buttons["settings.homeRows.style." + id].firstMatch
+            move(direction, to: style, limit: 12)
+            remote.press(.select)
+            XCTAssertTrue(style.isSelected, app.debugDescription)
+        }
+        func checkMovie(carouselDescription: Bool?, bookmark: String?, inspectDetails: Bool = false) {
+            let movie = card(movieID)
+            tab("Home")
+            XCTAssertTrue(movie.waitForExistence(timeout: 12), app.debugDescription)
+            move(.down, to: movie)
+            if let carouselDescription {
+                let panel = node("home.carousel.resume")
+                XCTAssertTrue(panel.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertEqual(panel.label.contains(plot), carouselDescription, panel.debugDescription)
+            }
+            XCTAssertEqual(movie.value as? String ?? "", bookmark ?? "", movie.debugDescription)
+            if inspectDetails {
+                remote.press(.select)
+                XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(app.staticTexts[plot].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+                remote.press(.menu)
+                XCTAssertTrue(details.waitForNonExistence(timeout: 8) && home.exists, app.debugDescription)
+                waitForFocus(movie)
+            }
+        }
+        func checkFavoriteCounts(_ count: String?) {
+            let series = card(seriesID)
+            let finished = card(finishedID)
+            let heading = app.staticTexts["catalog.shelf.heading.supplement:favoriteShows"].firstMatch
+            for _ in 0..<10 where !focused(series) && !focused(finished) { remote.press(.down) }
+            XCTAssertTrue(heading.waitForExistence(timeout: 8) && series.exists && finished.exists, app.debugDescription)
+            XCTAssertLessThan(heading.frame.midY, series.frame.midY, app.debugDescription)
+            for _ in 0..<4 where !focused(series) { remote.press(.left) }
+            for _ in 0..<4 where !focused(series) { remote.press(.right) }
+            waitForFocus(series)
+            XCTAssertEqual(series.value as? String ?? "", count ?? "", series.debugDescription)
+            XCTAssertFalse((finished.value as? String ?? "").contains("Unwatched"), finished.debugDescription)
+        }
+        func switchViewer(_ username: String) {
+            tab("Home")
+            for _ in 0..<8 where !focused(account) {
+                let watchTogether = home.buttons["Watch Together"].firstMatch
+                if focused(watchTogether) { remote.press(.left) }
+                else if focused(app.tabBars.buttons["Home"].firstMatch) { remote.press(.down) }
+                else { remote.press(.up) }
+            }
+            waitForFocus(account)
+            remote.press(.select)
+            XCTAssertTrue(accountPicker.waitForExistence(timeout: 8))
+            let button = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", username)).firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 8))
+            for _ in 0..<7 where !focused(button) { remote.press(.up) }
+            for _ in 0..<5 where !focused(button) { remote.press(.down) }
+            waitForFocus(button)
+            remote.press(.select)
+            XCTAssertTrue(accountPicker.waitForNonExistence(timeout: 12) && home.exists, app.debugDescription)
+        }
+        func receipt<T: Decodable>(_ name: String, as type: T.Type) async throws -> T {
+            var request = URLRequest(url: endpoint.appending(path: "fixture/" + name))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(type, from: data)
+        }
+
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        checkMovie(carouselDescription: true, bookmark: "30%")
+        openRows()
+        for flag in flags { expectValue(flag, false) }
+        hide(flags[0])
+        closeRows()
+        checkMovie(carouselDescription: false, bookmark: "30%", inspectDetails: true)
+
+        openRows()
+        hide(flags[1])
+        closeRows()
+        checkMovie(carouselDescription: false, bookmark: nil)
+
+        openRows()
+        selectStyle("v1", in: .up)
+        closeRows()
+        checkMovie(carouselDescription: nil, bookmark: nil)
+        checkFavoriteCounts("Unwatched: 2")
+
+        openRows()
+        hide(flags[2])
+        closeRows()
+        app.terminate()
+        app.launch()
+        XCTAssertTrue(home.waitForExistence(timeout: 12), app.debugDescription)
+        checkMovie(carouselDescription: nil, bookmark: nil)
+        checkFavoriteCounts(nil)
+
+        switchViewer(peer)
+        openRows()
+        for flag in flags { expectValue(flag, false) }
+        closeRows()
+        checkMovie(carouselDescription: nil, bookmark: "40%")
+        checkFavoriteCounts("Unwatched: 1")
+        openRows()
+        selectStyle("carousel", in: .down)
+        closeRows()
+        checkMovie(carouselDescription: true, bookmark: "40%")
+
+        switchViewer(viewer)
+        checkMovie(carouselDescription: false, bookmark: nil)
+        openRows()
+        for flag in flags { expectValue(flag, true) }
+        closeRows()
+
+        let bookmarks = try await receipt("home-presentation", as: Receipt.Bookmarks.self)
+        XCTAssertEqual(bookmarks.viewer.bookmark, 180_000_000)
+        XCTAssertEqual(bookmarks.peer.bookmark, 240_000_000)
+        XCTAssertFalse(bookmarks.viewer.played || bookmarks.peer.played)
+        XCTAssertTrue(bookmarks.writes.isEmpty && bookmarks.playback.isEmpty)
+        let counts = try await receipt("home-unwatched", as: Receipt.Unwatched.self)
+        XCTAssertEqual(counts.viewer.target, 2)
+        XCTAssertEqual(counts.peer.target, 1)
+        XCTAssertEqual(counts.viewer.finished, 0)
+        XCTAssertEqual(counts.peer.finished, 0)
+        XCTAssertEqual(counts.favoriteReads, ["peer", "viewer"])
+        XCTAssertEqual(counts.signedIn, ["peer", "viewer"])
+    }
+}
 #endif

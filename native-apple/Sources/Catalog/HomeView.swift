@@ -401,13 +401,11 @@ struct HomeView: View {
 
     private var cardPresentation: HomeCardPresentation? {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .phone,
-              let owner = catalog.server?.session, owner.kind == .jellyfin, !owner.token.isEmpty,
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
+        #endif
+        guard let owner = catalog.server?.session, owner.kind == .jellyfin, !owner.token.isEmpty,
               owner == accounts.active else { return nil }
         return layout.cardPresentation(accountID: owner.accountID)
-        #else
-        return nil
-        #endif
     }
     private var mediaBarMode: NativeMediaBarMode { NativeMediaBarPreferences(data: mediaBarData).mode(for: accountID) }
     private var mediaBarHeight: CGFloat? { mediaBarMode.cardHeight(relativeTo: heroHeight) }
@@ -1673,8 +1671,8 @@ struct HomeView: View {
                         #endif
                     }
                     .padding(.vertical, 8)
-                    .environment(\.homeCardPresentation, cardPresentation)
                     #if os(iOS)
+                    .environment(\.homeCardPresentation, cardPresentation)
                     .scrollTargetLayout()
                     #elseif os(tvOS)
                     .scrollTargetLayout(isEnabled: supportsShelfScrollReturn)
@@ -2766,6 +2764,9 @@ struct HomeView: View {
             }
         } else {
             localCatalogShelf(shelf, row: row)
+                #if os(tvOS)
+                .environment(\.homeCardPresentation, cardPresentation)
+                #endif
                 .environment(\.showsHomeUnwatchedCount,
                              row == HomeSupplement.favoriteShows.id && cardPresentation?.hidesUnwatchedCount == false)
         }
