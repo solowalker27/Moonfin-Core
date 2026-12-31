@@ -10,6 +10,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
         var lastPlayedDate: String?
         var unplayedItemCount: Int?
         var playCount: Int?
+        var playedPercentage: Double?
 
         var lastPlayed: Date? {
             guard let lastPlayedDate else { return nil }
@@ -20,7 +21,7 @@ struct MediaItem: Decodable, Identifiable, Hashable, Sendable {
             case positionTicks = "PlaybackPositionTicks", isFavorite = "IsFavorite", played = "Played", rating = "Rating"
             case likes = "Likes", lastPlayedDate = "LastPlayedDate"
             case unplayedItemCount = "UnplayedItemCount"
-            case playCount = "PlayCount"
+            case playCount = "PlayCount", playedPercentage = "PlayedPercentage"
         }
     }
 
@@ -269,6 +270,7 @@ extension MediaItem.UserData {
         unplayedItemCount = (try? values.decode(Int.self, forKey: .unplayedItemCount))
             ?? (try? values.decode(String.self, forKey: .unplayedItemCount)).flatMap(Int.init)
         playCount = try? values.decode(Int.self, forKey: .playCount)
+        playedPercentage = try? values.decode(Double.self, forKey: .playedPercentage)
     }
 }
 

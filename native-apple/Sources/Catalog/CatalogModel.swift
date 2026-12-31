@@ -907,6 +907,9 @@ final class CatalogModel {
         var data = item.userData ?? MediaItem.UserData()
         if let favorite { data.isFavorite = favorite }
         if let progress {
+            if data.positionTicks != progress.positionTicks || progress.seriesCounts != nil {
+                data.playedPercentage = nil
+            }
             data.positionTicks = progress.positionTicks
             if let played = progress.played { data.played = played }
             if let counts = progress.seriesCounts {

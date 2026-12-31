@@ -1,5 +1,43 @@
 import Foundation
 
+struct LibraryPosterPresentation: Codable, Equatable {
+    var hidesWatchProgress = false
+    var hidesUnwatchedCount = false
+
+    func progress(for item: MediaItem) -> Double? {
+        guard !hidesWatchProgress, ["Movie", "Series"].contains(item.type), item.userData?.played != true else { return nil }
+        if let percentage = item.userData?.playedPercentage, percentage.isFinite, percentage > 0, percentage <= 100 {
+            return percentage / 100
+        }
+        if item.progress > 0 { return item.progress }
+        return (item.userData?.positionTicks ?? 0) > 0 ? 0.03 : nil
+    }
+
+    func unwatchedCount(for item: MediaItem) -> Int? {
+        guard !hidesUnwatchedCount, item.type == "Series", item.userData?.played != true,
+              let count = item.userData?.unplayedItemCount, count > 0 else { return nil }
+        return count
+    }
+}
+
+struct LibraryPosterPreferences {
+    static let storageKey = "libraryPosterPresentationByViewer"
+
+    private var values: [String: LibraryPosterPresentation]
+
+    init(data: Data) {
+        values = (try? JSONDecoder().decode([String: LibraryPosterPresentation].self, from: data)) ?? [:]
+    }
+
+    var data: Data { (try? JSONEncoder().encode(values)) ?? Data() }
+
+    func presentation(for accountID: String) -> LibraryPosterPresentation { values[accountID] ?? .init() }
+
+    mutating func set(_ presentation: LibraryPosterPresentation, for accountID: String) {
+        values[accountID] = presentation == LibraryPosterPresentation() ? nil : presentation
+    }
+}
+
 struct LibraryCollectionGroupingDefaults {
     static let storageKey = "libraryCollectionGroupingDefaults"
 

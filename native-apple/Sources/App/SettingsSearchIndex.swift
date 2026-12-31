@@ -3,7 +3,7 @@ import Foundation
 enum SettingsSearchIndex {
     enum Route: String {
         case account, profilePIN, quickConnect, serverPassword, serverMessages, certificate, remoteControl, moonbaseAddress
-        case administration, family, calendar, libraryCollectionGrouping
+        case administration, family, calendar, libraryCollectionGrouping, libraryPosterPresentation
         case appearance, personalRating, appTheme, themeStore, homeRows, mediaBar, mediaBarSources, detailStyle, detailSections, screensaver, topShelf
         case downloads, playback, videoTimeline, musicPlaybackTime, cinemaMode, skipBack, skipSegments, subtitles, edl, nextUpTimeout, nextAirDate, watchParties, syncPlay, about
         case secondarySubtitles, subtitleDownloadLanguages, replaceCreditsWithNextUp, skipAutoHide, playerZoomMode, clickpadSeeking, playerButtons
@@ -18,7 +18,7 @@ enum SettingsSearchIndex {
             case .moonbaseAddress: "network"
             case .administration: "server.rack"
             case .family: "person.2.fill"
-            case .libraryCollectionGrouping: "rectangle.stack"
+            case .libraryCollectionGrouping, .libraryPosterPresentation: "rectangle.stack"
             case .calendar: "calendar"
             case .appearance, .personalRating, .appTheme, .themeStore, .detailStyle: "paintpalette"
             case .homeRows, .mediaBar, .mediaBarSources, .detailSections: "rectangle.grid.1x2"
@@ -44,7 +44,7 @@ enum SettingsSearchIndex {
         enum Platform { case mobile, tv }
         enum Feature: Hashable {
             case administration, serverMessages, certificate, moonbaseAddress, calendar, screensaver, libraryCollectionGrouping, detailSections
-            case watchParties, syncPlay, nextUp, nextAirDate, replaceCreditsWithNextUp, skipAutoHide
+            case watchParties, syncPlay, nextUp, nextAirDate, replaceCreditsWithNextUp, skipAutoHide, libraryPosterPresentation
         }
 
         let profileRevision: UUID
@@ -72,6 +72,8 @@ enum SettingsSearchIndex {
             case .family: return demo || kind != nil
             case .libraryCollectionGrouping:
                 return kind == .jellyfin && !demo && verified.contains(.libraryCollectionGrouping)
+            case .libraryPosterPresentation:
+                return platform == .mobile && kind == .jellyfin && !demo && verified.contains(.libraryPosterPresentation)
             case .detailSections: return kind == .jellyfin && !demo && verified.contains(.detailSections)
             case .calendar: return kind != nil && verified.contains(.calendar)
             case .screensaver: return verified.contains(.screensaver)
@@ -152,6 +154,10 @@ enum SettingsSearchIndex {
         .init("calendar", "Calendar Settings", .calendar, keywords: "release schedule sonarr radarr reminders"),
         .init("library-group-collections", "Group Items into Collections", .libraryCollectionGrouping, ["Libraries"],
               keywords: "movie series box set collapse grouping default"),
+        .init("library-watch-progress", "Hide Watch Progress", .libraryPosterPresentation, ["Libraries"],
+              keywords: "movie series viewing playback progress poster overlay", anchor: "library-watch-progress"),
+        .init("library-unwatched-count", "Hide Unwatched Count", .libraryPosterPresentation, ["Libraries"],
+              keywords: "show series episode unwatched badge poster overlay", anchor: "library-unwatched-count"),
         .init("appearance", "Appearance", .appearance, keywords: "dark mode light mode display system colors", anchor: "appearance"),
         .init("app-theme", "App Theme", .appTheme, ["Appearance"], keywords: "built-in themes colors background"),
         .init("theme-store", "Theme Store", .themeStore, ["Appearance"], keywords: "community browser themes import saved install"),

@@ -23,9 +23,9 @@ final class HomeVisibilityUITests: XCTestCase {
     }
 
 
-    // The pinned Home poster count is independent of the Library view and watch state.
+    // Pinned Library poster options belong to the viewer and are independent from Home.
     @MainActor
-    func testStockJellyfinFavoriteShowsUsesTheViewerUnwatchedCountWithIndependentHomeVisibility() async throws {
+    func testStockJellyfinLibraryAndHomePostersUseIndependentViewerVisibility() async throws {
         struct Receipt: Decodable {
             struct Counts: Decodable {
                 let target: Int
@@ -47,7 +47,8 @@ final class HomeVisibilityUITests: XCTestCase {
               let peerPassword = environment["MOONFIN_HOME_PRESENTATION_PEER_PASSWORD"],
               let target = environment["MOONFIN_HOME_UNWATCHED_SERIES"],
               let finished = environment["MOONFIN_HOME_UNWATCHED_FINISHED"],
-              let library = environment["MOONFIN_HOME_UNWATCHED_LIBRARY"] else {
+              let library = environment["MOONFIN_HOME_UNWATCHED_LIBRARY"],
+              let movieLibrary = environment["MOONFIN_POSTER_MOVIE_LIBRARY"] else {
             throw XCTSkip("Run the dedicated stock Jellyfin Favorite Shows count integration.")
         }
         continueAfterFailure = false
@@ -57,6 +58,10 @@ final class HomeVisibilityUITests: XCTestCase {
         let heading = app.staticTexts["catalog.shelf.heading.supplement:favoriteShows"].firstMatch
         let favoriteRow = app.switches["home.row.supplement:favoriteShows"].firstMatch
         let hideCount = app.switches["settings.homeRows.hideUnwatchedCount"].firstMatch
+        let libraryProgress = app.switches["settings.library.hideWatchProgress"].firstMatch
+        let libraryCount = app.switches["settings.library.hideUnwatchedCount"].firstMatch
+        let showsBar = app.navigationBars["Home Next Up Television"]
+        let movieBar = app.navigationBars["Home Recovery Movies"]
 
         func reveal(_ item: XCUIElement, towardBottom: Bool = true) {
             for _ in 0..<8 where !item.exists || !item.isHittable {
@@ -94,6 +99,7 @@ final class HomeVisibilityUITests: XCTestCase {
         func openRows() {
             tab("Settings")
             let rows = app.buttons["settings.homeRows"].firstMatch
+            for _ in 0..<8 where !rows.isHittable { app.swipeDown() }
             reveal(rows)
             rows.tap()
             XCTAssertTrue(hideCount.waitForExistence(timeout: 8), app.debugDescription)
@@ -119,6 +125,39 @@ final class HomeVisibilityUITests: XCTestCase {
             let card = try homeCard(id)
             XCTAssertEqual(card.value as? String ?? "", expected ?? "", card.debugDescription)
         }
+        func openLibrary(_ id: String, bar: XCUIElement) {
+            tab("Libraries")
+            reveal(app.buttons["catalog.library." + id].firstMatch)
+            app.buttons["catalog.library." + id].firstMatch.tap()
+            XCTAssertTrue(bar.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func libraryBadge(_ expected: String, id: String) {
+            let card = app.buttons["catalog.item." + id].firstMatch
+            reveal(card)
+            XCTAssertEqual(card.value as? String ?? "", expected, card.debugDescription)
+        }
+        func showLibraryOptions() {
+            tab("Settings")
+            reveal(libraryProgress)
+            reveal(libraryCount)
+        }
+        func homeProgress(_ expected: String) {
+            tab("Home")
+            let resume = app.buttons["catalog.item." + stock.oldTitle].firstMatch
+            reveal(resume, towardBottom: false)
+            XCTAssertEqual(resume.value as? String ?? "", expected, resume.debugDescription)
+        }
+        func dismissPasswordPrompt() {
+            let prompt = app.sheets["Save Password?"].firstMatch
+            let notNow = prompt.buttons["Not Now"].firstMatch
+            if notNow.waitForExistence(timeout: 2) {
+                notNow.tap()
+                if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                    notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                }
+                XCTAssertTrue(prompt.waitForNonExistence(timeout: 6), prompt.debugDescription)
+            }
+        }
         func switchProfiles() {
             tab("Settings")
             let switcher = app.buttons["Switch or Add Account"].firstMatch
@@ -126,9 +165,48 @@ final class HomeVisibilityUITests: XCTestCase {
             switcher.tap()
         }
 
+        dismissPasswordPrompt()
         enableFavoriteShows()
         try assertBadge("Unwatched: 2", for: target)
         try assertBadge(nil, for: finished)
+        homeProgress("30%")
+        showLibraryOptions()
+        XCTAssertEqual(libraryProgress.value as? String, "0")
+        XCTAssertEqual(libraryCount.value as? String, "0")
+        openLibrary(movieLibrary, bar: movieBar)
+        libraryBadge("30%", id: stock.oldTitle)
+        movieBar.buttons["BackButton"].tap()
+        openLibrary(library, bar: showsBar)
+        libraryBadge("Unwatched: 2 · 33%", id: target)
+        libraryBadge("", id: finished)
+        showsBar.buttons["BackButton"].tap()
+
+        showLibraryOptions()
+        set(libraryProgress, to: true)
+        openLibrary(movieLibrary, bar: movieBar)
+        libraryBadge("", id: stock.oldTitle)
+        app.buttons["catalog.item." + stock.oldTitle].firstMatch.tap()
+        let movieDetails = app.navigationBars["Details"]
+        XCTAssertTrue(movieDetails.waitForExistence(timeout: 8), app.debugDescription)
+        let resume = app.buttons["detail.play"].firstMatch
+        XCTAssertTrue(resume.waitForExistence(timeout: 8) && resume.label.contains("Resume"), app.debugDescription)
+        movieDetails.buttons["BackButton"].tap()
+        libraryBadge("", id: stock.oldTitle)
+        movieBar.buttons["BackButton"].tap()
+        openLibrary(library, bar: showsBar)
+        libraryBadge("Unwatched: 2", id: target)
+        showsBar.buttons["BackButton"].tap()
+        homeProgress("30%")
+        try assertBadge("Unwatched: 2", for: target)
+
+        showLibraryOptions()
+        set(libraryCount, to: true)
+        set(libraryProgress, to: false)
+        openLibrary(movieLibrary, bar: movieBar)
+        libraryBadge("30%", id: stock.oldTitle)
+        movieBar.buttons["BackButton"].tap()
+        tab("Home")
+        try assertBadge("Unwatched: 2", for: target)
         openRows()
         XCTAssertEqual(hideCount.value as? String, "0")
         set(hideCount, to: true)
@@ -141,24 +219,32 @@ final class HomeVisibilityUITests: XCTestCase {
         details.buttons["BackButton"].tap()
         try assertBadge(nil, for: target)
 
-        tab("Libraries")
-        let shows = app.buttons["catalog.library." + library].firstMatch
-        reveal(shows)
-        shows.tap()
-        XCTAssertTrue(app.navigationBars["Home Next Up Television"].waitForExistence(timeout: 8))
+        openLibrary(library, bar: showsBar)
         let libraryCard = app.buttons["catalog.item." + target].firstMatch
         reveal(libraryCard)
-        XCTAssertEqual(libraryCard.value as? String ?? "", "")
+        XCTAssertEqual(libraryCard.value as? String ?? "", "33%")
         libraryCard.tap()
         XCTAssertTrue(details.waitForExistence(timeout: 8))
         XCTAssertTrue(app.staticTexts["Home Next Up Series"].firstMatch.exists, app.debugDescription)
         details.buttons["BackButton"].tap()
+        libraryBadge("33%", id: target)
+        showsBar.buttons["BackButton"].tap()
 
         switchProfiles()
         connectHome(in: app, url: stock.url, username: peer, password: peerPassword)
+        dismissPasswordPrompt()
         enableFavoriteShows()
         try assertBadge("Unwatched: 1", for: target)
         try assertBadge(nil, for: finished)
+        showLibraryOptions()
+        XCTAssertEqual(libraryProgress.value as? String, "0")
+        XCTAssertEqual(libraryCount.value as? String, "0")
+        openLibrary(movieLibrary, bar: movieBar)
+        libraryBadge("40%", id: stock.oldTitle)
+        movieBar.buttons["BackButton"].tap()
+        openLibrary(library, bar: showsBar)
+        libraryBadge("Unwatched: 1 · 67%", id: target)
+        showsBar.buttons["BackButton"].tap()
         switchProfiles()
         let owner = app.buttons.matching(
             NSPredicate(format: "label CONTAINS %@ AND label CONTAINS %@", stock.username, serverName)
@@ -172,6 +258,24 @@ final class HomeVisibilityUITests: XCTestCase {
         set(hideCount, to: false)
         closeRows()
         try assertBadge("Unwatched: 2", for: target)
+        showLibraryOptions()
+        XCTAssertEqual(libraryProgress.value as? String, "0")
+        XCTAssertEqual(libraryCount.value as? String, "1")
+        openLibrary(library, bar: showsBar)
+        libraryBadge("33%", id: target)
+        showsBar.buttons["BackButton"].tap()
+
+        struct BookmarkReceipt: Decodable {
+            struct Bookmark: Decodable { let bookmark: Int64; let played: Bool }
+            let viewer: Bookmark
+            let peer: Bookmark
+        }
+        let (bookmarkData, bookmarkResponse) = try await URLSession.shared.data(for: stock.request("home-presentation", method: "GET"))
+        XCTAssertEqual((bookmarkResponse as? HTTPURLResponse)?.statusCode, 200)
+        let bookmarks = try JSONDecoder().decode(BookmarkReceipt.self, from: bookmarkData)
+        XCTAssertEqual(bookmarks.viewer.bookmark, 180_000_000)
+        XCTAssertEqual(bookmarks.peer.bookmark, 240_000_000)
+        XCTAssertFalse(bookmarks.viewer.played || bookmarks.peer.played)
 
         let (data, response) = try await URLSession.shared.data(for: stock.request("home-unwatched", method: "GET"))
         XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)

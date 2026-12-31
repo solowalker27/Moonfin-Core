@@ -34,6 +34,7 @@ struct MoonfinSettingsView: View {
     @AppStorage(LibraryCollectionGroupingDefaults.storageKey) private var collectionGroupingDefaultData = Data()
     #if os(iOS)
     @AppStorage(JellyfinBookSeries.Preferences.storageKey) private var bookSeriesPreferencesData = Data()
+    @AppStorage(LibraryPosterPreferences.storageKey) private var libraryPosterData = Data()
     #endif
     #if os(iOS)
     @AppStorage(PlaybackControlsLockPreferences.storageKey) private var controlsLockData = Data()
@@ -150,6 +151,7 @@ struct MoonfinSettingsView: View {
         if offersLibraryCollectionGrouping { verified.insert(.libraryCollectionGrouping) }
         #if os(iOS)
         if detailSectionsViewer != nil { verified.insert(.detailSections) }
+        if libraryPosterViewer != nil { verified.insert(.libraryPosterPresentation) }
         #endif
         if offersSkipAutoHide { verified.insert(.skipAutoHide) }
         if offersCreditsNextUp { verified.insert(.replaceCreditsWithNextUp) }
@@ -539,6 +541,12 @@ struct MoonfinSettingsView: View {
             return AnyView(focusedSettings("Account", anchor: anchor) { accountSettings })
         case .libraryCollectionGrouping:
             return AnyView(focusedSettings("Libraries", anchor: nil) { librarySettings(showHeader: false) })
+        case .libraryPosterPresentation:
+            #if os(iOS)
+            return AnyView(focusedSettings("Libraries", anchor: anchor) { libraryPosterSettings() })
+            #else
+            return AnyView(EmptyView())
+            #endif
         case .appearance, .personalRating:
             return AnyView(focusedSettings("Appearance", anchor: anchor) { appearanceSettings })
         case .playerButtons:
@@ -666,6 +674,7 @@ struct MoonfinSettingsView: View {
                 Text("Use View Options to override this default in a movie or TV show library.")
             }
             #if os(iOS)
+            libraryPosterSettings()
             Section {
                 Toggle("Treat Book Folders as Series", isOn: Binding(get: {
                     JellyfinBookSeries.Preferences(data: bookSeriesPreferencesData).usesFolders(accountID: viewer.accountID)
@@ -681,6 +690,42 @@ struct MoonfinSettingsView: View {
             #endif
         }
     }
+
+    #if os(iOS)
+    private var libraryPosterViewer: ServerSession? {
+        guard isPhone, offersLibraryCollectionGrouping, let viewer = accounts.active,
+              !viewer.userID.isEmpty else { return nil }
+        return viewer
+    }
+
+    @ViewBuilder private func libraryPosterSettings() -> some View {
+        if let viewer = libraryPosterViewer {
+            let revision = accounts.activeProfileRevision
+            Section {
+                Toggle("Hide Watch Progress", isOn: libraryPosterSetting(\.hidesWatchProgress, viewer: viewer, revision: revision))
+                    .accessibilityIdentifier("settings.library.hideWatchProgress")
+                    .id("library-watch-progress")
+                Toggle("Hide Unwatched Count", isOn: libraryPosterSetting(\.hidesUnwatchedCount, viewer: viewer, revision: revision))
+                    .accessibilityIdentifier("settings.library.hideUnwatchedCount")
+                    .id("library-unwatched-count")
+            }
+        }
+    }
+
+    private func libraryPosterSetting(_ field: WritableKeyPath<LibraryPosterPresentation, Bool>, viewer: ServerSession,
+                                      revision: UUID) -> Binding<Bool> {
+        Binding(get: {
+            LibraryPosterPreferences(data: libraryPosterData).presentation(for: viewer.accountID)[keyPath: field]
+        }, set: { enabled in
+            guard libraryPosterViewer == viewer, accounts.activeProfileRevision == revision else { return }
+            var preferences = LibraryPosterPreferences(data: libraryPosterData)
+            var presentation = preferences.presentation(for: viewer.accountID)
+            presentation[keyPath: field] = enabled
+            preferences.set(presentation, for: viewer.accountID)
+            libraryPosterData = preferences.data
+        })
+    }
+    #endif
 
     @ViewBuilder private var accountSettings: some View {
         Section("Account") {

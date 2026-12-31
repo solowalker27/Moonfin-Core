@@ -3,6 +3,53 @@ import XCTest
 @testable import MoonfinNative
 
 final class LibraryBrowsingPreferencesTests: XCTestCase {
+    @MainActor
+    func testJellyfinLibraryPosterPreferencesAndExactViewerWatchData() throws {
+        let decoder = JSONDecoder()
+        let movie = try decoder.decode(MediaItem.self, from: Data(#"{"Id":"m","Name":"Movie","Type":"Movie","RunTimeTicks":100,"UserData":{"PlaybackPositionTicks":30,"Played":false,"UnplayedItemCount":4}}"#.utf8))
+        let series = try decoder.decode(MediaItem.self, from: Data(#"{"Id":"s","Name":"Series","Type":"Series","UserData":{"Played":false,"UnplayedItemCount":2,"PlayedPercentage":40}}"#.utf8))
+        let finished = try decoder.decode(MediaItem.self, from: Data(#"{"Id":"f","Name":"Finished","Type":"Series","UserData":{"Played":true,"UnplayedItemCount":0,"PlayedPercentage":100}}"#.utf8))
+        let resumed = try decoder.decode(MediaItem.self, from: Data(#"{"Id":"r","Name":"Resumed","Type":"Movie","UserData":{"PlaybackPositionTicks":3}}"#.utf8))
+        let unknown = try decoder.decode(MediaItem.self, from: Data(#"{"Id":"u","Name":"Unknown","Type":"Series","RecursiveItemCount":100}"#.utf8))
+        let visible = LibraryPosterPresentation()
+        XCTAssertEqual(visible.progress(for: movie), 0.3)
+        XCTAssertEqual(visible.progress(for: series), 0.4)
+        XCTAssertEqual(visible.progress(for: resumed), 0.03)
+        XCTAssertNil(visible.progress(for: finished))
+        XCTAssertNil(visible.progress(for: unknown))
+        XCTAssertEqual(visible.unwatchedCount(for: series), 2)
+        XCTAssertNil(visible.unwatchedCount(for: finished))
+        XCTAssertNil(visible.unwatchedCount(for: movie))
+        XCTAssertNil(visible.unwatchedCount(for: unknown))
+
+        var cachedMovie = movie
+        cachedMovie.userData?.playedPercentage = 30
+        let catalog = CatalogModel.demo()
+        catalog.updateLocalProgress(itemID: movie.id, ticks: 65, finished: false)
+        XCTAssertEqual(visible.progress(for: catalog.resolved(cachedMovie)), 0.65)
+        catalog.updateLocalProgress(itemID: movie.id, ticks: 0, finished: false)
+        XCTAssertNil(visible.progress(for: catalog.resolved(cachedMovie)))
+
+        var preferences = LibraryPosterPreferences(data: Data("legacy".utf8))
+        XCTAssertEqual(preferences.presentation(for: "viewer"), visible)
+        XCTAssertEqual(preferences.presentation(for: "peer"), visible)
+        preferences.set(LibraryPosterPresentation(hidesWatchProgress: true), for: "viewer")
+        preferences.set(LibraryPosterPresentation(hidesUnwatchedCount: true), for: "peer")
+        let saved = LibraryPosterPreferences(data: preferences.data)
+        XCTAssertNil(saved.presentation(for: "viewer").progress(for: movie))
+        XCTAssertEqual(saved.presentation(for: "viewer").unwatchedCount(for: series), 2)
+        XCTAssertEqual(saved.presentation(for: "peer").progress(for: movie), 0.3)
+        XCTAssertNil(saved.presentation(for: "peer").unwatchedCount(for: series))
+        XCTAssertEqual(saved.presentation(for: "unknown"), visible)
+
+        let mobileScope = SettingsSearchIndex.Scope(profileRevision: UUID(), kind: .jellyfin, platform: .mobile,
+                                                    verified: [.libraryPosterPresentation])
+        XCTAssertTrue(mobileScope.permits(.libraryPosterPresentation))
+        let tvScope = SettingsSearchIndex.Scope(profileRevision: UUID(), kind: .jellyfin, platform: .tv,
+                                                verified: [.libraryPosterPresentation])
+        XCTAssertFalse(tvScope.permits(.libraryPosterPresentation))
+    }
+
     func testPersonSortPersistsByExactJellyfinAccountAndDefaultsWithoutWritingPeers() throws {
         func profile(_ host: String, user: String, kind: ServerKind = .jellyfin,
                      token: String = "fixture-token") throws -> ServerSession {

@@ -36,7 +36,9 @@ ACTIVITY_ACTION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
 HOME_PRESENTATION_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
                           "testStockJellyfinHomeDescriptionAndProgressStayIndependentAndViewerScoped")
 HOME_UNWATCHED_TEST = ("MoonfinNativeUITests/HomeVisibilityUITests/"
-                       "testStockJellyfinFavoriteShowsUsesTheViewerUnwatchedCountWithIndependentHomeVisibility")
+                       "testStockJellyfinLibraryAndHomePostersUseIndependentViewerVisibility")
+LIBRARY_POSTER_CONTRACT = ("MoonfinNativeTests/LibraryBrowsingPreferencesTests/"
+                           "testJellyfinLibraryPosterPreferencesAndExactViewerWatchData")
 HOME_PRESENTATION_PLOT = "The lighthouse lamp paints one stripe across the water."
 USERNAME = "home-viewer"
 SERIES = "Home Next Up Series"
@@ -426,7 +428,7 @@ def main():
     selection.add_argument("--home-presentation", dest="case", action="store_const", const=HOME_PRESENTATION_TEST,
                            help="Verify exact stock Home card description and watch-progress visibility on iPhone.")
     selection.add_argument("--favorite-shows-unwatched", dest="case", action="store_const", const=HOME_UNWATCHED_TEST,
-                           help="Verify exact viewer-scoped unwatched counts on iPhone Favorite Shows.")
+                           help="Verify exact viewer-scoped progress and counts in iPhone Library and Home.")
     parser.set_defaults(case=TEST)
     options = parser.parse_args()
     result = options.result_bundle.resolve()
@@ -507,9 +509,25 @@ def main():
                 actual = fixture.unwatched_receipt()
                 if {key: actual[key] for key in expected} != expected:
                     raise RuntimeError("Stock viewer-scoped Favorite Shows counts did not match the seeded episodes.")
-                tv_library, = [row for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"]
-                               if row["Name"] == "Home Next Up Television"]
-                print("Exact authenticated stock Favorite Shows count proof " + json.dumps(expected), flush=True)
+                views = {row["Name"]: row["Id"] for row in viewer.request(f"/Users/{viewer_id}/Views")["Items"]}
+                movie_library, tv_library = views["Home Recovery Movies"], views["Home Next Up Television"]
+                peer.request(f"/UserItems/{fixture.old['Id']}/UserData", "POST", {"PlaybackPositionTicks": 240_000_000})
+                for profile, profile_id, role, ticks in (
+                        (viewer, viewer_id, "viewer", 180_000_000), (peer, peer_id, "peer", 240_000_000)):
+                    for parent, kind in ((movie_library, "Movie"), (tv_library, "Series")):
+                        query = urlencode(dict(ParentId=parent, IncludeItemTypes=kind, Recursive="true",
+                                               StartIndex=0, Limit=60))
+                        rows = {row["Id"]: row for row in profile.request(f"/Users/{profile_id}/Items?{query}")["Items"]}
+                        if kind == "Movie":
+                            exact = rows[fixture.old["Id"]]
+                            assert exact["UserData"]["PlaybackPositionTicks"] == ticks
+                            assert exact["RunTimeTicks"] == 600_000_000
+                        else:
+                            assert all(rows[fixture.favorite_shows[key]]["UserData"]["UnplayedItemCount"] == count
+                                       for key, count in expected[role].items())
+                            partial_state = rows[fixture.favorite_shows["target"]]["UserData"]
+                            assert abs(partial_state["PlayedPercentage"] - (3 - expected[role]["target"]) * 100 / 3) < 0.0001
+                print("Exact authenticated stock Library progress and counts " + json.dumps(expected), flush=True)
 
             with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
                 relay.fixture = fixture
@@ -539,7 +557,8 @@ def main():
                     environment.update({
                         "TEST_RUNNER_MOONFIN_HOME_UNWATCHED_SERIES": fixture.favorite_shows["target"],
                         "TEST_RUNNER_MOONFIN_HOME_UNWATCHED_FINISHED": fixture.favorite_shows["finished"],
-                        "TEST_RUNNER_MOONFIN_HOME_UNWATCHED_LIBRARY": tv_library["Id"],
+                        "TEST_RUNNER_MOONFIN_HOME_UNWATCHED_LIBRARY": tv_library,
+                        "TEST_RUNNER_MOONFIN_POSTER_MOVIE_LIBRARY": movie_library,
                     })
                 if episodes:
                     print("Stock /Shows/NextUp returned exact season-one episode two for the signed-in viewer.", flush=True)
@@ -555,16 +574,17 @@ def main():
                         "TEST_RUNNER_MOONFIN_HOME_PLAY_EPISODE_SOURCE": episode["MediaSources"][0]["Id"],
                     })
                 try:
+                    selectors = [options.case, LIBRARY_POSTER_CONTRACT] if home_unwatched else [options.case]
                     subprocess.run([
                         "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"), "-scheme", "MoonfinNative",
                         "-destination", "id=" + options.device, "-derivedDataPath", str(options.derived_data or root / "DerivedData"),
                         "-jobs", "3", "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                        "-only-testing:" + options.case, "-resultBundlePath", str(result),
+                        *["-only-testing:" + selector for selector in selectors], "-resultBundlePath", str(result),
                     ], env=environment, check=True)
                     summary = json.loads(subprocess.check_output([
                         "xcrun", "xcresulttool", "get", "test-results", "summary", "--path", str(result),
                     ]))
-                    if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (1, 0, 0):
+                    if (summary["passedTests"], summary["failedTests"], summary["skippedTests"]) != (len(selectors), 0, 0):
                         raise RuntimeError("The signed stock Home recovery test did not execute and pass.")
                 finally:
                     relay.shutdown()
@@ -576,8 +596,12 @@ def main():
                     if home_unwatched:
                         print("Home Favorite Shows count receipt " + json.dumps(fixture.unwatched_receipt(), sort_keys=True),
                               flush=True)
+                        print("Library bookmark receipt " + json.dumps(fixture.presentation_receipt(), sort_keys=True),
+                              flush=True)
         finally:
             subprocess.run(["docker", "stop", container], check=True, stdout=subprocess.DEVNULL)
+            if home_unwatched:
+                print("Retired owned Jellyfin fixture container " + container, flush=True)
 
 
 if __name__ == "__main__":

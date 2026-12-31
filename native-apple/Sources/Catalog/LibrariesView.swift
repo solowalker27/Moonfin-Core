@@ -821,6 +821,7 @@ struct LibraryItemsView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOverEnabled
     @State private var selectedLibraryCategory: String?
+    @AppStorage(LibraryPosterPreferences.storageKey) private var libraryPosterData = Data()
     #elseif os(tvOS)
     @Environment(\.tvPlaybackIsPresented) private var tvPlaybackIsPresented
     @Environment(\.tvJellyfinFolderNavigation) private var folderNavigation
@@ -1856,6 +1857,23 @@ struct LibraryItemsView: View {
         #endif
     }
 
+    private var libraryPosterPresentation: LibraryPosterPresentation? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, let accounts,
+              !kidsModePolicy.enabled, !accounts.kidsMode.isEnabled,
+              let viewer = catalog.server?.session, viewer == accounts.active, viewer.kind == .jellyfin,
+              !viewer.token.isEmpty, !viewer.userID.isEmpty, let library, !library.id.isEmpty,
+              library.type == "CollectionFolder",
+              catalog.libraries.contains(where: { $0.id == library.id && $0.type == library.type && $0.collectionType == library.collectionType })
+        else { return nil }
+        let flatLibrary = folderMode?.folderView == false && folderMode?.kind.titleItemType != nil
+        guard flatLibrary || genreGroupingProfileRevision != nil else { return nil }
+        return LibraryPosterPreferences(data: libraryPosterData).presentation(for: viewer.accountID)
+        #else
+        nil
+        #endif
+    }
+
     @ViewBuilder private func flatResults(_ items: [MediaItem], groupID: String? = nil) -> some View {
         #if os(iOS)
         let boundsArtworkInteraction = usesTypedGenreGrouping || groupsItemsIntoCollections
@@ -1865,11 +1883,14 @@ struct LibraryItemsView: View {
         #endif
         switch options.layout {
         case .grid:
+            let poster = libraryPosterPresentation
             LazyVGrid(columns: [GridItem(.adaptive(minimum: CatalogLayout.gridMinimum), spacing: CatalogLayout.spacing, alignment: .top)], spacing: 22) {
                 ForEach(items) { item in
                     browseTile(item, groupID: groupID) { _ in
                         MediaTile(catalog: catalog, item: item, boundsArtworkInteraction: boundsArtworkInteraction,
-                                  accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" }, open: openFlatBrowseItem)
+                                  accessibilityID: groupID.map { "catalog.library.\($0).item.\(item.id)" },
+                                  libraryPoster: ["Movie", "Series"].contains(item.type) ? poster : nil,
+                                  open: openFlatBrowseItem)
                     }
                 }
             }

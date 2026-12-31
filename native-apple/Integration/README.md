@@ -1536,6 +1536,10 @@ Stock Jellyfin 12.4 supplies real library items and ordinary-viewer bookmarks. T
 
 Pass `--next-up` to the stock Home runner and choose a new result bundle. Stock Jellyfin generates Next Up from a three-episode series and the ordinary viewer’s actual watched history. The relay faults only the authorized Next Up route. The signed iPhone verifies that Refresh preserves the visible episode, shelf order and viewport on a temporary 503, then shows the next actual episode after Jellyfin recovers. A denied read and an authorized empty result each clear Next Up while Continue Watching and Recently Added stay available. Pass `--next-up-hosted` to verify that a retained page keeps its original paging cutoff and a changed Next Up window cannot reuse it.
 
+### iPhone Jellyfin Library and Home poster overlays
+
+Pass `--favorite-shows-unwatched` to the same stock runner with a fresh result bundle. Two ordinary Jellyfin viewers have different bookmarks on the same Movie and different watched histories in the same Series. The signed iPhone checks exact Library poster progress and unwatched counts, independent hide options for those overlays and Home, viewer-scoped persistence, and return to the same Library title. The hosted case covers unavailable data and the local presentation rules. The ordinary viewer readbacks confirm no server-side progress or playback changes.
+
 ### Jellyfin Home activity Play and Resume
 
 Pass `--activity-actions` to the stock Home runner using a new result bundle. The signed iPhone opens a bookmarked movie and a real Next Up episode for an ordinary Jellyfin viewer. A normal tap still opens Details by default. The alternate context action plays the exact stock source, uses the movie bookmark or episode start, retains the actual authorized episode queue, and returns through Details to Home. The simulator plays directly from the disposable Jellyfin server, and the fixture observes only the ordinary viewer’s matching playback sessions.
