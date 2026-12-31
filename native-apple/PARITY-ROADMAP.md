@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**127 of 156 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**128 of 157 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 31 | 1 | 3 | 2 |
-| iPhone and shared catalog | 40 | 0 | 3 | 1 |
+| iPhone and shared catalog | 40 | 1 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
-| Apple TV | 35 | 1 | 3 | 1 |
+| Apple TV | 36 | 0 | 3 | 1 |
 | iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **127** | **2** | **19** | **8** |
+| **Total** | **128** | **2** | **19** | **8** |
 
-**Active work** covers iPhone timed watched-download removal and Apple TV Home account access. The next Jellyfin Calendar or Discover workflow is being audited.
+**Active work** covers iPhone timed watched-download removal and Seerr Discover genre filtering. The next Apple TV user workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -112,6 +112,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Open Seerr Issues from Issue Updates** | iPhone opens the current authorized Issues list from the exact Jellyfin companion destination. |
 | Complete | **Moonbase Calendar filter import** | iPhone imports the viewer’s authorized effective Mobile release filters from Moonbase while preserving omitted settings and rejecting stale selections. |
 | Complete | **Moonbase Calendar filter publishing** | iPhone reviews and publishes only selected Mobile filter changes, checks freshness before saving and verifies uncertain saves without another write. |
+| In progress | **Seerr Discover genre filtering** | Keep the exact Discover genre while sorting, filtering and switching between supported Movies and TV Shows on iPhone. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -172,7 +173,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Books format filtering on Apple TV** | Apple TV filters authorized Jellyfin Books, Audiobooks and Comics and restores the exact title and Siri focus through Details and Back. |
 | Complete | **Books Series on Apple TV** | Apple TV groups authorized Jellyfin issues by metadata or optional folders, shows viewer progress and restores exact Siri focus through Details. |
 | Complete | **Companion Search return** | Authorized Apple TV Jellyfin companion Search returns through result Details and the current query to the original exact library title. GoHome clears that return. |
-| In progress | **Home account access** | Open the existing account chooser from Apple TV Home and switch exact authorized Jellyfin viewers. |
+| Complete | **Home account access** | Apple TV Home opens the native account chooser, returns focus on Cancel and switches to the exact saved Jellyfin viewer. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -303,7 +304,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 ### Platform, personal and provider foundations
 
-- Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs.
+- Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs. Apple TV Home opens the exact saved-account chooser.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes.
 - iPad launches on iOS 27. Calendar, Movie Quick Look, Appearance, Guide and saved episodes retain their state across rotation. Downloads supports local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
