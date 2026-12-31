@@ -236,12 +236,25 @@ class Fixture(BaseHTTPRequestHandler):
         path = route.path
         if path == "/fixture/notification-phase" and self.server.friends_mode == "notifications":
             phase = parse_qs(route.query).get("phase", [""])[0]
-            if phase not in {"fresh", "ignored", "open", "muted", "resumed"}:
+            if phase not in {"fresh", "ignored", "open", "muted", "resumed",
+                             "banner-group", "banner-dismiss", "banner-refuse"}:
                 return self.reply({}, 400)
             with self.lock:
                 self.server.notification_phase = phase
                 self.notification_trace.append("phase:" + phase)
             return self.reply({})
+        if path == "/fixture/notification-open-block" and self.server.friends_mode == "notifications":
+            action = parse_qs(route.query).get("action", [""])[0]
+            if action == "arm":
+                with self.lock:
+                    self.server.banner_block_armed = True
+                return self.reply({})
+            if action == "release":
+                with self.lock:
+                    self.server.blocked_users = [*self.server.blocked_users, GRACE_ID]
+                    self.server.banner_block_release.set()
+                return self.reply({})
+            return self.reply({}, 400)
         if path == "/fixture/publish-message" and self.server.friends_mode == "messagepoll":
             return self.publish_message(route.query)
         if path == "/Users/AuthenticateByName":
@@ -526,23 +539,33 @@ class Fixture(BaseHTTPRequestHandler):
     def notification_rows(self):
         phase = self.server.notification_phase
         self.notification_trace.append("threads:" + phase)
-        dates = {name: index for index, name in enumerate(("baseline", "fresh", "ignored", "open", "muted", "resumed"), 1)}
+        dates = {name: index for index, name in enumerate(("baseline", "fresh", "ignored", "open", "muted", "resumed",
+                                                    "banner-group", "banner-dismiss", "banner-refuse"), 1)}
         direct_text = {
             "baseline": "Historical fixture message", "fresh": "Verified incoming fixture message",
             "ignored": "Own fixture message", "open": "Read while open fixture message",
             "muted": "Muted fixture message", "resumed": "Re-enabled incoming fixture message",
+            "banner-group": "Older direct fixture message", "banner-dismiss": "Dismiss fixture message",
+            "banner-refuse": "Held permission fixture message",
         }
         rows = [
-            (DIRECT_THREAD, GRACE_ID, direct_text[phase], phase == "ignored", 0 if phase == "ignored" else dates[phase]),
+            (DIRECT_THREAD, GRACE_ID, direct_text[phase], phase == "ignored",
+             0 if phase in {"ignored", "banner-group"} else dates[phase]),
             (BLOCKED_THREAD, BLOCKED_ID, "Blocked preview only", False, dates[phase]),
             (HIDDEN_THREAD, HIDDEN_ID, "Undisclosed preview only", False, dates[phase]),
         ]
-        return {"Threads": [
+        threads = [
             {"conversationId": identifier, "type": "dm", "otherUserId": user,
              "participants": [{"userId": user}], "lastAt": f"2026-12-0{dates[phase]}T00:00:00Z",
              "lastMessage": message, "lastFromMe": own, "unreadCount": count}
             for identifier, user, message, own, count in rows
-        ]}
+        ]
+        if phase == "banner-group":
+            threads.append({"conversationId": GROUP_THREAD, "type": "group", "title": self.server.group_title,
+                            "participants": [{"userId": user} for user in THREAD_PEOPLE[GROUP_THREAD]],
+                            "lastAt": "2026-12-07T00:00:01Z", "lastMessage": "Group fixture message",
+                            "lastFromMe": False, "unreadCount": 1})
+        return {"Threads": threads}
 
     def inbox(self, query):
         with self.lock:
@@ -603,7 +626,7 @@ class Fixture(BaseHTTPRequestHandler):
         if identifier == GROUP_THREAD and ((self.server.friends_mode == "groupdissolve" and self.server.group_member_removed)
                                           or self.server.group_viewer_left):
             return self.reply({"Success": False, "Message": "Not found or not a participant."})
-        if self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, *DIRECT_BLOCK_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation", "messagepoll", "notifications") and identifier == GROUP_THREAD:
+        if self.server.friends_mode in ("history", *GROUP_INFO_MODES, *GROUP_ADD_MODES, *GROUP_REMOVE_MODES, *GROUP_LEAVE_MODES, *DIRECT_BLOCK_MODES, "photos", "photosend", "messageedit", "messagedelete", "messagereceipts", "messageclear", "photoanimation", "messagepoll") and identifier == GROUP_THREAD:
             people = self.group_roster(people)
         is_removal = identifier == GROUP_THREAD and self.server.friends_mode in GROUP_REMOVE_MODES
         admins = [GRACE_ID] if is_removal and GRACE_ID in people else [] if is_removal else [ADA_ID]
@@ -945,7 +968,16 @@ class Fixture(BaseHTTPRequestHandler):
             if self.server.direct_block_readback_held:
                 self.server.direct_block_readback_held = False
                 return self.reply({}, 503)
+            hold_banner = self.server.friends_mode == "notifications" and self.server.banner_block_armed
+            if hold_banner:
+                self.server.banner_block_armed = False
+                self.notification_trace.append("open-block:held")
+        if hold_banner:
+            self.server.banner_block_release.wait(timeout=15)
+        with self.lock:
             self.reply({"Blocked": self.server.blocked_users})
+            if hold_banner:
+                self.notification_trace.append("open-block:released")
 
     def change_block(self, path, query):
         if query or not self.authorized() or int(self.headers.get("Content-Length", "0")) != 0:
@@ -1203,6 +1235,8 @@ if __name__ == "__main__":
         server.friends_mode = args.friends
         server.privacy_prefs = dict(PRIVACY_PREFS)
         server.notification_phase = "baseline"
+        server.banner_block_armed = False
+        server.banner_block_release = Event()
         if args.friends == "notifications":
             server.privacy_prefs.update(MessageNotifications=True)
         server.blocked_users = [HIDDEN_BLOCKED]

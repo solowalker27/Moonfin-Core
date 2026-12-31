@@ -1525,6 +1525,106 @@ final class AchievementFriendsUITests: XCTestCase {
         XCTAssertFalse(banner.exists)
     }
 
+    func testForegroundBannerOpensExactConversationWithoutReadingHistoryAndRefusesLostVisibility() async throws {
+        struct Trace: Decodable {
+            let notificationTrace: [String]
+            let threadReads: [String]
+            let messageReads: [String]
+            let historyLimits: [Int]
+            let messagePosts: [String]
+            let privacyPosts: [String]
+            let blockWrites: [String]
+            let writes: [String]
+        }
+
+        let root = try fixture("BANNEROPEN")
+        continueAfterFailure = false
+        let app = openAchievements(at: root.absoluteString)
+        defer { app.terminate() }
+        let banner = app.descendants(matching: .any)["achievements.messages.incoming"].firstMatch
+        let open = app.buttons["achievements.messages.incoming.open"].firstMatch
+        let dismiss = app.buttons["achievements.messages.incoming.dismiss"].firstMatch
+        let close = app.buttons["achievements.messages.bannerClose"].firstMatch
+        let history = app.buttons["achievements.messages.openHistory"].firstMatch
+
+        func trace() async throws -> Trace {
+            let (data, _) = try await URLSession.shared.data(from: root.appending(path: "fixture/state"))
+            return try JSONDecoder().decode(Trace.self, from: data)
+        }
+
+        func awaitTrace(_ expected: String) async throws {
+            let deadline = ContinuousClock.now + .seconds(42)
+            while ContinuousClock.now < deadline {
+                if try await trace().notificationTrace.contains(expected) { return }
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            XCTFail("The companion fixture did not record \(expected).")
+        }
+
+        func control(_ route: String, _ name: String, _ value: String) async throws {
+            var parts = URLComponents(url: root.appending(path: "fixture/" + route), resolvingAgainstBaseURL: false)!
+            parts.queryItems = [URLQueryItem(name: name, value: value)]
+            var request = URLRequest(url: try XCTUnwrap(parts.url))
+            request.httpMethod = "POST"
+            let (_, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        }
+
+        func show(_ phase: String, preview: String) async throws {
+            try await control("notification-phase", "phase", phase)
+            XCTAssertTrue(banner.waitForExistence(timeout: 40), app.debugDescription)
+            XCTAssertTrue(banner.staticTexts[preview].exists, banner.debugDescription)
+            XCTAssertTrue(open.exists)
+        }
+
+        func expectExactDetails(_ name: String, preview: String) {
+            XCTAssertTrue(close.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.navigationBars[name].waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(app.staticTexts[preview].exists, app.debugDescription)
+            XCTAssertTrue(history.exists, "Opening the banner must keep marking history read deliberate.")
+            close.tap()
+            XCTAssertTrue(close.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(app.navigationBars["Friends"].exists, app.debugDescription)
+        }
+
+        try openFriends(in: app)
+        try await awaitTrace("threads:baseline")
+        XCTAssertFalse(banner.exists)
+
+        try await show("fresh", preview: "Verified incoming fixture message")
+        open.tap()
+        expectExactDetails("Grace", preview: "Verified incoming fixture message")
+
+        try await show("banner-group", preview: "Group fixture message")
+        open.tap()
+        expectExactDetails("Film Club", preview: "Group fixture message")
+
+        try await show("banner-dismiss", preview: "Dismiss fixture message")
+        dismiss.tap()
+        XCTAssertTrue(banner.waitForNonExistence(timeout: 6))
+        XCTAssertFalse(close.exists)
+
+        try await show("banner-refuse", preview: "Held permission fixture message")
+        try await control("notification-open-block", "action", "arm")
+        open.tap()
+        try await awaitTrace("open-block:held")
+        XCTAssertFalse(close.exists, "No conversation can open while its fresh visibility is unresolved.")
+        try await control("notification-open-block", "action", "release")
+        try await awaitTrace("open-block:released")
+        XCTAssertTrue(app.navigationBars["Friends"].exists)
+        XCTAssertFalse(close.waitForExistence(timeout: 5), app.debugDescription)
+
+        let observed = try await trace()
+        XCTAssertEqual(observed.threadReads.map { String($0.suffix(32)) },
+                       [String(repeating: "1", count: 32), String(repeating: "2", count: 32)])
+        XCTAssertTrue(observed.messageReads.isEmpty)
+        XCTAssertTrue(observed.historyLimits.isEmpty)
+        XCTAssertTrue(observed.messagePosts.isEmpty)
+        XCTAssertTrue(observed.privacyPosts.isEmpty)
+        XCTAssertTrue(observed.blockWrites.isEmpty)
+        XCTAssertTrue(observed.writes.isEmpty)
+    }
+
     func testForegroundMessagesUsesOwnedNotificationSettingAndFreshVisibleAnnouncements() async throws {
         struct NotificationTrace: Decodable {
             let notificationTrace: [String]

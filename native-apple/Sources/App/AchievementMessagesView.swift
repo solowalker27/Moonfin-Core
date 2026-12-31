@@ -132,6 +132,11 @@ final class AchievementMessagesState {
     private var requestID: UUID?
     private var unlistedDirect: AchievementMessageThread?
 
+    init(inbox: AchievementMessagesInbox? = nil) {
+        self.inbox = inbox
+        hasLoaded = inbox != nil
+    }
+
     func load(client: AchievementsClient, configuration: AchievementConfiguration, whileCurrent: () -> Bool,
               readInbox: (() async -> AchievementMessagesInbox?)? = nil) async {
         guard configuration.showsFriends, whileCurrent(), !Task.isCancelled else { return }
@@ -525,7 +530,7 @@ final class AchievementForegroundMessages {
     @ObservationIgnored private var transfer: (id: UUID, task: Task<AchievementMessagesInbox?, Never>)?
     @ObservationIgnored private var recent: (time: ContinuousClock.Instant, inbox: AchievementMessagesInbox)?
     @ObservationIgnored private var tracker = AchievementIncomingMessageTracker()
-    @ObservationIgnored private var generation = UUID()
+    @ObservationIgnored private(set) var generation = UUID()
     @ObservationIgnored private var surface = Surface.browsing
     @ObservationIgnored private var openThreads: [UUID: String] = [:]
 
@@ -601,6 +606,12 @@ final class AchievementForegroundMessages {
 
     func closeThread(visit: UUID) {
         openThreads[visit] = nil
+    }
+
+    func allowsBannerOpening(_ id: String, for scope: AchievementProfileScope,
+                             generation: UUID, revision: UUID) -> Bool {
+        self.scope == scope && self.generation == generation && preferenceRevision == revision &&
+            surface == .browsing && !openThreads.values.contains(id)
     }
 
     func dismiss(_ id: UUID) {
@@ -706,18 +717,62 @@ struct AchievementForegroundBannerLayer: View {
     @Environment(Accounts.self) private var accounts
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(AchievementForegroundMessages.muteStorageKey) private var muteDuringPlayback = true
+    @State private var request: OpenRequest?
+    @State private var conversation: OpenConversation?
+
+    private struct OpenRequest: Identifiable {
+        let id: UUID
+        let announcement: AchievementIncomingMessage
+        let profile: AchievementProfileScope
+        let generation: UUID
+        let preferenceRevision: UUID
+    }
+
+    private struct OpenConversation: Identifiable {
+        let id: UUID
+        let client: AchievementsClient
+        let configuration: AchievementConfiguration
+        let profile: AchievementProfileScope
+        let thread: AchievementMessageThread
+        let inbox: AchievementMessagesInbox
+    }
 
     var body: some View {
+        if surface == .browsing {
+            VStack(spacing: 0) { bannerContent }
+                .task(id: request?.id) {
+                    if let request { await openConversation(for: request) }
+                }
+                .sheet(item: $conversation) { destination in
+                    BannerConversationView(destination: destination)
+                }
+        } else {
+            bannerContent
+        }
+    }
+
+    @ViewBuilder
+    private var bannerContent: some View {
         if let messages, let banner = messages.banner, banner.surface == surface,
            messages.scope?.allows(in: accounts) == true, scenePhase == .active,
            surface == .browsing || !muteDuringPlayback {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "bubble.left.fill").foregroundStyle(.tint).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(banner.message.title).font(.headline)
-                    Text(banner.message.preview).font(.subheadline).lineLimit(2)
+                if surface == .browsing {
+                    Button {
+                        requestOpen(banner, messages: messages)
+                    } label: {
+                        messageText(banner.message)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(request != nil || conversation != nil)
+                    .accessibilityIdentifier("achievements.messages.incoming.open")
+                } else {
+                    messageText(banner.message)
+                    Spacer()
                 }
-                Spacer()
                 Button {
                     messages.dismiss(banner.id)
                 } label: {
@@ -731,6 +786,77 @@ struct AchievementForegroundBannerLayer: View {
             .padding(.vertical, 4)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("achievements.messages.incoming")
+        }
+    }
+
+    private func messageText(_ message: AchievementIncomingMessage) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(message.title).font(.headline)
+            Text(message.preview).font(.subheadline).lineLimit(2)
+        }
+    }
+
+    private func requestOpen(_ banner: AchievementForegroundMessages.Banner, messages: AchievementForegroundMessages) {
+        guard surface == .browsing, scenePhase == .active, request == nil, conversation == nil,
+              messages.banner?.id == banner.id, let profile = messages.scope, profile.allows(in: accounts)
+        else { return }
+        request = OpenRequest(id: banner.id, announcement: banner.message, profile: profile,
+                              generation: messages.generation, preferenceRevision: messages.preferenceRevision)
+        messages.dismiss(banner.id)
+    }
+
+    private func openConversation(for selection: OpenRequest) async {
+        defer {
+            if request?.id == selection.id { request = nil }
+        }
+        guard let messages else { return }
+        func isCurrent() -> Bool {
+            request?.id == selection.id && scenePhase == .active && selection.profile.allows(in: accounts) &&
+                messages.allowsBannerOpening(selection.announcement.thread.id, for: selection.profile,
+                                             generation: selection.generation, revision: selection.preferenceRevision) &&
+                !Task.isCancelled
+        }
+        let client = AchievementsClient(server: MediaServer(session: selection.profile.session))
+        guard isCurrent(), let configuration = await client.configuration(), configuration.showsFriends, isCurrent(),
+              await client.friendPrivacy()?[.messageNotifications] == true, isCurrent(),
+              let inbox = await messages.snapshot(for: selection.profile, read: {
+                  await AchievementMessagesInbox.fetch(client: client, whileCurrent: isCurrent)
+              }), isCurrent(), inbox.permits(selection.announcement),
+              let thread = inbox.threads.first(where: { $0.id == selection.announcement.thread.id }),
+              await client.friendPrivacy()?[.messageNotifications] == true, isCurrent()
+        else { return }
+
+        conversation = OpenConversation(id: selection.id, client: client, configuration: configuration,
+                                        profile: selection.profile, thread: thread, inbox: inbox)
+    }
+
+    private struct BannerConversationView: View {
+        let destination: OpenConversation
+        @Environment(\.dismiss) private var dismiss
+        @State private var messages: AchievementMessagesState
+        @State private var delivery = AchievementMessageDeliveryState()
+        @State private var groupInfo = AchievementGroupInfoState()
+        @State private var blockState = AchievementFriendsState()
+
+        init(destination: OpenConversation) {
+            self.destination = destination
+            _messages = State(initialValue: AchievementMessagesState(inbox: destination.inbox))
+        }
+
+        var body: some View {
+            NavigationStack {
+                AchievementMessageDetailsView(client: destination.client, profileScope: destination.profile,
+                                              configuration: destination.configuration, messages: messages,
+                                              inbox: destination.inbox, thread: destination.thread, delivery: delivery,
+                                              groupInfo: groupInfo, blockState: blockState)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }
+                            .accessibilityIdentifier("achievements.messages.bannerClose")
+                    }
+                }
+            }
         }
     }
 }
