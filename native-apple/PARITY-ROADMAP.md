@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**165 of 195 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**165 of 197 work packages complete. 32 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 43 | 1 | 3 | 2 |
-| iPhone and shared catalog | 49 | 0 | 3 | 1 |
+| iPhone and shared catalog | 49 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
-| Apple TV | 40 | 0 | 3 | 1 |
+| Apple TV | 40 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **165** | **1** | **19** | **10** |
+| **Total** | **165** | **3** | **19** | **10** |
 
-**Active work** covers iPhone Jellyfin album Radio continuation. The next Apple TV control and shared Calendar or Home preference workflows are being audited.
+**Active work** covers iPhone Jellyfin album Radio continuation, Mobile Upcoming Releases settings, and Apple TV Books Favorites.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -133,6 +133,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Seerr Discover genre filtering** | iPhone keeps the exact Discover genre while sorting, filtering and switching between supported Movies and TV Shows, with exact Details and Back. |
 | Complete | **Movie Details from iPhone Countdown** | Open the exact eligible Jellyfin Movie or the typed Seerr Movie for an unlinked release and return to the same Countdown. |
 | Complete | **Moonbase Calendar appearance and action transfer** | iPhone imports and reviews Mobile Calendar appearance and action changes, with exact verified publishing and unrelated filters retained. |
+| In progress | **Moonbase Upcoming Releases settings transfer** | Import and publish the exact viewer’s supported shared Calendar and Home release presentation preferences. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -202,6 +203,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Home account access** | Apple TV Home opens the native account chooser, returns focus on Cancel and switches to the exact saved Jellyfin viewer. |
 | Complete | **Companion navigation past idle overlays** | Authorized Apple TV Jellyfin GoHome and GoToSearch dismiss the Home account sheet or remote notice before restoring native focus. |
 | Complete | **Apple TV Details section preferences** | Apple TV Jellyfin Movie and Series Details retain the viewer’s Siri-selected Cast, Crew, Studios, Extras and More Like This visibility. |
+| In progress | **Books Favorites on Apple TV** | Browse exact authorized favorite Books, Audiobooks and Comics with Siri and keep the selected format through Details Back. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Complete | **Apple TV album Lyrics continuity** | The native Lyrics panel keeps the exact eligible Jellyfin album open through a natural track change and displays the successor’s own lyrics. |
