@@ -1124,6 +1124,9 @@ Run `python3 native-apple/Integration/run-live-jellyfin-iphone-calendar-presenta
 
 Run `python3 native-apple/Integration/run-live-jellyfin-iphone-upcoming-releases-sync.py MOONBASE_ARCHIVE` with a required `--receipt` to probe the nine Mobile Upcoming Releases settings. Supply a dedicated iPhone simulator UDID plus fresh `--derived-data` and `--result-bundle` paths for the hosted and native checks. The fixture uses the official installed Moonbase and stock Jellyfin for settings ownership, inheritance and readback. It supplies authored releases to verify the shared Home and Calendar format projection, peer preservation and read-only recovery after one accepted publish.
 
+Run `python3 native-apple/Integration/run-live-jellyfin-iphone-upcoming-merge.py MOONBASE_ARCHIVE` with a required `--receipt` to probe inherited and explicit Mobile Merge values. Supply a dedicated iPhone simulator UDID plus fresh `--derived-data` and `--result-bundle` paths for the two focused checks. The signed flow uses authored movie and TV releases to exercise Home's legacy presentation, the deliberate settings eligibility check, eligible merge import and exact Home Details and Back. It saves one Merge Boolean through installed Moonbase and reads it back after the response is interrupted.
+
+
 
 
 Pass `--title-cancellation` to `native-apple/Integration/run-seerr-request-management-fixture.py` and set `TEST_RUNNER_MOONFIN_SEERR_TITLE_CANCELLATION_FIXTURE=1` beside `TEST_RUNNER_MOONFIN_SEERR_REQUEST_MANAGEMENT_FIXTURE_URL` for `SeerrRequestManagementUITests/testDiscoverTitleCancelsOnlyTheConfirmedOwnedPendingRequest`. The ordinary Jellyfin viewer dismisses one confirmation, leaves a newly approved request intact after preflight, then cancels the exact selected pending HD request from Discover title Details. Readback preserves the other quality and the other viewer’s request.

@@ -620,6 +620,10 @@ struct HomeLayout {
         accounts[accountID, default: AccountLayout()].releaseCalendarOptions = options
     }
 
+    func canMergeUpcomingReleases(accountID: String) -> Bool {
+        HomeReleaseSection.allCases.allSatisfy { isEnabled(row: $0.id, accountID: accountID) }
+    }
+
     func isEnabled(row: String, accountID: String) -> Bool {
         if requiresOptIn(row) {
             return accounts[accountID]?.explicitlyEnabled?.contains(row) == true

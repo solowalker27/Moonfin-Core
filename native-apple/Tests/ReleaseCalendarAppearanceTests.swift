@@ -4,6 +4,35 @@ import XCTest
 
 final class ReleaseCalendarAppearanceTests: XCTestCase {
     #if os(iOS)
+    func testUpcomingMergeRequiresBothOwnerRowsAndKeepsTheExactBoolean() throws {
+        let account = "active-viewer"
+        let peer = "peer-viewer"
+        var layout = HomeLayout()
+        layout.setEnabled(true, row: HomeReleaseSection.movies.id, accountID: account)
+        layout.setEnabled(true, row: HomeReleaseSection.shows.id, accountID: peer)
+        XCTAssertFalse(layout.canMergeUpcomingReleases(accountID: account))
+        layout.setEnabled(true, row: HomeReleaseSection.shows.id, accountID: account)
+        XCTAssertTrue(layout.canMergeUpcomingReleases(accountID: account))
+        XCTAssertFalse(layout.canMergeUpcomingReleases(accountID: peer))
+
+        let remote = try MoonbaseCalendarFilters(json: ["mergeRadarrSonarrCalendars": true, "calendarRowSeeAll": false],
+                                                 group: .merge)
+        XCTAssertEqual(remote.upcomingMerge?.enabled, true)
+        let patch = MoonbaseCalendarFilters(upcomingMergeEnabled: false).changes(comparedWith: remote)
+        XCTAssertEqual(patch.wire as NSDictionary, ["mergeRadarrSonarrCalendars": false] as NSDictionary)
+        let omitted = try MoonbaseCalendarFilters(json: [:], group: .merge)
+        XCTAssertTrue(omitted.isEmpty)
+        XCTAssertTrue(MoonbaseCalendarFilters(upcomingMergeEnabled: false).changes(comparedWith: omitted).isEmpty)
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["mergeRadarrSonarrCalendars": 1], group: .merge))
+        let pending = MoonbaseCalendarFilterSync.Pending(patch: patch, reviewedMobile: remote, reviewedRevision: 100)
+        let bytes = try JSONEncoder().encode(pending)
+        let restored = try JSONDecoder().decode(MoonbaseCalendarFilterSync.Pending.self, from: bytes)
+        XCTAssertEqual(restored.patch.group, .merge)
+        XCTAssertEqual(restored.verification(revision: 101, mobile: patch, effective: patch), .confirmed)
+    }
+    #endif
+
+    #if os(iOS)
     func testMobileUpcomingReleasesTransferIsSparseAndKeepsOtherOptions() throws {
         let keys: [String: Bool] = [
             "radarrCalendarShowCinema": false, "radarrCalendarShowDigital": true, "radarrCalendarShowPhysical": false,

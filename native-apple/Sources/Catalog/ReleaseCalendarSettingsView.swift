@@ -18,6 +18,7 @@ struct ReleaseCalendarSettingsView: View {
     @State private var calendarSyncWork: CalendarSyncWork?
     @State private var calendarSyncOutcome: CalendarSyncOutcome?
     @State private var calendarSyncGroup = MoonbaseCalendarFilters.Group.filters
+    @State private var showsUpcomingMerge = false
     @State private var calendarPublishReview: CalendarPublishReview?
     #endif
 
@@ -77,6 +78,7 @@ struct ReleaseCalendarSettingsView: View {
             }
             #if os(iOS)
             calendarSyncControls
+            upcomingMergeSettings
             #endif
             Section("Actions") {
                 Picker("Selecting a Release", selection: preference(\.selectionAction)) {
@@ -263,6 +265,11 @@ private extension ReleaseCalendarSettingsView {
                 case .publish(let review): review.patch.group
                 }
             }
+
+            var requiresMergeEligibility: Bool {
+                if case .verify = self { return false }
+                return group == .merge
+            }
         }
 
         let owner: CalendarSyncOwner
@@ -273,6 +280,18 @@ private extension ReleaseCalendarSettingsView {
         case imported, absent, importRejected, upToDate, published, publishRejected, needsVerification, reviewAgain
 
         func title(for group: MoonbaseCalendarFilters.Group) -> LocalizedStringKey {
+            if group == .merge {
+                return switch self {
+                case .imported: "Upcoming Releases Merge Imported"
+                case .absent: "No Saved Upcoming Releases Merge Setting"
+                case .importRejected: "Upcoming Releases Merge Could Not Be Imported"
+                case .upToDate: "Upcoming Releases Merge Already Up to Date"
+                case .published: "Upcoming Releases Merge Published"
+                case .publishRejected: "Upcoming Releases Merge Could Not Be Published"
+                case .needsVerification: "Calendar Publish Needs Verification"
+                case .reviewAgain: "Saved Upcoming Releases Merge Differs. Review Again."
+                }
+            }
             if group == .upcoming {
                 return switch self {
                 case .imported: "Upcoming Releases Settings Imported"
@@ -383,15 +402,81 @@ private extension ReleaseCalendarSettingsView {
         }
     }
 
+    var canMergeUpcoming: Bool {
+        HomeLayout(data: homeLayoutData).canMergeUpcomingReleases(accountID: accountID)
+    }
+
+    func saveUpcomingMerge(_ enabled: Bool) {
+        var layout = HomeLayout(data: homeLayoutData)
+        var options = layout.releaseCalendar(accountID: accountID)
+        guard options.merge != enabled else { return }
+        options.merge = enabled
+        layout.setReleaseCalendar(options, accountID: accountID)
+        homeLayoutData = layout.data
+    }
+
+    @ViewBuilder var upcomingMergeSettings: some View {
+        if let owner = calendarSyncOwner {
+            Button {
+                guard calendarSyncOwner == owner else { return }
+                if !showsUpcomingMerge, !canMergeUpcoming { saveUpcomingMerge(false) }
+                showsUpcomingMerge.toggle()
+            } label: {
+                HStack {
+                    Text("Upcoming Releases Merge")
+                    Spacer()
+                    Image(systemName: showsUpcomingMerge ? "chevron.down" : "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .accessibilityValue(showsUpcomingMerge ? Text("Expanded") : Text("Collapsed"))
+            .accessibilityIdentifier("calendar.preferences.upcoming-merge")
+            if showsUpcomingMerge {
+                Toggle("Merge Movie and TV Releases", isOn: Binding(
+                    get: { canMergeUpcoming && HomeLayout(data: homeLayoutData).releaseCalendar(accountID: accountID).merge },
+                    set: { enabled in
+                        guard calendarSyncOwner == owner, canMergeUpcoming else { return }
+                        saveUpcomingMerge(enabled)
+                    }
+                ))
+                .disabled(!canMergeUpcoming)
+                .accessibilityIdentifier("calendar.preferences.release-merge")
+
+                if calendarSyncCapability == owner {
+                    Button("Import Upcoming Releases Merge from Moonbase", systemImage: "arrow.down.circle") {
+                        beginCalendarSync(.read(.merge), owner: owner)
+                    }
+                    .disabled(!canMergeUpcoming || calendarSyncWork != nil)
+                    .accessibilityIdentifier("calendar.preferences.import-merge")
+                    if pendingCalendarPublish == nil {
+                        Button("Review and Publish Upcoming Releases Merge", systemImage: "arrow.up.circle") {
+                            beginCalendarSync(.review(.merge), owner: owner)
+                        }
+                        .disabled(!canMergeUpcoming || calendarSyncWork != nil || storedCalendarReceipts == nil)
+                        .accessibilityIdentifier("calendar.preferences.publish-merge")
+                    }
+                }
+            }
+        }
+    }
+
     func calendarPublishSheet(_ presentation: CalendarPublishReview) -> some View {
         let patch = presentation.review.patch
         let title: LocalizedStringKey = switch patch.group {
         case .filters: "Publish Calendar Filters"
         case .presentation: "Publish Calendar Appearance and Actions"
         case .upcoming: "Publish Upcoming Releases Settings"
+        case .merge: "Publish Upcoming Releases Merge"
         }
         return NavigationStack {
             Form {
+                if let merge = patch.upcomingMerge?.enabled {
+                    LabeledContent("Merge Movie and TV Releases") { Text(merge ? "On" : "Off") }
+                        .accessibilityIdentifier("calendar.publish.review.merge")
+                }
                 if let upcomingReleases = patch.upcomingReleases {
                     ForEach(MoonbaseUpcomingReleases.Field.allCases) { field in
                         if let value = upcomingReleases[field] {
@@ -471,21 +556,28 @@ private extension ReleaseCalendarSettingsView {
     }
 
     func beginCalendarSync(_ action: CalendarSyncWork.Action, owner: CalendarSyncOwner) {
-        guard calendarSyncWork == nil, calendarSyncOwner == owner else { return }
+        guard calendarSyncWork == nil, calendarSyncOwner == owner,
+              !action.requiresMergeEligibility || canMergeUpcoming else { return }
         calendarSyncOutcome = nil
         calendarSyncGroup = action.group
         calendarSyncWork = CalendarSyncWork(owner: owner, action: action)
     }
 
     func runCalendarSync(_ work: CalendarSyncWork) async {
-        func isCurrent() -> Bool { calendarSyncOwner == work.owner && calendarSyncWork == work }
-        guard isCurrent(), calendarSyncCapability == work.owner, !Task.isCancelled else { return }
+        func isCurrent() -> Bool {
+            calendarSyncOwner == work.owner && calendarSyncWork == work
+                && (!work.action.requiresMergeEligibility || canMergeUpcoming)
+        }
         defer { if calendarSyncWork == work { calendarSyncWork = nil } }
+        guard isCurrent(), calendarSyncCapability == work.owner, !Task.isCancelled else { return }
         func localOptions() -> ReleaseCalendarPreferences.Options {
             ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
         }
         let group = work.action.group
         func localFields() -> MoonbaseCalendarFilters {
+            if group == .merge {
+                return MoonbaseCalendarFilters(upcomingMergeEnabled: HomeLayout(data: homeLayoutData).releaseCalendar(accountID: accountID).merge)
+            }
             if group == .upcoming {
                 return MoonbaseCalendarFilters(upcomingReleases: HomeLayout(data: homeLayoutData).releaseCalendar(accountID: accountID))
             }
@@ -503,6 +595,11 @@ private extension ReleaseCalendarSettingsView {
                 guard isUnedited() else { throw MediaServerError.invalidResponse }
                 guard let selection else {
                     calendarSyncOutcome = .absent
+                    return
+                }
+                if let merge = selection.filters.upcomingMerge?.enabled {
+                    saveUpcomingMerge(merge)
+                    calendarSyncOutcome = .imported
                     return
                 }
                 if let upcomingReleases = selection.filters.upcomingReleases {

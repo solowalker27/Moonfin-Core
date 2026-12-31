@@ -4077,9 +4077,25 @@ struct HomeLayoutEditor: View {
         }
     }
 
+    private var canEditUpcomingMerge: Bool {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .phone, let session = customCatalog?.server?.session,
+           session.kind == .jellyfin, session.accountID == accountID {
+            return layout.canMergeUpcomingReleases(accountID: accountID)
+        }
+        #endif
+        return true
+    }
+
     private var releaseOptions: some View {
         Section("Upcoming Releases") {
-            Toggle("Merge Movie and TV Releases", isOn: releaseBinding(\.merge))
+            let merge = releaseBinding(\.merge)
+            Toggle("Merge Movie and TV Releases", isOn: Binding(
+                get: { canEditUpcomingMerge && merge.wrappedValue },
+                set: { if canEditUpcomingMerge { merge.wrappedValue = $0 } }
+            ))
+            .disabled(!canEditUpcomingMerge)
+            .accessibilityIdentifier("home.calendar.merge")
             if includesCalendarSeeAllCard {
                 Toggle("See All card", isOn: releaseBinding(\.showsSeeAllCard))
             }

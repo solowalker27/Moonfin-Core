@@ -195,8 +195,13 @@ struct MoonbaseUpcomingReleases: Codable, Equatable {
     }
 }
 
+struct MoonbaseUpcomingMerge: Codable, Equatable {
+    static let field = "mergeRadarrSonarrCalendars"
+    var enabled: Bool?
+}
+
 struct MoonbaseCalendarFilters: Codable, Equatable {
-    enum Group: Equatable { case filters, presentation, upcoming }
+    enum Group: Equatable { case filters, presentation, upcoming, merge }
 
     var showsMovies: Bool?
     var showsEpisodes: Bool?
@@ -204,20 +209,24 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     var libraryIDs: Set<String>?
     var presentation: MoonbaseCalendarPresentation?
     var upcomingReleases: MoonbaseUpcomingReleases?
+    var upcomingMerge: MoonbaseUpcomingMerge?
 
     var group: Group {
+        if upcomingMerge != nil { return .merge }
         if upcomingReleases != nil { return .upcoming }
         return presentation == nil ? .filters : .presentation
     }
 
     private init(movies: Bool? = nil, episodes: Bool? = nil, specials: Bool? = nil, libraries: Set<String>? = nil,
-                 presentation: MoonbaseCalendarPresentation? = nil, upcoming: MoonbaseUpcomingReleases? = nil) {
+                 presentation: MoonbaseCalendarPresentation? = nil, upcoming: MoonbaseUpcomingReleases? = nil,
+                 merge: MoonbaseUpcomingMerge? = nil) {
         showsMovies = movies
         showsEpisodes = episodes
         showsSpecials = specials
         libraryIDs = libraries
         self.presentation = presentation
         upcomingReleases = upcoming
+        upcomingMerge = merge
     }
 
     init(_ options: ReleaseCalendarPreferences.Options, group: Group = .filters) {
@@ -229,6 +238,8 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
             self.init(presentation: .init(options))
         case .upcoming:
             self.init(upcomingReleases: HomeReleaseCalendarOptions())
+        case .merge:
+            self.init(upcomingMergeEnabled: HomeReleaseCalendarOptions().merge)
         }
     }
 
@@ -236,7 +247,15 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
         self.init(upcoming: .init(upcomingReleases))
     }
 
+    init(upcomingMergeEnabled: Bool) {
+        self.init(merge: .init(enabled: upcomingMergeEnabled))
+    }
+
     init(json: [String: Any] = [:], group: Group = .filters) throws {
+        if group == .merge {
+            self.init(merge: .init(enabled: try Self.boolean(MoonbaseUpcomingMerge.field, in: json)))
+            return
+        }
         if group == .upcoming {
             self.init(upcoming: try .init(json: json))
             return
@@ -258,12 +277,16 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var isEmpty: Bool {
+        if let upcomingMerge { return upcomingMerge.enabled == nil }
         if let upcomingReleases { return upcomingReleases.wire.isEmpty }
         if let presentation { return presentation.wire.isEmpty }
         return showsMovies == nil && showsEpisodes == nil && showsSpecials == nil && libraryIDs == nil
     }
 
     func inheriting(_ fallback: Self) -> Self {
+        if let upcomingMerge {
+            return .init(merge: .init(enabled: upcomingMerge.enabled ?? fallback.upcomingMerge?.enabled))
+        }
         if let upcomingReleases {
             return .init(upcoming: upcomingReleases.inheriting(fallback.upcomingReleases ?? .init()))
         }
@@ -275,6 +298,10 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var wire: [String: Any] {
+        if let upcomingMerge {
+            guard let enabled = upcomingMerge.enabled else { return [:] }
+            return [MoonbaseUpcomingMerge.field: enabled]
+        }
         if let upcomingReleases { return upcomingReleases.wire }
         if let presentation { return presentation.wire }
         var fields: [String: Any] = [:]
@@ -287,6 +314,10 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
 
     func changes(comparedWith remote: Self) -> Self {
         let effective = remote.inheriting(Self(ReleaseCalendarPreferences.Options(), group: group))
+        if let upcomingMerge {
+            let enabled = upcomingMerge.enabled
+            return .init(merge: .init(enabled: enabled == effective.upcomingMerge?.enabled ? nil : enabled))
+        }
         if let upcomingReleases {
             return .init(upcoming: upcomingReleases.changes(comparedWith: effective.upcomingReleases ?? .init()))
         }
@@ -302,6 +333,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     func contains(_ patch: Self) -> Bool { patch.inheriting(self) == self }
 
     func contradicts(_ patch: Self, since original: Self) -> Bool {
+        if let upcomingMerge, let desired = patch.upcomingMerge?.enabled {
+            return upcomingMerge.enabled != desired && upcomingMerge.enabled != original.upcomingMerge?.enabled
+        }
         if let upcomingReleases, let desired = patch.upcomingReleases {
             return upcomingReleases.contradicts(desired, since: original.upcomingReleases ?? .init())
         }

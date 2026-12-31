@@ -101004,6 +101004,29 @@
         }
       }
     },
+    "Import Upcoming Releases Merge from Moonbase": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen aus Moonbase importieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar la combinación de próximos estrenos desde Moonbase"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer la fusion des prochaines sorties depuis Moonbase"
+          }
+        }
+      }
+    },
     "Import Upcoming Releases Settings from Moonbase": {
       "extractionState": "manual",
       "localizations": {
@@ -134122,6 +134145,29 @@
         }
       }
     },
+    "No Saved Upcoming Releases Merge Setting": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Einstellung für die Zusammenführung kommender Veröffentlichungen gespeichert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay un ajuste guardado para combinar próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun réglage de fusion des prochaines sorties enregistré"
+          }
+        }
+      }
+    },
     "No Saved Upcoming Releases Settings": {
       "extractionState": "manual",
       "localizations": {
@@ -160992,6 +161038,29 @@
         }
       }
     },
+    "Publish Upcoming Releases Merge": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publicar la combinación de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publier la fusion des prochaines sorties"
+          }
+        }
+      }
+    },
     "Publish Upcoming Releases Settings": {
       "extractionState": "manual",
       "localizations": {
@@ -185862,6 +185931,29 @@
         }
       }
     },
+    "Review and Publish Upcoming Releases Merge": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen prüfen und veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar y publicar la combinación de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier et publier la fusion des prochaines sorties"
+          }
+        }
+      }
+    },
     "Review and Publish Upcoming Releases Settings": {
       "extractionState": "manual",
       "localizations": {
@@ -189182,6 +189274,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "已儲存的主題"
+          }
+        }
+      }
+    },
+    "Saved Upcoming Releases Merge Differs. Review Again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die gespeicherte Zusammenführung kommender Veröffentlichungen weicht ab. Erneut prüfen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La combinación guardada de próximos estrenos es distinta. Revísala de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La fusion enregistrée des prochaines sorties diffère. Vérifiez-la à nouveau."
           }
         }
       }
@@ -244119,6 +244234,144 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gelecek Yayınlar"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Merge": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kommende Veröffentlichungen zusammenführen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combinar próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fusion des prochaines sorties"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Merge Already Up to Date": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen ist bereits aktuell"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La combinación de próximos estrenos ya está actualizada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La fusion des prochaines sorties est déjà à jour"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Merge Could Not Be Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen konnte nicht importiert werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo importar la combinación de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’importer la fusion des prochaines sorties"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Merge Could Not Be Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen konnte nicht veröffentlicht werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo publicar la combinación de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de publier la fusion des prochaines sorties"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Merge Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen importiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combinación de próximos estrenos importada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fusion des prochaines sorties importée"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Merge Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Zusammenführung kommender Veröffentlichungen veröffentlicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Combinación de próximos estrenos publicada"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fusion des prochaines sorties publiée"
           }
         }
       }

@@ -392,6 +392,61 @@ NATIVE_TRANSLATIONS = {
         "es": "Los ajustes guardados de próximos estrenos son distintos. Revísalos de nuevo.",
         "fr": "Les réglages enregistrés des prochaines sorties diffèrent. Vérifiez-les à nouveau.",
     },
+    "Upcoming Releases Merge": {
+        "de": "Kommende Veröffentlichungen zusammenführen",
+        "es": "Combinar próximos estrenos",
+        "fr": "Fusion des prochaines sorties",
+    },
+    "Import Upcoming Releases Merge from Moonbase": {
+        "de": "Zusammenführung kommender Veröffentlichungen aus Moonbase importieren",
+        "es": "Importar la combinación de próximos estrenos desde Moonbase",
+        "fr": "Importer la fusion des prochaines sorties depuis Moonbase",
+    },
+    "Review and Publish Upcoming Releases Merge": {
+        "de": "Zusammenführung kommender Veröffentlichungen prüfen und veröffentlichen",
+        "es": "Revisar y publicar la combinación de próximos estrenos",
+        "fr": "Vérifier et publier la fusion des prochaines sorties",
+    },
+    "Publish Upcoming Releases Merge": {
+        "de": "Zusammenführung kommender Veröffentlichungen veröffentlichen",
+        "es": "Publicar la combinación de próximos estrenos",
+        "fr": "Publier la fusion des prochaines sorties",
+    },
+    "Upcoming Releases Merge Imported": {
+        "de": "Zusammenführung kommender Veröffentlichungen importiert",
+        "es": "Combinación de próximos estrenos importada",
+        "fr": "Fusion des prochaines sorties importée",
+    },
+    "No Saved Upcoming Releases Merge Setting": {
+        "de": "Keine Einstellung für die Zusammenführung kommender Veröffentlichungen gespeichert",
+        "es": "No hay un ajuste guardado para combinar próximos estrenos",
+        "fr": "Aucun réglage de fusion des prochaines sorties enregistré",
+    },
+    "Upcoming Releases Merge Could Not Be Imported": {
+        "de": "Zusammenführung kommender Veröffentlichungen konnte nicht importiert werden",
+        "es": "No se pudo importar la combinación de próximos estrenos",
+        "fr": "Impossible d’importer la fusion des prochaines sorties",
+    },
+    "Upcoming Releases Merge Already Up to Date": {
+        "de": "Zusammenführung kommender Veröffentlichungen ist bereits aktuell",
+        "es": "La combinación de próximos estrenos ya está actualizada",
+        "fr": "La fusion des prochaines sorties est déjà à jour",
+    },
+    "Upcoming Releases Merge Published": {
+        "de": "Zusammenführung kommender Veröffentlichungen veröffentlicht",
+        "es": "Combinación de próximos estrenos publicada",
+        "fr": "Fusion des prochaines sorties publiée",
+    },
+    "Upcoming Releases Merge Could Not Be Published": {
+        "de": "Zusammenführung kommender Veröffentlichungen konnte nicht veröffentlicht werden",
+        "es": "No se pudo publicar la combinación de próximos estrenos",
+        "fr": "Impossible de publier la fusion des prochaines sorties",
+    },
+    "Saved Upcoming Releases Merge Differs. Review Again.": {
+        "de": "Die gespeicherte Zusammenführung kommender Veröffentlichungen weicht ab. Erneut prüfen.",
+        "es": "La combinación guardada de próximos estrenos es distinta. Revísala de nuevo.",
+        "fr": "La fusion enregistrée des prochaines sorties diffère. Vérifiez-la à nouveau.",
+    },
     "Play Queue from Server": {
         "de": "Warteschlange vom Server wiedergeben",
         "es": "Reproducir la cola desde el servidor",

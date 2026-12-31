@@ -5,6 +5,248 @@ import UIKit
 
 final class ReleaseCalendarPreferencesUITests: XCTestCase {
     @MainActor
+    func testSignedIPhoneUpcomingMergeRequiresBothRowsAndPublishesOnlyTheMergeFlag() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_UPCOMING_MERGE_"
+        guard let address = environment[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = environment[prefix + "USER"], let password = environment[prefix + "PASSWORD"],
+              let key = environment[prefix + "KEY"] else { throw XCTSkip("Run with the installed Moonbase Upcoming Releases Merge fixture.") }
+        struct Receipt: Decodable {
+            let attempts, accepted, wrongViewer, unexpectedWrites, appWrites: Int
+            let revised, lostAcknowledgement, exactMobileValues, exactResolvedValues, peerUnchanged: Bool
+            let unrelatedPreserved, globalAndTVPreserved: Bool
+            let readsAfterLoss: [String]
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ target: XCUIElement) {
+            for _ in 0..<8 {
+                if target.isHittable { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        func openSettings() {
+            let target = app.tabBars.buttons["Settings"].firstMatch
+            let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            for _ in 0..<5 {
+                if target.isHittable { break }
+                if collapsed.exists, collapsed.isHittable { collapsed.tap() }
+                else { app.swipeDown() }
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+            tap(app.buttons["settings.release-calendar"].firstMatch)
+            XCTAssertTrue(app.navigationBars["Calendar Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func status(_ expected: String) {
+            let notice = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "calendar.preferences.import-status", expected)).firstMatch
+            for attempt in 0..<8 {
+                if notice.waitForExistence(timeout: 2) { break }
+                if attempt < 4 { app.swipeDown() }
+                else { app.swipeUp() }
+            }
+            XCTAssertTrue(notice.exists, app.debugDescription)
+        }
+
+        func receipt(_ phase: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/upcoming-merge/" + phase))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if phase != "state" { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let prompt = app.sheets["Save Password?"].firstMatch
+        let notNow = prompt.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 4) {
+            notNow.tap()
+            if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        func selectHome() {
+            let target = app.tabBars.buttons["Home"].firstMatch
+            for _ in 0..<5 {
+                if target.isHittable { break }
+                app.swipeDown()
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        func reveal(_ target: XCUIElement, towardsTop: Bool = false) {
+            for attempt in 0..<10 {
+                if target.isHittable { return }
+                let top = attempt < 5 ? towardsTop : !towardsTop
+                if top { app.swipeDown() }
+                else { app.swipeUp() }
+            }
+            XCTFail("Could not reach \(target.identifier). \(app.debugDescription)")
+        }
+
+        func toggle(_ id: String, to value: String) {
+            let control = app.switches[id].firstMatch
+            reveal(control)
+            let bar = app.navigationBars["Edit Home"].firstMatch
+            if bar.exists && control.frame.midY < bar.frame.maxY + 65 {
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.28))
+                start.press(forDuration: 0.08, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.52)))
+                reveal(control)
+            }
+            let child = control.switches.firstMatch
+            if child.exists { child.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap() }
+            else { control.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+            let change = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in control.value as? String == value }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [change], timeout: 5), .completed, app.debugDescription)
+        }
+
+        let settingsBar = app.navigationBars["Calendar Settings"]
+        let homeOptions = app.buttons["home.options"].firstMatch
+        let homeMerge = app.switches["home.calendar.merge"].firstMatch
+        let film = app.buttons["home.calendar.release.radarr:811:digital"].firstMatch
+        let episode = app.buttons["home.calendar.release.sonarr:812"].firstMatch
+        let merged = app.staticTexts["Upcoming Releases"].firstMatch
+        let movies = app.staticTexts["Upcoming Movies"].firstMatch
+        let shows = app.staticTexts["Upcoming TV Shows"].firstMatch
+        let mergeSettings = app.buttons["calendar.preferences.upcoming-merge"].firstMatch
+        let ownedImport = app.buttons["calendar.preferences.import-merge"].firstMatch
+        let ownedReview = app.buttons["calendar.preferences.publish-merge"].firstMatch
+        let mergeSetting = app.switches["calendar.preferences.release-merge"].firstMatch
+        let verification = app.buttons["calendar.preferences.verify-publish"].firstMatch
+
+        func editHome() {
+            reveal(homeOptions, towardsTop: true)
+            homeOptions.tap()
+            tap(app.buttons["Edit Home"].firstMatch)
+        }
+        func doneEditing() {
+            tap(app.buttons["Done"].firstMatch)
+        }
+        func openMergeSettings() {
+            openSettings()
+            reveal(mergeSettings)
+            XCTAssertTrue(mergeSettings.isHittable, app.debugDescription)
+            mergeSettings.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.5)).tap()
+            for _ in 0..<4 where !mergeSetting.exists { app.swipeUp() }
+            XCTAssertTrue(mergeSetting.exists, app.debugDescription)
+        }
+
+        selectHome()
+        editHome()
+        for _ in 0..<6 where !homeMerge.exists { app.swipeUp() }
+        XCTAssertTrue(homeMerge.exists)
+        XCTAssertFalse(homeMerge.isEnabled)
+        doneEditing()
+        editHome()
+        toggle("home.row.calendar:movies", to: "1")
+        toggle("home.row.calendar:shows", to: "1")
+        toggle("home.calendar.merge", to: "1")
+        doneEditing()
+
+        reveal(film)
+        XCTAssertTrue(merged.exists)
+        XCTAssertTrue(episode.exists)
+
+        editHome()
+        toggle("home.row.calendar:shows", to: "0")
+        doneEditing()
+        reveal(film)
+        XCTAssertTrue(merged.exists, app.debugDescription)
+        XCTAssertTrue(episode.exists, "A previously merged Home keeps its legacy presentation until the dedicated settings control opens.")
+
+        openMergeSettings()
+        for _ in 0..<5 where !mergeSetting.exists { app.swipeUp() }
+        XCTAssertTrue(mergeSetting.exists)
+        XCTAssertFalse(mergeSetting.isEnabled)
+        XCTAssertEqual(mergeSetting.value as? String, "0")
+        for _ in 0..<5 where !ownedReview.exists { app.swipeUp() }
+        XCTAssertTrue(ownedImport.exists && ownedReview.exists)
+        XCTAssertFalse(ownedImport.isEnabled)
+        XCTAssertFalse(ownedReview.isEnabled)
+        let refused = try await receipt()
+        XCTAssertEqual(refused.attempts, 0)
+        tap(settingsBar.buttons["BackButton"].firstMatch)
+
+        selectHome()
+        reveal(film)
+        XCTAssertTrue(movies.exists)
+        XCTAssertFalse(merged.exists)
+        XCTAssertFalse(episode.exists)
+
+        editHome()
+        toggle("home.row.calendar:shows", to: "1")
+        doneEditing()
+        openMergeSettings()
+        reveal(ownedImport)
+        ownedImport.tap()
+        status("Upcoming Releases Merge Imported")
+        tap(settingsBar.buttons["BackButton"].firstMatch)
+
+        selectHome()
+        reveal(film)
+        XCTAssertTrue(merged.exists)
+        XCTAssertTrue(episode.exists)
+        film.tap()
+        let details = app.navigationBars["Fixture Merge Film"].firstMatch
+        XCTAssertTrue(details.waitForExistence(timeout: 8), app.debugDescription)
+        tap(details.buttons["BackButton"].firstMatch)
+        reveal(film)
+        XCTAssertTrue(merged.exists)
+        XCTAssertTrue(episode.exists)
+
+        openMergeSettings()
+        toggle("calendar.preferences.release-merge", to: "0")
+        reveal(ownedReview)
+        ownedReview.tap()
+        let review = app.navigationBars["Publish Upcoming Releases Merge"].firstMatch
+        XCTAssertTrue(review.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["calendar.publish.review.merge"].firstMatch.exists)
+        XCTAssertFalse(app.descendants(matching: .any)["calendar.publish.review.upcoming.radarrCalendarShowCinema"].firstMatch.exists)
+        tap(review.buttons["Publish"].firstMatch)
+        status("Calendar Publish Needs Verification")
+        let accepted = try await receipt()
+        XCTAssertEqual(accepted.attempts, 1)
+        XCTAssertTrue(accepted.accepted == 1 && accepted.exactMobileValues && accepted.exactResolvedValues)
+
+        tap(settingsBar.buttons["BackButton"].firstMatch)
+        tap(app.buttons["settings.release-calendar"].firstMatch)
+        tap(verification)
+        status("Upcoming Releases Merge Published")
+        let verified = try await receipt()
+        XCTAssertEqual(verified.attempts, 1)
+        XCTAssertTrue(verified.lostAcknowledgement && verified.peerUnchanged && verified.unrelatedPreserved && verified.globalAndTVPreserved)
+        XCTAssertTrue(verified.readsAfterLoss.contains("/Moonfin/Settings/Resolved/mobile"))
+        XCTAssertEqual(verified.wrongViewer + verified.unexpectedWrites + verified.appWrites, 0)
+
+        selectHome()
+        reveal(film)
+        XCTAssertTrue(movies.exists)
+        reveal(episode)
+        XCTAssertTrue(shows.exists)
+        XCTAssertFalse(merged.exists)
+    }
+
+    @MainActor
     func testSignedIPhoneTransfersUpcomingReleaseSettingsAcrossHomeAndCalendar() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_UPCOMING_RELEASES_SYNC_"
