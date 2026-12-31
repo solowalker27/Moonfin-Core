@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**179 of 210 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**180 of 211 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 46 | 1 | 3 | 2 |
-| iPhone and shared catalog | 54 | 0 | 3 | 1 |
+| iPhone and shared playback | 47 | 0 | 3 | 2 |
+| iPhone and shared catalog | 54 | 1 | 3 | 1 |
 | iPhone and shared personal features | 11 | 0 | 2 | 2 |
 | Apple TV | 46 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **179** | **2** | **19** | **10** |
+| **Total** | **180** | **2** | **19** | **10** |
 
-**Active work** covers iPhone Series and Season bulk downloads and Apple TV Home card controls. Remaining ordinary Calendar and Discover actions are being audited.
+**Active work** covers Apple TV Home card controls and featured iPhone Countdown Play and Request. Converted-download audio selection is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -80,7 +80,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Saved Originals from Home activity shelves** | iPhone Jellyfin Home Continue Watching resumes an eligible exact saved Episode, and Next Up starts its exact local successor at zero. |
 | Complete | **Offline skip markers on iPhone** | Eligible exact Jellyfin Originals retain Ask and Automatic skip markers at original source times while disconnected. |
 | Complete | **Live TV On Now controls on iPhone** | Native iPhone controls show the exact tuned Jellyfin channel and current programme, follow scheduled rollover and clear stale information on retune. |
-| In progress | **Series and Season bulk downloads on iPhone** | Download all or only unwatched exact eligible episodes from Jellyfin Series or Season Details using the existing quality and queue. |
+| Complete | **Series and Season bulk downloads on iPhone** | Authorized Jellyfin Series and Season Details queue exact eligible All or Unwatched episodes with selected quality and existing-copy deduplication. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -141,6 +141,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Per-viewer Calendar layout and scope** | iPhone Jellyfin keeps Calendar and shared Home view settings per viewer, offers deliberate legacy adoption and transfers supported Mobile values through Moonbase. |
 | Complete | **Featured Countdown reminders** | iPhone Countdown can schedule or remove an exact eligible featured Movie or Episode reminder and verifies the viewer’s result. |
 | Complete | **Mobile Home release-row visibility** | iPhone imports and reviews the viewer’s exact Radarr and Sonarr Home switches, respecting owned Mobile layout and preserving the related Calendar sources. |
+| In progress | **Featured Countdown Play and Request** | Start an exact playable iPhone Countdown release or open its authorized Seerr request route when eligible. |
 | Planned | **Discover and Calendar expansion** | Finish remaining provider-specific Calendar options and supported deep links. |
 | Complete | **Watch Together reconnect after a missed seek** | An eligible iPhone Jellyfin guest waits for the confirmed queue, parks the same paused Direct Play item at the shared source time, then reports Ready. |
 | Complete | **Watch Together reconnect after an occurrence change** | A paused iPhone Jellyfin guest resumes the exact authorized Direct Play movie after the predecessor Stop is accepted. A refusal or later group Stop blocks the handoff. |
@@ -315,7 +316,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and confirmed Series Recordings edits on iPhone and iPad. Apple TV restores the current viewer’s last visible tuned channel on fresh Guide entry.
 - Growing-recording playback and completion on covered routes, including Apple TV continuation. iPhone Jellyfin shows the current programme in auto-hiding controls and retunes the exact channel after confirmed session and tuner closure.
-- iPhone Jellyfin supports matching saved Originals from Home activity, Details, eligible manual episode changes, early Credits and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep.
+- iPhone Jellyfin supports matching saved Originals from Home activity, Details, eligible manual episode changes, early Credits and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep. Series and Season Details offer All and Unwatched downloads.
 - Optional Aether offline Matroska and M2TS support, plus exact extracted embedded PGS in eligible iPhone Jellyfin Mobile MP4 downloads.
 
 ### Home, search and library
