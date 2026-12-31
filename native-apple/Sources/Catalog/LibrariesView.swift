@@ -827,9 +827,10 @@ struct LibraryItemsView: View {
     @State private var tvFacetSearch: TVFacetSearch?
     @State private var tvFavoriteType = TVFavoriteLibraryType.all
     @State private var tvFavoriteDetailReturn: (id: String, query: Query)?
-    @State private var tvBookTitlesReturn: JellyfinBookSeries.Scope?
+    @State private var tvBookReturn: (scope: JellyfinBookSeries.Scope, focus: BrowseFocus)?
     private enum BrowseFocus: Hashable {
         case alphabet
+        case bookSeries
         case bookTitles
         case favoriteMediaType
         case genreLibraryScope
@@ -1312,11 +1313,11 @@ struct LibraryItemsView: View {
                     browseFocus = .title(selection.id)
                 }
                 .task {
-                    guard let returning = tvBookTitlesReturn, returning == localBooksScope else { return }
+                    guard let returning = tvBookReturn, returning.scope == localBooksScope else { return }
                     await Task.yield()
-                    guard !Task.isCancelled, returning == localBooksScope else { return }
-                    tvBookTitlesReturn = nil
-                    browseFocus = .bookTitles
+                    guard !Task.isCancelled, returning.scope == localBooksScope else { return }
+                    tvBookReturn = nil
+                    browseFocus = returning.focus
                 }
                 .task(id: folderNavigation?.returnFocus) {
                     guard let navigation = folderNavigation, let request = navigation.returnFocus,
@@ -1345,16 +1346,23 @@ struct LibraryItemsView: View {
         .navigationTitle(title)
         #if os(iOS)
         .toolbar { browseActions }
-        .navigationDestination(for: JellyfinBookSeries.Scope.self) { scope in
-            JellyfinBookSeriesView(scope: scope, isCurrent: { localBooksScope == scope }, open: open)
-        }
         #endif
         #if os(iOS) || os(tvOS)
+        .navigationDestination(for: JellyfinBookSeries.Scope.self) { scope in
+            #if os(tvOS)
+            JellyfinBookSeriesView(scope: scope, isCurrent: { localBooksScope == scope }, open: open, catalog: catalog)
+                .onAppear {
+                    if localBooksScope == scope { tvBookReturn = (scope, .bookSeries) }
+                }
+            #else
+            JellyfinBookSeriesView(scope: scope, isCurrent: { localBooksScope == scope }, open: open)
+            #endif
+        }
         .navigationDestination(for: JellyfinBookTitles.Route.self) { route in
             JellyfinBookTitlesView(scope: route.scope, isCurrent: { localBooksScope == route.scope }, open: open)
                 #if os(tvOS)
                 .onAppear {
-                    if localBooksScope == route.scope { tvBookTitlesReturn = route.scope }
+                    if localBooksScope == route.scope { tvBookReturn = (route.scope, .bookTitles) }
                 }
                 #endif
         }
@@ -1396,7 +1404,7 @@ struct LibraryItemsView: View {
             tvFacetSearch = nil
             tvFavoriteType = .all
             tvFavoriteDetailReturn = nil
-            tvBookTitlesReturn = nil
+            tvBookReturn = nil
             #endif
             #if os(iOS)
             selectedLibraryCategory = nil
@@ -1501,6 +1509,11 @@ struct LibraryItemsView: View {
             }
             .accessibilityIdentifier("catalog.library.books-titles")
             .focused($browseFocus, equals: .bookTitles)
+            NavigationLink(value: localBooksScope) {
+                Label("Series", systemImage: "books.vertical")
+            }
+            .accessibilityIdentifier("catalog.library.books-series")
+            .focused($browseFocus, equals: .bookSeries)
         }
         if tvFavoriteScope != nil {
             Menu {

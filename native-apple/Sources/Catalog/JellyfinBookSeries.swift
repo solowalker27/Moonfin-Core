@@ -14,7 +14,6 @@ struct JellyfinBookSeries {
         }
     }
 
-    #if os(iOS)
     struct Preferences {
         static let storageKey = "jellyfinBookSeriesFolderPreferences"
         private var values: [String: Bool]
@@ -42,8 +41,6 @@ struct JellyfinBookSeries {
         let name: String
         let books: [MediaItem]
     }
-
-    #endif
 
     struct Pages {
         let kinds: Set<String>
@@ -75,7 +72,6 @@ struct JellyfinBookSeries {
 
     private static let bookKinds = ["Book", "AudioBook"]
 
-    #if os(iOS)
     static func groups(books: [MediaItem], folders: [MediaItem]?) -> [Group] {
         let eligible = books.filter { bookKinds.contains($0.type) && !$0.id.isEmpty }
         let foldersByID = Dictionary((folders ?? []).filter { $0.type == "Folder" && !$0.id.isEmpty }
@@ -120,20 +116,15 @@ struct JellyfinBookSeries {
         }
     }
 
-    #endif
-
     static func books(in scope: Scope, fields: String = "SeriesName,ParentId",
                       whileCurrent isCurrent: @MainActor () -> Bool,
                       decodePage: (Data) throws -> MediaPage = { try JSONDecoder().decode(MediaPage.self, from: $0) }) async throws -> [MediaItem] {
         try await items(in: scope, kinds: bookKinds, fields: fields, whileCurrent: isCurrent, decodePage: decodePage)
     }
 
-    #if os(iOS)
     static func folders(in scope: Scope, whileCurrent isCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
         try await items(in: scope, kinds: ["Folder"], fields: "ParentId", whileCurrent: isCurrent)
     }
-
-    #endif
 
     private static func items(in scope: Scope, kinds: [String], fields: String,
                               whileCurrent isCurrent: @MainActor () -> Bool,
@@ -169,11 +160,26 @@ struct JellyfinBookSeries {
     }
 }
 
-#if os(iOS)
 struct JellyfinBookSeriesView: View {
     let scope: JellyfinBookSeries.Scope
     let isCurrent: @MainActor () -> Bool
     let open: (MediaItem) -> Void
+    #if os(tvOS)
+    let catalog: CatalogModel
+    @Environment(\.locale) private var locale
+    private struct Issue: Hashable {
+        let group: JellyfinBookSeries.Group.ID
+        let id: String
+    }
+
+    private enum Focus: Hashable {
+        case grouping
+        case issue(Issue)
+    }
+
+    @FocusState private var focus: Focus?
+    @State private var returnIssue: (issue: Issue, query: Query)?
+    #endif
     @AppStorage(JellyfinBookSeries.Preferences.storageKey) private var preferencesData = Data()
     @State private var projection: Projection?
     @State private var retry = 0
@@ -195,6 +201,11 @@ struct JellyfinBookSeriesView: View {
     }
 
     var body: some View {
+        #if os(tvOS)
+        televisionSeries
+            .navigationTitle("Series")
+            .task(id: query) { [request = query] in await load(request) }
+        #else
         List {
             if !isCurrent() {
                 ContentUnavailableView("Book Series Unavailable", systemImage: "books.vertical")
@@ -232,7 +243,134 @@ struct JellyfinBookSeriesView: View {
         }
         .navigationTitle("Series")
         .task(id: query) { [request = query] in await load(request) }
+        #endif
     }
+
+    #if os(tvOS)
+    private var televisionSeries: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 24) {
+                    if !isCurrent() {
+                        ContentUnavailableView("Book Series Unavailable", systemImage: "books.vertical")
+                    } else if let projection, projection.query == query {
+                        if projection.foldersUnavailable {
+                            VStack(alignment: .leading) {
+                                Text("Book Folders Unavailable").foregroundStyle(.secondary)
+                                Button("Try Again") { retry += 1 }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .focusSection()
+                        }
+                        if let groups = projection.groups {
+                            if groups.isEmpty {
+                                ContentUnavailableView("No Book Series", systemImage: "books.vertical")
+                            }
+                            ForEach(groups) { group in
+                                shelf(group).id(group.id)
+                            }
+                        } else {
+                            ContentUnavailableView("Book Series Unavailable", systemImage: "books.vertical")
+                            Button("Try Again") { retry += 1 }
+                        }
+                    } else {
+                        ProgressView("Loading Book Series")
+                    }
+                }
+                .padding(.horizontal, CatalogLayout.inset)
+                .padding(.bottom, CatalogLayout.inset)
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if isCurrent() {
+                    Menu {
+                        Toggle("Treat Book Folders as Series", isOn: usesFolderGrouping)
+                    } label: {
+                        Label("Group By", systemImage: "rectangle.3.group")
+                    }
+                    .accessibilityIdentifier("books.series.grouping")
+                    .focused($focus, equals: .grouping)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, CatalogLayout.inset)
+                    .padding(.vertical, 8)
+                    .focusSection()
+                }
+            }
+            .task { await restoreIssue(using: proxy) }
+        }
+    }
+
+    private var usesFolderGrouping: Binding<Bool> {
+        Binding(get: { query.usesFolders }, set: { enabled in
+            guard isCurrent() else { return }
+            var choices = JellyfinBookSeries.Preferences(data: preferencesData)
+            choices.setUsesFolders(enabled, accountID: scope.viewer.accountID)
+            preferencesData = choices.data
+        })
+    }
+
+    private func shelf(_ group: JellyfinBookSeries.Group) -> some View {
+        let next = group.books.first { $0.userData?.played != true && ($0.userData?.positionTicks ?? 0) > 0 }
+            ?? group.books.first { $0.userData?.played != true }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(group.name).font(.headline).accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: CatalogLayout.spacing) {
+                    ForEach(Array(group.books.enumerated()), id: \.element.id) { index, book in
+                        let issue = Issue(group: group.id, id: book.id)
+                        let caption = issueCaption(number: book.indexNumber ?? index + 1,
+                                                   completed: book.userData?.played == true, next: book.id == next?.id)
+                        MediaTile(catalog: catalog, item: book, boundsArtworkInteraction: true,
+                                  accessibilityID: issueIdentifier(issue), subtitle: caption) { _ in
+                            guard isCurrent(), projection?.query == query,
+                                  projection?.groups?.contains(where: { $0.id == group.id && $0.books.contains(book) }) == true
+                            else { return }
+                            returnIssue = (issue, query)
+                            open(book)
+                        }
+                        .frame(width: CatalogLayout.posterWidth(nil))
+                        .accessibilityValue(Text(caption))
+                        .id(issue)
+                        .focused($focus, equals: .issue(issue))
+                    }
+                }
+                .padding(.vertical, 14)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
+    }
+
+    private func issueCaption(number: Int, completed: Bool, next: Bool) -> String {
+        let position = number.formatted(.number.locale(locale))
+        if completed { return position + ", " + String(localized: LocalizedStringResource("Completed", locale: locale)) }
+        if next { return position + ", " + String(localized: LocalizedStringResource("Up Next", locale: locale)) }
+        return position
+    }
+
+    private func issueIdentifier(_ issue: Issue) -> String {
+        let group: String
+        switch issue.group {
+        case .folder(let id): group = "folder.\(id)"
+        case .metadata(let name): group = "metadata.\(name)"
+        }
+        return "books.series.\(group).member.\(issue.id)"
+    }
+
+    private func restoreIssue(using proxy: ScrollViewProxy) async {
+        guard let returning = returnIssue, returning.query == query, isCurrent(),
+              projection?.groups?.contains(where: {
+                  $0.id == returning.issue.group && $0.books.contains(where: { $0.id == returning.issue.id })
+              }) == true else { return }
+        await Task.yield()
+        guard !Task.isCancelled, isCurrent(), returning.query == query else { return }
+        proxy.scrollTo(returning.issue.group, anchor: .center)
+        await Task.yield()
+        guard !Task.isCancelled, isCurrent(), returning.query == query else { return }
+        returnIssue = nil
+        focus = .issue(returning.issue)
+    }
+    #endif
 
     private func load(_ request: Query) async {
         let activeQuery: @MainActor () -> Bool = { isCurrent() && query == request }
@@ -250,5 +388,4 @@ struct JellyfinBookSeriesView: View {
         } catch {}
     }
 }
-#endif
 #endif
