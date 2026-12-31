@@ -10,7 +10,7 @@ from pathlib import Path
 import runpy
 import secrets
 import subprocess
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 from urllib.parse import urlencode, urlsplit
 
 NATIVE = Path(__file__).resolve().parents[1]
@@ -18,6 +18,7 @@ PLAYLIST = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-mus
 VIEWER = "playlist-ordinal-viewer"
 TEST = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistStartsAtTheExactSelectedRepeat"
 SHUFFLE = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockPrivateMusicPlaylistShuffleRetainsEveryOccurrence"
+REPEAT = "MoonfinNativeUITests/JellyfinAlbumAccessoryUITests/testStockIPhoneRepeatsExactPrivateMusicPlaylistOccurrences"
 
 
 def ordered_rows(viewer, user, playlist, count):
@@ -43,23 +44,36 @@ class OrdinalRelay(PLAYLIST["PlaylistRelay"]):
     do_GET = do_POST = do_HEAD = do_PUT = do_DELETE = do_PATCH = exchange
 
 
+class RepeatRelay(PLAYLIST["CONTROLS"]["ControlsRelay"]):
+    def record(self, path, payload, status):
+        with self.server.lock:
+            self.server.receipt["events"].append(dict(path=path, status=status, authorized=self.authorized(),
+                item=payload.get("ItemId"), source=payload.get("MediaSourceId"), session=payload.get("PlaySessionId"),
+                ticks=payload.get("PositionTicks"), method=payload.get("PlayMethod")))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
-    parser.add_argument("--shuffle", action="store_true")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--shuffle", action="store_true")
+    scenario.add_argument("--repeat", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
-        admin, address, viewer, user, password, album, tracks, movie = PLAYLIST["stock_catalog"](cleanup, VIEWER)
-        catalog = PLAYLIST["seed_playlists"](admin, viewer, user, album, tracks, movie)
+        durations = dict(track_durations=(43, 70, 150)) if args.repeat else {}
+        admin, address, viewer, user, password, album, tracks, movie = PLAYLIST["stock_catalog"](cleanup, VIEWER, **durations)
+        catalog = PLAYLIST["seed_playlists"](admin, viewer, user, album, tracks, movie, duplicate_tail=args.repeat)
         playlist = catalog["music"]["id"]
         third_track_id = tracks[2]["Id"]
         original = ordered_rows(viewer, user, playlist, 3)
-        assert [row["id"] for row in original] == [tracks[index]["Id"] for index in (0, 0, 1)]
-        assert original[0]["entry"] == original[1]["entry"]
+        order = (1, 0, 0) if args.repeat else (0, 0, 1)
+        assert [row["id"] for row in original] == [tracks[index]["Id"] for index in order]
+        duplicate_index = 1 if args.repeat else 0
+        assert original[duplicate_index] == original[duplicate_index + 1]
         playlist_library, = [item["Id"] for item in viewer.request(f"/Users/{user}/Views")["Items"]
                              if item.get("CollectionType") == "playlists"]
 
@@ -69,7 +83,8 @@ def main():
             assert updated[:3] == original and updated[3]["id"] == third_track_id
             return updated
 
-        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), OrdinalRelay))
+        handler = RepeatRelay if args.repeat else OrdinalRelay
+        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         relay.upstream = urlsplit(address)
         relay.viewer_id = user
         relay.fixture_key = secrets.token_urlsafe(24)
@@ -81,6 +96,11 @@ def main():
                              playlistTitle=catalog["music"]["title"], playlistLibrary=playlist_library,
                              original=original, updated=[], mixed=catalog["mixed"], signedIn=[], events=[],
                              unexpectedWrites=[], playlistReads=[], artwork=[])
+        if args.repeat:
+            relay.phase = "allow"
+            relay.refuse_held_stop = False
+            relay.release_stop = Event()
+            relay.receipt["stopAttempts"] = []
 
         def snapshot():
             with relay.lock:
@@ -91,16 +111,19 @@ def main():
         thread.start()
         cleanup.callback(thread.join)
         cleanup.callback(relay.shutdown)
+        if args.repeat:
+            cleanup.callback(relay.release_stop.set)
         relay_url = f"http://127.0.0.1:{relay.server_port}"
         env = dict(os.environ, TEST_RUNNER_MOONFIN_PLAYLIST_ORDINAL_URL=relay_url,
                    TEST_RUNNER_MOONFIN_PLAYLIST_ORDINAL_PASSWORD=password, TEST_RUNNER_MOONFIN_PLAYLIST_ORDINAL_KEY=relay.fixture_key)
+        target = REPEAT if args.repeat else SHUFFLE if args.shuffle else TEST
         try:
             status = subprocess.run([
                 "xcodebuild", "test", "-project", str(NATIVE / "MoonfinNative.xcodeproj"),
                 "-scheme", "MoonfinNative", "-destination", "id=" + args.device,
                 "-derivedDataPath", str(args.derived_data.resolve()), "-resultBundlePath", str(args.result_bundle.resolve()),
                 "-parallel-testing-enabled", "NO", "-jobs", "3", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
-                "-only-testing:" + (SHUFFLE if args.shuffle else TEST),
+                "-only-testing:" + target,
             ], env=env).returncode
         finally:
             args.receipt.write_text(json.dumps(snapshot(), indent=2) + "\n")

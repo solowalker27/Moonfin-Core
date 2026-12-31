@@ -606,6 +606,9 @@ struct MoonfinLibraryShell: View {
                     scope: album, authorizes: { authorizesAlbumBrowsing(album) }, allowsAlbumTransport: {
                         playback.containerKind == .album && playback.syncPlay == nil && playback.watchParty == nil
                             && syncPlay?.group == nil
+                    }, allowsPrivateMusicPlaylistRepeat: {
+                        playback.containerKind == .playlist && playback.syncPlay == nil && playback.watchParty == nil
+                            && syncPlay?.group == nil
                     }
                 ))
                 .id(album.presentationID)

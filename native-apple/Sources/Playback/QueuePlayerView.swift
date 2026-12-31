@@ -5,7 +5,7 @@ struct AlbumBrowsingPlaybackActions {
     let scope: AlbumBrowsing
     let authorizes: () -> Bool
     var allowsAlbumTransport: () -> Bool = { false }
-    #if os(tvOS)
+    #if os(iOS) || os(tvOS)
     var allowsPrivateMusicPlaylistRepeat: () -> Bool = { false }
     #endif
 
@@ -650,12 +650,10 @@ struct QueuePlayerView: View {
             guard queue.playbackID == playbackID, !queue.didFinishCurrent, albumRepeatTransition == nil,
                   episodeTransition == nil, albumBrowsing?.isMinimized == false, albumBrowsing?.scope.command == nil,
                   authorizesMusicRepeat() else { return }
-            #if os(tvOS)
             if let browsing = albumBrowsing, browsing.allowsPrivateMusicPlaylistRepeat() {
                 guard browsing.scope.playbackID == playbackID,
                       browsing.scope.player?.isExactJellyfinMusicDirectPlay == true else { return }
             }
-            #endif
             albumRepeatMode = mode
         })
         #else
@@ -758,12 +756,8 @@ struct QueuePlayerView: View {
 
     private func authorizesMusicRepeat() -> Bool {
         if authorizesAlbumTransport() { return true }
-        #if os(tvOS)
         guard let browsing = albumBrowsing, browsing.allowsPrivateMusicPlaylistRepeat() else { return false }
         return authorizesRetainedMusicQueue(browsing)
-        #else
-        return false
-        #endif
     }
 
     private func authorizesRetainedMusicQueue(_ browsing: AlbumBrowsingPlaybackActions) -> Bool {

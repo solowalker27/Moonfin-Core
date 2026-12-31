@@ -170,18 +170,22 @@ struct NativePlayerView: View {
         return canUseAudiobookControls
         #endif
     }
-    private var iPhoneAlbumTrackControls: AudioNowPlayingView.AlbumTrackControls? {
+    private var offersIPhoneExactMusicControls: Bool {
         #if os(iOS)
-        guard let albumTransport, UIDevice.current.userInterfaceIdiom == .phone, !synchronized,
-              session.offersChapterlessAlbumTransport, castReceiver == nil, !session.player.isExternalPlaybackActive else { return nil }
-        return .init(isPending: albumTransport.isPending) { direction in albumTransport.step(direction, session) }
+        UIDevice.current.userInterfaceIdiom == .phone && !synchronized && session.offersChapterlessAlbumTransport
+            && castReceiver == nil && !session.player.isExternalPlaybackActive
         #else
-        nil
+        false
         #endif
     }
 
-    private var iPhoneAlbumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? {
-        iPhoneAlbumTrackControls != nil ? albumRepeat : nil
+    private var iPhoneAlbumTrackControls: AudioNowPlayingView.AlbumTrackControls? {
+        guard offersIPhoneExactMusicControls, let albumTransport else { return nil }
+        return .init(isPending: albumTransport.isPending) { direction in albumTransport.step(direction, session) }
+    }
+
+    private var iPhoneMusicRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? {
+        offersIPhoneExactMusicControls ? albumRepeat : nil
     }
 
     private var allowsReplayAfterCompletion: Bool {
@@ -1003,7 +1007,7 @@ struct NativePlayerView: View {
                                     canEndCurrentFile: audiobookEndPosition != nil,
                                     audiobookFileStopRejected: audiobookFileStopRejected,
                                     albumTrackControls: iPhoneAlbumTrackControls,
-                                    albumRepeat: iPhoneAlbumRepeat)
+                                    albumRepeat: iPhoneMusicRepeat)
                     .accessibilityElement(children: .contain)
                     .accessibilityIdentifier("playback-screen")
             }
