@@ -5,6 +5,164 @@ import UIKit
 
 final class ReleaseCalendarPreferencesUITests: XCTestCase {
     @MainActor
+    func testSignedIPhoneImportsOnlyVerifiedMobileCalendarFilters() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_CALENDAR_IMPORT_"
+        guard let address = env[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let username = env[prefix + "USER"], let password = env[prefix + "PASSWORD"],
+              let key = env[prefix + "KEY"] else { throw XCTSkip("Run with the installed Moonbase Calendar suite.") }
+        struct Receipt: Decodable {
+            let appWrites, wrongViewer, raceCount: Int
+            let reads: [String]
+        }
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func tap(_ target: XCUIElement) {
+            for _ in 0..<9 {
+                if target.isHittable { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        func tab(_ name: String) {
+            let target = app.tabBars.buttons[name].firstMatch
+            let collapsed = app.tabBars.buttons.matching(NSPredicate(format: "value CONTAINS %@", "Collapsed")).firstMatch
+            for _ in 0..<5 {
+                if target.isHittable { break }
+                if collapsed.exists, collapsed.isHittable { collapsed.tap() }
+                else { app.swipeDown() }
+            }
+            XCTAssertTrue(target.isHittable, app.debugDescription)
+            target.tap()
+        }
+
+        func back() { tap(app.navigationBars.buttons["BackButton"].firstMatch) }
+
+        func calendarSettings() {
+            tab("Settings")
+            if !app.navigationBars["Calendar Settings"].exists { tap(app.buttons["settings.release-calendar"].firstMatch) }
+            XCTAssertTrue(app.navigationBars["Calendar Settings"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func calendar() {
+            tab("Home")
+            if !app.navigationBars["Release Calendar"].exists { tap(app.buttons["home.release-calendar"].firstMatch) }
+            XCTAssertTrue(app.navigationBars["Release Calendar"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func control(_ phase: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/calendar-import/" + phase))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            if phase != "state" { request.httpMethod = "POST" }
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func importFilters(_ expected: String) {
+            let action = app.buttons["calendar.preferences.import-filters"].firstMatch
+            tap(action)
+            let outcome = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@",
+                "calendar.preferences.import-status", expected)).firstMatch
+            for _ in 0..<4 {
+                if outcome.waitForExistence(timeout: 2) { break }
+                app.swipeUp()
+            }
+            XCTAssertTrue(outcome.exists, app.debugDescription)
+        }
+
+        func switchEpisodes(to enabled: Bool) {
+            let row = app.switches["calendar.preferences.episodes"].firstMatch
+            for _ in 0..<4 where !row.isHittable { app.swipeDown() }
+            for _ in 0..<6 where !row.isHittable { app.swipeUp() }
+            XCTAssertTrue(row.isHittable, app.debugDescription)
+            XCTAssertEqual(row.value as? String, enabled ? "0" : "1")
+            let internalSwitch = row.switches.firstMatch
+            (internalSwitch.exists ? internalSwitch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                                   : row.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))).tap()
+            XCTAssertEqual(row.value as? String, enabled ? "1" : "0")
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        let prompt = app.sheets["Save Password?"].firstMatch
+        let notNow = prompt.buttons["Not Now"].firstMatch
+        if notNow.waitForExistence(timeout: 4) {
+            notNow.tap()
+            if !prompt.waitForNonExistence(timeout: 2), notNow.isHittable {
+                notNow.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            }
+            XCTAssertTrue(prompt.waitForNonExistence(timeout: 5), app.debugDescription)
+        }
+
+        let episode = app.buttons["calendar.release.sonarr:501"].firstMatch
+        let special = app.buttons["calendar.release.sonarr:502"].firstMatch
+        let other = app.buttons["calendar.release.sonarr:503"].firstMatch
+        let film = app.buttons["calendar.release.radarr:601:digital"].firstMatch
+        calendar()
+        XCTAssertTrue(episode.waitForExistence(timeout: 12), app.debugDescription)
+        XCTAssertTrue(other.exists && film.exists)
+        XCTAssertFalse(special.exists)
+
+        calendarSettings()
+        importFilters("Calendar Filters Imported")
+        back()
+        calendar()
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(special.exists)
+        XCTAssertFalse(other.exists || film.exists)
+        chooseLayout("Month Grid", in: app)
+        XCTAssertTrue(app.staticTexts["calendar.weekday.0"].waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(episode.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(special.exists)
+        XCTAssertFalse(other.exists || film.exists)
+        chooseLayout("Agenda", in: app)
+
+        _ = try await control("empty")
+        calendarSettings()
+        switchEpisodes(to: false)
+        importFilters("Calendar Filters Imported")
+        switchEpisodes(to: true)
+        back()
+        calendar()
+        XCTAssertTrue(other.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(episode.exists && special.exists && film.exists)
+
+        _ = try await control("foreign")
+        calendarSettings()
+        importFilters("Calendar Filters Could Not Be Imported")
+        back()
+        calendar()
+        XCTAssertTrue(film.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(other.exists && special.exists)
+
+        _ = try await control("stale")
+        calendarSettings()
+        importFilters("Calendar Filters Could Not Be Imported")
+        back()
+        calendar()
+        XCTAssertTrue(film.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(other.exists && special.exists)
+        let final = try await control()
+        XCTAssertEqual(final.appWrites, 0)
+        XCTAssertEqual(final.wrongViewer, 0)
+        XCTAssertEqual(final.raceCount, 1)
+        XCTAssertTrue(final.reads.contains("/Moonfin/Settings/Resolved/mobile"))
+    }
+
+    @MainActor
     func testSignedProfileCalendarVisibilityWeekStartFormatsAndEpisodeBadges() throws {
         guard let address = ProcessInfo.processInfo.environment["MOONFIN_CALENDAR_PREFERENCES_URL"],
               URL(string: address)?.host == "127.0.0.1" else {

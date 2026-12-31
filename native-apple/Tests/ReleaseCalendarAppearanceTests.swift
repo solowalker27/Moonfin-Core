@@ -3,6 +3,42 @@ import XCTest
 @testable import MoonfinNative
 
 final class ReleaseCalendarAppearanceTests: XCTestCase {
+    #if os(iOS)
+    func testMobileCalendarFilterImportPreservesOmissionsAndRejectsForeignLibraries() throws {
+        let global = try MoonbaseCalendarFilters(json: [
+            "calendarShowMovies": true, "calendarShowSpecials": true, "calendarLibraryIds": ["ordinary-films"],
+        ])
+        let mobile = try MoonbaseCalendarFilters(json: [
+            "CalendarShowMovies": false, "calendarLibraryIds": [],
+        ])
+        let merged = mobile.inheriting(global)
+        XCTAssertNil(merged.showsEpisodes)
+        XCTAssertEqual(merged.showsMovies, false)
+        XCTAssertEqual(merged.showsSpecials, true)
+        XCTAssertEqual(merged.libraryIDs, [])
+
+        var local = ReleaseCalendarPreferences.Options()
+        local.showsEpisodes = false
+        local.weekStart = .monday
+        local.libraryIDs = ["ordinary-films"]
+        let imported = try merged.applying(to: local, authorizedLibraries: ["ordinary-films", "ordinary-shows"])
+        XCTAssertFalse(imported.showsEpisodes)
+        XCTAssertFalse(imported.showsMovies)
+        XCTAssertTrue(imported.showsSpecials)
+        XCTAssertTrue(imported.libraryIDs.isEmpty)
+        XCTAssertEqual(imported.weekStart, .monday)
+        XCTAssertEqual(try MoonbaseCalendarFilters(json: [:]).applying(to: local, authorizedLibraries: []), local)
+
+        let foreign = try MoonbaseCalendarFilters(json: ["calendarLibraryIds": ["ordinary-shows", "private-library"]])
+        XCTAssertThrowsError(try foreign.applying(to: local, authorizedLibraries: ["ordinary-shows"]))
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarLibraryIds": "ordinary-shows"]))
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarLibraryIds": [" "]]))
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarShowMovies": 1]))
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarShowMovies": false, "CalendarShowMovies": true]))
+        XCTAssertNil(try MoonbaseCalendarFilters(json: ["calendarShowMovies": NSNull()]).showsMovies)
+    }
+    #endif
+
     func testExistingProfilesKeepTheirPreferencesAndReceiveFlutterAppearanceDefaults() throws {
         let data = Data("""
             {"account":{"showsNavigation":false,"weekStart":"monday","showsMovies":false,

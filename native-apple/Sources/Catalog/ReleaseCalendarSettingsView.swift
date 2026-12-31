@@ -10,6 +10,12 @@ struct ReleaseCalendarSettingsView: View {
     @State private var loadedLibraries: (owner: ServerSession, choices: [MediaItem])?
     @AppStorage("calendarDisplay") private var display = ReleaseCalendarDisplay.agenda
     @AppStorage(ReleaseCalendarPreferences.storageKey) private var preferenceData = Data()
+    #if os(iOS)
+    @Environment(\.releaseCalendarAgendaAccounts) private var calendarAccounts
+    @State private var calendarImportCapability: CalendarImportOwner?
+    @State private var calendarImportRequest: CalendarImportOwner?
+    @State private var calendarImportOutcome: CalendarImportOutcome?
+    #endif
 
     private var libraryScope: ServerSession? {
         guard let calendarLibrarySession, calendarLibrarySession.accountID == accountID,
@@ -65,6 +71,9 @@ struct ReleaseCalendarSettingsView: View {
                     .accessibilityIdentifier("calendar.preferences.libraries")
                 }
             }
+            #if os(iOS)
+            calendarImportControl
+            #endif
             Section("Actions") {
                 Picker("Selecting a Release", selection: preference(\.selectionAction)) {
                     Text("Open Details").tag(ReleaseCalendarSelectionAction.details)
@@ -96,6 +105,22 @@ struct ReleaseCalendarSettingsView: View {
             guard !Task.isCancelled else { return }
             allowsSeerrRequests = status?.enabled == true && status?.authenticated == true
         }
+        #if os(iOS)
+        .task(id: calendarImportOwner) {
+            calendarImportCapability = nil
+            calendarImportRequest = nil
+            calendarImportOutcome = nil
+            guard let owner = calendarImportOwner else { return }
+            let client = MoonbaseCalendarFilterImport(server: MediaServer(session: owner.session))
+            let supported = try? await client.supportsSync { calendarImportOwner == owner }
+            guard !Task.isCancelled, calendarImportOwner == owner, supported == true else { return }
+            calendarImportCapability = owner
+        }
+        .task(id: calendarImportRequest) {
+            guard let owner = calendarImportRequest else { return }
+            await importCalendarFilters(for: owner)
+        }
+        #endif
     }
 
     private func preference<Value>(_ keyPath: WritableKeyPath<ReleaseCalendarPreferences.Options, Value>) -> Binding<Value> {
@@ -173,6 +198,7 @@ struct ReleaseCalendarSourceSettings: View {
 
     var body: some View {
         Toggle("Episodes", isOn: source(\.showsEpisodes))
+            .accessibilityIdentifier("calendar.preferences.episodes")
         Toggle("Movies", isOn: source(\.showsMovies))
         if options.showsMovies {
             ForEach([ReleaseCalendarEntry.Release.cinema, .digital, .physical]) { type in
@@ -203,3 +229,77 @@ struct ReleaseCalendarSourceSettings: View {
                 })
     }
 }
+
+
+#if os(iOS)
+private extension ReleaseCalendarSettingsView {
+    struct CalendarImportOwner: Equatable {
+        let session: ServerSession
+        let revision: UUID
+    }
+
+    enum CalendarImportOutcome {
+        case imported, absent, rejected
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .imported: "Calendar Filters Imported"
+            case .absent: "No Saved Calendar Filters"
+            case .rejected: "Calendar Filters Could Not Be Imported"
+            }
+        }
+    }
+
+    var calendarImportOwner: CalendarImportOwner? {
+        guard let session = libraryScope, UIDevice.current.userInterfaceIdiom == .phone, session.kind == .jellyfin,
+              !session.token.isEmpty, kidsModePolicy.allows(.calendar), let calendarAccounts,
+              !calendarAccounts.kidsMode.isEnabled, calendarAccounts.active == session else { return nil }
+        return CalendarImportOwner(session: session, revision: calendarAccounts.activeProfileRevision)
+    }
+
+    @ViewBuilder var calendarImportControl: some View {
+        if let owner = calendarImportOwner, calendarImportCapability == owner {
+            Button("Import Calendar Filters from Moonbase", systemImage: "arrow.down.circle") {
+                calendarImportOutcome = nil
+                calendarImportRequest = owner
+            }
+            .disabled(calendarImportRequest != nil)
+            .accessibilityIdentifier("calendar.preferences.import-filters")
+            if let calendarImportOutcome {
+                Text(calendarImportOutcome.title)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("calendar.preferences.import-status")
+            }
+        }
+    }
+
+    func importCalendarFilters(for owner: CalendarImportOwner) async {
+        func isCurrent() -> Bool { calendarImportOwner == owner && calendarImportRequest == owner }
+        guard isCurrent(), calendarImportCapability == owner, !Task.isCancelled else { return }
+        defer { if calendarImportRequest == owner { calendarImportRequest = nil } }
+        let local = ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
+        let original = MoonbaseCalendarFilters(local)
+        let client = MoonbaseCalendarFilterImport(server: MediaServer(session: owner.session))
+        do {
+            guard try await client.supportsSync(whileCurrent: isCurrent) else { throw MediaServerError.invalidResponse }
+            let selected = try await client.selection(whileCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            guard let selected else {
+                calendarImportOutcome = .absent
+                return
+            }
+            var saved = ReleaseCalendarPreferences(data: preferenceData)
+            let current = saved.options(accountID: accountID)
+            guard MoonbaseCalendarFilters(current) == original else { throw MediaServerError.invalidResponse }
+            let applied = try selected.filters.applying(to: current, authorizedLibraries: selected.authorizedLibraries)
+            if applied != current {
+                saved.save(applied, accountID: accountID)
+                preferenceData = saved.data
+            }
+            calendarImportOutcome = .imported
+        } catch where !Task.isCancelled && isCurrent() {
+            calendarImportOutcome = .rejected
+        } catch {}
+    }
+}
+#endif

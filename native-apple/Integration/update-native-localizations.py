@@ -102,6 +102,34 @@ WRONG_CONTEXT_TRANSLATIONS = {
     },
 }
 NATIVE_TRANSLATIONS = {
+    "Import Calendar Filters from Moonbase": {
+        "de": "Kalenderfilter aus Moonbase importieren",
+        "es": "Importar filtros del calendario desde Moonbase",
+        "fr": "Importer les filtres du calendrier depuis Moonbase",
+        "it": "Importa i filtri del calendario da Moonbase",
+        "ja": "Moonbaseからカレンダーフィルターをインポート",
+    },
+    "Calendar Filters Imported": {
+        "de": "Kalenderfilter importiert",
+        "es": "Filtros del calendario importados",
+        "fr": "Filtres du calendrier importés",
+        "it": "Filtri del calendario importati",
+        "ja": "カレンダーフィルターをインポートしました",
+    },
+    "No Saved Calendar Filters": {
+        "de": "Keine gespeicherten Kalenderfilter",
+        "es": "No hay filtros del calendario guardados",
+        "fr": "Aucun filtre du calendrier enregistré",
+        "it": "Nessun filtro del calendario salvato",
+        "ja": "保存済みのカレンダーフィルターがありません",
+    },
+    "Calendar Filters Could Not Be Imported": {
+        "de": "Kalenderfilter konnten nicht importiert werden",
+        "es": "No se pudieron importar los filtros del calendario",
+        "fr": "Impossible d’importer les filtres du calendrier",
+        "it": "Impossibile importare i filtri del calendario",
+        "ja": "カレンダーフィルターをインポートできませんでした",
+    },
     "Play Queue from Server": {
         "de": "Warteschlange vom Server wiedergeben",
         "es": "Reproducir la cola desde el servidor",
@@ -140,7 +168,10 @@ INTERPOLATED_TRANSLATION_KEYS = {
 def native_keys():
     keys = set()
     for path in sorted((ROOT / "native-apple" / "Sources").rglob("*.swift")):
-        for literal in LITERALS.findall(path.read_text(encoding="utf-8")):
+        source = path.read_text(encoding="utf-8")
+        # An explicitly translated label can also return from a computed LocalizedStringKey.
+        keys.update(value for value in NATIVE_TRANSLATIONS if json.dumps(value, ensure_ascii=False) in source)
+        for literal in LITERALS.findall(source):
             try:
                 value = json.loads(literal)
             except json.JSONDecodeError:
