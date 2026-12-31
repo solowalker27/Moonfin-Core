@@ -969,7 +969,8 @@ struct LiveTVDestinationView: View {
 
     private var seriesEditAuthority: (() -> Bool)? {
         #if os(iOS)
-        if UIDevice.current.userInterfaceIdiom == .phone, client.session.kind == .jellyfin {
+        let idiom = UIDevice.current.userInterfaceIdiom
+        if client.session.kind == .jellyfin, idiom == .phone || idiom == .pad {
             return authorizesFilteredChannelWatch
         }
         #endif

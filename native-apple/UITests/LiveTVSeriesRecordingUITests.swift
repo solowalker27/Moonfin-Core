@@ -1030,6 +1030,17 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
 
     @MainActor
     func testStockJellyfinConfirmsStandaloneSeriesEditAndRefreshesScheduledRecordings() async throws {
+        try await verifyStockStandaloneSeriesEdit(onIPad: false)
+    }
+
+    @MainActor
+    func testStockJellyfinIPadConfirmsExactSeriesEditAcrossRotation() async throws {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("Requires iPad.") }
+        try await verifyStockStandaloneSeriesEdit(onIPad: true)
+    }
+
+    @MainActor
+    private func verifyStockStandaloneSeriesEdit(onIPad: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_STANDALONE_SERIES_"
         guard let address = environment[prefix + "URL"], let url = URL(string: address), url.host() == "127.0.0.1",
@@ -1063,8 +1074,20 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
             return try JSONDecoder().decode(Receipt.self, from: data)
         }
 
+        let device = XCUIDevice.shared
+        if onIPad { device.orientation = .portrait }
         let app = signIn(provider: "Jellyfin", address: address, username: try fixture("USER"), password: try fixture("PASSWORD"))
-        defer { app.terminate() }
+        defer {
+            app.terminate()
+            if onIPad { device.orientation = .portrait }
+        }
+        if onIPad {
+            let postpone = app.alerts["Save Password?"].buttons["Not Now"].firstMatch
+            if postpone.waitForExistence(timeout: 4) {
+                tap(postpone)
+                XCTAssertTrue(postpone.waitForNonExistence(timeout: 8), app.debugDescription)
+            }
+        }
         openLiveTV(in: app, usingLibrariesToolbar: true)
         func openScheduled() {
             tap(app.buttons["Scheduled Recordings"].firstMatch)
@@ -1077,20 +1100,55 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
             XCTAssertTrue(app.navigationBars["Series Settings"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
             XCTAssertTrue(app.buttons["dvr.series.episodes"].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
         }
+        func back(from title: String) {
+            let buttons = app.navigationBars[title].buttons
+            tap(onIPad ? buttons["BackButton"].firstMatch : buttons.firstMatch)
+        }
+        func assertShowsSelection(_ label: String, in picker: XCUIElement) {
+            XCTAssertTrue(picker.value as? String == label || picker.label.contains(label)
+                          || picker.staticTexts[label].exists, picker.debugDescription)
+        }
+
         openScheduled()
         XCTAssertTrue(app.buttons["liveTV.schedule.\(repeated)"].firstMatch.exists, app.debugDescription)
-        tap(app.navigationBars["Scheduled Recordings"].buttons.firstMatch)
+        back(from: "Scheduled Recordings")
         tap(app.buttons["Series Recordings"].firstMatch)
-        XCTAssertTrue(app.buttons[neighbor].firstMatch.waitForExistence(timeout: 8), app.debugDescription)
+        let neighborRule = app.buttons[neighbor].firstMatch
+        XCTAssertTrue(neighborRule.waitForExistence(timeout: 8), app.debugDescription)
         openTargetRule()
         XCTAssertTrue(app.staticTexts[title].firstMatch.exists, app.debugDescription)
-        tap(app.buttons["dvr.series.episodes"].firstMatch)
+        let episodes = app.buttons["dvr.series.episodes"].firstMatch
+        if onIPad {
+            tap(episodes)
+            tap(app.buttons["New Episodes Only"].firstMatch)
+            back(from: "Series Settings")
+            XCTAssertTrue(neighborRule.waitForExistence(timeout: 8), app.debugDescription)
+            let dismissed = try await receipt()
+            XCTAssertTrue(dismissed.transactions.allSatisfy { $0.kind != "write" })
+            openTargetRule()
+            assertShowsSelection("All Episodes", in: episodes)
+        }
+        tap(episodes)
         tap(app.buttons["New Episodes Only"].firstMatch)
         let padding = app.buttons["dvr.series.postPadding"].firstMatch
         reveal(padding, in: app)
         tap(padding)
         tap(app.buttons["2 minutes"].firstMatch)
         let save = app.buttons["dvr.series.save"].firstMatch
+        if onIPad {
+            let narrow = app.frame
+            XCTAssertLessThan(narrow.width, narrow.height)
+            device.orientation = .landscapeLeft
+            let landscape = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                app.frame.width > narrow.width && app.navigationBars["Series Settings"].exists
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [landscape], timeout: 12), .completed, app.debugDescription)
+            print("iPad Series Settings portrait \(narrow), landscape \(app.frame)")
+            XCTAssertTrue(app.staticTexts[title].firstMatch.exists, app.debugDescription)
+            assertShowsSelection("New Episodes Only", in: episodes)
+            reveal(padding, in: app)
+            assertShowsSelection("2 minutes", in: padding)
+        }
         XCTAssertTrue(save.isEnabled, app.debugDescription)
         tap(save)
 
@@ -1102,6 +1160,10 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         XCTAssertEqual(unconfirmed.transactions.filter { $0.kind == "write" }.map(\.outcome), ["acknowledged-only"])
         XCTAssertFalse(app.staticTexts["Series recording updated"].firstMatch.exists)
         tap(problem.buttons["OK"].firstMatch)
+        if onIPad {
+            assertShowsSelection("New Episodes Only", in: episodes)
+            assertShowsSelection("2 minutes", in: padding)
+        }
 
         tap(save)
         let seriesList = app.navigationBars["Series Recordings"].firstMatch
@@ -1128,16 +1190,11 @@ final class LiveTVSeriesRecordingUITests: XCTestCase {
         XCTAssertTrue(readback.contains { $0.kind == "series-list" && $0.status == 200 && $0.authorized })
 
         openTargetRule()
-        let reopenedEpisodes = app.buttons["dvr.series.episodes"].firstMatch
-        func assertShowsSelection(_ label: String, in picker: XCUIElement) {
-            XCTAssertTrue(picker.value as? String == label || picker.label.contains(label)
-                          || picker.staticTexts[label].exists, picker.debugDescription)
-        }
-        assertShowsSelection("New Episodes Only", in: reopenedEpisodes)
+        assertShowsSelection("New Episodes Only", in: episodes)
         reveal(padding, in: app)
         assertShowsSelection("2 minutes", in: padding)
-        tap(app.navigationBars["Series Settings"].buttons.firstMatch)
-        tap(seriesList.buttons.firstMatch)
+        back(from: "Series Settings")
+        back(from: "Series Recordings")
         openScheduled()
         XCTAssertFalse(app.buttons["liveTV.schedule.\(repeated)"].firstMatch.exists)
         let final = try await receipt()

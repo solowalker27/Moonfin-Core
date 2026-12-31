@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify an ordinary iPhone Jellyfin series-rule edit with future airings only."""
+"""Verify an ordinary Jellyfin iPhone or iPad series-rule edit with future airings only."""
 
 import argparse
 from contextlib import ExitStack
@@ -22,6 +22,7 @@ ACTIVE = run_path(SCRIPTS / "run-live-jellyfin-active-recording.py")
 EPISODES = run_path(SCRIPTS / "run-live-jellyfin-iphone-guide-record-current-series.py")
 STOCK_RELAY = run_path(SCRIPTS / "run-live-jellyfin-library-browse-search.py")["LibraryRelay"]
 TEST = "MoonfinNativeUITests/LiveTVSeriesRecordingUITests/testStockJellyfinConfirmsStandaloneSeriesEditAndRefreshesScheduledRecordings"
+IPAD_TEST = "MoonfinNativeUITests/LiveTVSeriesRecordingUITests/testStockJellyfinIPadConfirmsExactSeriesEditAcrossRotation"
 TITLE, OTHER = "Lighthouse Reports", "Garden Station"
 LABEL = "org.moonfin.fixture=iphone-standalone-series-edit"
 CHANGES = dict(RecordNewOnly=True, SkipEpisodesInLibrary=True, PostPaddingSeconds=120)
@@ -75,7 +76,8 @@ def stock(cleanup):
     user = "series-editor"
     viewer, owner, password, token = ACTIVE["authorize_viewer"](admin, address, can_manage=True, name=user)
     ACTIVE["configure_guide"](admin)
-    return address, tuner, admin, viewer, owner, user, password, token
+    resources = dict(jellyfin=jellyfin, tuner=tuner, network=network, directory=str(root), stockPort=urlsplit(address).port)
+    return address, tuner, viewer, owner, user, password, token, resources
 
 
 def seed(viewer, owner):
@@ -181,6 +183,7 @@ class SeriesListRelay(STOCK_RELAY):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--ipad", action="store_true", help="Run the focused iPad Series Recordings rotation case.")
     parser.add_argument("--device")
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
@@ -189,7 +192,7 @@ def main():
     if not args.probe and not all((args.device, args.derived_data, args.result_bundle, args.receipt)):
         parser.error("Signed verification needs the owned simulator, build, result and receipt.")
     with ExitStack() as cleanup:
-        address, tuner, admin, viewer, owner, user, password, token = stock(cleanup)
+        address, tuner, viewer, owner, user, password, token, resources = stock(cleanup)
         ids, before = seed(viewer, owner)
         path = "/LiveTv/SeriesTimers/" + ids["rule"]
         version = viewer.request("/System/Info/Public")["Version"]
@@ -207,6 +210,8 @@ def main():
         relay.upstream, relay.fixture_key, relay.rule_path = urlsplit(address), secrets.token_urlsafe(24), path
         relay.lock, relay.viewer_id, relay.tokens, relay.stale = Lock(), owner, {token}, True
         relay.receipt = dict(transactions=[], playback=[])
+        resources["relayPort"] = relay.server_port
+        print("Owned stock fixture " + json.dumps(resources), flush=True)
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         cleanup.callback(thread.join)
@@ -220,13 +225,13 @@ def main():
                             "-scheme", "MoonfinNative", "-destination", f"id={args.device}", "-jobs", "3",
                             "-parallel-testing-enabled", "NO", "CODE_SIGN_IDENTITY=-", "COMPILER_INDEX_STORE_ENABLE=NO",
                             "-derivedDataPath", str(args.derived_data), "-resultBundlePath", str(args.result_bundle),
-                            "-only-testing:" + TEST], check=True, env=environment)
+                            "-only-testing:" + (IPAD_TEST if args.ipad else TEST)], check=True, env=environment)
         finally:
             after = snapshot(viewer)
             tuner_opens = ACTIVE["docker"]("logs", tuner).count("Unexpected tune")
             with relay.lock:
                 args.receipt.write_text(json.dumps(dict(version=version, ids=ids, before=before, after=after,
-                                                       tunerRequests=tuner_opens, **relay.receipt), indent=2) + "\n")
+                                                       tunerRequests=tuner_opens, resources=resources, **relay.receipt), indent=2) + "\n")
         verify(before, after, ids)
         assert not relay.receipt["playback"] and tuner_opens == 0
 
