@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**142 of 171 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**143 of 172 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 35 | 1 | 3 | 2 |
+| iPhone and shared playback | 36 | 0 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
-| iPhone and shared personal features | 7 | 0 | 2 | 1 |
+| iPhone and shared personal features | 7 | 1 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 15 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **142** | **2** | **19** | **8** |
+| **Total** | **143** | **2** | **19** | **8** |
 
-**Active work** covers iPhone early Credits playback from saved Originals and the iPad Library Alphabet rail. The next Jellyfin personal workflow is being audited.
+**Active work** covers the iPad Library Alphabet rail and iPhone Friends message notifications. The next Jellyfin caption or DVR workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -69,7 +69,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Automatic Live TV retune** | iPhone Jellyfin restores the exact channel after terminal failure when the old session Stop and tuner Close are accepted. A refusal or viewer exit prevents adoption. |
 | Complete | **Finished manual download prompts** | With Ask Me enabled, iPhone offers Keep, Not Now or exact local removal after eligible manually saved playback passes 90% and the queue closes. |
 | Complete | **Timed removal of watched manual downloads** | iPhone applies the selected delay to exact watched manual Jellyfin downloads and preserves active, kept, pre-policy and automated copies. |
-| In progress | **Saved Originals through early Credits Next Up** | Start an eligible exact saved episode from Play Next or the Credits countdown after Jellyfin accepts the previous Stop. |
+| Complete | **Saved Originals through early Credits Next Up** | Eligible iPhone Jellyfin Play Next and Credits countdown open the exact saved episode at zero after Jellyfin accepts the previous Stop. |
 | Planned | **Advanced downloads and DVR** | Finish remaining Original routes, advanced recording configuration, and tuner-specific buffering and recovery. |
 | Needs verification | **Additional transport support** | Verify supported indexed Live TV audio, client certificates, protected, encrypted and low-latency HLS, external players, casting and Aether codecs. The tested stock M3U tuner exposed only default audio. |
 | Needs verification | **iPhone playback and offline hardware** | Verify AirPlay, Picture in Picture, rotation, Controls Lock with VoiceOver, Guide preview, brightness adjustment and restoration, background delivery, cellular changes and low storage. Check the iOS 26.0 mini-player fallback on that runtime. |
@@ -139,6 +139,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Jellyfin Books format filtering** | iPhone Books Titles filters authorized Books, Audiobooks and Comics and retains the selected format through exact title Details and Back. |
 | Complete | **Jellyfin Book Read and Unread** | Native iPhone Details and Reader Hub update the exact Book read state while retaining the viewer’s cursor and named bookmarks. |
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
+| In progress | **Friends message notifications** | Set the exact viewer’s notification preference and announce eligible new messages while the iPhone inbox is active. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
 
@@ -276,7 +277,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Next Up timing, Still Watching, Cinema Mode, playback speed and eligible queue editing.
 - Guide favorites, channel preview, Watch Live, recording scheduling and confirmed iPhone series edits from playback and Series Recordings.
 - Growing-recording playback and completion on covered routes, including Apple TV continuation. iPhone Jellyfin retunes the exact channel after confirmed session and tuner closure.
-- iPhone Jellyfin supports matching saved Originals from Details, eligible manual episode changes and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep.
+- iPhone Jellyfin supports matching saved Originals from Details, eligible manual episode changes, early Credits and terminal Next Up, and Moonbase sync for future download quality, Wi-Fi and storage policy. Eligible watched manual downloads support Ask Me or timed removal with individual and Series Keep.
 - Optional Aether offline Matroska and M2TS support, with exact extracted picture subtitles where Jellyfin provides them.
 
 ### Home, search and library
