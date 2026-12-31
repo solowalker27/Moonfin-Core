@@ -33365,6 +33365,121 @@
         }
       }
     },
+    "Calendar Appearance and Actions Already Up to Date": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen sind bereits aktuell"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La apariencia y las acciones del calendario ya están actualizadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’apparence et les actions du calendrier sont déjà à jour"
+          }
+        }
+      }
+    },
+    "Calendar Appearance and Actions Could Not Be Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen konnten nicht importiert werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo importar la apariencia y las acciones del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’importer l’apparence et les actions du calendrier"
+          }
+        }
+      }
+    },
+    "Calendar Appearance and Actions Could Not Be Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen konnten nicht veröffentlicht werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo publicar la apariencia y las acciones del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de publier l’apparence et les actions du calendrier"
+          }
+        }
+      }
+    },
+    "Calendar Appearance and Actions Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen importiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apariencia y acciones del calendario importadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apparence et actions du calendrier importées"
+          }
+        }
+      }
+    },
+    "Calendar Appearance and Actions Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen veröffentlicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apariencia y acciones del calendario publicadas"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apparence et actions du calendrier publiées"
+          }
+        }
+      }
+    },
     "Calendar Filters Already Up to Date": {
       "extractionState": "manual",
       "localizations": {
@@ -33546,31 +33661,31 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Veröffentlichung der Kalenderfilter muss geprüft werden"
+            "value": "Veröffentlichung der Kalendereinstellungen muss geprüft werden"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Hay que verificar la publicación de los filtros del calendario"
+            "value": "Hay que verificar la publicación de los ajustes del calendario"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "La publication des filtres du calendrier doit être vérifiée"
+            "value": "La publication des réglages du calendrier doit être vérifiée"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "La pubblicazione dei filtri del calendario richiede una verifica"
+            "value": "La pubblicazione delle impostazioni del calendario richiede una verifica"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "カレンダーフィルターの公開を確認してください"
+            "value": "カレンダー設定の公開を確認してください"
           }
         }
       }
@@ -100831,6 +100946,29 @@
         }
       }
     },
+    "Import Calendar Appearance and Actions from Moonbase": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen aus Moonbase importieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar la apariencia y las acciones del calendario desde Moonbase"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer l’apparence et les actions du calendrier depuis Moonbase"
+          }
+        }
+      }
+    },
     "Import Calendar Filters from Moonbase": {
       "extractionState": "manual",
       "localizations": {
@@ -133903,6 +134041,29 @@
         }
       }
     },
+    "No Saved Calendar Appearance or Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Kalenderdarstellung oder Aktionen gespeichert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ajustes guardados de apariencia ni de acciones del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun réglage d’apparence ou d’action du calendrier enregistré"
+          }
+        }
+      }
+    },
     "No Saved Calendar Filters": {
       "extractionState": "manual",
       "localizations": {
@@ -160727,6 +160888,29 @@
         }
       }
     },
+    "Publish Calendar Appearance and Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publicar la apariencia y las acciones del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publier l’apparence et les actions du calendrier"
+          }
+        }
+      }
+    },
     "Publish Calendar Filters": {
       "extractionState": "manual",
       "localizations": {
@@ -185551,6 +185735,29 @@
         }
       }
     },
+    "Review and Publish Calendar Appearance and Actions": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kalenderdarstellung und Aktionen prüfen und veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar y publicar la apariencia y las acciones del calendario"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier et publier l’apparence et les actions du calendrier"
+          }
+        }
+      }
+    },
     "Review and Publish Calendar Filters": {
       "extractionState": "manual",
       "localizations": {
@@ -188418,6 +188625,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "將 Trickplay 圖片儲存至媒體資料夾"
+          }
+        }
+      }
+    },
+    "Saved Calendar Appearance and Actions Differ. Review Again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Die gespeicherte Kalenderdarstellung und die Aktionen weichen ab. Erneut prüfen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La apariencia y las acciones guardadas del calendario son distintas. Revísalas de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’apparence et les actions enregistrées diffèrent. Vérifiez-les à nouveau."
           }
         }
       }
@@ -249166,31 +249396,31 @@
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Veröffentlichung der Kalenderfilter prüfen"
+            "value": "Veröffentlichung der Kalendereinstellungen prüfen"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verificar la publicación de los filtros del calendario"
+            "value": "Verificar la publicación de los ajustes del calendario"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Vérifier la publication des filtres du calendrier"
+            "value": "Vérifier la publication des réglages du calendrier"
           }
         },
         "it": {
           "stringUnit": {
             "state": "translated",
-            "value": "Verifica la pubblicazione dei filtri del calendario"
+            "value": "Verifica la pubblicazione delle impostazioni del calendario"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "カレンダーフィルターの公開を確認"
+            "value": "カレンダー設定の公開を確認"
           }
         }
       }

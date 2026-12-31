@@ -211,11 +211,11 @@ NATIVE_TRANSLATIONS = {
         "ja": "カレンダーフィルターを確認して公開",
     },
     "Verify Calendar Publish": {
-        "de": "Veröffentlichung der Kalenderfilter prüfen",
-        "es": "Verificar la publicación de los filtros del calendario",
-        "fr": "Vérifier la publication des filtres du calendrier",
-        "it": "Verifica la pubblicazione dei filtri del calendario",
-        "ja": "カレンダーフィルターの公開を確認",
+        "de": "Veröffentlichung der Kalendereinstellungen prüfen",
+        "es": "Verificar la publicación de los ajustes del calendario",
+        "fr": "Vérifier la publication des réglages du calendrier",
+        "it": "Verifica la pubblicazione delle impostazioni del calendario",
+        "ja": "カレンダー設定の公開を確認",
     },
     "Publish Calendar Filters": {
         "de": "Kalenderfilter veröffentlichen",
@@ -246,11 +246,11 @@ NATIVE_TRANSLATIONS = {
         "ja": "カレンダーフィルターを公開できませんでした",
     },
     "Calendar Publish Needs Verification": {
-        "de": "Veröffentlichung der Kalenderfilter muss geprüft werden",
-        "es": "Hay que verificar la publicación de los filtros del calendario",
-        "fr": "La publication des filtres du calendrier doit être vérifiée",
-        "it": "La pubblicazione dei filtri del calendario richiede una verifica",
-        "ja": "カレンダーフィルターの公開を確認してください",
+        "de": "Veröffentlichung der Kalendereinstellungen muss geprüft werden",
+        "es": "Hay que verificar la publicación de los ajustes del calendario",
+        "fr": "La publication des réglages du calendrier doit être vérifiée",
+        "it": "La pubblicazione delle impostazioni del calendario richiede una verifica",
+        "ja": "カレンダー設定の公開を確認してください",
     },
     "Saved Calendar Filters Differ. Review Again.": {
         "de": "Gespeicherte Kalenderfilter weichen ab. Erneut prüfen.",
@@ -286,6 +286,56 @@ NATIVE_TRANSLATIONS = {
         "fr": "Impossible d’importer les filtres du calendrier",
         "it": "Impossibile importare i filtri del calendario",
         "ja": "カレンダーフィルターをインポートできませんでした",
+    },
+    "Import Calendar Appearance and Actions from Moonbase": {
+        "de": "Kalenderdarstellung und Aktionen aus Moonbase importieren",
+        "es": "Importar la apariencia y las acciones del calendario desde Moonbase",
+        "fr": "Importer l’apparence et les actions du calendrier depuis Moonbase",
+    },
+    "Review and Publish Calendar Appearance and Actions": {
+        "de": "Kalenderdarstellung und Aktionen prüfen und veröffentlichen",
+        "es": "Revisar y publicar la apariencia y las acciones del calendario",
+        "fr": "Vérifier et publier l’apparence et les actions du calendrier",
+    },
+    "Publish Calendar Appearance and Actions": {
+        "de": "Kalenderdarstellung und Aktionen veröffentlichen",
+        "es": "Publicar la apariencia y las acciones del calendario",
+        "fr": "Publier l’apparence et les actions du calendrier",
+    },
+    "Calendar Appearance and Actions Imported": {
+        "de": "Kalenderdarstellung und Aktionen importiert",
+        "es": "Apariencia y acciones del calendario importadas",
+        "fr": "Apparence et actions du calendrier importées",
+    },
+    "No Saved Calendar Appearance or Actions": {
+        "de": "Keine Kalenderdarstellung oder Aktionen gespeichert",
+        "es": "No hay ajustes guardados de apariencia ni de acciones del calendario",
+        "fr": "Aucun réglage d’apparence ou d’action du calendrier enregistré",
+    },
+    "Calendar Appearance and Actions Could Not Be Imported": {
+        "de": "Kalenderdarstellung und Aktionen konnten nicht importiert werden",
+        "es": "No se pudo importar la apariencia y las acciones del calendario",
+        "fr": "Impossible d’importer l’apparence et les actions du calendrier",
+    },
+    "Calendar Appearance and Actions Already Up to Date": {
+        "de": "Kalenderdarstellung und Aktionen sind bereits aktuell",
+        "es": "La apariencia y las acciones del calendario ya están actualizadas",
+        "fr": "L’apparence et les actions du calendrier sont déjà à jour",
+    },
+    "Calendar Appearance and Actions Published": {
+        "de": "Kalenderdarstellung und Aktionen veröffentlicht",
+        "es": "Apariencia y acciones del calendario publicadas",
+        "fr": "Apparence et actions du calendrier publiées",
+    },
+    "Calendar Appearance and Actions Could Not Be Published": {
+        "de": "Kalenderdarstellung und Aktionen konnten nicht veröffentlicht werden",
+        "es": "No se pudo publicar la apariencia y las acciones del calendario",
+        "fr": "Impossible de publier l’apparence et les actions du calendrier",
+    },
+    "Saved Calendar Appearance and Actions Differ. Review Again.": {
+        "de": "Die gespeicherte Kalenderdarstellung und die Aktionen weichen ab. Erneut prüfen.",
+        "es": "La apariencia y las acciones guardadas del calendario son distintas. Revísalas de nuevo.",
+        "fr": "L’apparence et les actions enregistrées diffèrent. Vérifiez-les à nouveau.",
     },
     "Play Queue from Server": {
         "de": "Warteschlange vom Server wiedergeben",

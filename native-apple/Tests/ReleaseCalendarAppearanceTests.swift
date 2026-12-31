@@ -4,6 +4,68 @@ import XCTest
 
 final class ReleaseCalendarAppearanceTests: XCTestCase {
     #if os(iOS)
+    func testMobileCalendarAppearanceAndActionsUseTypedSparseFields() throws {
+        let remote = try MoonbaseCalendarFilters(json: [
+            "showCalendarButton": false,
+            "calendarWeekStart": "monday",
+            "calendarShowBadges": false,
+            "calendarColorBy": "status",
+            "calendarImageType": "thumb",
+            "calendarSelectAction": "play",
+            "calendarRequestButton": false,
+            "calendarShowMovies": false,
+            "calendarLibraryIds": ["unrelated-foreign-library"],
+        ], group: .presentation)
+        var local = ReleaseCalendarPreferences.Options()
+        local.offersReminders = false
+        local.libraryIDs = ["keep-the-current-library"]
+        let actual = try remote.applying(to: local, authorizedLibraries: [])
+        XCTAssertFalse(actual.showsNavigation)
+        XCTAssertEqual(actual.weekStart, .monday)
+        XCTAssertFalse(actual.showsBadges)
+        XCTAssertEqual(actual.colorMode, .status)
+        XCTAssertEqual(actual.countdownArtwork, .thumb)
+        XCTAssertEqual(actual.selectionAction, .play)
+        XCTAssertFalse(actual.offersRequests)
+        XCTAssertFalse(actual.offersReminders)
+        XCTAssertTrue(actual.showsMovies)
+        XCTAssertEqual(actual.libraryIDs, local.libraryIDs)
+        XCTAssertEqual(remote.wire.count, 7)
+
+        let inherited = try MoonbaseCalendarFilters(json: ["calendarReminders": true], group: .presentation)
+        XCTAssertTrue(try remote.inheriting(inherited).applying(to: local, authorizedLibraries: []).offersReminders)
+        let choices = ["calendarWeekStart": "sunday", "calendarShowBadges": true, "calendarReminders": false] as [String: Any]
+        var changed = actual
+        changed.weekStart = .sunday
+        changed.showsBadges = true
+        let patch = MoonbaseCalendarFilters(changed, group: .presentation).changes(comparedWith: remote)
+        XCTAssertEqual(patch.wire as NSDictionary, choices as NSDictionary)
+        let pending = MoonbaseCalendarFilterSync.Pending(patch: patch, reviewedMobile: remote, reviewedRevision: 100)
+        let serialized = try JSONEncoder().encode(pending)
+        let restored = try JSONDecoder().decode(MoonbaseCalendarFilterSync.Pending.self, from: serialized)
+        let confirmed = try MoonbaseCalendarFilters(json: choices, group: .presentation)
+        XCTAssertEqual(restored.patch.group, .presentation)
+        XCTAssertEqual(restored.verification(revision: 100, mobile: remote, effective: remote), .uncertain)
+        XCTAssertEqual(restored.verification(revision: 101, mobile: confirmed, effective: confirmed), .confirmed)
+
+        let malformed: [[String: Any]] = [
+            ["calendarShowBadges": 1], ["calendarReminders": "false"], ["calendarWeekStart": "Tuesday"],
+            ["calendarColorBy": "mixed"], ["calendarImageType": "thumbnail"], ["calendarSelectAction": "request"],
+            ["calendarRequestButton": false, "CalendarRequestButton": true],
+        ]
+        for invalid in malformed {
+            XCTAssertThrowsError(try MoonbaseCalendarFilters(json: invalid, group: .presentation))
+        }
+        let oldReceipt = Data("""
+            {"patch":{"showsEpisodes":false},"reviewedMobile":{},"reviewedRevision":123,"explicitlyRefused":false}
+            """.utf8)
+        let old = try JSONDecoder().decode(MoonbaseCalendarFilterSync.Pending.self, from: oldReceipt)
+        XCTAssertEqual(old.patch.group, .filters)
+        XCTAssertEqual(old.patch.showsEpisodes, false)
+    }
+    #endif
+
+    #if os(iOS)
     func testCalendarPublishShipsOnlyReviewedDifferencesAndExplicitAllLibraries() throws {
         let defaults = ReleaseCalendarPreferences.Options()
         let absent = try MoonbaseCalendarFilters()

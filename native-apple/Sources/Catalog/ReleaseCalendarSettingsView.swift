@@ -16,6 +16,7 @@ struct ReleaseCalendarSettingsView: View {
     @State private var calendarSyncCapability: CalendarSyncOwner?
     @State private var calendarSyncWork: CalendarSyncWork?
     @State private var calendarSyncOutcome: CalendarSyncOutcome?
+    @State private var calendarSyncGroup = MoonbaseCalendarFilters.Group.filters
     @State private var calendarPublishReview: CalendarPublishReview?
     #endif
 
@@ -252,7 +253,15 @@ private extension ReleaseCalendarSettingsView {
 
     struct CalendarSyncWork: Equatable {
         enum Action: Equatable {
-            case read, review, publish(MoonbaseCalendarFilterSync.Review), verify
+            case read(MoonbaseCalendarFilters.Group), review(MoonbaseCalendarFilters.Group)
+            case publish(MoonbaseCalendarFilterSync.Review), verify(MoonbaseCalendarFilters.Group)
+
+            var group: MoonbaseCalendarFilters.Group {
+                switch self {
+                case .read(let group), .review(let group), .verify(let group): group
+                case .publish(let review): review.patch.group
+                }
+            }
         }
 
         let owner: CalendarSyncOwner
@@ -262,8 +271,20 @@ private extension ReleaseCalendarSettingsView {
     enum CalendarSyncOutcome {
         case imported, absent, importRejected, upToDate, published, publishRejected, needsVerification, reviewAgain
 
-        var title: LocalizedStringKey {
-            switch self {
+        func title(for group: MoonbaseCalendarFilters.Group) -> LocalizedStringKey {
+            if group == .presentation {
+                return switch self {
+                case .imported: "Calendar Appearance and Actions Imported"
+                case .absent: "No Saved Calendar Appearance or Actions"
+                case .importRejected: "Calendar Appearance and Actions Could Not Be Imported"
+                case .upToDate: "Calendar Appearance and Actions Already Up to Date"
+                case .published: "Calendar Appearance and Actions Published"
+                case .publishRejected: "Calendar Appearance and Actions Could Not Be Published"
+                case .needsVerification: "Calendar Publish Needs Verification"
+                case .reviewAgain: "Saved Calendar Appearance and Actions Differ. Review Again."
+                }
+            }
+            return switch self {
             case .imported: "Calendar Filters Imported"
             case .absent: "No Saved Calendar Filters"
             case .importRejected: "Calendar Filters Could Not Be Imported"
@@ -299,25 +320,35 @@ private extension ReleaseCalendarSettingsView {
     @ViewBuilder var calendarSyncControls: some View {
         if let owner = calendarSyncOwner, calendarSyncCapability == owner {
             Button("Import Calendar Filters from Moonbase", systemImage: "arrow.down.circle") {
-                beginCalendarSync(.read, owner: owner)
+                beginCalendarSync(.read(.filters), owner: owner)
             }
             .disabled(calendarSyncWork != nil)
             .accessibilityIdentifier("calendar.preferences.import-filters")
-            if pendingCalendarPublish != nil {
+            Button("Import Calendar Appearance and Actions from Moonbase", systemImage: "arrow.down.circle") {
+                beginCalendarSync(.read(.presentation), owner: owner)
+            }
+            .disabled(calendarSyncWork != nil)
+            .accessibilityIdentifier("calendar.preferences.import-presentation")
+            if let pendingCalendarPublish {
                 Button("Verify Calendar Publish", systemImage: "checkmark.circle") {
-                    beginCalendarSync(.verify, owner: owner)
+                    beginCalendarSync(.verify(pendingCalendarPublish.patch.group), owner: owner)
                 }
                 .disabled(calendarSyncWork != nil)
                 .accessibilityIdentifier("calendar.preferences.verify-publish")
             } else {
                 Button("Review and Publish Calendar Filters", systemImage: "arrow.up.circle") {
-                    beginCalendarSync(.review, owner: owner)
+                    beginCalendarSync(.review(.filters), owner: owner)
                 }
                 .disabled(calendarSyncWork != nil || storedCalendarReceipts == nil)
                 .accessibilityIdentifier("calendar.preferences.publish-filters")
+                Button("Review and Publish Calendar Appearance and Actions", systemImage: "arrow.up.circle") {
+                    beginCalendarSync(.review(.presentation), owner: owner)
+                }
+                .disabled(calendarSyncWork != nil || storedCalendarReceipts == nil)
+                .accessibilityIdentifier("calendar.preferences.publish-presentation")
             }
             if let calendarSyncOutcome {
-                Text(calendarSyncOutcome.title)
+                Text(calendarSyncOutcome.title(for: calendarSyncGroup))
                     .foregroundStyle(.secondary)
                     .accessibilityIdentifier("calendar.preferences.import-status")
             }
@@ -328,6 +359,9 @@ private extension ReleaseCalendarSettingsView {
         let patch = presentation.review.patch
         return NavigationStack {
             Form {
+                if let appearance = patch.presentation {
+                    calendarPresentationReview(appearance)
+                }
                 if let episodes = patch.showsEpisodes {
                     LabeledContent("Episodes") { Text(episodes ? "On" : "Off") }
                         .accessibilityIdentifier("calendar.publish.review.episodes")
@@ -348,7 +382,8 @@ private extension ReleaseCalendarSettingsView {
                     .accessibilityIdentifier("calendar.publish.review.libraries")
                 }
             }
-            .navigationTitle("Publish Calendar Filters")
+            .navigationTitle(patch.group == .presentation ? LocalizedStringKey("Publish Calendar Appearance and Actions")
+                                                            : LocalizedStringKey("Publish Calendar Filters"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { calendarPublishReview = nil }
@@ -363,9 +398,42 @@ private extension ReleaseCalendarSettingsView {
         }
     }
 
+    @ViewBuilder
+    func calendarPresentationReview(_ appearance: MoonbaseCalendarPresentation) -> some View {
+        if let weekStart = appearance.weekStart {
+            LabeledContent("Week Starts On") { Text(weekStart.title) }
+                .accessibilityIdentifier("calendar.publish.review.week")
+        }
+        if let colorMode = appearance.colorMode {
+            LabeledContent("Color By") { Text(colorMode == .type ? "Release Type" : "Status") }
+                .accessibilityIdentifier("calendar.publish.review.color")
+        }
+        if let artwork = appearance.artwork {
+            LabeledContent("Countdown Artwork") { Text(artwork == .poster ? "Poster" : "Thumbnail") }
+                .accessibilityIdentifier("calendar.publish.review.artwork")
+        }
+        if let selection = appearance.selection {
+            LabeledContent("Selecting a Release") { Text(selection == .details ? "Open Details" : "Play") }
+                .accessibilityIdentifier("calendar.publish.review.selection")
+        }
+        calendarPresentationToggle("Show Calendar in Navigation", value: appearance.showsNavigation, id: "navigation")
+        calendarPresentationToggle("Show Episode Badges", value: appearance.showsBadges, id: "badges")
+        calendarPresentationToggle("Show Seerr Request Button", value: appearance.offersRequests, id: "requests")
+        calendarPresentationToggle("Reminders", value: appearance.offersReminders, id: "reminders")
+    }
+
+    @ViewBuilder
+    func calendarPresentationToggle(_ title: LocalizedStringKey, value: Bool?, id: String) -> some View {
+        if let value {
+            LabeledContent(title) { Text(value ? "On" : "Off") }
+                .accessibilityIdentifier("calendar.publish.review.\(id)")
+        }
+    }
+
     func beginCalendarSync(_ action: CalendarSyncWork.Action, owner: CalendarSyncOwner) {
         guard calendarSyncWork == nil, calendarSyncOwner == owner else { return }
         calendarSyncOutcome = nil
+        calendarSyncGroup = action.group
         calendarSyncWork = CalendarSyncWork(owner: owner, action: action)
     }
 
@@ -376,14 +444,15 @@ private extension ReleaseCalendarSettingsView {
         func localOptions() -> ReleaseCalendarPreferences.Options {
             ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
         }
-        let original = MoonbaseCalendarFilters(localOptions())
-        func isUnedited() -> Bool { isCurrent() && MoonbaseCalendarFilters(localOptions()) == original }
+        let group = work.action.group
+        let original = MoonbaseCalendarFilters(localOptions(), group: group)
+        func isUnedited() -> Bool { isCurrent() && MoonbaseCalendarFilters(localOptions(), group: group) == original }
         let client = MoonbaseCalendarFilterSync(server: MediaServer(session: work.owner.session))
         do {
             guard try await client.supportsSync(whileCurrent: isCurrent) else { throw MediaServerError.invalidResponse }
             switch work.action {
             case .read:
-                let selection = try await client.selection(whileCurrent: isCurrent)
+                let selection = try await client.selection(group: group, whileCurrent: isCurrent)
                 guard isCurrent(), !Task.isCancelled else { return }
                 guard isUnedited() else { throw MediaServerError.invalidResponse }
                 guard let selection else {

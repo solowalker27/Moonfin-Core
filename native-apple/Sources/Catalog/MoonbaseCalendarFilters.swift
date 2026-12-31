@@ -2,50 +2,157 @@
 import CoreFoundation
 import Foundation
 
+struct MoonbaseCalendarPresentation: Codable, Equatable {
+    var showsNavigation: Bool?
+    var weekStart: ReleaseCalendarWeekStart?
+    var showsBadges: Bool?
+    var colorMode: ReleaseCalendarColorMode?
+    var artwork: ReleaseCalendarArtworkStyle?
+    var selection: ReleaseCalendarSelectionAction?
+    var offersRequests: Bool?
+    var offersReminders: Bool?
+
+    var wire: [String: Any] {
+        var fields: [String: Any] = [:]
+        fields["showCalendarButton"] = showsNavigation
+        fields["calendarWeekStart"] = weekStart?.rawValue
+        fields["calendarShowBadges"] = showsBadges
+        fields["calendarColorBy"] = colorMode?.rawValue
+        fields["calendarImageType"] = artwork?.rawValue
+        fields["calendarSelectAction"] = selection?.rawValue
+        fields["calendarRequestButton"] = offersRequests
+        fields["calendarReminders"] = offersReminders
+        return fields
+    }
+
+    func inheriting(_ fallback: Self) -> Self {
+        .init(showsNavigation: showsNavigation ?? fallback.showsNavigation, weekStart: weekStart ?? fallback.weekStart,
+              showsBadges: showsBadges ?? fallback.showsBadges, colorMode: colorMode ?? fallback.colorMode,
+              artwork: artwork ?? fallback.artwork, selection: selection ?? fallback.selection,
+              offersRequests: offersRequests ?? fallback.offersRequests, offersReminders: offersReminders ?? fallback.offersReminders)
+    }
+
+    func changes(comparedWith effective: Self) -> Self {
+        .init(showsNavigation: showsNavigation == effective.showsNavigation ? nil : showsNavigation,
+              weekStart: weekStart == effective.weekStart ? nil : weekStart,
+              showsBadges: showsBadges == effective.showsBadges ? nil : showsBadges,
+              colorMode: colorMode == effective.colorMode ? nil : colorMode,
+              artwork: artwork == effective.artwork ? nil : artwork,
+              selection: selection == effective.selection ? nil : selection,
+              offersRequests: offersRequests == effective.offersRequests ? nil : offersRequests,
+              offersReminders: offersReminders == effective.offersReminders ? nil : offersReminders)
+    }
+
+    func contradicts(_ patch: Self, since original: Self) -> Bool {
+        func changed<Value: Equatable>(_ saved: Value?, _ desired: Value?, _ before: Value?) -> Bool {
+            desired != nil && saved != desired && saved != before
+        }
+        return changed(showsNavigation, patch.showsNavigation, original.showsNavigation)
+            || changed(weekStart, patch.weekStart, original.weekStart)
+            || changed(showsBadges, patch.showsBadges, original.showsBadges)
+            || changed(colorMode, patch.colorMode, original.colorMode)
+            || changed(artwork, patch.artwork, original.artwork)
+            || changed(selection, patch.selection, original.selection)
+            || changed(offersRequests, patch.offersRequests, original.offersRequests)
+            || changed(offersReminders, patch.offersReminders, original.offersReminders)
+    }
+
+    func apply(to options: inout ReleaseCalendarPreferences.Options) {
+        options.showsNavigation = showsNavigation ?? options.showsNavigation
+        options.weekStart = weekStart ?? options.weekStart
+        options.showsBadges = showsBadges ?? options.showsBadges
+        options.colorMode = colorMode ?? options.colorMode
+        options.countdownArtwork = artwork ?? options.countdownArtwork
+        options.selectionAction = selection ?? options.selectionAction
+        options.offersRequests = offersRequests ?? options.offersRequests
+        options.offersReminders = offersReminders ?? options.offersReminders
+    }
+}
+
+fileprivate extension MoonbaseCalendarPresentation {
+    init(_ options: ReleaseCalendarPreferences.Options) {
+        self.init(showsNavigation: options.showsNavigation, weekStart: options.weekStart, showsBadges: options.showsBadges,
+                  colorMode: options.colorMode, artwork: options.countdownArtwork, selection: options.selectionAction,
+                  offersRequests: options.offersRequests, offersReminders: options.offersReminders)
+    }
+
+    init(json: [String: Any]) throws {
+        func choice<Value: RawRepresentable>(_ key: String) throws -> Value? where Value.RawValue == String {
+            try MoonbaseCalendarFilters.field(key, in: json) { ($0 as? String).flatMap(Value.init(rawValue:)) }
+        }
+        self.init(showsNavigation: try MoonbaseCalendarFilters.boolean("showCalendarButton", in: json),
+                  weekStart: try choice("calendarWeekStart"),
+                  showsBadges: try MoonbaseCalendarFilters.boolean("calendarShowBadges", in: json),
+                  colorMode: try choice("calendarColorBy"),
+                  artwork: try choice("calendarImageType"),
+                  selection: try choice("calendarSelectAction"),
+                  offersRequests: try MoonbaseCalendarFilters.boolean("calendarRequestButton", in: json),
+                  offersReminders: try MoonbaseCalendarFilters.boolean("calendarReminders", in: json))
+    }
+}
+
 struct MoonbaseCalendarFilters: Codable, Equatable {
+    enum Group: Equatable { case filters, presentation }
+
     var showsMovies: Bool?
     var showsEpisodes: Bool?
     var showsSpecials: Bool?
     var libraryIDs: Set<String>?
+    var presentation: MoonbaseCalendarPresentation?
 
-    private init(movies: Bool?, episodes: Bool?, specials: Bool?, libraries: Set<String>?) {
+    var group: Group { presentation == nil ? .filters : .presentation }
+
+    private init(movies: Bool? = nil, episodes: Bool? = nil, specials: Bool? = nil, libraries: Set<String>? = nil,
+                 presentation: MoonbaseCalendarPresentation? = nil) {
         showsMovies = movies
         showsEpisodes = episodes
         showsSpecials = specials
         libraryIDs = libraries
+        self.presentation = presentation
     }
 
-    init(_ options: ReleaseCalendarPreferences.Options) {
-        self.init(movies: options.showsMovies, episodes: options.showsEpisodes,
-                  specials: options.showsSpecials, libraries: options.libraryIDs)
-    }
-
-    init(json: [String: Any] = [:]) throws {
-        func boolean(_ key: String) throws -> Bool? {
-            try Self.field(key, in: json) {
-                guard let number = $0 as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
-                return number.boolValue
-            }
+    init(_ options: ReleaseCalendarPreferences.Options, group: Group = .filters) {
+        switch group {
+        case .filters:
+            self.init(movies: options.showsMovies, episodes: options.showsEpisodes,
+                      specials: options.showsSpecials, libraries: options.libraryIDs)
+        case .presentation:
+            self.init(presentation: .init(options))
         }
-        showsMovies = try boolean("calendarShowMovies")
-        showsEpisodes = try boolean("calendarShowEpisodes")
-        showsSpecials = try boolean("calendarShowSpecials")
-        libraryIDs = try Self.field("calendarLibraryIds", in: json) { value in
+    }
+
+    init(json: [String: Any] = [:], group: Group = .filters) throws {
+        if group == .presentation {
+            self.init(presentation: try .init(json: json))
+            return
+        }
+        let movies = try Self.boolean("calendarShowMovies", in: json)
+        let episodes = try Self.boolean("calendarShowEpisodes", in: json)
+        let specials = try Self.boolean("calendarShowSpecials", in: json)
+        let libraries: Set<String>? = try Self.field("calendarLibraryIds", in: json) { value in
             guard let ids = value as? [String], ids.allSatisfy({
                 !$0.isEmpty && $0 == $0.trimmingCharacters(in: .whitespacesAndNewlines)
             }) else { return nil }
             return Set(ids)
         }
+        self.init(movies: movies, episodes: episodes, specials: specials, libraries: libraries)
     }
 
-    var isEmpty: Bool { showsMovies == nil && showsEpisodes == nil && showsSpecials == nil && libraryIDs == nil }
+    var isEmpty: Bool {
+        if let presentation { return presentation.wire.isEmpty }
+        return showsMovies == nil && showsEpisodes == nil && showsSpecials == nil && libraryIDs == nil
+    }
 
     func inheriting(_ fallback: Self) -> Self {
-        .init(movies: showsMovies ?? fallback.showsMovies, episodes: showsEpisodes ?? fallback.showsEpisodes,
-              specials: showsSpecials ?? fallback.showsSpecials, libraries: libraryIDs ?? fallback.libraryIDs)
+        if let presentation {
+            return .init(presentation: presentation.inheriting(fallback.presentation ?? .init()))
+        }
+        return .init(movies: showsMovies ?? fallback.showsMovies, episodes: showsEpisodes ?? fallback.showsEpisodes,
+                     specials: showsSpecials ?? fallback.showsSpecials, libraries: libraryIDs ?? fallback.libraryIDs)
     }
 
     var wire: [String: Any] {
+        if let presentation { return presentation.wire }
         var fields: [String: Any] = [:]
         fields["calendarShowMovies"] = showsMovies
         fields["calendarShowEpisodes"] = showsEpisodes
@@ -55,7 +162,10 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     func changes(comparedWith remote: Self) -> Self {
-        let effective = remote.inheriting(Self(ReleaseCalendarPreferences.Options()))
+        let effective = remote.inheriting(Self(ReleaseCalendarPreferences.Options(), group: group))
+        if let presentation {
+            return .init(presentation: presentation.changes(comparedWith: effective.presentation ?? .init()))
+        }
         return .init(movies: showsMovies == effective.showsMovies ? nil : showsMovies,
                      episodes: showsEpisodes == effective.showsEpisodes ? nil : showsEpisodes,
                      specials: showsSpecials == effective.showsSpecials ? nil : showsSpecials,
@@ -65,6 +175,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     func contains(_ patch: Self) -> Bool { patch.inheriting(self) == self }
 
     func contradicts(_ patch: Self, since original: Self) -> Bool {
+        if let presentation, let desired = patch.presentation {
+            return presentation.contradicts(desired, since: original.presentation ?? .init())
+        }
         func changed<Value: Equatable>(_ saved: Value?, _ desired: Value?, _ before: Value?) -> Bool {
             desired != nil && saved != desired && saved != before
         }
@@ -82,7 +195,15 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
         preferences.showsEpisodes = showsEpisodes ?? preferences.showsEpisodes
         preferences.showsSpecials = showsSpecials ?? preferences.showsSpecials
         preferences.libraryIDs = libraryIDs ?? preferences.libraryIDs
+        presentation?.apply(to: &preferences)
         return preferences
+    }
+
+    fileprivate static func boolean(_ name: String, in json: [String: Any]) throws -> Bool? {
+        try field(name, in: json) {
+            guard let number = $0 as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+            return number.boolValue
+        }
     }
 
     fileprivate static func field<T>(_ name: String, in json: [String: Any], cast: (Any) -> T?) throws -> T? {
@@ -132,12 +253,12 @@ struct MoonbaseCalendarFilterSync {
         let global: MoonbaseCalendarFilters
         let mobile: MoonbaseCalendarFilters
 
-        init(json: [String: Any]) throws {
+        init(json: [String: Any], group: MoonbaseCalendarFilters.Group) throws {
             guard let revision = MoonbaseHomeJSON.positiveRevision(in: json) else { throw MediaServerError.invalidResponse }
             self.revision = revision
             func profile(_ key: String) throws -> MoonbaseCalendarFilters {
                 let values = try MoonbaseCalendarFilters.field(key, in: json) { $0 as? [String: Any] }
-                return try MoonbaseCalendarFilters(json: values ?? [:])
+                return try MoonbaseCalendarFilters(json: values ?? [:], group: group)
             }
             global = try profile("global")
             mobile = try profile("mobile")
@@ -154,10 +275,10 @@ struct MoonbaseCalendarFilterSync {
             && MoonbaseHomeJSON.boolean("settingsSyncEnabled", in: status) == true
     }
 
-    func selection(whileCurrent: () -> Bool) async throws -> Selection? {
+    func selection(group: MoonbaseCalendarFilters.Group = .filters, whileCurrent: () -> Bool) async throws -> Selection? {
         let initial: Snapshot
         do {
-            initial = try await raw(whileCurrent: whileCurrent)
+            initial = try await raw(group: group, whileCurrent: whileCurrent)
         } catch MediaServerError.http(404) {
             return nil
         }
@@ -168,7 +289,7 @@ struct MoonbaseCalendarFilterSync {
     }
 
     func review(local: MoonbaseCalendarFilters, whileCurrent: () -> Bool) async throws -> Review? {
-        let snapshot = try await raw(whileCurrent: whileCurrent)
+        let snapshot = try await raw(group: local.group, whileCurrent: whileCurrent)
         let patch = local.changes(comparedWith: snapshot.effective)
         let libraries = try await confirm(snapshot, libraries: patch.isEmpty ? nil : local.libraryIDs,
                                           whileCurrent: whileCurrent)
@@ -178,7 +299,7 @@ struct MoonbaseCalendarFilterSync {
     }
 
     func publish(_ review: Review, whileCurrent: () -> Bool, willSubmit: (Pending) throws -> Void) async throws {
-        let current = try await raw(whileCurrent: whileCurrent)
+        let current = try await raw(group: review.local.group, whileCurrent: whileCurrent)
         guard current == review.snapshot else { throw MediaServerError.invalidResponse }
         _ = try await confirm(current, libraries: review.local.libraryIDs, whileCurrent: whileCurrent)
         let body = try JSONSerialization.data(withJSONObject: [
@@ -197,17 +318,18 @@ struct MoonbaseCalendarFilterSync {
     }
 
     func verify(_ pending: Pending, whileCurrent: () -> Bool) async throws -> Pending.Verification {
-        let snapshot = try await raw(whileCurrent: whileCurrent)
+        let snapshot = try await raw(group: pending.patch.group, whileCurrent: whileCurrent)
         _ = try await confirm(snapshot, libraries: nil, whileCurrent: whileCurrent)
         return pending.verification(revision: snapshot.revision, mobile: snapshot.mobile, effective: snapshot.effective)
     }
 
-    private func raw(whileCurrent: () -> Bool) async throws -> Snapshot {
-        try Snapshot(json: await read(.settings, whileCurrent: whileCurrent))
+    private func raw(group: MoonbaseCalendarFilters.Group, whileCurrent: () -> Bool) async throws -> Snapshot {
+        try Snapshot(json: await read(.settings, whileCurrent: whileCurrent), group: group)
     }
 
     private func confirm(_ snapshot: Snapshot, libraries: Set<String>?, whileCurrent: () -> Bool) async throws -> [MediaItem] {
-        let resolved = try MoonbaseCalendarFilters(json: await read(.resolved(.mobile), whileCurrent: whileCurrent))
+        let group = snapshot.effective.group
+        let resolved = try MoonbaseCalendarFilters(json: await read(.resolved(.mobile), whileCurrent: whileCurrent), group: group)
         guard snapshot.effective.inheriting(resolved) == resolved else { throw MediaServerError.invalidResponse }
         var authorized: [MediaItem] = []
         if let libraries, !libraries.isEmpty {
@@ -217,7 +339,7 @@ struct MoonbaseCalendarFilterSync {
             authorized = ReleaseCalendarLibrarySelection.eligible(views.items).filter { libraries.contains($0.id) }
             guard Set(authorized.map(\.id)) == libraries else { throw MediaServerError.invalidResponse }
         }
-        guard snapshot == (try await raw(whileCurrent: whileCurrent)) else { throw MediaServerError.invalidResponse }
+        guard snapshot == (try await raw(group: group, whileCurrent: whileCurrent)) else { throw MediaServerError.invalidResponse }
         return authorized
     }
 
