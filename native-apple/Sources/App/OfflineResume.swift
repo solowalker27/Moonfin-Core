@@ -53,9 +53,11 @@ struct OfflineResumeResponse: Decodable {
         }
     }
 
+    let itemID: String?
     private let userData: UserData?
 
     private enum CodingKeys: String, CodingKey {
+        case itemID = "Id"
         case userData = "UserData"
     }
 
@@ -72,12 +74,28 @@ struct OfflineResumeReader {
     let server: MediaServer
 
     func bookmark(for itemID: String) async throws -> OfflineResumeBookmark? {
-        let request = try server.request(path: ["Users", server.session.userID, "Items", itemID], query: [
+        let data = try await server.send(bookmarkRequest(itemID))
+        return try JSONDecoder().decode(OfflineResumeResponse.self, from: data).bookmark
+    }
+
+    func verifiedWatchedDate(for itemID: String) async throws -> Date? {
+        var request = try bookmarkRequest(itemID)
+        request.timeoutInterval = 30
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        guard response.url == request.url, response.statusCode == 200 else { throw MediaServerError.invalidResponse }
+        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                         limit: 1_048_576, oversizedError: MediaServerError.invalidResponse)
+        let item = try JSONDecoder().decode(OfflineResumeResponse.self, from: data)
+        guard let actual = item.itemID, JellyfinActiveRecording.sameID(actual, itemID),
+              let bookmark = item.bookmark, bookmark.completed else { return nil }
+        return bookmark.updatedAt
+    }
+
+    private func bookmarkRequest(_ itemID: String) throws -> URLRequest {
+        try server.request(path: ["Users", server.session.userID, "Items", itemID], query: [
             URLQueryItem(name: "EnableUserData", value: "true"),
             URLQueryItem(name: "EnableImages", value: "false")
         ])
-        let data = try await server.send(request)
-        return try JSONDecoder().decode(OfflineResumeResponse.self, from: data).bookmark
     }
 
     func upload(_ update: OfflineProgressUpdate) async throws {

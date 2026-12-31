@@ -31,19 +31,24 @@ final class LiveSmartDownloadsTests: XCTestCase {
         let library = DownloadLibrary.production
         let deletingSeason = environment["MOONFIN_SAVED_SHOW_DELETION_KEY"] != nil
         let asksWatched = environment["MOONFIN_SAVED_SHOW_ASK_KEY"] != nil
+        let timedWatched = environment["MOONFIN_SAVED_SHOW_TIMED_KEY"] != nil
         let queueingSeason = environment["MOONFIN_SAVED_SHOW_QUEUE_KEY"] != nil
         let playingNextUnwatched = environment["MOONFIN_SAVED_SHOW_UNWATCHED_KEY"] != nil
         let bookmarkKey = deletingSeason ? "first" : (queueingSeason ? "secondStart" : "secondResume")
-        let bookmarks: [String: Int64] = if asksWatched {
+        let bookmarks: [String: Int64] = if timedWatched {
+            [:]
+        } else if asksWatched {
             ["first": 240_000_000, "secondStart": 548_000_000, "special": 548_000_000, "solo": 548_000_000]
         } else {
             playingNextUnwatched ? ["special": 180_000_000, "first": 320_000_000] : [bookmarkKey: 240_000_000]
         }
 
-        for (key, season, episode) in [
-            ("special", 0, 1), ("first", 1, 1), ("secondStart", 2, 1),
-            ("secondResume", 2, 2), ("foreign", 2, 3), ("solo", 1, 1),
-        ] {
+        var fixtureEpisodes = [("special", 0, 1), ("first", 1, 1), ("secondStart", 2, 1),
+                               ("secondResume", 2, 2), ("foreign", 2, 3), ("solo", 1, 1)]
+        if timedWatched {
+            fixtureEpisodes += [("before", 3, 1), ("kept", 3, 2), ("pending", 3, 3), ("active", 3, 4), ("stale", 3, 5)]
+        }
+        for (key, season, episode) in fixtureEpisodes {
             let id = try XCTUnwrap(episodes[key])
             let profile = key == "foreign" ? foreign : owner
             let server = MediaServer(session: profile)
@@ -56,8 +61,8 @@ final class LiveSmartDownloadsTests: XCTestCase {
             let request = try server.downloadRequest(for: id, mediaSourceID: source)
             library.download(itemID: id, title: media.name, accountID: profile.accountID, request: request,
                              runtimeTicks: media.runtimeTicks, mediaType: media.type, seriesID: media.seriesID,
-                             automatic: asksWatched && key == "secondResume",
-                             automaticKind: asksWatched && key == "secondResume" ? .followedSeries : nil,
+                             automatic: (asksWatched || timedWatched) && key == "secondResume",
+                             automaticKind: (asksWatched || timedWatched) && key == "secondResume" ? .followedSeries : nil,
                              episodeMetadata: DownloadEpisodeMetadata(media), mediaSourceID: source, useBackgroundTransfer: false,
                              presentationMetadata: DownloadPresentationMetadata(productionYear: media.productionYear,
                                                                                 officialRating: media.officialRating,
@@ -79,11 +84,25 @@ final class LiveSmartDownloadsTests: XCTestCase {
                 XCTAssertEqual(completed?.itemID, key == "secondResume" || key == "foreign" ? nil : id)
                 XCTAssertNil(library.manualDownloadCompletion(itemID: id, accountID: owner.accountID, file: local, ticks: runtime * 89 / 100))
             }
+            if timedWatched, key == "kept" { library.setKept(true, for: saved) }
             if let bookmark = bookmarks[key] { library.savePosition(bookmark, for: saved) }
         }
-        XCTAssertEqual(library.items(for: owner.accountID).count, 5)
+        if timedWatched {
+            let oldData = try JSONEncoder().encode([owner.accountID])
+            var policy = ManualDownloadRemovalPreferences(data: oldData)
+            XCTAssertEqual(policy.rule(for: owner.accountID).mode, .ask)
+            XCTAssertEqual(policy.rule(for: foreign.accountID).mode, .never)
+            let enabled = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_TIMED_ENABLED"])
+            let since = try Date.ISO8601FormatStyle(includingFractionalSeconds: false).parse(enabled)
+            policy.setRule(.afterWeek, for: owner.accountID, now: since)
+            policy.setSeriesKept(true, seriesID: try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_SOLO"]), for: owner.accountID)
+            XCTAssertEqual(policy.rule(for: owner.accountID).enabledAt, since)
+            try policy.data.write(to: library.folder.appendingPathComponent("timed-watched-fixture-preferences.json"),
+                                  options: .atomic)
+        }
+        XCTAssertEqual(library.items(for: owner.accountID).count, timedWatched ? 10 : 5)
         XCTAssertEqual(library.items(for: foreign.accountID).count, 1)
-        if deletingSeason || asksWatched {
+        if deletingSeason || asksWatched || timedWatched {
             for profile in [owner, foreign] {
                 await library.restoreOfflineSubtitles(session: profile)
                 XCTAssertTrue(library.items(for: profile.accountID).allSatisfy { library.offlineSubtitles(for: $0).count == 1 })

@@ -1137,6 +1137,28 @@ final class DownloadLibrary {
         return item
     }
 
+    func removeWatchedManualDownloads(session: ServerSession, rule: ManualDownloadRemovalPreferences.Rule,
+                                      isPlaying: (String) -> Bool, isCurrent: () -> Bool) async {
+        guard session.kind == .jellyfin, rule.mode.isTimed, rule.enabledAt != nil, isCurrent() else { return }
+        let owner = session.accountID
+        let client = OfflineResumeReader(server: MediaServer(session: session))
+        func eligible(_ candidate: DownloadedMedia) -> DownloadedMedia? {
+            guard let file = currentManualDownload(candidate), file.accountID == owner, file.bookmarkPendingSync != true,
+                  let itemID = file.itemID, !isPlaying(itemID), itemID != playingItems[owner], file.downloadedAt != nil,
+                  !rule.keptSeries.contains(file.seriesID ?? "") else { return nil }
+            return file
+        }
+        for candidate in items(for: owner) {
+            guard !Task.isCancelled, isCurrent() else { return }
+            guard eligible(candidate) != nil, let itemID = candidate.itemID,
+                  let watched = try? await client.verifiedWatchedDate(for: itemID) else { continue }
+            guard !Task.isCancelled, isCurrent() else { return }
+            guard let file = eligible(candidate), let downloaded = file.downloadedAt,
+                  rule.allowsRemoval(after: watched, downloadedAt: downloaded, now: .now) else { continue }
+            removeFile(file)
+        }
+    }
+
     func setKept(_ kept: Bool, for item: DownloadedMedia) {
         guard let index = items.firstIndex(where: { $0.id == item.id }) else { return }
         var updated = items
@@ -2304,6 +2326,7 @@ private struct DownloadSeriesView: View {
             if showsSavedShowActions, let season, !visibleEpisodes.isEmpty {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        ManualDownloadSeriesKeepButton(seriesID: series.id, accountID: accountID)
                         Button(role: .destructive) {
                             requestSeasonRemoval(season, files: visibleEpisodes, seasons: seasons)
                         } label: {

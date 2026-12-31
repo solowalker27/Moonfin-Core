@@ -77,20 +77,99 @@ struct DownloadTransportPreferencesByAccount {
     }
 }
 
-struct ManualDownloadRemovalPreferences {
-    static let storageKey = "downloads.askBeforeRemovingWatched"
-    private var viewers: Set<String>
+enum ManualDownloadRemovalMode: Int, Codable, CaseIterable {
+    case never = -1
+    case ask = -2
+    case immediately = 0
+    case afterDay = 24
+    case afterWeek = 168
 
-    init(data: Data) {
-        viewers = Set((try? JSONDecoder().decode([String].self, from: data)) ?? [])
+    var title: String {
+        if self == .ask { return String(localized: LocalizedStringResource("Ask me")) }
+        return AutoDownloadRemovalDelay.setting(rawValue).title
     }
 
-    var data: Data { (try? JSONEncoder().encode(viewers.sorted())) ?? Data() }
+    var isTimed: Bool { rawValue >= 0 }
+}
 
-    func asks(for viewer: String) -> Bool { viewers.contains(viewer) }
+struct ManualDownloadRemovalPreferences {
+    static let storageKey = "downloads.askBeforeRemovingWatched"
 
-    mutating func setAsks(_ enabled: Bool, for viewer: String) {
-        if enabled { viewers.insert(viewer) } else { viewers.remove(viewer) }
+    struct Rule: Codable, Equatable {
+        var mode = ManualDownloadRemovalMode.never
+        var enabledAt: Date?
+        var keptSeries: Set<String> = []
+
+        func allowsRemoval(after playedAt: Date, downloadedAt: Date, now: Date) -> Bool {
+            guard mode.isTimed, let enabledAt, playedAt > enabledAt, playedAt > downloadedAt else { return false }
+            return now.timeIntervalSince(playedAt) >= TimeInterval(mode.rawValue) * 3600
+        }
+    }
+
+    private var viewers: [String: Rule]
+
+    init(data: Data) {
+        if let rules = try? JSONDecoder().decode([String: Rule].self, from: data) {
+            viewers = rules
+        } else {
+            let legacy = Set((try? JSONDecoder().decode([String].self, from: data)) ?? [])
+            viewers = Dictionary(uniqueKeysWithValues: legacy.map { ($0, Rule(mode: .ask)) })
+        }
+    }
+
+    var data: Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        return (try? encoder.encode(viewers)) ?? Data()
+    }
+
+    func rule(for viewer: String) -> Rule { viewers[viewer] ?? Rule() }
+
+    func asks(for viewer: String) -> Bool { rule(for: viewer).mode == .ask }
+
+    mutating func setRule(_ mode: ManualDownloadRemovalMode, for viewer: String, now: Date) {
+        var rule = rule(for: viewer)
+        if mode.isTimed && !rule.mode.isTimed { rule.enabledAt = now }
+        rule.mode = mode
+        viewers[viewer] = rule
+    }
+
+    mutating func setSeriesKept(_ keep: Bool, seriesID: String, for viewer: String) {
+        var rule = rule(for: viewer)
+        if keep { rule.keptSeries.insert(seriesID) } else { rule.keptSeries.remove(seriesID) }
+        viewers[viewer] = rule
+    }
+}
+
+struct ManualDownloadSeriesKeepButton: View {
+    @Environment(Accounts.self) private var accounts: Accounts?
+    @AppStorage(ManualDownloadRemovalPreferences.storageKey) private var removalData = Data()
+    let seriesID: String
+    let accountID: String
+
+    var body: some View {
+        if let accounts, let active = accounts.active, active.accountID == accountID,
+           DownloadTransportPreferencesByAccount.supports(accountID), !accounts.kidsMode.isEnabled,
+           !seriesID.isEmpty {
+            let revision = accounts.activeProfileRevision
+            let rule = ManualDownloadRemovalPreferences(data: removalData).rule(for: accountID)
+            if rule.mode != .never {
+                let kept = rule.keptSeries.contains(seriesID)
+                Button {
+                    guard accounts.active == active, accounts.activeProfileRevision == revision,
+                          !accounts.kidsMode.isEnabled else { return }
+                    var preferences = ManualDownloadRemovalPreferences(data: removalData)
+                    let current = preferences.rule(for: accountID)
+                    guard current.mode != .never, current.keptSeries.contains(seriesID) == kept else { return }
+                    preferences.setSeriesKept(!kept, seriesID: seriesID, for: accountID)
+                    removalData = preferences.data
+                } label: {
+                    if kept { Label("Allow Automatic Removal", systemImage: "pin.slash") }
+                    else { Label("Keep Downloaded", systemImage: "pin") }
+                }
+                .accessibilityIdentifier("downloads.series.keep")
+            }
+        }
     }
 }
 
@@ -134,14 +213,14 @@ struct DownloadSettingsView: View {
         }
     }
 
-    private func askBeforeRemovingWatched(_ account: ServerSession) -> Binding<Bool> {
+    private func watchedDownloadRemoval(_ account: ServerSession) -> Binding<ManualDownloadRemovalMode> {
         let revision = accounts.activeProfileRevision
         return Binding {
-            ManualDownloadRemovalPreferences(data: manualRemovalData).asks(for: account.accountID)
+            ManualDownloadRemovalPreferences(data: manualRemovalData).rule(for: account.accountID).mode
         } set: { value in
             guard scopedAccount == account, accounts.activeProfileRevision == revision else { return }
             var preferences = ManualDownloadRemovalPreferences(data: manualRemovalData)
-            preferences.setAsks(value, for: account.accountID)
+            preferences.setRule(value, for: account.accountID, now: .now)
             manualRemovalData = preferences.data
         }
     }
@@ -217,9 +296,10 @@ struct DownloadSettingsView: View {
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("settings.downloads.storageLimit")
                 if let account = scopedAccount {
-                    Picker("Remove Watched Downloads", selection: askBeforeRemovingWatched(account)) {
-                        Text("Never").tag(false)
-                        Text("Ask me").tag(true)
+                    Picker("Remove Watched Downloads", selection: watchedDownloadRemoval(account)) {
+                        ForEach(ManualDownloadRemovalMode.allCases, id: \.self) { mode in
+                            Text(mode.title).tag(mode)
+                        }
                     }
                     .pickerStyle(.menu)
                     .accessibilityIdentifier("settings.downloads.removeWatchedAsk")

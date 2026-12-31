@@ -1541,6 +1541,8 @@ struct MediaDetailView: View {
             } else if kidsModePolicy.allows(.download), current.type == "Series" {
                 SmartDownloadControl(library: downloads, session: server.session, series: current)
                 AutoDownloadSeriesControl(library: downloads, session: server.session, series: current)
+                ManualDownloadSeriesKeepButton(seriesID: current.id, accountID: server.session.accountID)
+                    .buttonStyle(.bordered)
             }
         }
         #endif

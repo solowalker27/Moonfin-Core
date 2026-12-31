@@ -35,6 +35,12 @@ struct MoonfinLibraryShell: View {
     }
 
     #if os(iOS)
+    private struct TimedManualRemovalScope: Equatable {
+        let viewer: ServerSession
+        let revision: UUID
+        let rule: ManualDownloadRemovalPreferences.Rule
+    }
+
     private struct WatchedDownloadPrompt {
         let item: DownloadedMedia
         let profileRevision: UUID
@@ -79,6 +85,9 @@ struct MoonfinLibraryShell: View {
     @State private var albumBrowsing: AlbumBrowsing?
     @State private var albumInlineMenuPlaybackID: UUID?
     @State private var detailsOriginalPlayback: Task<Void, Never>?
+    @State private var timedManualRemoval: (scope: TimedManualRemovalScope, token: UUID, task: Task<Void, Never>)?
+    @State private var repeatsTimedManualRemoval = false
+    @State private var playingTimedRemovalItem: String?
     @State private var watchedDownloadCandidates: [WatchedDownloadPrompt] = []
     @State private var watchedDownloadPrompt: WatchedDownloadPrompt?
     @State private var watchedDownloadPromptWork: Task<Void, Never>?
@@ -264,6 +273,8 @@ struct MoonfinLibraryShell: View {
             .onDisappear {
                 followedEvents.stop()
                 clearWatchedDownloadPrompts()
+                timedManualRemoval?.task.cancel()
+                timedManualRemoval = nil
             }
             .onChange(of: accounts.activeProfileRevision) {
                 clearWatchedDownloadPrompts()
@@ -286,6 +297,14 @@ struct MoonfinLibraryShell: View {
                 if let albumBrowsing, albumBrowsing.presentationID != playback?.phonePresentationID {
                     closeAlbumBrowsing(albumBrowsing)
                     if playback == nil { playbackDismissed() }
+                }
+            }
+            .task(id: timedManualRemovalScope) {
+                requestTimedManualRemoval()
+                guard timedManualRemovalScope != nil else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(3600)) } catch { return }
+                    requestTimedManualRemoval()
                 }
             }
             .task(id: scenePhase == .active && kidsModePolicy.allows(.downloads)) {
@@ -502,6 +521,7 @@ struct MoonfinLibraryShell: View {
                     plexDownloadsAllowed = policy
                 }
                 await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+                requestTimedManualRemoval()
                 await downloads.refreshSmartDownloads(session: session)
                 await downloads.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
                 await downloads.refreshGlobalSmartDownloads(session: session) { authorizesAutoDownload(session) }
@@ -894,7 +914,7 @@ struct MoonfinLibraryShell: View {
                 #if os(iOS)
                 recordWatchedDownload(request, ticks: ticks, in: playback)
                 #endif
-            }, onClose: onClose,
+            }, onActiveRequest: timedRemovalPlaybackAction(for: playback), onClose: onClose,
             remoteSignal: remoteSignal, catalog: catalog, liveTVSession: session,
             loadCinemaPrerolls: cinemaPrerollLoader(for: playback),
             episodeBrowserProfile: session,
@@ -1971,10 +1991,12 @@ struct MoonfinLibraryShell: View {
             }
         }
         downloads.setSmartDownloadPlayback(itemID: nil, accountID: accountID)
+        playingTimedRemovalItem = nil
         scheduleWatchedDownloadPrompt()
         if kidsModePolicy.allows(.downloads), let session {
             Task {
                 await downloads.refreshOfflinePlaybackProgress(session: session, includeSynced: false)
+                requestTimedManualRemoval()
                 await downloads.refreshSmartDownloads(session: session)
                 if downloads.globalSmartSettings(for: session.accountID).isEnabled {
                     followedEvents.playbackStopped(for: session)
@@ -1987,19 +2009,75 @@ struct MoonfinLibraryShell: View {
         Task { await catalog.loadHome(force: true) }
     }
 
+    private func timedRemovalPlaybackAction(for presented: PresentedPlayback) -> ((PlaybackRequest) -> Void)? {
+        #if os(iOS)
+        return { request in
+            guard playback?.phonePresentationID == presented.phonePresentationID,
+                  request.accountID == session?.accountID else { return }
+            playingTimedRemovalItem = request.itemID
+            requestTimedManualRemoval()
+        }
+        #else
+        return nil
+        #endif
+    }
+
     #if os(iOS)
 
-    private var asksToRemoveWatchedDownloads: Bool {
+    private var manualRemovalViewer: ServerSession? {
         guard UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
-              accounts.active == session, !kidsModePolicy.enabled, kidsModePolicy.allows(.downloads) else { return false }
-        return ManualDownloadRemovalPreferences(data: manualRemovalData).asks(for: session.accountID)
+              accounts.active == session, !kidsModePolicy.enabled, kidsModePolicy.allows(.downloads) else { return nil }
+        return session
+    }
+
+    private var asksToRemoveWatchedDownloads: Bool {
+        guard let viewer = manualRemovalViewer else { return false }
+        return ManualDownloadRemovalPreferences(data: manualRemovalData).asks(for: viewer.accountID)
+    }
+
+    private var timedManualRemovalScope: TimedManualRemovalScope? {
+        guard scenePhase == .active, let viewer = manualRemovalViewer else { return nil }
+        let rule = ManualDownloadRemovalPreferences(data: manualRemovalData).rule(for: viewer.accountID)
+        guard rule.mode.isTimed, rule.enabledAt != nil else { return nil }
+        return TimedManualRemovalScope(viewer: viewer, revision: accounts.activeProfileRevision, rule: rule)
+    }
+
+    private func requestTimedManualRemoval() {
+        guard let scope = timedManualRemovalScope else {
+            timedManualRemoval?.task.cancel()
+            timedManualRemoval = nil
+            repeatsTimedManualRemoval = false
+            return
+        }
+        if timedManualRemoval?.scope == scope {
+            repeatsTimedManualRemoval = true
+            return
+        }
+
+        timedManualRemoval?.task.cancel()
+        let token = UUID()
+        let work = Task { @MainActor in
+            repeat {
+                repeatsTimedManualRemoval = false
+                await downloads.removeWatchedManualDownloads(session: scope.viewer, rule: scope.rule, isPlaying: { itemID in
+                    itemID == playback?.request.itemID || itemID == playingTimedRemovalItem
+                }, isCurrent: {
+                    timedManualRemovalScope == scope && timedManualRemoval?.token == token
+                })
+                guard !Task.isCancelled, timedManualRemoval?.token == token else { return }
+            } while repeatsTimedManualRemoval
+            timedManualRemoval = nil
+        }
+        timedManualRemoval = (scope, token, work)
     }
 
     private func recordWatchedDownload(_ request: PlaybackRequest, ticks: Int64, in presentation: PresentedPlayback) {
         guard asksToRemoveWatchedDownloads, playback?.phonePresentationID == presentation.phonePresentationID,
               let session, request.accountID == session.accountID, let file = request.localURL,
               !request.isAudio, !request.isLive else { return }
+        let rule = ManualDownloadRemovalPreferences(data: manualRemovalData).rule(for: session.accountID)
         let current = downloads.manualDownloadCompletion(itemID: request.itemID, accountID: session.accountID, file: file, ticks: ticks)
+            .flatMap { rule.keptSeries.contains($0.seriesID ?? "") ? nil : $0 }
         if let index = watchedDownloadCandidates.firstIndex(where: {
             $0.item.itemID == request.itemID && downloads.file(for: $0.item) == file
         }) {
@@ -2028,7 +2106,10 @@ struct MoonfinLibraryShell: View {
 
     private func currentWatchedDownload(_ prompt: WatchedDownloadPrompt) -> DownloadedMedia? {
         guard asksToRemoveWatchedDownloads, playback == nil, scenePhase == .active,
-              accounts.activeProfileRevision == prompt.profileRevision, prompt.item.accountID == session?.accountID else { return nil }
+              let viewer = manualRemovalViewer, accounts.activeProfileRevision == prompt.profileRevision,
+              prompt.item.accountID == viewer.accountID else { return nil }
+        let rule = ManualDownloadRemovalPreferences(data: manualRemovalData).rule(for: viewer.accountID)
+        guard !rule.keptSeries.contains(prompt.item.seriesID ?? "") else { return nil }
         return downloads.currentManualDownload(prompt.item)
     }
 

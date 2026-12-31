@@ -561,6 +561,124 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertEqual(final.deletionRequests, 0)
     }
 
+    @MainActor
+    func testStockJellyfinTimedRemovalUsesOnlyAuthorizedManualWatchesAndProtectedSeries() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_SAVED_SHOW_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let key = environment["MOONFIN_SAVED_SHOW_TIMED_KEY"] else {
+            throw XCTSkip("Run the signed stock iPhone Saved Shows fixture with --timed-watched.")
+        }
+        continueAfterFailure = false
+        let app = try openStockSavedShows(at: address)
+        defer { app.terminate() }
+
+        struct Snapshot: Decodable {
+            let files: [String]
+            let events: [String]
+            let remoteDeletes: Int
+        }
+        func state(_ command: String = "state") async throws -> Snapshot {
+            var request = URLRequest(url: url.appending(path: "fixture/timed-" + command))
+            request.httpMethod = command == "state" ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Snapshot.self, from: data)
+        }
+        func waitFor(_ message: String, until matches: (Snapshot) -> Bool) async throws -> Snapshot {
+            let deadline = ContinuousClock.now + .seconds(25)
+            var value = try await state()
+            while !matches(value), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                value = try await state()
+            }
+            XCTAssertTrue(matches(value), message)
+            return value
+        }
+
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let solo = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_SOLO"])
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let ids = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let activeID = try XCTUnwrap(ids["active"])
+        let policy = app.buttons["settings.downloads.removeWatchedAsk"].firstMatch
+        func openPolicy() {
+            selectTab("Settings", in: app)
+            let link = app.buttons["settings.downloads"].firstMatch
+            if !policy.exists {
+                for _ in 0..<10 where !link.isHittable { app.swipeUp() }
+                tap(link, in: app)
+            }
+            for _ in 0..<10 where !policy.isHittable { app.swipeUp() }
+        }
+        func choose(_ mode: String) {
+            openPolicy()
+            tap(policy, in: app)
+            tap(app.buttons[mode].firstMatch, in: app)
+            XCTAssertTrue(policy.label.contains(mode) || policy.value as? String == mode)
+        }
+        func downloads() { selectTab("Downloads", in: app) }
+
+        let week = try await waitFor("Exactly the expired week-old manual file should be removed on foreground refresh.") {
+            !$0.files.contains("special")
+        }
+        XCTAssertTrue(Set(["first", "secondStart", "secondResume", "foreign", "solo", "before",
+                           "kept", "pending", "active", "stale"]).isSubset(of: week.files))
+        downloads()
+        tap(app.buttons["downloads.series.\(solo)"].firstMatch, in: app)
+        tap(app.buttons["downloads.series.actions"].firstMatch, in: app)
+        XCTAssertTrue(app.buttons["Allow Automatic Removal"].firstMatch.waitForExistence(timeout: 8))
+        if app.buttons["Cancel"].firstMatch.isHittable {
+            tap(app.buttons["Cancel"].firstMatch, in: app)
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.6)).tap()
+        }
+
+        choose("1 day after watching")
+        let day = try await waitFor("Shortening the same mode must preserve the enable cutoff and remove the two-day manual watch.") {
+            !$0.files.contains("first")
+        }
+        XCTAssertTrue(day.files.contains("secondStart"))
+        XCTAssertTrue(day.files.contains("before"))
+
+        _ = try await state("arm")
+        choose("Right after watching")
+        _ = try await waitFor("The newest eligible file should be removed and the active-candidate response held.") {
+            !$0.files.contains("secondStart") && $0.events.contains("active-held")
+        }
+        downloads()
+        let soloBar = app.navigationBars["One Trail"]
+        if soloBar.exists { tap(soloBar.buttons["BackButton"].firstMatch, in: app) }
+        tap(app.buttons["downloads.series.\(group)"].firstMatch, in: app)
+        let season = app.descendants(matching: .any)["downloads.series.season"].firstMatch
+        tap(season, in: app)
+        tap(app.buttons["Season 3"].firstMatch, in: app)
+        let active = app.buttons["downloads.item.\(activeID)"].firstMatch
+        XCTAssertTrue(active.waitForExistence(timeout: 8) && active.isHittable, app.debugDescription)
+        active.coordinate(withNormalizedOffset: CGVector(dx: 0.16, dy: 0.51)).tap()
+        let queue = app.buttons["playback.queue"].firstMatch
+        if !queue.waitForExistence(timeout: 2) { _ = app.revealPlayerCloseControl() }
+        let playing = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Active Original"), object: queue)
+        await fulfillment(of: [playing], timeout: 7)
+        _ = try await state("release-active")
+        let protected = try await waitFor("The active file must survive a fresh positive response while its player is open.") {
+            $0.events.contains("active-sent") && $0.events.contains("stale-held")
+        }
+        XCTAssertTrue(protected.files.contains("active") && protected.files.contains("stale"))
+        tap(app.revealPlayerCloseControl(), in: app)
+        choose("Never")
+        let stillHeld = try await state()
+        XCTAssertTrue(stillHeld.files.contains("stale"), "The stale file must exist when the policy changes.")
+        XCTAssertFalse(stillHeld.events.contains("stale-sent"), "No positive stock reply may precede the policy change.")
+        _ = try await state("release-stale")
+        let stopped = try await waitFor("The held positive response after switching to Never must not delete the old exact file.") {
+            $0.events.contains("stale-sent")
+        }
+        XCTAssertTrue(stopped.files.contains("stale"))
+        XCTAssertTrue(Set(["before", "kept", "pending", "solo", "secondResume", "foreign"]).isSubset(of: stopped.files))
+        XCTAssertEqual(stopped.remoteDeletes, 0)
+    }
+
     // DownloadsHome._openRowMenu and _nextUnwatched select the first zero-position saved episode or fall back to the first.
     @MainActor
     func testStockSavedShowPlaysNextUnwatchedThenFallsBackToFirstBookmark() async throws {

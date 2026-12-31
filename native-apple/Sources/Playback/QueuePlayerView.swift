@@ -197,6 +197,7 @@ struct QueuePlayerView: View {
     let loadUpcoming: @MainActor () async -> (requests: [PlaybackRequest], audiobookListingIsComplete: Bool)
     let onFinish: (PlaybackRequest) -> Void
     let onPosition: (PlaybackRequest, Int64) -> Void
+    let onActiveRequest: ((PlaybackRequest) -> Void)?
     let onClose: (() -> Void)?
     let remoteSignal: RemotePlaybackSignal?
     let catalog: CatalogModel?
@@ -224,6 +225,7 @@ struct QueuePlayerView: View {
         loadUpcoming: @escaping @MainActor () async -> (requests: [PlaybackRequest], audiobookListingIsComplete: Bool) = { ([], false) },
         onFinish: @escaping (PlaybackRequest) -> Void,
         onPosition: @escaping (PlaybackRequest, Int64) -> Void,
+        onActiveRequest: ((PlaybackRequest) -> Void)? = nil,
         onClose: (() -> Void)? = nil,
         remoteSignal: RemotePlaybackSignal? = nil,
         catalog: CatalogModel? = nil,
@@ -250,6 +252,7 @@ struct QueuePlayerView: View {
         self.loadUpcoming = loadUpcoming
         self.onFinish = onFinish
         self.onPosition = onPosition
+        self.onActiveRequest = onActiveRequest
         self.onClose = onClose
         self.remoteSignal = remoteSignal
         self.catalog = catalog
@@ -1181,6 +1184,7 @@ struct QueuePlayerView: View {
             nextUpTransition = nil
         }
         .onChange(of: queue.playbackID) { previous, current in
+            if authorizesAutomation() { onActiveRequest?(queue.current) }
             titleFavoriteUpdates[previous]?.isCurrent = false
             if episodeSeriesStartup?.playbackID != current { episodeSeriesStartup = nil }
             #if os(iOS) || os(tvOS)
