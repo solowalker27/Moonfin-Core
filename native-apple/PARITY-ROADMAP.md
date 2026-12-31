@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**145 of 174 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**146 of 174 work packages complete. 28 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 36 | 1 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
-| iPhone and shared personal features | 8 | 1 | 2 | 1 |
+| iPhone and shared personal features | 9 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 16 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **145** | **2** | **19** | **8** |
+| **Total** | **146** | **1** | **19** | **8** |
 
-**Active work** covers saved-Original secondary captions and foreground Friends announcements on iPhone. The next dedicated iPad layout is being audited.
+**Active work** covers saved-Original secondary captions on iPhone. The next dedicated iPad layout and Jellyfin companion workflows are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -141,7 +141,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Jellyfin Book Read and Unread** | Native iPhone Details and Reader Hub update the exact Book read state while retaining the viewer’s cursor and named bookmarks. |
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Complete | **Friends message notifications** | iPhone Friends Privacy controls notification consent and announces eligible incoming previews in the active inbox. |
-| In progress | **Foreground Friends announcements and playback mute** | Deliver authorized new iPhone Friends previews while browsing, with a default-on mute during Movie playback. |
+| Complete | **Foreground Friends announcements and playback mute** | Authorized new iPhone Friends messages appear while browsing, with default-on mute during eligible full-screen Jellyfin Movie playback. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
 
@@ -321,7 +321,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 
 ### Platform, personal and provider foundations
 
-- Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs. Friends Privacy controls incoming message announcements in the iPhone inbox. Apple TV Home opens the exact saved-account chooser.
+- Native setup, profile selection, account security, settings search, appearance, Kids Mode and language catalogs. iPhone Friends Privacy controls foreground message announcements and offers Movie playback mute. Apple TV Home opens the exact saved-account chooser.
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes. iPad Jellyfin Settings uses adaptive native categories.
 - iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads offers wide navigation, local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
