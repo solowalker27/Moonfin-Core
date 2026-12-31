@@ -94,6 +94,14 @@ DIRECT_WEBVTT = (
     {"spa.vtt": "AMBIGUOUS WEBVTT A", "es.vtt": "AMBIGUOUS WEBVTT B", "spa.srt": "SPANISH RIP DECOY THIRD"},
 )
 
+DIRECT_SUBRIP = (
+    {"spa.srt": "AUTHORIZED SUBRIP FIRST", "spa.vtt": "SPANISH WEBVTT DECOY FIRST"},
+    {"deu.vtt": "GERMAN WEBVTT DECOY SECOND", "eng.vtt": "ENGLISH WEBVTT DECOY SECOND",
+     "spa.srt": "AUTHORIZED SUBRIP SECOND", "spa.vtt": "SPANISH WEBVTT DECOY SECOND"},
+    {"spa.srt": "AMBIGUOUS SUBRIP A", "es.srt": "AMBIGUOUS SUBRIP B", "spa.vtt": "SPANISH WEBVTT DECOY THIRD"},
+)
+
+
 HLS_PGS_TITLE = "Exact Embedded Step Bitmap"
 HLS_PGS_FORCED = "Forced Episode Step Bitmap"
 HLS_PGS_YELLOW = (210, 146, 17)
@@ -106,8 +114,8 @@ HLS_PGS = (
 )
 
 
-def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False,
-                browser_webvtt=False, terminal_webvtt=False, early_webvtt=False):
+def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_caption=None,
+                browser=False, terminal=False, credits=False):
     series = root / "media" / SERIES
     season = series / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -117,20 +125,20 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
         ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=20000\ntitle=Opening Carrier\n"
         "[CHAPTER]\nTIMEBASE=1/1000\nSTART=20000\nEND=90000\ntitle=Closing Carrier\n"
     )
-    if terminal_webvtt:
+    if terminal:
         chapter_text = chapter_text.replace("END=90000", "END=88000")
         chapter_text += "[CHAPTER]\nTIMEBASE=1/1000\nSTART=88000\nEND=90000\ntitle=Terminal Carrier\n"
-    elif early_webvtt:
+    elif credits:
         chapter_text = chapter_text.replace("END=90000\ntitle=Closing Carrier", "END=40000\ntitle=Credits")
         chapter_text += "[CHAPTER]\nTIMEBASE=1/1000\nSTART=40000\nEND=90000\ntitle=Final Scene\n"
     chapters.write_text(chapter_text)
     caption = root / "forced.srt"
     caption.write_text("1\n00:00:00,200 --> 00:01:27,000\nAUTOMATIC CARRIER CAPTION\n")
-    episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip or hls_pgs or direct_webvtt else EPISODES
-    webvtt = DIRECT_WEBVTT
-    if browser_webvtt:
+    episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip or hls_pgs or direct_caption else EPISODES
+    sidecars = DIRECT_SUBRIP if direct_caption == "subrip" else DIRECT_WEBVTT
+    if browser:
         episodes = (episodes[0], episodes[2], episodes[1])
-        webvtt = (webvtt[0], webvtt[2], webvtt[1])
+        sidecars = (sidecars[0], sidecars[2], sidecars[1])
     if hls_pgs:
         write_bitmap = runpy.run_path(str(NATIVE / "Integration/run-silo-bitmap-subtitle-fixture.py"))["write_bitmap"]
     for ordinal, (title, opening, audio, has_chapters) in enumerate(episodes, 1):
@@ -189,8 +197,8 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
         if hls_subrip:
             for extension, cue in HLS_SUBRIP[ordinal - 1].items():
                 (season / f"{stem.name}.{extension}.srt").write_text(f"1\n00:00:00,200 --> 00:01:27,000\n{cue}\n")
-        if direct_webvtt:
-            for suffix, cue in webvtt[ordinal - 1].items():
+        if direct_caption:
+            for suffix, cue in sidecars[ordinal - 1].items():
                 if suffix.endswith(".vtt"):
                     text = f"WEBVTT\n\n00:00.200 --> 01:27.000\n{cue}\n"
                 else:
@@ -198,8 +206,8 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
                 (season / f"{stem.name}.{suffix}").write_text(text)
 
 
-def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False,
-            browser_webvtt=False, terminal_webvtt=False, early_webvtt=False):
+def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_caption=None,
+            browser=False, terminal=False, credits=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     version = administrator.request("/System/Info/Public")["Version"]
@@ -227,11 +235,11 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
     else:
         raise RuntimeError("Stock Jellyfin did not index all three authored episodes.")
     records = []
-    fixture_episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip or hls_pgs or direct_webvtt else EPISODES
-    webvtt = DIRECT_WEBVTT
-    if browser_webvtt:
+    fixture_episodes = NATIVE_TEXT_EPISODES if native_text or hls_subrip or hls_pgs or direct_caption else EPISODES
+    sidecars = DIRECT_SUBRIP if direct_caption == "subrip" else DIRECT_WEBVTT
+    if browser:
         fixture_episodes = (fixture_episodes[0], fixture_episodes[2], fixture_episodes[1])
-        webvtt = (webvtt[0], webvtt[2], webvtt[1])
+        sidecars = (sidecars[0], sidecars[2], sidecars[1])
     for ordinal, (title, opening, audio, has_chapters) in enumerate(fixture_episodes, 1):
         item = episodes[ordinal]["Id"]
         detail = viewer.request(f"/Users/{owner}/Items/{item}?Fields=MediaSources,Chapters")
@@ -268,9 +276,9 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
             caption, = captions
             assert caption.get("IsExternal") is False and caption.get("IsDefault") is True
         expected_chapters = [0, 200_000_000] if has_chapters else []
-        if terminal_webvtt and has_chapters:
+        if terminal and has_chapters:
             expected_chapters.append(880_000_000)
-        if early_webvtt and has_chapters:
+        if credits and has_chapters:
             expected_chapters.append(400_000_000)
         assert [row["StartPositionTicks"] for row in (detail.get("Chapters") or [])] == expected_chapters
         edl = viewer.request(f"/Plugins/Edl/ByItem/{item}?" + urlencode({"mediaSourceId": source["Id"]}))
@@ -278,48 +286,53 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
         records.append({"item": item, "source": source["Id"], "title": title, "opening": opening * 10_000_000,
                         "primary": caption["Index"], "audio": [{"index": row["Index"], "language": language,
                         "name": row["DisplayTitle"], "tone": frequency} for row, (language, frequency, _) in zip(tracks, audio)]})
-        if terminal_webvtt or early_webvtt:
+        if terminal or credits:
             records[-1]["runtime"] = detail["RunTimeTicks"]
         if hls_subrip:
             records[-1]["subRipIndices"] = [row["Index"] for row in spanish]
         if hls_pgs:
             records[-1]["bitmapIndices"] = [row["Index"] for row in full]
-        if direct_webvtt:
+        if direct_caption:
             spanish = [track for track in source["MediaStreams"] if track["Type"] == "Subtitle"
                        and track["IsExternal"] is True and track["Language"] == "spa" and not track["IsForced"]]
-            vtts = [track for track in spanish if track["Codec"] in {"vtt", "webvtt"}]
-            decoy, = [track for track in spanish if track["Codec"] in {"srt", "subrip"}]
-            ambiguous_ordinal = 2 if browser_webvtt else 3
-            assert len(vtts) == (2 if ordinal == ambiguous_ordinal else 1)
-            for vtt in vtts:
-                index = vtt["Index"]
-                assert index != decoy["Index"] and vtt["Path"].endswith(".vtt")
-                assert [track for track in source["MediaStreams"] if track["Index"] == index] == [vtt]
+            subrip = direct_caption == "subrip"
+            codecs = {"srt", "subrip"} if subrip else {"vtt", "webvtt"}
+            decoy_codecs = {"vtt", "webvtt"} if subrip else {"srt", "subrip"}
+            matches = [track for track in spanish if track["Codec"] in codecs]
+            decoy, = [track for track in spanish if track["Codec"] in decoy_codecs]
+            ambiguous_ordinal = 2 if browser else 3
+            assert len(matches) == (2 if ordinal == ambiguous_ordinal else 1)
+            for track in matches:
+                index = track["Index"]
+                assert index != decoy["Index"] and track["Path"].endswith(".srt" if subrip else ".vtt")
+                assert [row for row in source["MediaStreams"] if row["Index"] == index] == [track]
                 payload = viewer.request(f"/Videos/{item}/{item}/Subtitles/{index}/Stream.js")
                 cue, = (json.loads(payload) if isinstance(payload, bytes) else payload)["TrackEvents"]
                 assert cue["StartPositionTicks"] == 2_000_000 and cue["EndPositionTicks"] == 870_000_000
-                assert cue["Text"] in webvtt[ordinal - 1].values() and "RIP DECOY" not in cue["Text"]
-            records[-1]["webVTTIndices"] = [row["Index"] for row in vtts]
-            records[-1]["webVTTTitle"] = vtts[0]["DisplayTitle"]
-    if early_webvtt:
+                assert cue["Text"] in sidecars[ordinal - 1].values() and "DECOY" not in cue["Text"]
+            prefix = "subRip" if subrip else "webVTT"
+            records[-1][prefix + "Indices"] = [row["Index"] for row in matches]
+            records[-1][prefix + "Title"] = matches[0]["DisplayTitle"]
+    if credits:
         task, = (entry for entry in administrator.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan")
         administrator.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
         first = records[0]
         for _ in range(45):
             markers = viewer.request(f"/MediaSegments/{first['item']}")["Items"]
-            credits = [row for row in markers if row["Type"] == "Outro" and row["ItemId"] == first["item"]]
-            if credits:
+            outros = [row for row in markers if row["Type"] == "Outro" and row["ItemId"] == first["item"]]
+            if outros:
                 break
             sleep(1)
         else:
             raise RuntimeError("Chapter Segments did not publish the exact first episode’s Outro.")
-        marker, = credits
+        marker, = outros
         assert (marker["StartTicks"], marker["EndTicks"]) == (200_000_000, 400_000_000)
         first.update(creditsStart=marker["StartTicks"], creditsEnd=marker["EndTicks"])
-    if direct_webvtt:
-        successor = records[2 if browser_webvtt else 1]
-        assert records[0]["webVTTIndices"] != successor["webVTTIndices"]
-        assert records[0]["webVTTTitle"] == successor["webVTTTitle"]
+    if direct_caption:
+        successor = records[2 if browser else 1]
+        prefix = "subRip" if direct_caption == "subrip" else "webVTT"
+        assert records[0][prefix + "Indices"] != successor[prefix + "Indices"]
+        assert records[0][prefix + "Title"] == successor[prefix + "Title"]
     assert records[0]["audio"][-1]["index"] != records[1]["audio"][-1]["index"]
     series, = {row["SeriesId"] for row in episodes.values()}
     library, = [entry["Id"] for entry in viewer.request(f"/Users/{owner}/Views")["Items"] if entry["Name"] == LIBRARY]
@@ -540,9 +553,18 @@ class HLSCaptionCarryRelay(HLSCarryRelay):
 
 
 def verify(args, address, stock, password):
-    relay_type = EarlyCreditsWebVTTCarryRelay if args.early_webvtt else TerminalWebVTTCarryRelay if args.terminal_webvtt else HLSCaptionCarryRelay if args.hls_subrip or args.hls_pgs else (
-        HLSCarryRelay if args.hls else NativeTextCarryRelay if args.native_text or args.direct_webvtt or args.browser_webvtt else CarryRelay
-    )
+    if args.early_webvtt or args.direct_subrip == "credits":
+        relay_type = EarlyCreditsWebVTTCarryRelay
+    elif args.terminal_webvtt or args.direct_subrip == "terminal":
+        relay_type = TerminalWebVTTCarryRelay
+    elif args.hls_subrip or args.hls_pgs:
+        relay_type = HLSCaptionCarryRelay
+    elif args.hls:
+        relay_type = HLSCarryRelay
+    elif args.native_text or args.direct_webvtt or args.browser_webvtt or args.direct_subrip:
+        relay_type = NativeTextCarryRelay
+    else:
+        relay_type = CarryRelay
     with ExitStack() as cleanup:
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), relay_type))
         if args.hls:
@@ -577,6 +599,11 @@ def verify(args, address, stock, password):
         elif args.hls_subrip:
             selectors = [IPHONE_HLS_SUBRIP_SELECTOR]
             fixture_key = "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
+        elif args.direct_subrip:
+            suffix = {"steps": "EpisodeSteps", "browser": "EpisodesPicker", "terminal": "TerminalNextUp",
+                      "credits": "CreditsNextUp"}[args.direct_subrip]
+            selectors = [f"MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinDirectSubRip{suffix}"]
+            fixture_key = "MOONFIN_IPHONE_DIRECT_SUBRIP_CARRY"
         elif args.early_webvtt:
             selectors = [IPHONE_EARLY_WEBVTT_SELECTOR]
             fixture_key = "MOONFIN_IPHONE_DIRECT_WEBVTT_EARLY_CREDITS"
@@ -637,6 +664,7 @@ def main():
     captions.add_argument("--browser-webvtt", action="store_true")
     captions.add_argument("--terminal-webvtt", action="store_true")
     captions.add_argument("--early-webvtt", action="store_true")
+    captions.add_argument("--direct-subrip", choices=("steps", "browser", "terminal", "credits"))
     parser.add_argument("--chapter-segments", type=Path)
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
@@ -648,11 +676,15 @@ def main():
     if args.hls_subrip and not args.hls:
         parser.error("External SubRip step carry uses clean HLS.")
     direct_webvtt = args.direct_webvtt or args.browser_webvtt or args.terminal_webvtt or args.early_webvtt
-    if direct_webvtt and (args.apple_tv or args.hls or args.native_text):
-        parser.error("The selected WebVTT case covers only iPhone Direct Play.")
-    if args.early_webvtt and (args.chapter_segments is None or not args.chapter_segments.is_file()
+    direct_caption = "subrip" if args.direct_subrip else "webvtt" if direct_webvtt else None
+    browser = args.browser_webvtt or args.direct_subrip == "browser"
+    terminal = args.terminal_webvtt or args.direct_subrip == "terminal"
+    credits = args.early_webvtt or args.direct_subrip == "credits"
+    if direct_caption and (args.apple_tv or args.hls or args.native_text):
+        parser.error("The selected external caption case covers only iPhone Direct Play.")
+    if credits and (args.chapter_segments is None or not args.chapter_segments.is_file()
                              or sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA):
-        parser.error("--early-webvtt requires the official Chapter Segments Provider 5.0.0.0 archive.")
+        parser.error("Credits cases require the official Chapter Segments Provider 5.0.0.0 archive.")
     if args.native_text and args.hls:
         parser.error("Native text step carry uses Direct Play.")
     if args.device and (not args.derived_data or not args.result_bundle or args.result_bundle.exists()
@@ -661,11 +693,11 @@ def main():
     with TemporaryDirectory(prefix="moonfin-stock-iphone-episode-step-tracks-") as temporary:
         root = Path(temporary)
         write_media(root, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip,
-                    hls_pgs=args.hls_pgs, direct_webvtt=direct_webvtt, browser_webvtt=args.browser_webvtt,
-                    terminal_webvtt=args.terminal_webvtt, early_webvtt=args.early_webvtt)
+                    hls_pgs=args.hls_pgs, direct_caption=direct_caption, browser=browser,
+                    terminal=terminal, credits=credits)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
-        if args.early_webvtt:
+        if credits:
             directory = root / "config/plugins/chapter-segments"
             directory.mkdir()
             with ZipFile(args.chapter_segments) as archive:
@@ -673,7 +705,8 @@ def main():
                     (directory / filename).write_bytes(archive.read(filename))
         container = subprocess.check_output([
             "docker", "run", "--rm", "--detach", "--pull=never", "--publish", "127.0.0.1::8096",
-            *(["--label", "org.moonfin.fixture=iphone-credits-webvtt"] if args.early_webvtt else []),
+            *(["--label", "org.moonfin.fixture=iphone-direct-subrip-carry"] if args.direct_subrip else
+              ["--label", "org.moonfin.fixture=iphone-credits-webvtt"] if args.early_webvtt else []),
             *(argument for directory in ("media", "cache", "config") for argument in
               ("--mount", f"type=bind,source={root / directory},target=/{directory}")),
             "ghcr.io/jellyfin/jellyfin:12.4",
@@ -681,8 +714,8 @@ def main():
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip,
-                    hls_pgs=args.hls_pgs, direct_webvtt=direct_webvtt, browser_webvtt=args.browser_webvtt,
-                    terminal_webvtt=args.terminal_webvtt, early_webvtt=args.early_webvtt)
+                    hls_pgs=args.hls_pgs, direct_caption=direct_caption, browser=browser,
+                    terminal=terminal, credits=credits)
             print(json.dumps({key: stock[key] for key in ("series", "version", "episodes")}, sort_keys=True), flush=True)
             if args.device:
                 verify(args, address, stock, password)

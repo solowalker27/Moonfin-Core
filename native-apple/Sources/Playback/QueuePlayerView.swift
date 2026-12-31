@@ -1281,13 +1281,13 @@ struct QueuePlayerView: View {
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
                   !confirmsJellyfinStop || authorizesAutomation() else { return }
             switch result {
-            case .ordinary(var tracks), .jellyfinHLSAudio(_, _, var tracks), .jellyfinDirectWebVTT(_, _, var tracks):
+            case .ordinary(var tracks), .jellyfinHLSAudio(_, _, var tracks), .jellyfinDirectEpisodeText(_, _, var tracks):
                 var restoresSeriesTracks = confirmsJellyfinStop
                 #if os(iOS)
                 var directStartup: JellyfinEpisodeStepStartup?
-                if confirmsJellyfinStop, case .jellyfinDirectWebVTT(let selection, let subtitle, _) = result {
+                if confirmsJellyfinStop, case .jellyfinDirectEpisodeText(let selection, let subtitle, _) = result {
                     directStartup = await JellyfinEpisodeStepStartup.approve(
-                        selection, from: previous, to: picked, viewer: browser.profile, externalWebVTT: subtitle
+                        selection, from: previous, to: picked, viewer: browser.profile, externalText: subtitle
                     )
                     guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
                           authorizesAutomation(), !kidsModePolicy.enabled else { return }
@@ -1658,9 +1658,9 @@ struct QueuePlayerView: View {
                         !Task.isCancelled && stillEligible() && queue.playAdjacentOccurrence(direction, matching: target.id)
                     }
                     switch intent {
-                    case .direct(let selection, let externalWebVTT):
+                    case .direct(let selection, let externalText):
                         let startup = await JellyfinEpisodeStepStartup.approve(
-                            selection, from: request, to: target.request, viewer: viewer, externalWebVTT: externalWebVTT
+                            selection, from: request, to: target.request, viewer: viewer, externalText: externalText
                         )
                         guard advance() else { return false }
                         if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
@@ -2067,11 +2067,11 @@ struct QueuePlayerView: View {
             }
             if (afterPreviewCountdown || requiresJellyfinEpisodeStop), holdsNextUpForStillWatching(prompt) { return }
             #if os(iOS)
-            if managesIPhoneJellyfinEpisodeNextUp, let webVTT = stopReport.report.jellyfinDirectWebVTT,
+            if managesIPhoneJellyfinEpisodeNextUp, let directText = stopReport.report.jellyfinDirectEpisodeText,
                let target = queue.adjacentOccurrence(.next), let viewer = episodeBrowserProfile,
                let scope = jellyfinNextUpTrackScope(for: target.request) {
                 let startup = await JellyfinEpisodeStepStartup.approve(
-                    webVTT.selection, from: queue.current, to: target.request, viewer: viewer, externalWebVTT: webVTT.subtitle
+                    directText.selection, from: queue.current, to: target.request, viewer: viewer, externalText: directText.subtitle
                 )
                 guard !Task.isCancelled, !isClosing, queue.nextUp == prompt,
                       queue.adjacentOccurrence(.next)?.id == target.id,

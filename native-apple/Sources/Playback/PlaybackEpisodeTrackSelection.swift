@@ -123,10 +123,10 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         struct Resolution {
             let selection: Selection
             let carriesChoice: Bool
-            var directEpisodeWebVTT: PlaybackSubtitleTrack?
+            var directEpisodeText: PlaybackSubtitleTrack?
         }
 
-        fileprivate enum VerifiedEpisodeStepWebVTT {
+        fileprivate enum VerifiedEpisodeStepExternalText {
             case off
             case track(PlaybackSubtitleTrack)
         }
@@ -137,7 +137,7 @@ struct JellyfinSeriesPrimarySubtitleChoices {
         fileprivate var carriedExternalPGS: PlaybackEpisodeTrackIdentity? = nil
         fileprivate var verifiedEpisodeStepItemID: String?
         fileprivate var verifiedEpisodeStepEmbeddedText: JellyfinMovieEmbeddedText?
-        fileprivate var verifiedEpisodeStepWebVTT: VerifiedEpisodeStepWebVTT?
+        fileprivate var verifiedEpisodeStepExternalText: VerifiedEpisodeStepExternalText?
         #if os(tvOS)
         fileprivate var verifiedEpisodeStepAmbiguousText: [JellyfinMovieEmbeddedText] = []
         #endif
@@ -158,14 +158,14 @@ struct JellyfinSeriesPrimarySubtitleChoices {
                 guard request.itemID == item,
                       PlaybackEpisodeTrackSelection.matchesCanonicalJellyfinDirectOffer(stream, itemID: item)
                 else { return nil }
-                if let webVTT = verifiedEpisodeStepWebVTT {
+                if let externalText = verifiedEpisodeStepExternalText {
                     guard request.trackSelection?.subtitles.serverIndex == nil,
                           let origin = request.serverURL, PlaybackHTTP.sameOrigin(origin, stream.url) else { return nil }
-                    if case .track(let track) = webVTT, let identity = track.episodeIdentity,
-                       JellyfinEpisodeStepStartup.exactDirectWebVTT(
-                        identity, in: stream.externalSubtitles, provider: stream.information?.subtitles ?? []
+                    if case .track(let track) = externalText, let choice = JellyfinDirectEpisodeText(track),
+                       JellyfinEpisodeStepStartup.exactDirectText(
+                        choice, in: stream.externalSubtitles, provider: stream.information?.subtitles ?? []
                        ) == track {
-                        return Resolution(selection: .off, carriesChoice: false, directEpisodeWebVTT: track)
+                        return Resolution(selection: .off, carriesChoice: false, directEpisodeText: track)
                     }
                     return Resolution(selection: .off, carriesChoice: false)
                 }
@@ -469,13 +469,25 @@ struct JellyfinEpisodeStepHLS: Hashable, Sendable {
     var primaryEmbeddedPGS: PlaybackInformation.Track?
 }
 
+struct JellyfinDirectEpisodeText {
+    let identity: PlaybackEpisodeTrackIdentity
+    let format: TextSubtitleFormat
+
+    init?(_ track: PlaybackSubtitleTrack) {
+        guard let identity = track.episodeIdentity, !identity.isForced,
+              let format = track.jellyfinEpisodeStartupTextFormat else { return nil }
+        self.identity = identity
+        self.format = format
+    }
+}
+
 enum JellyfinEpisodeStepIntent {
     enum HLSPrimarySubtitle {
         case externalSubRip(PlaybackEpisodeTrackIdentity)
         case embeddedPGS(PlaybackEpisodeTrackIdentity)
     }
 
-    case direct(PlaybackEpisodeTrackSelection, externalWebVTT: PlaybackEpisodeTrackIdentity? = nil)
+    case direct(PlaybackEpisodeTrackSelection, externalText: JellyfinDirectEpisodeText? = nil)
     case hls(audio: PlaybackEpisodeTrackIdentity?, primarySubtitle: HLSPrimarySubtitle? = nil)
 }
 
@@ -485,20 +497,20 @@ struct JellyfinEpisodeStepStartup {
 
     static func approve(_ selection: PlaybackEpisodeTrackSelection, from current: PlaybackRequest,
                         to next: PlaybackRequest, viewer: ServerSession,
-                        externalWebVTT: PlaybackEpisodeTrackIdentity? = nil) async -> Self? {
-        guard !selection.isEmpty || externalWebVTT != nil, next.trackSelection?.isExplicit != true,
+                        externalText: JellyfinDirectEpisodeText? = nil) async -> Self? {
+        guard !selection.isEmpty || externalText != nil, next.trackSelection?.isExplicit != true,
               let (scope, source) = await exactSuccessor(from: current, to: next, viewer: viewer),
               source.container?.caseInsensitiveCompare("mp4") == .orderedSame else { return nil }
 
         let primarySubtitle: JellyfinSeriesPrimarySubtitleChoices.Startup?
         switch selection.subtitle {
-        case nil where externalWebVTT != nil:
-            let track = externalWebVTT.flatMap {
-                exactDirectWebVTT($0, in: source.subtitleStreams?.tracks ?? [],
+        case nil where externalText != nil:
+            let track = externalText.flatMap {
+                exactDirectText($0, in: source.subtitleStreams?.tracks ?? [],
                                   provider: source.mediaInformation?.tracks ?? [])
             }
             primarySubtitle = .init(scope: scope, saved: nil, carried: nil, verifiedEpisodeStepItemID: next.itemID,
-                                    verifiedEpisodeStepWebVTT: track.map { .track($0) } ?? .off)
+                                    verifiedEpisodeStepExternalText: track.map { .track($0) } ?? .off)
         case .off:
             primarySubtitle = .init(scope: scope, saved: nil, carried: .off, verifiedEpisodeStepItemID: next.itemID)
         case .track(let identity):
@@ -576,17 +588,16 @@ struct JellyfinEpisodeStepStartup {
         return match
     }
 
-    static func exactDirectWebVTT(_ identity: PlaybackEpisodeTrackIdentity, in tracks: [PlaybackSubtitleTrack],
-                                 provider: [PlaybackInformation.Track]) -> PlaybackSubtitleTrack? {
-        guard !identity.isForced else { return nil }
+    static func exactDirectText(_ choice: JellyfinDirectEpisodeText, in tracks: [PlaybackSubtitleTrack],
+                                provider: [PlaybackInformation.Track]) -> PlaybackSubtitleTrack? {
         let matches = tracks.filter {
-            $0.isJellyfinExternalWebVTT && $0.episodeIdentity?.language == identity.language
-                && $0.episodeIdentity?.isForced == identity.isForced
+            $0.jellyfinEpisodeStartupTextFormat == choice.format && $0.episodeIdentity?.language == choice.identity.language
+                && $0.episodeIdentity?.isForced == choice.identity.isForced
         }
-        guard matches.count == 1, let track = matches.first, track.episodeIdentity == identity else { return nil }
+        guard matches.count == 1, let track = matches.first, track.episodeIdentity == choice.identity else { return nil }
         let rows = provider.filter { $0.id == track.id }
-        guard rows.count == 1, rows.first?.kind == .subtitle, rows.first?.isExternal == true,
-              rows.first?.codec?.caseInsensitiveCompare("WebVTT") == .orderedSame else { return nil }
+        guard rows.count == 1, let row = rows.first, row.kind == .subtitle, row.isExternal == true,
+              TextSubtitleFormat(codec: row.codec) == choice.format else { return nil }
         return track
     }
 

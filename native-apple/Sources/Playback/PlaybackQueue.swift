@@ -112,7 +112,7 @@ struct PlaybackFinishReport {
     var jellyfinEmbeddedTracks: PlaybackEpisodeTrackSelection? = nil
     var jellyfinHLSAudio: PlaybackEpisodeTrackIdentity? = nil
     var jellyfinHLSExternalSubRip: PlaybackEpisodeTrackIdentity? = nil
-    var jellyfinDirectWebVTT: (selection: PlaybackEpisodeTrackSelection, subtitle: PlaybackEpisodeTrackIdentity)?
+    var jellyfinDirectEpisodeText: (selection: PlaybackEpisodeTrackSelection, subtitle: JellyfinDirectEpisodeText)?
     var finishedExactJellyfinEpisodeForOriginal = false
     var finishedExactJellyfinMusicDirectPlay = false
     var finishedExactTVAlbumEncoder = false

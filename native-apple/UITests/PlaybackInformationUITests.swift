@@ -7455,8 +7455,28 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockIPhoneJellyfinDirectSubRipEpisodeSteps() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, directSubRip: true)
+    }
+
+    @MainActor
+    func testStockIPhoneJellyfinDirectSubRipEpisodesPicker() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, directSubRip: true, useEpisodesSheet: true)
+    }
+
+    @MainActor
+    func testStockIPhoneJellyfinDirectSubRipTerminalNextUp() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, directSubRip: true, terminalAutoplay: true)
+    }
+
+    @MainActor
+    func testStockIPhoneJellyfinDirectSubRipCreditsNextUp() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, directSubRip: true, earlyCredits: true)
+    }
+
+    @MainActor
     private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool, nativeText: Bool = false, hlsSubRip: Bool = false,
-                                                         hlsPGS: Bool = false, directWebVTT: Bool = false,
+                                                         hlsPGS: Bool = false, directWebVTT: Bool = false, directSubRip: Bool = false,
                                                          useEpisodesSheet: Bool = false, terminalAutoplay: Bool = false,
                                                          earlyCredits: Bool = false) async throws {
         struct Stock: Decodable {
@@ -7468,11 +7488,12 @@ final class PlaybackInformationUITests: XCTestCase {
                 let runtime: Int64?
                 let creditsStart: Int64?
                 let creditsEnd: Int64?
-                struct Audio: Decodable { let index: Int; let language: String }
+                struct Audio: Decodable { let index: Int; let language: String; let name: String }
                 let subRipIndices: [Int]?
                 let bitmapIndices: [Int]?
                 let webVTTIndices: [Int]?
                 let webVTTTitle: String?
+                let subRipTitle: String?
                 let audio: [Audio]
             }
             let series: String
@@ -7500,9 +7521,12 @@ final class PlaybackInformationUITests: XCTestCase {
             let transport: [Event]
         }
         let fixture = ProcessInfo.processInfo.environment
-        let carriesAppCaption = hlsSubRip || hlsPGS || directWebVTT
-        let nextUpWebVTT = terminalAutoplay || earlyCredits
-        let fixtureKey = earlyCredits ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EARLY_CREDITS"
+        let directText = directWebVTT || directSubRip
+        let directCodec = directSubRip ? "SUBRIP" : "WEBVTT"
+        let carriesAppCaption = hlsSubRip || hlsPGS || directText
+        let usesNextUp = terminalAutoplay || earlyCredits
+        let fixtureKey = directSubRip ? "MOONFIN_IPHONE_DIRECT_SUBRIP_CARRY"
+            : earlyCredits ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EARLY_CREDITS"
             : terminalAutoplay ? "MOONFIN_IPHONE_DIRECT_WEBVTT_TERMINAL_AUTOPLAY"
             : useEpisodesSheet ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_BROWSER"
             : directWebVTT ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_STEP_CARRY"
@@ -7523,6 +7547,12 @@ final class PlaybackInformationUITests: XCTestCase {
         let ambiguous = stock.episodes[useEpisodesSheet ? 1 : 2]
         let app = XCUIApplication()
 
+        func directIndices(_ episode: Stock.Episode) -> [Int]? {
+            directSubRip ? episode.subRipIndices : episode.webVTTIndices
+        }
+        func selectDirectCaption() throws {
+            choose("playback.externalSubtitles", label: try XCTUnwrap(directSubRip ? first.subRipTitle : first.webVTTTitle))
+        }
         func receipt(_ action: String = "state") async throws -> [Receipt.Event] {
             var request = URLRequest(url: address.appending(path: "fixture/" + action))
             request.httpMethod = action == "state" ? "GET" : "POST"
@@ -7629,7 +7659,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         func appTextCue(_ expected: String, stage: String) throws {
             let cue = app.staticTexts["playback.subtitleText"].firstMatch
-            try captureVisibleSecondaryCue(expected, cue: cue, in: app, named: (directWebVTT ? "iPhone Direct Play WebVTT " : "iPhone HLS primary SubRip ") + stage)
+            try captureVisibleSecondaryCue(expected, cue: cue, in: app, named: (directText ? "iPhone Direct Play \(directCodec) " : "iPhone HLS primary SubRip ") + stage)
         }
         func verifyRendition(_ episode: Stock.Episode, session: String, index: Int, tone: Int,
                              requiresCleanFlag: Bool = true) async throws {
@@ -7658,8 +7688,8 @@ final class PlaybackInformationUITests: XCTestCase {
 
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO",
-                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", nextUpWebVTT ? "YES" : "NO"]
-        if nextUpWebVTT {
+                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", usesNextUp ? "YES" : "NO"]
+        if usesNextUp {
             app.launchArguments += ["-playback.nextUpTimeout", "13000", "-playback.nextUpDisplay", "extended",
                                     "-playback.mediaSegmentCountdown", "both",
                                     "-replace_skip_outro_with_next_up", earlyCredits ? "YES" : "NO"]
@@ -7668,7 +7698,7 @@ final class PlaybackInformationUITests: XCTestCase {
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: user, password: password)
-        let opensExactEpisode = hls || nextUpWebVTT
+        let opensExactEpisode = hls || usesNextUp
         let originTitle = opensExactEpisode ? first.title : stock.title
         openStockResultFromSearch(originTitle, item: opensExactEpisode ? first.item : stock.series, in: app)
         if hls {
@@ -7681,6 +7711,27 @@ final class PlaybackInformationUITests: XCTestCase {
             off.tap()
             XCTAssertEqual(subtitles.value as? String, "Off")
         }
+        let startsWithDetailsSubRip = directSubRip && earlyCredits
+        if startsWithDetailsSubRip {
+            let japanese = try XCTUnwrap(first.audio.first { $0.language == "jpn" })
+            for (identifier, title, option) in [
+                ("detail.audio", "Audio Track", japanese.name),
+                ("detail.subtitles", "Subtitle Track", try XCTUnwrap(first.subRipTitle)),
+            ] {
+                let button = app.buttons[identifier].firstMatch
+                for _ in 0..<5 where !button.isHittable { app.swipeUp() }
+                XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+                button.tap()
+                let picker = app.navigationBars[title].firstMatch
+                XCTAssertTrue(picker.waitForExistence(timeout: 6), app.debugDescription)
+                let row = app.buttons[option].firstMatch
+                for _ in 0..<3 where !row.isHittable { app.swipeUp() }
+                XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+                row.tap()
+                XCTAssertTrue(picker.waitForNonExistence(timeout: 6), app.debugDescription)
+                XCTAssertEqual(button.value as? String, option)
+            }
+        }
         let playIdentifier = opensExactEpisode ? "detail.play" : "detail.play-container"
         let play = app.buttons[playIdentifier].firstMatch
         for _ in 0..<4 where !play.isHittable { app.swipeDown() }
@@ -7688,9 +7739,13 @@ final class PlaybackInformationUITests: XCTestCase {
         play.tap()
         let (initial, opening) = try await start(first, ordinal: 1)
         let paused = try await pause(first, initial, after: opening.count)
-        try verifyTracks("English", primaryOff: false)
-        try await verifyRendition(first, session: initial, index: 1, tone: 440, requiresCleanFlag: false)
-        choose("playback.audioTracks", label: "Japanese")
+        if startsWithDetailsSubRip {
+            try verifyTracks("Japanese", primaryOff: false)
+        } else {
+            try verifyTracks("English", primaryOff: false)
+            try await verifyRendition(first, session: initial, index: 1, tone: 440, requiresCleanFlag: false)
+            choose("playback.audioTracks", label: "Japanese")
+        }
         let original: String
         let settled: [Receipt.Event]
         if hls {
@@ -7722,8 +7777,8 @@ final class PlaybackInformationUITests: XCTestCase {
                 spanish.tap()
                 XCTAssertTrue(spanish.waitForNonExistence(timeout: 8), app.debugDescription)
                 settled = paused
-            } else if directWebVTT {
-                choose("playback.externalSubtitles", label: try XCTUnwrap(first.webVTTTitle))
+            } else if directText {
+                if !startsWithDetailsSubRip { try selectDirectCaption() }
                 settled = try await receipt()
             } else {
                 settled = paused
@@ -7736,8 +7791,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(first.creditsStart, 200_000_000)
             XCTAssertEqual(first.creditsEnd, 400_000_000)
             XCTAssertGreaterThan(runtime, 800_000_000)
-            let originalIndex = try XCTUnwrap(first.webVTTIndices?.first)
-            let nextIndex = try XCTUnwrap(second.webVTTIndices?.first)
+            let originalIndex = try XCTUnwrap(directIndices(first)?.first)
+            let nextIndex = try XCTUnwrap(directIndices(second)?.first)
             XCTAssertNotEqual(originalIndex, nextIndex)
             XCTAssertNotEqual(first.audio.last?.index, second.audio.last?.index)
 
@@ -7759,7 +7814,7 @@ final class PlaybackInformationUITests: XCTestCase {
             }
 
             func nextDuringCredits(from session: String, timed: Bool) async throws {
-                try appTextCue("AUTHORIZED WEBVTT FIRST", stage: timed ? "before Credits timer" : "before Credits Play Next")
+                try appTextCue("AUTHORIZED \(directCodec) FIRST", stage: timed ? "before Credits timer" : "before Credits Play Next")
                 let earlier = try await receipt()
                 let parked = try await moveToFinalChapter(session, after: earlier.count)
                 XCTAssertTrue(parked.dropFirst(earlier.count).contains {
@@ -7779,7 +7834,7 @@ final class PlaybackInformationUITests: XCTestCase {
                     XCTAssertTrue(countdown.waitForExistence(timeout: 5), app.debugDescription)
                     remaining = try XCTUnwrap(countdown.label.split(separator: ":").last.flatMap { Int($0) })
                     XCTAssertTrue((1...13).contains(remaining), countdown.label)
-                    attach(XCUIScreen.main.screenshot(), named: "iPhone exact early Credits WebVTT countdown")
+                    attach(XCUIScreen.main.screenshot(), named: "iPhone exact early Credits \(directCodec) countdown")
                 } else {
                     XCTAssertTrue(offer.isHittable, app.debugDescription)
                     offer.tap()
@@ -7801,7 +7856,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let (manualNext, manualStarted) = try await start(second, ordinal: 2)
             _ = try await pause(second, manualNext, after: manualStarted.count)
             try verifyTracks("Japanese", primaryOff: false)
-            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: "early Credits Play Next successor")
+            try appTextCue("AUTHORIZED \(directCodec) SECOND", stage: "early Credits Play Next successor")
             await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
             _ = try await wait("Native Close stopped the first Credits successor once.") {
                 $0.contains { $0.event == "stop" && $0.status == 204 && exact($0, second, manualNext) }
@@ -7812,13 +7867,13 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertNotEqual(timedOriginal, original)
             _ = try await pause(first, timedOriginal, after: timedStarted.count)
             choose("playback.audioTracks", label: "Japanese")
-            choose("playback.externalSubtitles", label: try XCTUnwrap(first.webVTTTitle))
+            try selectDirectCaption()
             try verifyTracks("Japanese", primaryOff: false)
             try await nextDuringCredits(from: timedOriginal, timed: true)
             let (timedNext, countdownStarted) = try await start(second, ordinal: 4)
             _ = try await pause(second, timedNext, after: countdownStarted.count)
             try verifyTracks("Japanese", primaryOff: false)
-            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: "early Credits countdown successor")
+            try appTextCue("AUTHORIZED \(directCodec) SECOND", stage: "early Credits countdown successor")
             await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
 
             let final = try await wait("Native Close stopped the second exact Credits successor once.") {
@@ -7829,7 +7884,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(stops.allSatisfy { $0.element.status == 204 && $0.element.authorized })
             XCTAssertEqual(stops[0].element.position, runtime)
             XCTAssertEqual(stops[2].element.position, runtime)
-            let approvals = final.enumerated().filter { $0.element.event == "approval" }
+            let approvals = final.enumerated().filter {
+                $0.element.event == "approval" && (!startsWithDetailsSubRip || $0.element.item != first.item)
+            }
             XCTAssertEqual(approvals.map(\.element.item), [second.item, second.item])
             XCTAssertTrue(approvals.allSatisfy { $0.element.status == 200 && $0.element.authorized })
             let reads = final.enumerated().filter { $0.element.event == "subtitleRead" }
@@ -7856,7 +7913,7 @@ final class PlaybackInformationUITests: XCTestCase {
                                 stage: "selected source")
         }
         if hlsSubRip { try appTextCue("AUTHORIZED RIP FIRST", stage: "selected source") }
-        if directWebVTT { try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "selected source") }
+        if directText { try appTextCue("AUTHORIZED \(directCodec) FIRST", stage: "selected source") }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS selected source chapter") }
 
         if terminalAutoplay {
@@ -7916,9 +7973,9 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertNotEqual(retry, original)
             _ = try await pause(first, retry, after: retryStarted.count)
             choose("playback.audioTracks", label: "Japanese")
-            choose("playback.externalSubtitles", label: try XCTUnwrap(first.webVTTTitle))
+            try selectDirectCaption()
             try verifyTracks("Japanese", primaryOff: false)
-            try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "selected after terminal refusal")
+            try appTextCue("AUTHORIZED \(directCodec) FIRST", stage: "selected after terminal refusal")
             let retryState = try await receipt()
             let retryChapter = try await moveToFinalChapter(retry, after: retryState.count)
             try await holdThroughCountdown(retry, after: retryChapter.count)
@@ -7927,7 +7984,7 @@ final class PlaybackInformationUITests: XCTestCase {
             let (successor, started) = try await start(second, ordinal: 3)
             _ = try await pause(second, successor, after: started.count)
             try verifyTracks("Japanese", primaryOff: false)
-            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: "terminal countdown successor")
+            try appTextCue("AUTHORIZED \(directCodec) SECOND", stage: "terminal countdown successor")
             await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
             let final = try await wait("Native Close retires the new exact source once.") {
                 $0.contains { $0.event == "stop" && $0.status == 204 && exact($0, second, successor) }
@@ -7943,8 +8000,8 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertTrue(approval.element.authorized)
             XCTAssertEqual(approval.element.status, 200)
             let reads = final.enumerated().filter { $0.element.event == "subtitleRead" }
-            let firstIndex = try XCTUnwrap(first.webVTTIndices?.first)
-            let secondIndex = try XCTUnwrap(second.webVTTIndices?.first)
+            let firstIndex = try XCTUnwrap(directIndices(first)?.first)
+            let secondIndex = try XCTUnwrap(directIndices(second)?.first)
             XCTAssertNotEqual(firstIndex, secondIndex)
             XCTAssertEqual(reads.map(\.element.item), [first.item, first.item, second.item])
             XCTAssertEqual(reads.map(\.element.subtitleIndex), [firstIndex, firstIndex, secondIndex])
@@ -7974,7 +8031,7 @@ final class PlaybackInformationUITests: XCTestCase {
             try await nativeCue("AUTHORIZED SPANISH FIRST", rejecting: ["FORCED FRENCH FIRST"], stage: "refused source")
         }
         if hlsSubRip { try appTextCue("AUTHORIZED RIP FIRST", stage: "refused source") }
-        if directWebVTT { try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "refused source") }
+        if directText { try appTextCue("AUTHORIZED \(directCodec) FIRST", stage: "refused source") }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS refused original Stop") }
 
         changeEpisode("Next", to: second)
@@ -7983,7 +8040,7 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         XCTAssertFalse(held.contains { $0.item == second.item })
         if hlsSubRip { try appTextCue("AUTHORIZED RIP FIRST", stage: "held original Stop") }
-        if directWebVTT { try appTextCue("AUTHORIZED WEBVTT FIRST", stage: "held original Stop") }
+        if directText { try appTextCue("AUTHORIZED \(directCodec) FIRST", stage: "held original Stop") }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS held original Stop") }
         _ = try await receipt("release")
         if hls {
@@ -8008,8 +8065,8 @@ final class PlaybackInformationUITests: XCTestCase {
                                 stage: "reordered successor")
         }
         if hlsSubRip { try appTextCue("AUTHORIZED RIP SECOND", stage: "reordered Next") }
-        if directWebVTT {
-            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: useEpisodesSheet ? "selected nonadjacent Episode" : "reordered Next")
+        if directText {
+            try appTextCue("AUTHORIZED \(directCodec) SECOND", stage: useEpisodesSheet ? "selected nonadjacent Episode" : "reordered Next")
         }
         if hlsPGS { try await assertExternalPGSPixels(.green, in: app, stage: "Step PGS reindexed Next") }
         try await verifyRendition(second, session: next, index: 3, tone: 910)
@@ -8022,8 +8079,8 @@ final class PlaybackInformationUITests: XCTestCase {
                                 stage: "preceding occurrence")
         }
         if hlsSubRip { try appTextCue("AUTHORIZED RIP FIRST", stage: "reordered Previous") }
-        if directWebVTT {
-            try appTextCue("AUTHORIZED WEBVTT FIRST", stage: useEpisodesSheet ? "returned by Episodes sheet" : "reordered Previous")
+        if directText {
+            try appTextCue("AUTHORIZED \(directCodec) FIRST", stage: useEpisodesSheet ? "returned by Episodes sheet" : "reordered Previous")
         }
         if hlsPGS { try await assertExternalPGSPixels(.yellow, in: app, stage: "Step PGS reindexed Previous") }
         try await verifyRendition(first, session: back, index: 2, tone: 720)
@@ -8042,11 +8099,12 @@ final class PlaybackInformationUITests: XCTestCase {
             try await nativeCue(nil, rejecting: ["AUTHORIZED SPANISH", "FORCED FRENCH", "AMBIGUOUS SPANISH"],
                                 stage: "ambiguous native default")
         }
-        if directWebVTT {
+        if directText {
             XCTAssertFalse(app.staticTexts["playback.subtitleText"].firstMatch.exists)
             attach(try await verifyAlternateAACVisibleText(nil, decoys: [
-                "AMBIGUOUS WEBVTT", "AUTHORIZED WEBVTT", "SPANISH RIP DECOY", "AUTOMATIC CARRIER CAPTION"
-            ]), named: "iPhone Direct Play ambiguous WebVTT leaves Primary Off")
+                "AMBIGUOUS \(directCodec)", "AUTHORIZED \(directCodec)", "SPANISH RIP DECOY", "SPANISH WEBVTT DECOY",
+                "AUTOMATIC CARRIER CAPTION"
+            ]), named: "iPhone Direct Play ambiguous \(directCodec) leaves Primary Off")
         }
         if hlsSubRip {
             XCTAssertFalse(app.staticTexts["playback.subtitleText"].firstMatch.exists)
@@ -8087,7 +8145,7 @@ final class PlaybackInformationUITests: XCTestCase {
         XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), edlStarts.map(\.element.item))
         if carriesAppCaption {
             func indices(_ episode: Stock.Episode) -> [Int]? {
-                if directWebVTT { return episode.webVTTIndices }
+                if directText { return directIndices(episode) }
                 return hlsPGS ? episode.bitmapIndices : episode.subRipIndices
             }
             let firstIndex = try XCTUnwrap(indices(first)?.first)
@@ -8098,7 +8156,7 @@ final class PlaybackInformationUITests: XCTestCase {
             XCTAssertEqual(reads.map(\.element.item), [first.item, second.item, first.item, second.item])
             XCTAssertEqual(reads.map(\.element.subtitleIndex), [firstIndex, secondIndex, firstIndex, secondIndex])
             XCTAssertTrue(reads.allSatisfy { $0.element.source == $0.element.item && $0.element.authorized && $0.element.status == 200 })
-            if directWebVTT {
+            if directText {
                 XCTAssertTrue(reads.allSatisfy { $0.element.subtitleRoute == "Stream.js" })
             }
             for index in 1..<reads.count {
