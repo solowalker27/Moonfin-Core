@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**133 of 162 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**134 of 163 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 32 | 1 | 3 | 2 |
-| iPhone and shared catalog | 41 | 1 | 3 | 1 |
+| iPhone and shared catalog | 42 | 0 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 13 | 0 | 3 | 2 |
+| iPad | 13 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **133** | **2** | **19** | **8** |
+| **Total** | **134** | **2** | **19** | **8** |
 
-**Active work** covers iPhone seek and marker precedence and missing movies in Jellyfin Collections. The next iPad layout or accessibility workflow is being audited.
+**Active work** covers iPhone seek and marker precedence and iPad Settings categories. The next Jellyfin Catalog or Discover workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -98,7 +98,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **People sort with Moonbase** | iPhone can import or publish the owned Moonbase Global People sort and preserves existing device overrides. |
 | Complete | **Jellyfin Details section preferences** | iPhone controls Cast, Directors and Writers, Studios, Extras, More Like This and supported Reviews per viewer on eligible Movie and Series Details. |
 | Complete | **Collections in title Details** | iPhone Movie and Series Details show authorized parent Jellyfin Collections and their members in release order, with a per-viewer visibility control. |
-| In progress | **Missing movies in Jellyfin Collections** | Resolve exact authorized Movie collection gaps and their supported Seerr request on iPhone. |
+| Complete | **Missing movies in Jellyfin Collections** | iPhone BoxSet Details verifies complete authorized membership before showing missing movies and offers exact supported Seerr requests. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -203,6 +203,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Saved show playback and season management** | iPad plays the exact next unwatched local episode from a saved season and removes only the selected season and captions after confirmation. |
 | Complete | **Adaptive Series and Episode Quick Look** | iPad Jellyfin Search retains the exact Series or Episode, query and selection as Quick Look changes between sheet and drawer. |
 | Complete | **Larger text in the iPad Guide** | The standalone Jellyfin Guide scales its rail, rows and time headers with Dynamic Type while retaining exact airings, filters and Details return. |
+| In progress | **Settings category navigation on iPad** | Use a native sidebar or picker alongside existing Settings and preserve the selected category through width changes and Search Back. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish additional Settings, sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -281,7 +282,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title, and authorized destination commands dismiss owned idle overlays.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
-- Typed Search, search history and Voice Search controls, linked server matching and exact source choice. iPhone offers viewer-specific Jellyfin Details sections, authorized parent Collections and companion-gated Reviews.
+- Typed Search, search history and Voice Search controls, linked server matching and exact source choice. iPhone offers viewer-specific Jellyfin Details sections, authorized parent Collections and companion-gated Reviews. Eligible BoxSets show verified missing movies and exact Seerr requests.
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
 - iPhone and Apple TV Search source comparison shows authorized file details, watch progress and unavailable copies.
 - Exact incoming iPhone Movie, Series and Episode title links with active and saved-profile handling.
