@@ -117,6 +117,14 @@ struct QueuePlayerView: View {
         let allowsSonarr: Bool
     }
 
+    #if os(tvOS)
+    private struct AlbumTrackFavoriteScope: Equatable {
+        let playbackID: UUID
+        let owner: ServerSession
+        let itemID: String
+    }
+    #endif
+
     // A Favorite read can finish after playback has closed.
     private final class TitleFavoriteUpdate {
         var isCurrent = true
@@ -142,6 +150,8 @@ struct QueuePlayerView: View {
     #endif
     #if os(tvOS)
     @State private var resolvedEpisodeCast: (playbackID: UUID, people: [MediaItem.Person])?
+    @State private var albumTrackFavorite: (scope: AlbumTrackFavoriteScope, isFavorite: Bool)?
+    @State private var albumTrackFavoriteFailure: AlbumTrackFavoriteScope?
     #endif
     #if os(iOS) || os(tvOS)
     @State private var hlsEpisodeStepStartup: (playbackID: UUID, tracks: PlaybackTrackSelection)?
@@ -517,6 +527,7 @@ struct QueuePlayerView: View {
         let favorite = request.catalogFavorite
             ?? (resolvedEpisodeFavorite?.playbackID == playbackID ? resolvedEpisodeFavorite?.isFavorite : nil)
         #else
+        if request.isAudio { return playingAlbumTrackFavorite }
         let favorite = request.catalogFavorite
         #endif
         guard let catalog, let owner = catalog.server?.session, owner.kind == .jellyfin,
@@ -544,6 +555,50 @@ struct QueuePlayerView: View {
         nil
         #endif
     }
+
+    #if os(tvOS)
+    private var albumTrackFavoriteScope: AlbumTrackFavoriteScope? {
+        guard isCurrentTitleFavorite(queue.playbackID), let browsing = albumBrowsing, authorizesAlbumTransport(),
+              !browsing.isMinimized, browsing.scope.playbackID == queue.playbackID,
+              let player = browsing.scope.player, player.installedJellyfinMusicSourceIsDirectPlay == true,
+              player.request.id == queue.current.id, catalog?.server?.session == browsing.scope.owner else { return nil }
+        return .init(playbackID: queue.playbackID, owner: browsing.scope.owner, itemID: player.request.itemID)
+    }
+
+    private var playingAlbumTrackFavorite: PlaybackTitleFavorite? {
+        guard let catalog, let scope = albumTrackFavoriteScope,
+              let current = albumTrackFavorite, current.scope == scope else { return nil }
+        let state = PlaybackTitleFavorite.State(isFavorite: current.isFavorite,
+            isUpdating: titleFavoriteUpdates[scope.playbackID] != nil, hasFailed: albumTrackFavoriteFailure == scope)
+        return PlaybackTitleFavorite(state: state) { expected in
+            guard albumTrackFavoriteScope == scope, let verified = albumTrackFavorite,
+                  verified.scope == scope, verified.isFavorite == expected,
+                  titleFavoriteUpdates[scope.playbackID] == nil else { return }
+            let update = TitleFavoriteUpdate()
+            titleFavoriteUpdates[scope.playbackID] = update
+            albumTrackFavoriteFailure = nil
+            Task {
+                defer { titleFavoriteUpdates[scope.playbackID] = nil }
+                func isCurrent() -> Bool { update.isCurrent && albumTrackFavoriteScope == scope }
+                do {
+                    try await catalog.updateJellyfinFavorite(itemID: scope.itemID, type: "Audio", enabled: !expected,
+                                                             isCurrent: isCurrent)
+                    guard isCurrent() else { return }
+                    albumTrackFavorite = (scope, !expected)
+                } catch where isCurrent() {
+                    albumTrackFavoriteFailure = scope
+                } catch {}
+            }
+        }
+    }
+
+    private func loadAlbumTrackFavorite(_ scope: AlbumTrackFavoriteScope) async {
+        guard albumTrackFavoriteScope == scope, let server = catalog?.server, server.session == scope.owner else { return }
+        guard let loaded = try? await server.item(scope.itemID), !Task.isCancelled, albumTrackFavoriteScope == scope,
+              loaded.id == scope.itemID, loaded.type == "Audio", let isFavorite = loaded.userData?.isFavorite else { return }
+        albumTrackFavorite = (scope, isFavorite)
+    }
+    #endif
 
     private func isCurrentTitleFavorite(_ playbackID: UUID) -> Bool {
         queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing
@@ -1126,6 +1181,9 @@ struct QueuePlayerView: View {
         .task(id: iPhoneEpisodeFavoriteLookup) { await loadIPhoneEpisodeFavorite() }
         #endif
         #if os(tvOS)
+        .task(id: albumTrackFavoriteScope) {
+            if let scope = albumTrackFavoriteScope { await loadAlbumTrackFavorite(scope) }
+        }
         .task(id: episodeCastLookup) {
             guard let playbackID = episodeCastLookup, resolvedEpisodeCast?.playbackID != playbackID,
                   let server = catalog?.server,

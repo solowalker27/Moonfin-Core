@@ -23,6 +23,7 @@ MANUAL_SUITE = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleT
 CHAPTER_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVAlbumTransportStepsExactEmbeddedChaptersBeforeOccurrences"
 ENCODED_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVEncodedAlbumAwaitsBothRetirementReceipts"
 LYRICS_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVKeepsAlbumLyricsOpenAcrossTheExactNaturalTrackChange"
+FAVORITE_TEST = "MoonfinNativeTVUITests/TVJellyfinAlbumBrowsingUITests/testAppleTVFavoritesOnlyTheExactPlayingJellyfinAlbumTrack"
 LYRIC_LINES = [
     ("An amber clock counts slowly.", "The empty hall answers with light."),
     ("A paper boat passes the gate.", "The garden path is clear."),
@@ -185,6 +186,73 @@ class AlbumLyricsRelay(BrowsingRelay):
         return super().reply(status, body, content_type, headers)
 
 
+class AlbumTrackFavoriteRelay(BrowsingRelay):
+    def exchange(self):
+        path = urlsplit(self.path).path
+        if path in {"/fixture/favorite-readback", "/fixture/hold-favorite-read", "/fixture/refuse-favorite-read"}:
+            method = "GET" if path.endswith("/favorite-readback") else "POST"
+            if self.command != method or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            if path.endswith("/favorite-readback"):
+                result = self.server.snapshot()
+                result["stockFavorites"] = self.server.stock_favorites()
+                return self.reply(200, json.dumps(result).encode())
+            with self.server.lock:
+                if path.endswith("/hold-favorite-read"):
+                    if self.server.favorite_hold_phase != "idle":
+                        return self.reply(409)
+                    self.server.favorite_hold_release.clear()
+                    self.server.favorite_hold_phase = "armed"
+                else:
+                    if self.server.favorite_hold_phase != "held":
+                        return self.reply(409)
+                    self.server.favorite_hold_phase = "idle"
+                    self.server.favorite_hold_release.set()
+            return self.reply(200, json.dumps(self.server.snapshot()).encode())
+        return super().exchange()
+
+    def request_rejection(self, path, query, body):
+        item = self.server.favorite_track
+        if self.command == "GET" and path == f"/Users/{self.server.viewer_id}/Items/{item}" and self.authorized():
+            with self.server.lock:
+                hold = self.server.favorite_hold_phase in {"armed", "held"}
+                if hold:
+                    self.server.favorite_hold_phase = "held"
+                    self.server.receipt["heldFavoriteRead"] = True
+            if hold:
+                status = 403 if self.server.favorite_hold_release.wait(timeout=22) else 504
+                with self.server.lock:
+                    self.server.receipt["preflights"].append(dict(item=item, authorized=True, status=status))
+                return status
+        if self.command in {"POST", "DELETE"} and path.startswith("/UserFavoriteItems/"):
+            if path == f"/UserFavoriteItems/{item}" and self.authorized():
+                return None
+            with self.server.lock:
+                self.server.receipt["unexpectedWrites"].append(path)
+            return 403
+        return super().request_rejection(path, query, body)
+
+    def observe_response(self, path, query, body, status):
+        item = self.server.favorite_track
+        if path == f"/Users/{self.server.viewer_id}/Items/{item}" and self.command == "GET":
+            with self.server.lock:
+                self.server.receipt["preflights"].append(dict(item=item, authorized=self.authorized(), status=status))
+        if path == f"/UserFavoriteItems/{item}" and self.command in {"POST", "DELETE"}:
+            with self.server.lock:
+                self.server.receipt["favoriteWrites"].append(dict(item=item, enabled=self.command == "POST",
+                                                                authorized=self.authorized(), status=status))
+        super().observe_response(path, query, body, status)
+
+    do_GET = do_POST = do_DELETE = exchange
+
+
+def stock_album_favorites(viewer, user, peer, peer_user, tracks):
+    def flags(client, identity):
+        return [client.request(f"/Users/{identity}/Items/{track['Id']}")["UserData"]["IsFavorite"] for track in tracks]
+
+    return dict(viewer=flags(viewer, user), peer=flags(peer, peer_user))
+
+
 def write_album_lyrics(album_folder):
     first, = album_folder.glob("01 - *.m4a")
     second, = album_folder.glob("02 - *.m4a")
@@ -256,6 +324,7 @@ def main():
     scenario.add_argument("--chapters", action="store_true")
     scenario.add_argument("--encoded", action="store_true")
     scenario.add_argument("--lyrics", action="store_true")
+    scenario.add_argument("--favorite", action="store_true")
     args = parser.parse_args()
 
     with ExitStack() as cleanup:
@@ -263,17 +332,28 @@ def main():
         durations = dict(first_track_duration=60, remaining_track_duration=7) if args.repeat else {}
         if args.encoded:
             durations = dict(first_track_duration=75, remaining_track_duration=19)
-        resources = {} if args.lyrics else None
+        resources = {} if args.lyrics or args.favorite else None
         if args.lyrics:
             durations = dict(first_track_duration=48, remaining_track_duration=100)
-        admin, address, viewer, viewer_id, _, _, _, library, album, tracks = album_fixture["stock"](
+        admin, address, viewer, viewer_id, _, peer, _, library, album, tracks = album_fixture["stock"](
             cleanup, VIEWER, chaptered_first_track=args.chapters, encoded_album=args.encoded,
             prepare_media=write_album_lyrics if args.lyrics else None, resources=resources, **durations)
         if args.lyrics:
             verify_stock_album_lyrics(album_fixture, admin, viewer, tracks)
+        if args.favorite:
+            peer_user = peer.request("/Users/Me")["Id"]
+            for client, track in [(viewer, tracks[1]), (peer, tracks[0]), (peer, tracks[2])]:
+                assert 200 <= album_fixture["json_post"](client, f"/UserFavoriteItems/{track['Id']}") < 300
+            assert stock_album_favorites(viewer, viewer_id, peer, peer_user, tracks) == {
+                "viewer": [False, True, False], "peer": [True, False, True],
+            }
         tone = exact_stock_tone(viewer, tracks[0]["Id"]) if not args.encoded else None
         token = re.search(r'\bToken="([^"]+)"', viewer.authorization)[1]
-        handler = EncodedAlbumRelay if args.encoded else AlbumLyricsRelay if args.lyrics else BrowsingRelay
+        handler = EncodedAlbumRelay if args.encoded else BrowsingRelay
+        if args.lyrics:
+            handler = AlbumLyricsRelay
+        elif args.favorite:
+            handler = AlbumTrackFavoriteRelay
         relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
         relay.upstream = urlsplit(address)
         relay.viewer_id = viewer_id
@@ -305,6 +385,15 @@ def main():
             relay.receipt.update(resources=resources, heldRepeatStop=False, awaitingSuccessorLyrics=False, lookups=[])
             for track, lines in zip(relay.receipt["tracks"], [*LYRIC_LINES, ()]):
                 track["lines"] = lines
+        if args.favorite:
+            suite = FAVORITE_TEST
+            relay.favorite_track = tracks[0]["Id"]
+            relay.favorite_hold_release = Event()
+            relay.favorite_hold_phase = "idle"
+            relay.stock_favorites = lambda: stock_album_favorites(viewer, viewer_id, peer, peer_user, tracks)
+            resources["relayPort"] = relay.server_port
+            print("Owned album Favorite resources: " + json.dumps(resources), flush=True)
+            relay.receipt.update(resources=resources, heldFavoriteRead=False, preflights=[], favoriteWrites=[])
         if args.encoded:
             suite = ENCODED_TEST
             relay.encoder_phase = "allow"
@@ -326,6 +415,8 @@ def main():
         if args.lyrics:
             cleanup.callback(relay.release_lyrics.set)
             cleanup.callback(relay.release_repeat_stop.set)
+        if args.favorite:
+            cleanup.callback(relay.favorite_hold_release.set)
         relay_url = f"http://127.0.0.1:{relay.server_port}"
         env = dict(os.environ, TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_URL=relay_url,
                    TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_USER=viewer_id, TEST_RUNNER_MOONFIN_TV_ALBUM_BROWSING_KEY=relay.fixture_key,

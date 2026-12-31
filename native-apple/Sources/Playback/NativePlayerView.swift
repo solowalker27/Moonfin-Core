@@ -5,6 +5,9 @@ struct PlaybackTitleFavorite {
     struct State: Equatable {
         let isFavorite: Bool
         let isUpdating: Bool
+        #if os(tvOS)
+        var hasFailed = false
+        #endif
     }
 
     let state: State
@@ -246,6 +249,38 @@ struct NativePlayerView: View {
         .frame(maxWidth: 760)
         .padding(.bottom, 90)
         .allowsHitTesting(false)
+    }
+
+    private func albumTrackFavoriteButton(_ favorite: PlaybackTitleFavorite) -> some View {
+        let isFavorite = favorite.state.isFavorite
+        return Button {
+            guard !favorite.state.isUpdating else { return }
+            favorite.select(isFavorite)
+        } label: {
+            Label(isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                  systemImage: isFavorite ? "heart.fill" : "heart")
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.glass)
+        .accessibilityIdentifier("playback.music.favorite")
+        .overlay(alignment: .topTrailing) {
+            if favorite.state.isUpdating {
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .bottomLeading) {
+            if favorite.state.hasFailed {
+                Text("Could Not Update Favorites")
+                    .font(.callout)
+                    .fixedSize()
+                    .offset(y: 56)
+                    .accessibilityIdentifier("playback.music.favorite.error")
+                    .allowsHitTesting(false)
+            }
+        }
     }
 
     private var canShowTVAlbumTransport: Bool {
@@ -1141,6 +1176,9 @@ struct NativePlayerView: View {
                 if session.offersStreamingQuality && showsStreamingQualityButton && !usesTVNativeStreamingQuality {
                     streamingQualityMenu
                 }
+                #if os(tvOS)
+                if showsJellyfinMusicNowPlaying, let titleFavorite { albumTrackFavoriteButton(titleFavorite) }
+                #endif
                 if hasPlaybackInformation {
                     Button("Playback Info", systemImage: "info.circle") { showsPlaybackInformation = true }
                         .labelStyle(.iconOnly)

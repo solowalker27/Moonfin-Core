@@ -6699,6 +6699,187 @@ extension XCUIApplication {
 }
 @MainActor
 final class TVJellyfinAlbumBrowsingUITests: XCTestCase {
+    func testAppleTVFavoritesOnlyTheExactPlayingJellyfinAlbumTrack() async throws {
+        struct Receipt: Decodable {
+            struct Track: Decodable { let id: String; let title: String }
+            struct Preflight: Decodable { let item: String; let authorized: Bool; let status: Int }
+            struct FavoriteWrite: Decodable { let item: String; let enabled: Bool; let authorized: Bool; let status: Int }
+            struct Favorites: Decodable { let viewer: [Bool]; let peer: [Bool] }
+            struct Event: Decodable {
+                let path: String
+                let status: Int
+                let authorized: Bool
+                let item: String?
+                let session: String?
+                let ticks: Int64?
+                let paused: Bool?
+                let method: String?
+            }
+            let album: String
+            let tracks: [Track]
+            let heldFavoriteRead: Bool
+            let preflights: [Preflight]
+            let favoriteWrites: [FavoriteWrite]
+            let stockFavorites: Favorites?
+            let events: [Event]
+            let unexpectedWrites: [String]
+
+            var starts: [Event] { events.filter { $0.path == "/Sessions/Playing" } }
+            var stops: [Event] { events.filter { $0.path == "/Sessions/Playing/Stopped" } }
+
+            func position(for session: String) -> Int64 {
+                events.filter { $0.path == "/Sessions/Playing/Progress" && $0.session == session &&
+                    $0.authorized && $0.status == 204 && $0.paused == false }.compactMap(\.ticks).max() ?? 0
+            }
+        }
+
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_TV_ALBUM_BROWSING_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let user = env["MOONFIN_TV_ALBUM_BROWSING_USER"], let key = env["MOONFIN_TV_ALBUM_BROWSING_KEY"] else {
+            throw XCTSkip("Use the disposable Apple TV Jellyfin album track Favorite fixture.")
+        }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+
+        func fixture(_ action: String = "state") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + action))
+            if action == "hold-favorite-read" || action == "refuse-favorite-read" { request.httpMethod = "POST" }
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func observe(_ description: String, _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(16)
+            var result = try await fixture()
+            while !predicate(result), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                result = try await fixture()
+            }
+            XCTAssertTrue(predicate(result), description + " " + app.debugDescription)
+            return result
+        }
+
+        func checkFavorites(_ owner: [Bool], _ other: [Bool]) async throws {
+            let snapshot = try await fixture("favorite-readback")
+            let favorites = try XCTUnwrap(snapshot.stockFavorites)
+            XCTAssertEqual(favorites.viewer, owner)
+            XCTAssertEqual(favorites.peer, other)
+        }
+
+        let stock = try await fixture()
+        let track = try XCTUnwrap(stock.tracks.first)
+        XCTAssertEqual(stock.tracks.count, 3)
+        try await checkFavorites([false, true, false], [true, false, true])
+
+        let remote = XCUIRemote.shared
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "useThisProfile",
+                               "-preferredStartupAccount", "jellyfin|\(address)|\(user)", "-alwaysAuthenticateSavedProfiles", "NO",
+                               "-resumePlayback", "NO"]
+        app.launch()
+        defer { app.terminate() }
+
+        func focus(_ element: XCUIElement) -> Bool {
+            element.exists && (element.hasFocus || element.descendants(matching: .any).allElementsBoundByIndex.contains(where: \.hasFocus) ||
+                app.cells.containing(element.elementType, identifier: element.identifier).allElementsBoundByIndex.contains(where: \.hasFocus))
+        }
+        func choose(_ element: XCUIElement, moves: [XCUIRemote.Button], file: StaticString = #filePath, line: UInt = #line) {
+            XCTAssertTrue(element.waitForExistence(timeout: 8), app.debugDescription, file: file, line: line)
+            for move in moves where !focus(element) { remote.press(move) }
+            XCTAssertTrue(focus(element), app.debugDescription, file: file, line: line)
+            remote.press(.select)
+        }
+
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 12), app.debugDescription)
+        choose(app.buttons["catalog.item." + stock.album].firstMatch, moves: [.down, .down, .down, .right, .left, .up, .down])
+        choose(app.buttons["detail.play-container"].firstMatch, moves: [.down, .left, .left, .up])
+        let favorite = app.buttons["playback.music.favorite"].firstMatch
+        let error = app.descendants(matching: .any)["playback.music.favorite.error"].firstMatch
+        let close = app.buttons["playback-close"].firstMatch
+        let info = app.buttons["playback.information.open"].firstMatch
+        let lyrics = app.buttons["playback.lyrics"].firstMatch
+        let actions = [favorite, info, lyrics] + ["playback.music.previous", "playback.music.next",
+                       "playback.music.repeat", "playback.queue", "playback-close"].map { app.buttons[$0].firstMatch }
+
+        func focusAction(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            for move in [XCUIRemote.Button.up, .up, .up, .down, .up] where !actions.contains(where: focus) {
+                remote.press(move)
+            }
+            for _ in actions.indices where !focus(target) {
+                guard let current = actions.first(where: focus) else { break }
+                remote.press(current.frame.midX < target.frame.midX ? .right : .left)
+            }
+            XCTAssertTrue(focus(target), app.debugDescription, file: file, line: line)
+        }
+
+        let starts = try await observe("The exact album song continues playing while its Favorite control is available.") {
+            guard let flow = $0.starts.first?.session else { return false }
+            return $0.starts.count == 1 && $0.starts[0].item == track.id && $0.position(for: flow) > 0
+        }
+        let session = try XCTUnwrap(starts.starts.first?.session)
+        XCTAssertEqual(starts.starts.first?.method, "DirectPlay")
+        let initialTicks = starts.position(for: session)
+        XCTAssertTrue(favorite.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertEqual(favorite.label, "Add to Favorites")
+        focusAction(favorite)
+        remote.press(.right)
+        XCTAssertTrue(info.hasFocus, app.debugDescription)
+        remote.press(.right)
+        XCTAssertTrue(lyrics.hasFocus, app.debugDescription)
+        focusAction(favorite)
+
+        _ = try await fixture("hold-favorite-read")
+        remote.press(.select)
+        let held = try await observe("The exact current track’s fresh stock preflight is held.") { $0.heldFavoriteRead }
+        XCTAssertTrue(held.favoriteWrites.isEmpty)
+        XCTAssertTrue(favorite.hasFocus, app.debugDescription)
+        XCTAssertEqual(favorite.label, "Add to Favorites")
+        remote.press(.select)
+        let stillHeld = try await fixture()
+        XCTAssertTrue(stillHeld.favoriteWrites.isEmpty)
+        XCTAssertTrue(stillHeld.heldFavoriteRead)
+
+        _ = try await fixture("refuse-favorite-read")
+        XCTAssertTrue(error.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(favorite.hasFocus, app.debugDescription)
+        XCTAssertEqual(favorite.label, "Add to Favorites")
+        let refused = try await fixture()
+        XCTAssertEqual(refused.preflights.filter { $0.status == 403 }.map(\.item), [track.id])
+        XCTAssertTrue(refused.favoriteWrites.isEmpty)
+        try await checkFavorites([false, true, false], [true, false, true])
+
+        remote.press(.select)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Remove from Favorites", timeout: 8), app.debugDescription)
+        XCTAssertTrue(favorite.hasFocus, app.debugDescription)
+        XCTAssertFalse(error.exists)
+        try await checkFavorites([true, true, false], [true, false, true])
+
+        remote.press(.select)
+        XCTAssertTrue(favorite.wait(for: \.label, toEqual: "Add to Favorites", timeout: 8), app.debugDescription)
+        XCTAssertTrue(favorite.hasFocus, app.debugDescription)
+        try await checkFavorites([false, true, false], [true, false, true])
+        let verified = try await observe("The same exact album session advances after both Favorite changes.") {
+            $0.position(for: session) > initialTicks && $0.favoriteWrites.count == 2
+        }
+        XCTAssertEqual(verified.favoriteWrites.map(\.item), [track.id, track.id])
+        XCTAssertEqual(verified.favoriteWrites.map(\.enabled), [true, false])
+        XCTAssertTrue(verified.favoriteWrites.allSatisfy { $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertEqual(verified.starts.count, 1)
+        XCTAssertTrue(verified.stops.isEmpty)
+
+        focusAction(close)
+        remote.press(.select)
+        XCTAssertTrue(close.waitForNonExistence(timeout: 8), app.debugDescription)
+        let stopped = try await observe("Close reports one accepted Stop for the original playing song.") { $0.stops.count == 1 }
+        XCTAssertEqual(stopped.starts.count, 1)
+        XCTAssertEqual(stopped.stops.first?.item, track.id)
+        XCTAssertEqual(stopped.stops.first?.session, session)
+        XCTAssertEqual(stopped.stops.first?.status, 204)
+        XCTAssertTrue(stopped.stops.first?.authorized == true)
+        XCTAssertTrue(stopped.unexpectedWrites.isEmpty)
+    }
+
     func testAppleTVKeepsAlbumLyricsOpenAcrossTheExactNaturalTrackChange() async throws {
         struct Receipt: Decodable {
             struct Track: Decodable {
@@ -6792,7 +6973,7 @@ final class TVJellyfinAlbumBrowsingUITests: XCTestCase {
         select(app.buttons["detail.play-container"].firstMatch, moves: [.down, .left, .left, .up])
         let lyricsAction = app.buttons["playback.lyrics"].firstMatch
         let closePlayer = app.buttons["playback-close"].firstMatch
-        let controls = [app.buttons["playback.information.open"].firstMatch, lyricsAction,
+        let controls = [app.buttons["playback.music.favorite"].firstMatch, app.buttons["playback.information.open"].firstMatch, lyricsAction,
                         app.buttons["playback.music.previous"].firstMatch, app.buttons["playback.music.next"].firstMatch,
                         app.buttons["playback.music.repeat"].firstMatch, app.buttons["playback.queue"].firstMatch, closePlayer]
         func selectPlayerAction(_ target: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
