@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**146 of 177 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**147 of 177 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 36 | 1 | 3 | 2 |
+| iPhone and shared playback | 37 | 0 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
 | iPhone and shared personal features | 9 | 1 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 16 | 1 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **146** | **3** | **19** | **9** |
+| **Total** | **147** | **2** | **19** | **9** |
 
-**Active work** covers saved-Original secondary captions and Moonbase Games browsing on iPhone, plus exact Series Recordings edits on iPad.
+**Active work** covers iPhone Moonbase Games browsing and exact iPad Series Recordings edits. The next Jellyfin music playback workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -54,7 +54,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **SubRip in Episodes and Credits Next Up** | Eligible iPhone Jellyfin Direct Play episodes retain the exact SubRip caption and independent AAC choice through the Episodes picker and Credits Next Up. Ambiguous SubRip choices use Off. |
 | Complete | **iPhone caption outlines and shadows** | Eligible app-rendered Jellyfin text on iPhone has configurable outline and shadow on primary and secondary cues, with independent Standard and HDR outline preferences. |
 | Complete | **Portable text caption emphasis** | Eligible iPhone Jellyfin Direct Play preserves authored bold, italic and underline on app-rendered SubRip and WebVTT cues. |
-| In progress | **Secondary captions on saved Originals** | Retain the exact secondary selection or Off between the same supported iPhone Jellyfin episode online and its authorized saved Original. |
+| Complete | **Secondary captions on saved Originals** | The same eligible iPhone Jellyfin episode retains the exact secondary selection or Off between online playback and its saved Original. |
 | Planned | **Remaining captions and player routes** | Extend pre-play, manual and automatic episode transitions to remaining supported formats and sources. Finish appearance, delay and picture-subtitle download coverage. |
 | Complete | **Next Up after automatic Credits** | Eligible iPhone Jellyfin Direct Play episodes show early Next Up after automatic Credits reaches a playable post-credits scene, when enabled. |
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
@@ -275,7 +275,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Exact HLS AAC, Primary Off, standalone SubRip and eligible embedded PGS carry on iPhone and Apple TV.
 - iPhone Jellyfin Direct Play supports selected WebVTT or SubRip and eligible AAC in Episode Details. WebVTT carries through covered episode changes. Both formats keep eligible AAC through the Episodes picker and early Credits Next Up.
 - Quality changes retain eligible primary PGS, primary SubRip and secondary text, with independent subtitle delays.
-- Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls. Eligible iPhone Jellyfin text adds configurable outlines, shadows and portable inline emphasis.
+- Native track menus, secondary subtitle restore scoped to title and viewer, and verified caption size, offset and delay controls. Eligible iPhone Jellyfin text adds configurable outlines, shadows and portable inline emphasis, and secondary choice is retained across a matching saved Original.
 - iPhone hold-to-fast-forward temporarily plays at 2× and restores the selected speed on release.
 - Optional iPhone left-side brightness swipe with an indicator and scoped restoration logic. Physical brightness verification remains open.
 - iPhone Jellyfin supports Recap, Preview and Commercial skip settings on eligible Direct Play episodes and can show Next Up after automatic Credits. Deliberate chapter and picture seeks suppress Ask at the landing.
