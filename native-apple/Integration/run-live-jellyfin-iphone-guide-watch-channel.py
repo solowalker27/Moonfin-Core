@@ -26,6 +26,8 @@ TV_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
            "testSiriRemoteStockJellyfinStandaloneGuideWatchesTheSelectedAiringsLiveChannel")
 IPAD_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
              "testStockJellyfinIPadStandaloneGuidePreviewsTheExactAiringAcrossWidths")
+IPAD_LARGE_TEXT_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                        "testStockJellyfinIPadStandaloneTimelineUsesLiveAccessibilityTextSize")
 PAST = "Earlier Guide Watch Airing"
 CURRENT = "Current Guide Watch Airing"
 FUTURE = "Upcoming Guide Watch Airing"
@@ -83,6 +85,17 @@ class GuideWatchRelay(REWIND["RewindRelay"]):
         return bool(token and token[1] in self.server.tokens) or query.get("api_key") in self.server.tokens
 
     def do_POST(self):
+        if self.server.content_size_device and self.path.startswith("/fixture/content-size/"):
+            sizes = {"standard": "large", "larger": "accessibility-extra-extra-extra-large"}
+            size = sizes.get(self.path.rsplit("/", 1)[-1])
+            if size is None or self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
+                return self.reply(404)
+            command = ["xcrun", "simctl", "ui", self.server.content_size_device, "content_size"]
+            subprocess.run([*command, size], check=True, stdout=subprocess.DEVNULL)
+            applied = subprocess.check_output(command, text=True).strip()
+            with self.server.lock:
+                self.server.receipt["ipadContentSizes"].append(applied)
+            return self.reply(200, json.dumps({"size": applied}).encode())
         if self.path not in {"/fixture/deny-channel", "/fixture/allow-channel"}:
             return self.exchange()
         if self.headers.get("X-Moonfin-Fixture-Key") != self.server.fixture_key:
@@ -135,13 +148,14 @@ class GuideWatchRelay(REWIND["RewindRelay"]):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("device", help="Dedicated simulator identifier.")
-    parser.add_argument("--platform", choices=("iphone", "ipad", "tvos"), default="iphone")
+    parser.add_argument("--platform", choices=("iphone", "ipad", "ipad-large-text", "tvos"), default="iphone")
     parser.add_argument("--derived-data", type=Path, required=True)
     parser.add_argument("--result-bundle", type=Path, required=True)
     parser.add_argument("--receipt", type=Path, required=True)
     args = parser.parse_args()
     with ExitStack() as cleanup:
-        ipad_preview = args.platform == "ipad"
+        ipad_large_text = args.platform == "ipad-large-text"
+        ipad_preview = ipad_large_text or args.platform == "ipad"
         _, tuner, address = ACTIVE["stock_dvr_server"](cleanup, lambda media: prepare_guide(media, ipad_preview))
         admin = REWIND["DVR"]["Jellyfin"](address)
         REWIND["DVR"]["initialize_server"](admin, secrets.token_urlsafe(18))
@@ -174,6 +188,7 @@ def main():
         relay.deny_channel = False
         relay.playback_info = False
         relay.ipad_preview = ipad_preview
+        relay.content_size_device = args.device if ipad_large_text else None
         relay.receipt = dict(reads=[], prepares=[], guide=[], events=[], recordingWrites=0,
                              segments=0, sawShortWindow=False, windowSeconds=0)
         if ipad_preview:
@@ -186,6 +201,8 @@ def main():
             relay.receipt.update(ipadGuideReads=[], ipadPreviewReads=[], ipadFavoriteWrites=[],
                                  fixtureStock=containers[0], fixtureTuner=tuner, fixtureNetwork=network,
                                  fixtureStockPort=urlsplit(address).port, fixtureRelayPort=relay.server_port)
+        if ipad_large_text:
+            relay.receipt["ipadContentSizes"] = []
         thread = Thread(target=relay.serve_forever, daemon=True)
         thread.start()
         cleanup.callback(thread.join)
@@ -199,8 +216,10 @@ def main():
         })
         scheme, tests = "MoonfinNative", (TEST,)
         if ipad_preview:
-            tests = (IPAD_TEST,)
+            tests = (IPAD_LARGE_TEXT_TEST if ipad_large_text else IPAD_TEST,)
             env["TEST_RUNNER_MOONFIN_IPAD_GUIDE_PREVIEW"] = "1"
+            if ipad_large_text:
+                env["TEST_RUNNER_MOONFIN_IPAD_GUIDE_LARGE_TEXT"] = "1"
         if args.platform == "tvos":
             scheme, tests = "MoonfinNativeTV", (ACTIVE["TV_SEED"], TV_TEST)
             env.update({

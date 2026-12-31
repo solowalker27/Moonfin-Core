@@ -936,6 +936,7 @@ struct LiveTVGuideView: View {
     #endif
     #if os(iOS)
     @AppStorage(LiveTVGuideLayoutPreferences.storageKey) private var guideLayoutData = Data()
+    @ScaledMetric(relativeTo: .subheadline) private var scaledTabletTimelineText: CGFloat = 1
     @State private var standaloneGridPosition = ScrollPosition()
     @State private var standaloneGridOffset = CGPoint.zero
     @State private var tabletGuideProgram: TabletGuideSelection?
@@ -958,7 +959,7 @@ struct LiveTVGuideView: View {
         .init(accountID: client.session.accountID, window: window, filter: filter)
     }
 
-    private var supportsTabletGuidePreview: Bool {
+    private var supportsStandaloneTabletGuide: Bool {
         UIDevice.current.userInterfaceIdiom == .pad && client.session.kind == .jellyfin
             && currentChannelID == nil && authorizesChannelWatch == nil && authorizesFilteredChannelWatch?() == true
     }
@@ -1100,17 +1101,24 @@ struct LiveTVGuideView: View {
         return page.isComplete ? page : nil
     }
 
-    #if os(tvOS)
+    #if os(iOS)
+    private var timelineTextScale: CGFloat { supportsStandaloneTabletGuide ? max(1, scaledTabletTimelineText) : 1 }
+    private var labelWidth: CGFloat { min(220, 114 * timelineTextScale) }
+    private var columnWidth: CGFloat { 116 * timelineTextScale }
+    private var rowHeight: CGFloat { 80 * timelineTextScale }
+    private var timeHeaderHeight: CGFloat { 42 * timelineTextScale }
+    #elseif os(tvOS)
     private let labelWidth: CGFloat = 240
     private let columnWidth: CGFloat = 224
     private let rowHeight: CGFloat = 120
+    private let timeHeaderHeight: CGFloat = 42
     #else
     private let labelWidth: CGFloat = 114
     private let columnWidth: CGFloat = 116
     private let rowHeight: CGFloat = 80
+    private let timeHeaderHeight: CGFloat = 42
     #endif
 
-    private let timeHeaderHeight: CGFloat = 42
     private var scheduleWidth: CGFloat { columnWidth * CGFloat(LiveTVGuideWindow.duration / LiveTVGuideWindow.interval) }
 
     var body: some View {
@@ -1119,7 +1127,7 @@ struct LiveTVGuideView: View {
             if currentChannelID == nil, filteredChannelAuthorization != nil {
                 GeometryReader { geometry in
                     guideContents(offersLayout: LiveTVGuideLayout.allowsChoice(in: geometry.size, playerGuide: false),
-                                  showsTabletPreview: supportsTabletGuidePreview && geometry.size.width >= 700
+                                  showsTabletPreview: supportsStandaloneTabletGuide && geometry.size.width >= 700
                                     && geometry.size.width >= geometry.size.height)
                 }
             } else {
@@ -1190,7 +1198,7 @@ struct LiveTVGuideView: View {
         .onChange(of: tabletGuideScope) { _, _ in clearOutdatedTabletGuideSelection() }
         .onChange(of: tabletGuideShowsDetails) { _, _ in clearOutdatedTabletGuideSelection() }
         .navigationDestination(isPresented: $tabletGuideShowsDetails) {
-            if supportsTabletGuidePreview, let selection = tabletGuideProgram {
+            if supportsStandaloneTabletGuide, let selection = tabletGuideProgram {
                 programDetails(selection.program, channel: selection.channel)
             } else {
                 ContentUnavailableView("Guide Unavailable", systemImage: "tv")
@@ -1419,7 +1427,7 @@ struct LiveTVGuideView: View {
     }
 
     private var tabletPreviewPage: LiveTVGuideProgramPage? {
-        guard supportsTabletGuidePreview, let page = visiblePage, page.identity == loadIdentity.page,
+        guard supportsStandaloneTabletGuide, let page = visiblePage, page.identity == loadIdentity.page,
               loadedLineupRevision == currentLineupRevision else { return nil }
         return page
     }
@@ -1869,7 +1877,7 @@ struct LiveTVGuideView: View {
             legacyProgramLink(program, channel: channel)
         }
         #elseif os(iOS)
-        if supportsTabletGuidePreview {
+        if supportsStandaloneTabletGuide {
             let target = LiveTVGuideFocusDetails.Target.cell(channelID: channel.id, start: cell.start, programID: program.id)
             let selected = tabletGuideProgram?.target == target && tabletGuideProgram?.scope == tabletGuideScope
             Button {

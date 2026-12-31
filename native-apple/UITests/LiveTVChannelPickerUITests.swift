@@ -3535,6 +3535,175 @@ final class LiveTVChannelPickerUITests: XCTestCase {
         XCTAssertTrue(final.prepares.isEmpty && final.events.isEmpty && final.segments == 0 && final.recordingWrites == 0)
     }
 
+    // Flutter's guide_layout_profile_test.dart grows the row, time header and bounded channel rail with text.
+    @MainActor
+    func testStockJellyfinIPadStandaloneTimelineUsesLiveAccessibilityTextSize() async throws {
+        struct Fixture: Decodable {
+            let selected: String
+            let neighbor: String
+            let viewer: String
+            let channel: String
+            let current: String
+            let future: String
+            let futureOverview: String
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable, Equatable {
+                let channels: [String]
+                let start: String
+                let end: String
+                let viewer: String?
+                let authorized: Bool
+                let status: Int
+            }
+            let ipadGuideReads: [Read]
+            let ipadContentSizes: [String]
+        }
+        struct TextSize: Decodable { let size: String }
+        let environment = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .pad, environment["MOONFIN_IPAD_GUIDE_LARGE_TEXT"] == "1",
+              let url = environment["MOONFIN_STANDALONE_GUIDE_WATCH_URL"].flatMap(URL.init(string:)), url.host == "127.0.0.1",
+              let key = environment["MOONFIN_STANDALONE_GUIDE_WATCH_KEY"],
+              let password = environment["MOONFIN_STANDALONE_GUIDE_WATCH_PASSWORD"],
+              let raw = environment["MOONFIN_STANDALONE_GUIDE_WATCH_AIRINGS"] else {
+            throw XCTSkip("Run the stock Jellyfin Guide fixture with --platform ipad-large-text.")
+        }
+        let stock = try JSONDecoder().decode(Fixture.self, from: Data(raw.utf8))
+        continueAfterFailure = false
+
+        func control<T: Decodable>(_ path: String, method: String = "GET") async throws -> T {
+            var request = URLRequest(url: url.appending(path: "fixture/" + path))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(T.self, from: data)
+        }
+        func setTextSize(_ mode: String, expected: String) async throws {
+            let reply: TextSize = try await control("content-size/" + mode, method: "POST")
+            XCTAssertTrue(reply.size.contains(expected), reply.size)
+        }
+
+        try await setTextSize("standard", expected: "large")
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: url.absoluteString,
+                             username: "dvr-viewer", password: password)
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 10), .completed, app.debugDescription, file: file, line: line)
+        }
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        let canvas = app.frame
+        tap(app.cells["rectangle.stack"].firstMatch)
+        tap(app.buttons["Live TV"].firstMatch)
+        tap(app.buttons["Program Guide"].firstMatch)
+
+        let guide = app.navigationBars["Program Guide"]
+        let timeline = app.scrollViews["liveGuide.standalone.schedule"]
+        let calendar = app.buttons["liveGuide.standalone.date"].firstMatch
+        let filterID = "liveGuide.standalone.filter"
+        let channel = timeline.buttons["liveGuide.channel." + stock.selected].firstMatch
+        let neighbor = timeline.buttons["liveGuide.channel." + stock.neighbor].firstMatch
+        let heading = timeline.staticTexts["Channel"].firstMatch
+        let current = timeline.buttons[stock.current + ", " + stock.channel].firstMatch
+        let future = timeline.buttons[stock.future + ", " + stock.channel].firstMatch
+        let preview = app.descendants(matching: .any)["liveGuide.standalone.preview"].firstMatch
+        let title = preview.staticTexts["liveGuide.standalone.preview.title"].firstMatch
+        let details = app.navigationBars[stock.future].firstMatch
+        let description = app.staticTexts[stock.futureOverview].firstMatch
+
+        XCTAssertTrue(neighbor.waitForExistence(timeout: 8), app.debugDescription)
+        selectGuideFilter("Favorites", identifier: filterID, in: app)
+        until { headerAndAiringsAreVisible() && !neighbor.exists }
+        let window = try XCTUnwrap(calendar.value as? String)
+        let slot = try XCTUnwrap(future.value as? String)
+        let initial: Receipt = try await control("state")
+        XCTAssertFalse(initial.ipadGuideReads.isEmpty)
+        XCTAssertTrue(initial.ipadGuideReads.allSatisfy {
+            $0.authorized && $0.viewer == stock.viewer && $0.status == 200
+        })
+        let firstWindow = try XCTUnwrap(initial.ipadGuideReads.first)
+        let start = try XCTUnwrap(ISO8601DateFormatter().date(from: firstWindow.start))
+        let timeStyle = Date.FormatStyle().hour().minute().locale(Locale(identifier: "en_US"))
+        let firstHour = timeline.staticTexts[start.formatted(timeStyle)].firstMatch
+        let nextHour = timeline.staticTexts[start.addingTimeInterval(1_800).formatted(timeStyle)].firstMatch
+
+        func headerAndAiringsAreVisible() -> Bool {
+            timeline.exists && channel.isHittable && heading.exists && current.exists && future.isHittable
+        }
+        func expectSelection() {
+            until { guide.exists && !details.exists && future.isSelected && title.label == stock.future }
+            XCTAssertEqual(app.frame, canvas)
+            XCTAssertEqual(calendar.value as? String, window)
+            XCTAssertEqual(future.value as? String, slot)
+            XCTAssertTrue(guideFilterIsSelected("Favorites", identifier: filterID, in: app))
+            XCTAssertFalse(neighbor.exists)
+        }
+        func openAndReturn() {
+            tap(future)
+            until { details.exists && description.exists }
+            tap(details.buttons["BackButton"].firstMatch)
+            expectSelection()
+        }
+        func measure(_ label: String) {
+            let text = "\(label) viewport \(canvas) rail \(channel.frame) header \(heading.frame) airing \(future.frame)"
+            print(text)
+            let attachment = XCTAttachment(string: text)
+            attachment.name = label
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
+
+        openAndReturn()
+        XCTAssertTrue(firstHour.exists && nextHour.exists && headerAndAiringsAreVisible(), app.debugDescription)
+        let regularRail = channel.frame
+        let regularHeader = heading.frame
+        let regularAiring = future.frame
+        let regularHalfHour = nextHour.frame.minX - firstHour.frame.minX
+        XCTAssertGreaterThan(regularHalfHour, 0)
+        let futureCoordinate = (regularAiring.minX - firstHour.frame.minX) / regularHalfHour
+        measure("Standard text")
+
+        try await setTextSize("larger", expected: "accessibility-extra-extra-extra-large")
+        until {
+            headerAndAiringsAreVisible() && firstHour.exists && nextHour.exists
+                && channel.frame.height > regularRail.height + 16
+                && channel.frame.width > regularRail.width + 16
+                && heading.frame.height > regularHeader.height + 12
+        }
+        expectSelection()
+        XCTAssertLessThanOrEqual(channel.frame.width, 220)
+        XCTAssertGreaterThan(future.frame.height, regularAiring.height + 16)
+        XCTAssertLessThan(heading.frame.midY, channel.frame.midY)
+        XCTAssertEqual(heading.frame.midY, firstHour.frame.midY, accuracy: 5)
+        XCTAssertEqual(channel.frame.midY, future.frame.midY, accuracy: 5)
+        let enlargedHalfHour = nextHour.frame.minX - firstHour.frame.minX
+        XCTAssertGreaterThan(enlargedHalfHour, regularHalfHour + 16)
+        XCTAssertEqual((future.frame.minX - firstHour.frame.minX) / enlargedHalfHour, futureCoordinate, accuracy: 0.04)
+        measure("Largest accessibility text")
+        openAndReturn()
+
+        try await setTextSize("standard", expected: "large")
+        until {
+            headerAndAiringsAreVisible() && abs(channel.frame.height - regularRail.height) <= 2
+                && abs(channel.frame.width - regularRail.width) <= 2
+                && abs(heading.frame.height - regularHeader.height) <= 2
+        }
+        expectSelection()
+        measure("Standard text restored")
+        let final: Receipt = try await control("state")
+        XCTAssertEqual(final.ipadGuideReads, initial.ipadGuideReads)
+        XCTAssertEqual(final.ipadContentSizes.count, 3)
+        XCTAssertTrue(final.ipadContentSizes[1].contains("accessibility-extra-extra-extra-large"))
+    }
+
     // The pinned Guide's Watch action opens the channel, including from an upcoming or ended airing.
     @MainActor
     func testStockJellyfinStandaloneGuideDistinguishesAiringsAndWatchesTheirExactLiveChannel() async throws {
