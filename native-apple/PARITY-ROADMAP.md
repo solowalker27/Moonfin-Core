@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**141 of 171 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**142 of 171 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 35 | 1 | 3 | 2 |
-| iPhone and shared catalog | 43 | 1 | 3 | 1 |
+| iPhone and shared catalog | 44 | 0 | 3 | 1 |
 | iPhone and shared personal features | 7 | 0 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 15 | 1 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **141** | **3** | **19** | **8** |
+| **Total** | **142** | **2** | **19** | **8** |
 
-**Active work** covers iPhone early Credits playback from saved Originals, iPhone Jellyfin Library poster settings and the iPad Library Alphabet rail.
+**Active work** covers iPhone early Credits playback from saved Originals and the iPad Library Alphabet rail. The next Jellyfin personal workflow is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -103,7 +103,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Collections in title Details** | iPhone Movie and Series Details show authorized parent Jellyfin Collections and their members in release order, with a per-viewer visibility control. |
 | Complete | **Missing movies in Jellyfin Collections** | iPhone BoxSet Details verifies complete authorized membership before showing missing movies and offers exact supported Seerr requests. |
 | Complete | **Seerr issues from Jellyfin Details** | Eligible iPhone Jellyfin titles open the exact authorized Seerr issue form, including verified Season and Episode values. |
-| In progress | **Jellyfin Library poster controls** | Independently show or hide watch progress and unwatched counts in eligible iPhone Library grids. |
+| Complete | **Jellyfin Library poster controls** | Eligible iPhone Movie and Series Library grids show or hide watch progress and unwatched counts independently per viewer. |
 | Planned | **Remaining catalog and title actions** | Finish reviews and remaining title or discovery actions. |
 | Complete | **Calendar Agenda** | iPhone Upcoming and Recently Aired share one authorized range and retain the current view on Details Back. |
 | Complete | **Calendar Agenda reminders** | Schedule and remove reminders on eligible iPhone Agenda rows with exact viewer scope. |
@@ -287,7 +287,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
-- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
+- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. iPhone Jellyfin Library grids have independent progress and unwatched-count visibility. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title, and authorized destination commands dismiss owned idle overlays.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice. iPhone offers viewer-specific Jellyfin Details sections, authorized parent Collections and companion-gated Reviews. Eligible BoxSets show verified missing movies and exact Seerr requests.
