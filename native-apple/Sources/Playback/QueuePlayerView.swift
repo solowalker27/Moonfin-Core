@@ -69,6 +69,7 @@ final class AlbumBrowsing {
     var stopRejected = false
     #if os(tvOS)
     var lyricsReturnPlaybackID: UUID?
+    var playlistReturnPlaybackID: UUID?
     #endif
 
     init(presentationID: UUID, owner: ServerSession, revision: UUID) {
@@ -128,10 +129,16 @@ struct QueuePlayerView: View {
     }
 
     #if os(tvOS)
-    private struct AlbumTrackFavoriteScope: Equatable {
+    private struct PlayingAlbumTrackScope: Equatable {
         let playbackID: UUID
         let owner: ServerSession
         let itemID: String
+    }
+
+    private struct PlayingAlbumPlaylistSelection: Identifiable {
+        let id = UUID()
+        let scope: PlayingAlbumTrackScope
+        let item: MediaItem
     }
     #endif
 
@@ -160,8 +167,13 @@ struct QueuePlayerView: View {
     #endif
     #if os(tvOS)
     @State private var resolvedEpisodeCast: (playbackID: UUID, people: [MediaItem.Person])?
-    @State private var albumTrackFavorite: (scope: AlbumTrackFavoriteScope, isFavorite: Bool)?
-    @State private var albumTrackFavoriteFailure: AlbumTrackFavoriteScope?
+    @State private var albumTrackFavorite: (scope: PlayingAlbumTrackScope, isFavorite: Bool)?
+    @State private var albumTrackFavoriteFailure: PlayingAlbumTrackScope?
+    @State private var albumPlaylistIntent: PlayingAlbumTrackScope?
+    @State private var albumPlaylistSelection: PlayingAlbumPlaylistSelection?
+    @State private var albumPlaylistReturnScope: PlayingAlbumTrackScope?
+    @State private var albumPlaylistError: String?
+    @State private var pendingAlbumPlaylistReceipt: (scope: PlayingAlbumTrackScope, addition: LibraryListsClient.PlayingAudioPlaylistAddition)?
     #endif
     #if os(iOS) || os(tvOS)
     @State private var hlsEpisodeStepStartup: (playbackID: UUID, tracks: PlaybackTrackSelection)?
@@ -384,6 +396,23 @@ struct QueuePlayerView: View {
             if !authorized { showsMusicLyrics = false }
         }
         #if os(tvOS)
+        .task(id: albumPlaylistIntent) {
+            if let scope = albumPlaylistIntent { await openAlbumPlaylist(scope) }
+        }
+        .sheet(item: $albumPlaylistSelection, onDismiss: restoreAlbumPlaylistFocus, content: albumPlaylistPicker)
+        .alert("Add to Playlist", isPresented: Binding(
+            get: { albumPlaylistError != nil }, set: { if !$0 { albumPlaylistError = nil } }
+        )) {
+            Button("OK", role: .cancel) { albumPlaylistError = nil }
+        } message: {
+            Text(albumPlaylistError ?? "")
+        }
+        .onChange(of: editableAlbumTrackScope) { _, scope in
+            if albumPlaylistSelection?.scope != scope { albumPlaylistSelection = nil }
+            if albumPlaylistIntent != scope { albumPlaylistIntent = nil }
+            if pendingAlbumPlaylistReceipt?.scope != scope { pendingAlbumPlaylistReceipt = nil }
+            albumPlaylistError = nil
+        }
         .onChange(of: canKeepTVAlbumLyrics) { _, canKeep in
             if !canKeep { showsMusicLyrics = false }
         }
@@ -603,12 +632,66 @@ struct QueuePlayerView: View {
     }
 
     #if os(tvOS)
-    private var albumTrackFavoriteScope: AlbumTrackFavoriteScope? {
-        guard isCurrentTitleFavorite(queue.playbackID), let browsing = albumBrowsing, authorizesAlbumTransport(),
+    private var playingAlbumTrackScope: PlayingAlbumTrackScope? {
+        guard !queue.didFinishCurrent, let browsing = albumBrowsing, authorizesAlbumTransport(),
               !browsing.isMinimized, browsing.scope.playbackID == queue.playbackID,
               let player = browsing.scope.player, player.installedJellyfinMusicSourceIsDirectPlay == true,
               player.request.id == queue.current.id, catalog?.server?.session == browsing.scope.owner else { return nil }
         return .init(playbackID: queue.playbackID, owner: browsing.scope.owner, itemID: player.request.itemID)
+    }
+
+    private var albumTrackFavoriteScope: PlayingAlbumTrackScope? {
+        guard isCurrentTitleFavorite(queue.playbackID) else { return nil }
+        return playingAlbumTrackScope
+    }
+
+    private var editableAlbumTrackScope: PlayingAlbumTrackScope? {
+        guard kidsModePolicy.allows(.editLibrary) else { return nil }
+        return playingAlbumTrackScope
+    }
+
+    private func openAlbumPlaylist(_ scope: PlayingAlbumTrackScope) async {
+        func isCurrent() -> Bool { albumPlaylistIntent == scope && editableAlbumTrackScope == scope }
+        guard isCurrent(), let server = catalog?.server, server.session == scope.owner else { return }
+        defer { if albumPlaylistIntent == scope { albumPlaylistIntent = nil } }
+        do {
+            let item = try await LibraryListsClient(server: server).playingPlaylistAudio(queue.current, whileCurrent: isCurrent)
+            guard !Task.isCancelled, isCurrent() else { return }
+            albumPlaylistReturnScope = scope
+            albumPlaylistSelection = PlayingAlbumPlaylistSelection(scope: scope, item: item)
+        } catch where !Task.isCancelled && isCurrent() {
+            albumPlaylistError = error.localizedDescription
+        } catch {}
+    }
+
+    private func authorizesAlbumPlaylist(_ selection: PlayingAlbumPlaylistSelection) -> Bool {
+        albumPlaylistSelection?.id == selection.id && editableAlbumTrackScope == selection.scope
+    }
+
+    @ViewBuilder private func albumPlaylistPicker(_ selection: PlayingAlbumPlaylistSelection) -> some View {
+        if let server = catalog?.server, server.session == selection.scope.owner, authorizesAlbumPlaylist(selection) {
+            AddToLibraryListView(client: LibraryListsClient(server: server), kind: .playlist, item: selection.item,
+                                 privatePlaylistIsCurrent: { authorizesAlbumPlaylist(selection) },
+                                 playingAudioReceipt: albumPlaylistReceipt(for: selection))
+        }
+    }
+
+    private func albumPlaylistReceipt(for selection: PlayingAlbumPlaylistSelection)
+        -> Binding<LibraryListsClient.PlayingAudioPlaylistAddition?> {
+        Binding {
+            guard let pending = pendingAlbumPlaylistReceipt, pending.scope == selection.scope else { return nil }
+            return pending.addition
+        } set: { receipt in
+            guard authorizesAlbumPlaylist(selection) else { return }
+            pendingAlbumPlaylistReceipt = receipt.map { (selection.scope, $0) }
+        }
+    }
+
+    private func restoreAlbumPlaylistFocus() {
+        guard let returned = albumPlaylistReturnScope else { return }
+        albumPlaylistReturnScope = nil
+        guard returned == editableAlbumTrackScope else { return }
+        albumBrowsing?.scope.playlistReturnPlaybackID = returned.playbackID
     }
 
     private var playingAlbumTrackFavorite: PlaybackTitleFavorite? {
@@ -638,13 +721,26 @@ struct QueuePlayerView: View {
         }
     }
 
-    private func loadAlbumTrackFavorite(_ scope: AlbumTrackFavoriteScope) async {
+    private func loadAlbumTrackFavorite(_ scope: PlayingAlbumTrackScope) async {
         guard albumTrackFavoriteScope == scope, let server = catalog?.server, server.session == scope.owner else { return }
         guard let loaded = try? await server.item(scope.itemID), !Task.isCancelled, albumTrackFavoriteScope == scope,
               loaded.id == scope.itemID, loaded.type == "Audio", let isFavorite = loaded.userData?.isFavorite else { return }
         albumTrackFavorite = (scope, isFavorite)
     }
     #endif
+
+    private var addPlayingAudioToPlaylist: (() -> Void)? {
+        #if os(tvOS)
+        guard let scope = editableAlbumTrackScope else { return nil }
+        return {
+            guard editableAlbumTrackScope == scope, albumPlaylistIntent == nil, albumPlaylistSelection == nil,
+                  !showsQueue, !showsMusicLyrics else { return }
+            albumPlaylistIntent = scope
+        }
+        #else
+        nil
+        #endif
+    }
 
     private func isCurrentTitleFavorite(_ playbackID: UUID) -> Bool {
         queue.playbackID == playbackID && !queue.didFinishCurrent && !isClosing
@@ -1319,6 +1415,7 @@ struct QueuePlayerView: View {
             return true
         }, syncPlayAlbumActions: albumGroupActions(for: playbackID), albumBrowsing: albumBrowsing, albumBrowsingPlaybackID: playbackID,
            onOpenMusicLyrics: musicLyricsAction(for: request, playbackID: playbackID),
+           onAddPlayingAudioToPlaylist: addPlayingAudioToPlaylist,
            albumRepeat: albumRepeatControl(for: playbackID), albumSleepTimer: albumSleepControl(for: playbackID),
            holdsTrackAfterSleep: holdsAlbumAutoplayForSleep, allowsFinishedTVEncodedAlbumReplay: allowsFinishedTVEncodedAlbumReplay,
            blocksQueueReplay: blocksTVAlbumRadioReplay, requiresExactTVAlbumRadioStop: {

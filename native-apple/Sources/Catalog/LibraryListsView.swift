@@ -136,10 +136,18 @@ struct AddToLibraryListView: View {
     var addsRecordedEpisodeToPrivatePlaylist = false
     @State private var pendingRecordingAddition: LibraryListsClient.RecordedEpisodePlaylistAddition?
     @State private var pendingSeriesAddition: LibraryListsClient.SeriesPlaylistAddition?
+    #if os(tvOS)
+    var playingAudioReceipt: Binding<LibraryListsClient.PlayingAudioPlaylistAddition?>? = nil
+    #endif
 
     private var selectsPrivatePlaylist: Bool { privatePlaylistIsCurrent != nil }
     private var isCurrent: Bool { privatePlaylistIsCurrent?() ?? true }
-    private var awaitsMembershipVerification: Bool { pendingSeriesAddition != nil || pendingRecordingAddition != nil }
+    private var awaitsMembershipVerification: Bool {
+        #if os(tvOS)
+        if playingAudioReceipt?.wrappedValue != nil { return true }
+        #endif
+        return pendingSeriesAddition != nil || pendingRecordingAddition != nil
+    }
 
     @State private var lists: [MediaItem]?
     @State private var newName = ""
@@ -161,6 +169,12 @@ struct AddToLibraryListView: View {
                         }
                         ForEach(lists) { list in
                             Button(list.name, systemImage: kind.icon) {
+                                #if os(tvOS)
+                                if let playingAudioReceipt {
+                                    addPlayingAudio(to: list, receipt: playingAudioReceipt)
+                                    return
+                                }
+                                #endif
                                 if addsRecordedEpisodeToPrivatePlaylist {
                                     addRecording(to: list)
                                     return
@@ -211,6 +225,18 @@ struct AddToLibraryListView: View {
                     .disabled(saving)
                     .accessibilityIdentifier("library-list.verify-series")
                 }
+                #if os(tvOS)
+                if let playingAudioReceipt, let pending = playingAudioReceipt.wrappedValue, let privatePlaylistIsCurrent {
+                    Button("Verify Playlist", systemImage: "arrow.clockwise") {
+                        save {
+                            try await client.verifyPlayingAudioPlaylistAddition(pending, whileCurrent: privatePlaylistIsCurrent)
+                            playingAudioReceipt.wrappedValue = nil
+                        }
+                    }
+                    .disabled(saving)
+                    .accessibilityIdentifier("library-list.verify-audio")
+                }
+                #endif
                 if let error {
                     Section { Text(error).foregroundStyle(.secondary) }
                     if lists == nil {
@@ -280,6 +306,26 @@ struct AddToLibraryListView: View {
         }
     }
 
+    #if os(tvOS)
+    private func addPlayingAudio(to list: MediaItem, receipt: Binding<LibraryListsClient.PlayingAudioPlaylistAddition?>) {
+        guard receipt.wrappedValue == nil, let privatePlaylistIsCurrent else { return }
+        save {
+            let addition = try await client.preparePlayingAudioPlaylistAddition(item, list: list,
+                                                                                whileCurrent: privatePlaylistIsCurrent)
+            do {
+                try await client.submitPlayingAudioPlaylistAddition(addition, whileCurrent: privatePlaylistIsCurrent) {
+                    receipt.wrappedValue = addition
+                }
+            } catch MediaServerError.http(let status) where status == 403 || status == 404 {
+                receipt.wrappedValue = nil
+                throw MediaServerError.http(status)
+            }
+            try await client.verifyPlayingAudioPlaylistAddition(addition, whileCurrent: privatePlaylistIsCurrent)
+            receipt.wrappedValue = nil
+        }
+    }
+    #endif
+
     private var trimmedName: String { newName.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private func createPlaylist() {
@@ -312,6 +358,14 @@ struct AddToLibraryListView: View {
         error = nil
         do {
             if let privatePlaylistIsCurrent {
+                #if os(tvOS)
+                if playingAudioReceipt != nil {
+                    let available = try await client.ownedPrivateMusicPlaylists(whileCurrent: privatePlaylistIsCurrent)
+                    guard !Task.isCancelled, isCurrent else { return }
+                    lists = available
+                    return
+                }
+                #endif
                 let available = try await client.ownedPrivatePlaylists(whileCurrent: privatePlaylistIsCurrent)
                 guard !Task.isCancelled, isCurrent else { return }
                 lists = available

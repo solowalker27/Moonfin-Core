@@ -142,6 +142,7 @@ struct NativePlayerView: View {
     @FocusState private var tvMarkerFocused: Bool
     @FocusState private var tvAlbumTransportFocus: PlaybackQueue.AdjacentDirection?
     @FocusState private var tvAlbumLyricsFocused: Bool
+    @FocusState private var tvAlbumPlaylistFocused: Bool
     @State private var restoredTVAlbumTransportFocus: UUID?
     @State private var liveChannelFavorite = LiveTVChannelFavoriteCoordinator()
     private var tvSecondarySubtitlePreferences = TVSecondarySubtitlePreferences()
@@ -282,6 +283,24 @@ struct NativePlayerView: View {
                     .allowsHitTesting(false)
             }
         }
+    }
+
+    private func albumTrackPlaylistButton(_ action: @escaping () -> Void) -> some View {
+        Button("Add to Playlist", systemImage: "music.note.list", action: action)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.glass)
+            .accessibilityIdentifier("playback.music.playlist")
+            .focused($tvAlbumPlaylistFocused)
+            .task(id: albumBrowsing?.scope.playlistReturnPlaybackID) {
+                guard let albumBrowsing, let playbackID = albumBrowsingPlaybackID,
+                      albumBrowsing.scope.playlistReturnPlaybackID == playbackID,
+                      albumBrowsing.scope.player === session, albumBrowsing.authorizes() else { return }
+                await Task.yield()
+                guard !Task.isCancelled, albumBrowsing.scope.playlistReturnPlaybackID == playbackID,
+                      albumBrowsing.scope.player === session, albumBrowsing.authorizes() else { return }
+                tvAlbumPlaylistFocused = true
+                albumBrowsing.scope.playlistReturnPlaybackID = nil
+            }
     }
 
     private var canShowTVAlbumTransport: Bool {
@@ -455,6 +474,7 @@ struct NativePlayerView: View {
     let albumBrowsing: AlbumBrowsingPlaybackActions?
     let albumBrowsingPlaybackID: UUID?
     let onOpenMusicLyrics: (() -> Void)?
+    let onAddPlayingAudioToPlaylist: (() -> Void)?
     let albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>?
     let albumSleepTimer: Binding<MusicSleepTimer.Option>?
     let holdsTrackAfterSleep: Bool
@@ -521,6 +541,7 @@ struct NativePlayerView: View {
         albumBrowsing: AlbumBrowsingPlaybackActions? = nil,
         albumBrowsingPlaybackID: UUID? = nil,
         onOpenMusicLyrics: (() -> Void)? = nil,
+        onAddPlayingAudioToPlaylist: (() -> Void)? = nil,
         albumRepeat: Binding<PlaybackQueue.AlbumRepeatMode>? = nil,
         albumSleepTimer: Binding<MusicSleepTimer.Option>? = nil,
         holdsTrackAfterSleep: Bool = false,
@@ -595,6 +616,7 @@ struct NativePlayerView: View {
         self.albumBrowsing = albumBrowsing
         self.albumBrowsingPlaybackID = albumBrowsingPlaybackID
         self.onOpenMusicLyrics = onOpenMusicLyrics
+        self.onAddPlayingAudioToPlaylist = onAddPlayingAudioToPlaylist
         self.albumRepeat = albumRepeat
         self.albumSleepTimer = albumSleepTimer
         self.holdsTrackAfterSleep = holdsTrackAfterSleep
@@ -1189,6 +1211,9 @@ struct NativePlayerView: View {
                 }
                 #if os(tvOS)
                 if showsJellyfinMusicNowPlaying, let titleFavorite { albumTrackFavoriteButton(titleFavorite) }
+                if showsJellyfinMusicNowPlaying, let onAddPlayingAudioToPlaylist {
+                    albumTrackPlaylistButton(onAddPlayingAudioToPlaylist)
+                }
                 #endif
                 if hasPlaybackInformation {
                     Button("Playback Info", systemImage: "info.circle") { showsPlaybackInformation = true }

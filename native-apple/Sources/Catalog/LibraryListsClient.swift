@@ -831,13 +831,15 @@ struct LibraryListsClient {
 
     #if os(iOS) || os(tvOS)
     @MainActor
-    func ownedPrivateMusicPlaylistEntries(in list: MediaItem, whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem]? {
+    func ownedPrivateMusicPlaylistEntries(in list: MediaItem, acceptsTypedEmpty: Bool = false,
+                                          whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem]? {
         try checkPlaylistScope(whileCurrent)
         guard server.session.kind == .jellyfin, list.type == "Playlist", !list.id.isEmpty else { return nil }
         let fresh = try await server.item(list.id)
         try checkPlaylistScope(whileCurrent)
         guard fresh.type == "Playlist", fresh.id.caseInsensitiveCompare(list.id) == .orderedSame,
-              let stored = try await storedPrivatePlaylistOrder(in: fresh, whileCurrent: whileCurrent), !stored.isEmpty else { return nil }
+              let stored = try await storedPrivatePlaylistOrder(in: fresh, whileCurrent: whileCurrent),
+              !stored.isEmpty || (acceptsTypedEmpty && fresh.mediaType == "Audio") else { return nil }
         let entries = try await orderedPlaylistPageItems(path: ["Playlists", fresh.id, "Items"], fields: "MediaSources,UserData",
                                                          whileCurrent: whileCurrent)
         // The stored order includes hidden members and Jellyfin can repeat an entry ID. Keep every exact ordinal.
@@ -847,6 +849,103 @@ struct LibraryListsClient {
                 && $0.mediaSources?.contains(where: { !$0.id.isEmpty }) == true && EpisodeQueuePlanner.hasAvailableMedia($0)
         }) else { return nil }
         return entries
+    }
+    #endif
+
+    #if os(tvOS)
+    struct PlayingAudioPlaylistAddition {
+        fileprivate let audio: MediaItem
+        fileprivate let list: MediaItem
+        fileprivate let priorEntries: [PlaylistMembership]
+    }
+
+    @MainActor
+    func ownedPrivateMusicPlaylists(whileCurrent: @MainActor () -> Bool) async throws -> [MediaItem] {
+        try checkPlaylistScope(whileCurrent)
+        var eligible: [MediaItem] = []
+        for list in try await lists(.playlist) {
+            do {
+                if try await ownedPrivateMusicPlaylistEntries(in: list, acceptsTypedEmpty: true, whileCurrent: whileCurrent) != nil {
+                    eligible.append(list)
+                }
+            } catch MediaServerError.http(let status) where status == 403 || status == 404 {
+                continue
+            }
+        }
+        try checkPlaylistScope(whileCurrent)
+        return eligible
+    }
+
+    @MainActor
+    func playingPlaylistAudio(_ request: PlaybackRequest, whileCurrent: @MainActor () -> Bool) async throws -> MediaItem {
+        guard request.matchesServerSession(server.session), request.isAudio, !request.isAudiobook, !request.isLive,
+              request.localURL == nil else { throw MediaServerError.invalidResponse }
+        return try await readPlayingPlaylistAudio(id: request.itemID, sourceID: request.mediaSourceID ?? request.itemID,
+                                                  whileCurrent: whileCurrent)
+    }
+
+    @MainActor
+    func preparePlayingAudioPlaylistAddition(_ audio: MediaItem, list: MediaItem,
+                                             whileCurrent: @MainActor () -> Bool) async throws -> PlayingAudioPlaylistAddition {
+        guard let entries = try await ownedPrivateMusicPlaylistEntries(in: list, acceptsTypedEmpty: true,
+                                                                       whileCurrent: whileCurrent) else {
+            throw MediaServerError.http(403)
+        }
+        return .init(audio: audio, list: list, priorEntries: entries.map(PlaylistMembership.init))
+    }
+
+    @MainActor
+    func submitPlayingAudioPlaylistAddition(_ addition: PlayingAudioPlaylistAddition,
+                                            whileCurrent: @MainActor () -> Bool,
+                                            willSend: @MainActor () -> Void) async throws {
+        guard let sourceID = addition.audio.preferredMediaSourceID else { throw MediaServerError.invalidResponse }
+        let exact = try await readPlayingPlaylistAudio(id: addition.audio.id, sourceID: sourceID, whileCurrent: whileCurrent)
+        guard exact.albumID == addition.audio.albumID else { throw MediaServerError.invalidResponse }
+        guard try await storedPrivatePlaylistOrder(in: addition.list, whileCurrent: whileCurrent)
+                == addition.priorEntries.map(\.id) else { throw MediaServerError.http(403) }
+        let mutation = try request(.add(kind: .playlist, listID: addition.list.id, itemID: exact.id))
+        try checkPlaylistScope(whileCurrent)
+        willSend()
+        let (bytes, _) = try await sendScopedPlaylistMutation(mutation, whileCurrent: whileCurrent)
+        bytes.task.cancel()
+    }
+
+    @MainActor
+    func verifyPlayingAudioPlaylistAddition(_ addition: PlayingAudioPlaylistAddition,
+                                            whileCurrent: @MainActor () -> Bool) async throws {
+        guard let entries = try await ownedPrivateMusicPlaylistEntries(in: addition.list, whileCurrent: whileCurrent),
+              entries.count == addition.priorEntries.count + 1,
+              entries.dropLast().map(PlaylistMembership.init) == addition.priorEntries,
+              let appended = entries.last, appended.id.caseInsensitiveCompare(addition.audio.id) == .orderedSame else {
+            throw MediaServerError.invalidResponse
+        }
+    }
+
+    @MainActor
+    private func readPlayingPlaylistAudio(id: String, sourceID: String,
+                                          whileCurrent: @MainActor () -> Bool) async throws -> MediaItem {
+        try checkPlaylistScope(whileCurrent)
+        guard server.session.kind == .jellyfin, !id.isEmpty, !sourceID.isEmpty else { throw MediaServerError.invalidResponse }
+        var request = try server.request(for: .detail(id))
+        guard let url = request.url, PlaybackHTTP.sameOrigin(url, server.session.baseURL) else { throw MediaServerError.invalidURL }
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.httpShouldHandleCookies = false
+        let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
+        defer { bytes.task.cancel() }
+        guard response.url == url else { throw MediaServerError.invalidResponse }
+        guard response.statusCode == 200 else { throw MediaServerError.http(response.statusCode) }
+        let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
+                                                         limit: 1_024 * 1_024, oversizedError: MediaServerError.invalidResponse)
+        try checkPlaylistScope(whileCurrent)
+        var audio = try JSONDecoder().decode(MediaItem.self, from: data)
+        guard audio.id.caseInsensitiveCompare(id) == .orderedSame, audio.type == "Audio", audio.mediaType == "Audio",
+              !audio.hasChildren, !audio.isAudiobook, audio.locationType == "FileSystem", audio.albumID?.isEmpty == false,
+              EpisodeQueuePlanner.hasAvailableMedia(audio),
+              let exact = audio.mediaSources?.first(where: { $0.id.caseInsensitiveCompare(sourceID) == .orderedSame }) else {
+            throw MediaServerError.invalidResponse
+        }
+        audio.preferredMediaSourceID = exact.id
+        return audio
     }
     #endif
 
