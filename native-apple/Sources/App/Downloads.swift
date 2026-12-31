@@ -1973,7 +1973,9 @@ struct DownloadsView: View {
     @State private var selection = DownloadCatalog.Selection()
     @State private var filesForConfirmation: [DownloadedMedia] = []
     @State private var askingToDelete = false
+    @State private var hasWideDownloadsViewport = false
     @Environment(\.authorizesAutoDownload) private var authorizesAutoDownload
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var showsSavedShowActions: Bool {
         let idiom = UIDevice.current.userInterfaceIdiom
@@ -2000,83 +2002,86 @@ struct DownloadsView: View {
         let summary = library.storageSummary(for: accountID)
         let rows = catalog.rows(in: filter, search: search, sort: sort, sizesByID: summary.sizesByID)
         let selectedFiles = selection.files(in: rows)
-        List {
-            Section {
-                DownloadStorageRow(summary: summary)
-                NavigationLink {
-                    ActiveDownloadsView(library: library, accountID: accountID)
-                } label: {
-                    Label("Active Downloads", systemImage: "arrow.down.circle")
-                }
-                .badge(transfers.count)
-                .accessibilityIdentifier("downloads.active.open")
+        let showsNavigationPane = hasWideDownloadsViewport && !dynamicTypeSize.isAccessibilitySize
+            && UIDevice.current.userInterfaceIdiom == .pad && session?.kind == .jellyfin && session?.accountID == accountID
+        return HStack(spacing: 0) {
+            if showsNavigationPane {
+                downloadsNavigationPane(filters: filters, filter: filter, summary: summary)
+                    .frame(width: 250)
+                Divider()
             }
-            if let session, !smartSubscriptions.isEmpty {
-                Section("Smart Downloads") {
-                    ForEach(smartSubscriptions) { subscription in
-                        NavigationLink {
-                            SmartDownloadSettings(
-                                library: library, session: session, seriesID: subscription.seriesID, title: subscription.title
-                            )
-                        } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(subscription.title)
-                                if let hold = library.smartStorageHold(seriesID: subscription.seriesID, accountID: accountID) {
-                                    Text(hold.message).font(.footnote).foregroundStyle(.secondary)
-                                } else if let error = library.smartError(seriesID: subscription.seriesID, accountID: accountID) {
-                                    Text(error).font(.footnote).foregroundStyle(.secondary)
+            List {
+                if !showsNavigationPane { downloadsOverview(summary) }
+                if let session, !smartSubscriptions.isEmpty {
+                    Section("Smart Downloads") {
+                        ForEach(smartSubscriptions) { subscription in
+                            NavigationLink {
+                                SmartDownloadSettings(
+                                    library: library, session: session, seriesID: subscription.seriesID, title: subscription.title
+                                )
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(subscription.title)
+                                    if let hold = library.smartStorageHold(seriesID: subscription.seriesID, accountID: accountID) {
+                                        Text(hold.message).font(.footnote).foregroundStyle(.secondary)
+                                    } else if let error = library.smartError(seriesID: subscription.seriesID, accountID: accountID) {
+                                        Text(error).font(.footnote).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .accessibilityIdentifier("downloads.smart.\(subscription.seriesID)")
+                        }
+                    }
+                }
+                if let session, !followedSubscriptions.isEmpty {
+                    AutoDownloadSubscriptionsSection(library: library, session: session, subscriptions: followedSubscriptions)
+                }
+                if !failures.isEmpty {
+                    Section("Failed Downloads") {
+                        ForEach(failures) { item in
+                            HStack {
+                                VStack(alignment: .leading) {
+                                    Text(item.title)
+                                    Text(item.reason).font(.footnote).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Retry", systemImage: "arrow.clockwise") {
+                                    let demo = session == nil ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil
+                                    library.retry(item.id, accountID: accountID, session: session, localSource: demo)
+                                }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .accessibilityIdentifier("downloads.retry.\(item.itemID)")
+                            }
+                            .swipeActions {
+                                Button("Remove", systemImage: "trash", role: .destructive) {
+                                    library.discardFailure(item.id, accountID: accountID)
                                 }
                             }
                         }
-                        .accessibilityIdentifier("downloads.smart.\(subscription.seriesID)")
                     }
                 }
-            }
-            if let session, !followedSubscriptions.isEmpty {
-                AutoDownloadSubscriptionsSection(library: library, session: session, subscriptions: followedSubscriptions)
-            }
-            if !failures.isEmpty {
-                Section("Failed Downloads") {
-                    ForEach(failures) { item in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(item.title)
-                                Text(item.reason).font(.footnote).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("Retry", systemImage: "arrow.clockwise") {
-                                let demo = session == nil ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil
-                                library.retry(item.id, accountID: accountID, session: session, localSource: demo)
-                            }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderless)
-                            .accessibilityIdentifier("downloads.retry.\(item.itemID)")
-                        }
-                        .swipeActions {
-                            Button("Remove", systemImage: "trash", role: .destructive) {
-                                library.discardFailure(item.id, accountID: accountID)
-                            }
-                        }
-                    }
+                ForEach(rows) { row in
+                    completedRow(row, sizesByID: summary.sizesByID)
                 }
-            }
-            ForEach(rows) { row in
-                completedRow(row, sizesByID: summary.sizesByID)
-            }
-            if rows.isEmpty && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !catalog.items.isEmpty {
-                ContentUnavailableView.search(text: search)
+                if rows.isEmpty && !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !catalog.items.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                        .listRowBackground(Color.clear)
+                } else if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && followedSubscriptions.isEmpty && failures.isEmpty {
+                    ContentUnavailableView(
+                        "No Downloads", systemImage: "arrow.down.circle",
+                        description: Text("Download a title to use without an internet connection.")
+                    )
                     .listRowBackground(Color.clear)
-            } else if transfers.isEmpty && catalog.items.isEmpty && smartSubscriptions.isEmpty && followedSubscriptions.isEmpty && failures.isEmpty {
-                ContentUnavailableView(
-                    "No Downloads", systemImage: "arrow.down.circle",
-                    description: Text("Download a title to use without an internet connection.")
-                )
-                .listRowBackground(Color.clear)
-                .accessibilityIdentifier("downloads.empty")
+                    .accessibilityIdentifier("downloads.empty")
+                }
             }
         }
+        .onGeometryChange(for: Bool.self) { $0.size.width >= 800 } action: {
+            hasWideDownloadsViewport = $0
+        }
         .toolbar {
-            if filters.count > 1 {
+            if !showsNavigationPane, filters.count > 1 {
                 Menu {
                     Picker("Media Type", selection: Binding(get: { filter }, set: { selectedFilter = $0 })) {
                         ForEach(filters) { Text($0.rawValue).tag($0) }
@@ -2146,6 +2151,43 @@ struct DownloadsView: View {
                 await library.refreshSmartDownloads(session: session)
                 await library.refreshFollowedEpisodes(session: session) { authorizesAutoDownload(session) }
             }
+        }
+    }
+
+    private func downloadsNavigationPane(filters: [DownloadCatalog.Filter], filter: DownloadCatalog.Filter,
+                                         summary: DownloadLibrary.StorageSummary) -> some View {
+        List {
+            downloadsOverview(summary)
+            if filters.count > 1 {
+                Section("Media Type") {
+                    ForEach(filters) { option in
+                        Button { selectedFilter = option } label: {
+                            Text(LocalizedStringKey(option.rawValue))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                        .listRowBackground(filter == option ? Color.accentColor.opacity(0.16) : Color.clear)
+                        .accessibilityAddTraits(filter == option ? .isSelected : [])
+                        .accessibilityIdentifier("downloads.pane.filter." + option.rawValue.lowercased())
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+        .accessibilityIdentifier("downloads.navigation-pane")
+    }
+
+    private func downloadsOverview(_ summary: DownloadLibrary.StorageSummary) -> some View {
+        Section {
+            DownloadStorageRow(summary: summary)
+            NavigationLink {
+                ActiveDownloadsView(library: library, accountID: accountID)
+            } label: {
+                Label("Active Downloads", systemImage: "arrow.down.circle")
+            }
+            .badge(transfers.count)
+            .accessibilityIdentifier("downloads.active.open")
         }
     }
 

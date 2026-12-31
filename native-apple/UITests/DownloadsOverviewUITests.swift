@@ -1034,6 +1034,124 @@ final class DownloadsOverviewUITests: XCTestCase {
         XCTAssertEqual(result.deletionRequests, 0)
     }
 
+    // Pinned DownloadsHome keeps storage, exact saved media tabs and Active Downloads outside the saved list.
+    @MainActor
+    func testStockJellyfinIPadDownloadsNavigationPreservesOwnedSearchAcrossWidths() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let address = environment["MOONFIN_SAVED_SHOW_URL"], let url = URL(string: address),
+              url.host() == "127.0.0.1", let fixtureKey = environment["MOONFIN_SAVED_SHOW_IPAD_NAVIGATION_KEY"] else {
+            throw XCTSkip("Run the stock Saved Shows fixture with --ipad-navigation.")
+        }
+        let payload = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_EPISODES"])
+        let episodes = try JSONDecoder().decode([String: String].self, from: Data(payload.utf8))
+        let group = try XCTUnwrap(environment["MOONFIN_SAVED_SHOW_GROUP"])
+        let exact = try XCTUnwrap(episodes["secondResume"])
+        let earlier = try XCTUnwrap(episodes["first"])
+        let otherViewer = try XCTUnwrap(episodes["foreign"])
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        device.orientation = .portrait
+        let app = try openStockSavedShows(at: address)
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        struct Receipt: Decodable {
+            let offline: Bool
+            let episodeReads: Int
+            let bookmarkReads: Int
+            let videoReads: Int
+            let artworkReads: Int
+            let deletionRequests: Int
+        }
+        func receipt(_ route: String, method: String = "GET") async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(fixtureKey, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 10), .completed, app.debugDescription, file: file, line: line)
+        }
+
+        let passwordAlert = app.alerts["Save Password?"].firstMatch
+        let postpone = passwordAlert.buttons["Not Now"].firstMatch
+        if postpone.waitForExistence(timeout: 3) {
+            tap(postpone, in: app)
+            XCTAssertTrue(passwordAlert.waitForNonExistence(timeout: 8), app.debugDescription)
+        }
+        tap(app.buttons["arrow.down.circle"].firstMatch, in: app)
+        let downloads = app.navigationBars["Downloads"].firstMatch
+        let pane = app.descendants(matching: .any)["downloads.navigation-pane"].firstMatch
+        let storage = app.descendants(matching: .any)["downloads.storage.summary"].firstMatch
+        let all = app.buttons["downloads.pane.filter.all"].firstMatch
+        let shows = app.buttons["downloads.pane.filter.shows"].firstMatch
+        let episodeFilter = app.buttons["downloads.pane.filter.episodes"].firstMatch
+        let menu = app.buttons["downloads.filter"].firstMatch
+        let series = app.buttons["downloads.series." + group].firstMatch
+        let selected = app.buttons["downloads.item." + exact].firstMatch
+        let first = app.buttons["downloads.item." + earlier].firstMatch
+        let foreign = app.buttons["downloads.item." + otherViewer].firstMatch
+        let active = app.descendants(matching: .any)["downloads.active.open"].firstMatch
+
+        until { app.frame.width < app.frame.height && downloads.exists && !pane.exists && menu.isHittable
+            && storage.exists && series.isHittable && !foreign.exists }
+        let narrow = app.frame
+        print("iPad Downloads narrow viewport \(narrow) native filter \(menu.frame) saved group \(series.frame)")
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > narrow.width && downloads.exists && storage.exists && pane.exists
+            && all.isSelected && series.isHittable }
+        XCTAssertTrue(storage.label.contains("5 items"), storage.debugDescription)
+        XCTAssertLessThan(pane.frame.maxX, series.frame.minX + 1)
+        XCTAssertFalse(menu.exists || foreign.exists)
+        let wide = app.frame
+        print("iPad Downloads wide viewport \(wide) pane \(pane.frame) saved group \(series.frame)")
+        let offline = try await receipt("details-offline", method: "POST")
+        XCTAssertTrue(offline.offline)
+
+        tap(shows, in: app)
+        until { shows.isSelected && series.isHittable && !selected.exists }
+        tap(episodeFilter, in: app)
+        until { episodeFilter.isSelected && selected.isHittable && first.exists && !series.exists && !foreign.exists }
+        tap(app.buttons["downloads.sort"].firstMatch, in: app)
+        tap(app.buttons["Name"].firstMatch, in: app)
+        until { first.frame.midY < selected.frame.midY }
+
+        let field = app.searchFields.firstMatch
+        tap(field, in: app)
+        field.typeText("return")
+        until { selected.exists && !first.exists && !foreign.exists }
+        let submit = app.keyboards.buttons["Search"].firstMatch
+        if submit.exists && submit.isHittable { submit.tap() }
+        tap(active, in: app)
+        let activity = app.navigationBars["Active Downloads"].firstMatch
+        until { activity.exists && app.descendants(matching: .any)["downloads.active.empty"].firstMatch.exists }
+        tap(activity.buttons["BackButton"].firstMatch, in: app)
+        until { downloads.exists && pane.exists && episodeFilter.isSelected && selected.isHittable
+            && field.exists && (field.value as? String) == "return" && !first.exists }
+
+        device.orientation = .portrait
+        until { app.frame.width < wide.width && !pane.exists && storage.exists
+            && selected.isHittable && field.exists && (field.value as? String) == "return" }
+        XCTAssertFalse(series.exists || foreign.exists)
+        let clear = field.buttons["Clear text"].firstMatch
+        if !clear.isHittable { tap(field, in: app) }
+        tap(clear, in: app)
+        until { first.exists && selected.exists && first.frame.midY < selected.frame.midY && !series.exists }
+        let final = try await receipt("details-receipt")
+        XCTAssertTrue(final.offline)
+        XCTAssertEqual(final.episodeReads, final.bookmarkReads)
+        XCTAssertEqual(final.videoReads, 0)
+        XCTAssertEqual(final.artworkReads, 0)
+        XCTAssertEqual(final.deletionRequests, 0)
+    }
+
     @MainActor
     private func openStockSavedShows(at address: String) throws -> XCUIApplication {
         let environment = ProcessInfo.processInfo.environment

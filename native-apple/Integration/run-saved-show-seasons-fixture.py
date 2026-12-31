@@ -29,6 +29,7 @@ SCREEN = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowSelect
 DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeDetailsAndResumeStayLocal"
 IPAD_DETAILS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockJellyfinIPadSavedEpisodeDetailsReturnsToTheSameSeason"
 IPAD_ACTIONS = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockJellyfinIPadSavedShowActionsPlayAndRemoveOnlyTheOwnedSeason"
+IPAD_NAVIGATION = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockJellyfinIPadDownloadsNavigationPreservesOwnedSearchAcrossWidths"
 DELETE_SEASON = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockDeletesOnlyTheConfirmedOwnedSavedSeason"
 EPISODE_QUEUE = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedEpisodeQueuesOnlyTheOwnedDownloadedSeason"
 NEXT_UNWATCHED = "MoonfinNativeUITests/DownloadsOverviewUITests/testStockSavedShowPlaysNextUnwatchedThenFallsBackToFirstBookmark"
@@ -415,6 +416,7 @@ def main():
     variants.add_argument("--details", action="store_true", help="Verify local episode Details with the stock backend gated")
     variants.add_argument("--ipad-details", action="store_true", help="Verify iPad local episode Details and exact Season return")
     variants.add_argument("--ipad-actions", action="store_true", help="Verify iPad local Play Next and exact Season deletion")
+    variants.add_argument("--ipad-navigation", action="store_true", help="Verify the adaptive owned iPad Downloads navigation pane.")
     variants.add_argument("--delete-season", action="store_true", help="Verify deletion of the exact owned local season")
     variants.add_argument("--episode-queue", action="store_true", help="Verify playback and continuation from the exact owned local season")
     variants.add_argument("--next-unwatched", action="store_true", help="Verify the exact saved show shortcut and bookmark fallback")
@@ -428,7 +430,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="moonfin-saved-show-stock-") as work:
         root = Path(work)
         compare_playback = options.episode_queue or options.next_unwatched or options.ipad_actions
-        local_details = options.details or options.ipad_details
+        local_details = options.details or options.ipad_details or options.ipad_navigation
         deletes_season = options.delete_season or options.ipad_actions
         make_media(root, details=local_details or compare_playback or options.ask_watched,
                    delete_season=deletes_season or options.ask_watched or options.timed_watched)
@@ -491,7 +493,7 @@ def main():
             offline = local_details or deletes_season or compare_playback or options.ask_watched
             cancel_check = check_cancel if deletes_season else None
             watched_items = ([*series.values(), *episode_ids.values()]
-                             if compare_playback or options.ipad_details or options.ask_watched else [episode_ids["secondResume"]])
+                             if compare_playback or options.ipad_details or options.ipad_navigation or options.ask_watched else [episode_ids["secondResume"]])
             timed = {"device": options.device, "ids": episode_ids} if options.timed_watched else None
             provider = (blocked_details_provider(address, owner_id, watched_items, cancel_check=cancel_check, timed=timed)
                         if offline or timed else nullcontext((address, "")))
@@ -502,6 +504,10 @@ def main():
                 if options.ipad_details:
                     shared["MOONFIN_SAVED_SHOW_IPAD_DETAILS_KEY"] = fixture_key
                     print(f"Owned iPad Details fixture container {container}, stock port {urlsplit(address).port}, "
+                          f"relay port {urlsplit(endpoint).port}.", flush=True)
+                if options.ipad_navigation:
+                    shared["MOONFIN_SAVED_SHOW_IPAD_NAVIGATION_KEY"] = fixture_key
+                    print(f"Owned iPad Downloads navigation fixture container {container}, stock port {urlsplit(address).port}, "
                           f"relay port {urlsplit(endpoint).port}.", flush=True)
                 if deletes_season:
                     seed["MOONFIN_SAVED_SHOW_DELETION_KEY"] = fixture_key
@@ -531,7 +537,7 @@ def main():
                         else EPISODE_QUEUE if options.episode_queue
                         else DELETE_SEASON if options.delete_season
                         else IPAD_ACTIONS if options.ipad_actions else IPAD_DETAILS if options.ipad_details
-                        else DETAILS if options.details else SCREEN)
+                        else IPAD_NAVIGATION if options.ipad_navigation else DETAILS if options.details else SCREEN)
                 try:
                     run("xcodebuild", "test-without-building", "-xctestrun", str(options.xctestrun.resolve()),
                         "-destination", f"id={options.device}", "-parallel-testing-enabled", "NO",
@@ -542,6 +548,20 @@ def main():
                         with urlopen(request, timeout=10) as result:
                             print(json.dumps(json.load(result), sort_keys=True), flush=True)
                     raise
+                if options.ipad_navigation:
+                    verify_played_originals(options.device, endpoint, owner_id, foreign_id, episode_ids,
+                                            root / "media", {"secondResume": (240_000_000,)})
+                    request = Request(endpoint + "/fixture/details-receipt", headers={"X-Moonfin-Fixture-Key": fixture_key})
+                    with urlopen(request, timeout=10) as result:
+                        observed = json.load(result)
+                    assert observed["offline"] and observed["episodeReads"] == observed["bookmarkReads"]
+                    assert observed["videoReads"] == observed["artworkReads"] == observed["deletionRequests"] == 0
+                    receipt = dict(version=version, stockOriginalsAndBookmarksUnchanged=True,
+                                   fixtureContainer=container, fixtureStockPort=urlsplit(address).port,
+                                   fixtureRelayPort=urlsplit(endpoint).port, **observed)
+                    if options.receipt:
+                        options.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
+                    print("Owned and peer stock Originals and their exact bookmarks stayed unchanged.", flush=True)
                 if options.timed_watched:
                     receipt = verify_timed_stock(options.device, endpoint, fixture_key, owner_id, foreign_id, episode_ids,
                                                  before, watched, version)
