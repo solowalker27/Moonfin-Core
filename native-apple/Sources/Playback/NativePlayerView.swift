@@ -112,6 +112,7 @@ struct NativePlayerView: View {
     @FocusState private var playerKeyboardFocused: Bool
     @State private var keyboardFocusRequest = UUID()
     @Environment(\.scenePhase) private var playbackScenePhase
+    @State private var liveOnNow: PlaybackInformationView.LiveScope.Snapshot?
     @State private var actionChrome = PlaybackChromeVisibility()
     @State private var controlsLock = PlaybackControlsLock()
     @State private var landscapeLock = PlaybackLandscapeLock()
@@ -1323,7 +1324,7 @@ struct NativePlayerView: View {
                 trailingActions.frame(maxWidth: .infinity, alignment: .topTrailing)
             }
 
-            Group {
+            let playerActions = Group {
                 #if os(iOS)
                 if controlsLock.isLocked {
                     EmptyView()
@@ -1350,6 +1351,28 @@ struct NativePlayerView: View {
                 } else {
                     separateActions
                 }
+                #endif
+            }
+            Group {
+                #if os(iOS)
+                if usesLiveActionLayout, playbackScenePhase == .active, let scope = livePlaybackInformationScope {
+                    VStack(alignment: .leading, spacing: 8) {
+                        playerActions
+                        if showsPlayerActions, !showsSubtitleAdjustmentPanel,
+                           let liveOnNow, liveOnNow.scope == scope.identity, scope.authorized() {
+                            IPhoneLiveTVOnNowHeader(channel: liveOnNow.channel, programme: liveOnNow.programme)
+                        }
+                    }
+                    .task(id: scope.identity) {
+                        guard !Task.isCancelled else { return }
+                        liveOnNow = nil
+                        await scope.observe { liveOnNow = $0 }
+                    }
+                } else {
+                    playerActions
+                }
+                #else
+                playerActions
                 #endif
             }
             .padding()

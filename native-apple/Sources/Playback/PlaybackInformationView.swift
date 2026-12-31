@@ -11,20 +11,60 @@ struct PlaybackInformationView: View {
             let itemID: ObjectIdentifier
         }
 
+        struct Snapshot {
+            let scope: Identity
+            let channel: String
+            var program: LiveTVProgram?
+
+            var programme: String? {
+                guard let program, program.isAiring(at: .now) else { return nil }
+                return LiveScope.nonempty(program.name)
+            }
+        }
+
         let identity: Identity
         let authorized: () -> Bool
-    }
 
-    private struct LiveDetails {
-        let scope: LiveScope.Identity
-        let channel: String
-        var program: LiveTVProgram?
+        @MainActor
+        func observe(_ publish: (Snapshot?) -> Void) async {
+            let client = LiveTVClient(session: identity.viewer)
+            var current: Snapshot?
+            do {
+                while !Task.isCancelled, authorized() {
+                    if let program = current?.program, !program.isAiring(at: .now) {
+                        current?.program = nil
+                        publish(current)
+                    }
+                    let matching = try await client.channels(cachePolicy: .reloadIgnoringLocalCacheData, includeUserData: false)
+                        .filter { $0.id == identity.channelID }
+                    try Task.checkCancellation()
+                    guard authorized() else { return }
+                    guard matching.count == 1, let channel = matching.first, let name = Self.nonempty(channel.name) else {
+                        publish(nil)
+                        return
+                    }
+                    let schedule = LiveTVOnNowSchedule(programs: channel.currentProgram.map { [$0] } ?? [],
+                                                       channelID: channel.id, at: .now)
+                    let nameAndNumber = [Self.nonempty(channel.channelNumber), name].compactMap { $0 }.joined(separator: " ")
+                    current = Snapshot(scope: identity, channel: nameAndNumber, program: schedule.current)
+                    publish(current)
+                    try await Task.sleep(for: .seconds(max(1, schedule.refreshDate.timeIntervalSinceNow)))
+                }
+            } catch {
+                if !Task.isCancelled, authorized() { publish(nil) }
+            }
+        }
+
+        private static func nonempty(_ value: String?) -> String? {
+            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+            return value
+        }
     }
 
     var liveScope: LiveScope? = nil
-    @State private var liveDetails: LiveDetails? = nil
+    @State private var liveDetails: LiveScope.Snapshot? = nil
 
-    private var currentLiveDetails: LiveDetails? {
+    private var currentLiveDetails: LiveScope.Snapshot? {
         guard let liveScope, liveScope.authorized(), liveDetails?.scope == liveScope.identity else { return nil }
         return liveDetails
     }
@@ -69,7 +109,7 @@ struct PlaybackInformationView: View {
         Section("Playback") {
             let live = currentLiveDetails
             row("Channel", live?.channel, id: "channel")
-            row(LocalizedStringKey("Program"), live?.program.flatMap { $0.isAiring(at: .now) ? nonempty($0.name) : nil }, id: "program")
+            row(LocalizedStringKey("Program"), live?.programme, id: "program")
             row("Method", information.displayedMethod(for: session.request.serverKind), id: "method")
             row("Container", information.container, id: "container")
             row("Source Bitrate", bitrate(information.bitRate), id: "sourceBitrate")
@@ -126,36 +166,7 @@ struct PlaybackInformationView: View {
     private func loadLiveDetails() async {
         guard !Task.isCancelled else { return }
         liveDetails = nil
-        guard let liveScope, liveScope.authorized() else { return }
-        let identity = liveScope.identity
-        let client = LiveTVClient(session: identity.viewer)
-        do {
-            while !Task.isCancelled, liveScope.authorized() {
-                if let program = liveDetails?.program, !program.isAiring(at: .now) {
-                    liveDetails?.program = nil
-                }
-                let matching = try await client.channels(cachePolicy: .reloadIgnoringLocalCacheData, includeUserData: false)
-                    .filter { $0.id == identity.channelID }
-                try Task.checkCancellation()
-                guard liveScope.authorized() else { return }
-                guard matching.count == 1, let selected = matching.first, let name = nonempty(selected.name) else {
-                    liveDetails = nil
-                    return
-                }
-                let schedule = LiveTVOnNowSchedule(programs: selected.currentProgram.map { [$0] } ?? [],
-                                                   channelID: selected.id, at: .now)
-                let title = [nonempty(selected.channelNumber), name].compactMap { $0 }.joined(separator: " ")
-                liveDetails = LiveDetails(scope: identity, channel: title, program: schedule.current)
-                try await Task.sleep(for: .seconds(max(1, schedule.refreshDate.timeIntervalSinceNow)))
-            }
-        } catch {
-            if !Task.isCancelled, liveScope.authorized() { liveDetails = nil }
-        }
-    }
-
-    private func nonempty(_ value: String?) -> String? {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
-        return value
+        await liveScope?.observe { liveDetails = $0 }
     }
 
     private func deliveredOutput(_ information: PlaybackInformation) -> some View {
@@ -270,3 +281,31 @@ struct PlaybackInformationView: View {
         return "\(number) \(useMegabits ? "Mbps" : "kbps")"
     }
 }
+
+#if os(iOS)
+struct IPhoneLiveTVOnNowHeader: View {
+    let channel: String
+    let programme: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: channel)
+                .font(.headline)
+                .lineLimit(1)
+                .accessibilityIdentifier("playback.liveOnNow.channel")
+            if let programme {
+                Text(verbatim: programme)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .accessibilityIdentifier("playback.liveOnNow.programme")
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .glassEffect(.regular, in: .rect(cornerRadius: 16))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .allowsHitTesting(false)
+    }
+}
+#endif

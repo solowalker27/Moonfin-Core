@@ -49,6 +49,8 @@ IPHONE_RECOVERY_TESTS = {
 }
 IPHONE_PORTRAIT_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
                         "testStockJellyfinIPhoneLivePortraitControlsStayReachable")
+IPHONE_ON_NOW_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
+                      "testStockJellyfinIPhoneLiveOnNowTracksProgrammeRolloverAndRetune")
 TV_INFO_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                 "testSiriRemoteOpensStockJellyfinLivePlaybackInformationWithoutRetuning")
 TV_INFO_RETUNE_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
@@ -63,6 +65,8 @@ SECOND_INFO_NUMBER = "18.5"
 SECOND_INFO_PROGRAM = "Harbor Weather"
 EMPTY_INFO_NAME = "Empty DVR Channel"
 FUTURE_INFO_PROGRAM = "Midnight Broadcast"
+ROLLOVER_PROGRAM = "Evening Harbor Review"
+LATE_PROGRAM = "Night Current Bulletin"
 TV_QUALITY_TEST = ("MoonfinNativeTVUITests/LiveTVChannelPickerUITests/"
                    "testSiriRemoteChangesStockJellyfinLiveQualityWithoutLosingTheChannel")
 IPHONE_QUALITY_TEST = ("MoonfinNativeUITests/LiveTVChannelPickerUITests/"
@@ -91,6 +95,25 @@ def prepare_live_context_media(media):
                                 stop=(start + timedelta(minutes=14)).strftime("%Y%m%d%H%M%S %z"))
         ET.SubElement(airing, "title").text = title
     guide.write(guide_file, encoding="utf-8", xml_declaration=True)
+
+
+def prepare_on_now_schedule(media):
+    guide_file = media / "guide.xml"
+    guide = ET.parse(guide_file)
+    now = datetime.now(timezone.utc)
+    first_end = (now + timedelta(seconds=100)).replace(microsecond=0)
+    second_end = first_end + timedelta(seconds=35)
+    airing, = [row for row in guide.getroot().iter("programme") if row.get("channel") == "fixture"]
+    airing.set("stop", first_end.strftime("%Y%m%d%H%M%S %z"))
+    for title, start, stop in ((ROLLOVER_PROGRAM, first_end, second_end),
+                               (LATE_PROGRAM, second_end, now + timedelta(minutes=10))):
+        row = ET.SubElement(guide.getroot(), "programme", channel="fixture",
+                            start=start.strftime("%Y%m%d%H%M%S %z"),
+                            stop=stop.strftime("%Y%m%d%H%M%S %z"))
+        ET.SubElement(row, "title").text = title
+    guide.write(guide_file, encoding="utf-8", xml_declaration=True)
+    return {"rolloverAt": int(first_end.timestamp()), "lateAt": int(second_end.timestamp()),
+            "rolloverProgramme": ROLLOVER_PROGRAM, "lateProgramme": LATE_PROGRAM}
 
 
 def context_lineup_request(path, query):
@@ -497,6 +520,7 @@ class LiveInfoContextRelay(RewindRelay):
                 self.server.receipt["heldContextReads"] += 1
             elif refuses_request:
                 self.server.refuse_context = False
+        self.held_context_request = holds_request
         if holds_request:
             return None if self.server.context_release.wait(55) else 504
         if not refuses_request:
@@ -509,6 +533,23 @@ class LiveInfoContextRelay(RewindRelay):
             status = response.status
         self.observe_response(path, query, body, status)
         return status
+
+
+class OnNowContextRelay(LiveInfoContextRelay):
+    def reply(self, status, body=b"", content_type="application/json", headers=None):
+        route = urlsplit(self.path)
+        query = {name.lower(): values[0] for name, values in parse_qs(route.query).items()}
+        if status == 200 and self.command == "GET" and context_lineup_request(route.path, query):
+            channels = {row["Id"]: row for row in json.loads(body)["Items"]}
+            current = channels.get(self.server.on_now_first, {}).get("CurrentProgram") or {}
+            gap = channels.get(self.server.on_now_gap, {}).get("CurrentProgram") or {}
+            with self.server.lock:
+                self.server.receipt["onNowLineups"].append({
+                    "current": current.get("Name"), "currentID": current.get("Id"),
+                    "currentChannel": current.get("ChannelId"), "gap": gap.get("Name"),
+                    "held": getattr(self, "held_context_request", False),
+                })
+        return super().reply(status, body, content_type, headers)
 
 
 def measured_media(path):
@@ -551,10 +592,13 @@ def main():
                           help="Verify native live quality with a stock manifest and controlled request outcomes.")
     scenario.add_argument("--live-recovery", choices=("transient", "retry", "retry-after-retune", "auto-retune"),
                           help="Verify playback through a scoped stock Jellyfin live interruption.")
+    scenario.add_argument("--iphone-on-now", action="store_true",
+                          help="Verify the auto-hiding On Now header, real programme rollover and scoped retune.")
     scenario.add_argument("--portrait-controls", action="store_true",
                           help="Verify iPhone Live TV accessory layout once the stock rewind buffer grows.")
     options = parser.parse_args()
-    info_context = options.playback_info or options.live_info_retune
+    info_context = options.playback_info or options.live_info_retune or options.iphone_on_now
+    retune_fixture = options.live_info_retune or options.iphone_on_now
     iphone_recovery = options.iphone and options.live_recovery is not None
     iphone_quality = options.iphone and options.live_quality is not None
     guided_fixture = info_context or iphone_recovery or options.portrait_controls or iphone_quality
@@ -562,11 +606,14 @@ def main():
     automatic_retune = options.live_recovery == "auto-retune"
     if automatic_retune and not options.iphone:
         parser.error("Automatic recovery verification requires --iphone.")
-    fixture_label = ["--label", "org.moonfin.fixture=iphone-live-auto-retune"] if automatic_retune else []
+    fixture_label = ["--label", "org.moonfin.fixture=iphone-live-auto-retune"] if automatic_retune else (
+        ["--label", "org.moonfin.fixture=iphone-live-on-now"] if options.iphone_on_now else [])
+    if options.iphone_on_now and (not options.iphone or not options.xctestrun):
+        parser.error("--iphone-on-now requires --iphone and a signed --xctestrun before the real schedule begins.")
     if options.portrait_controls and not options.iphone:
         parser.error("--portrait-controls requires --iphone.")
-    if options.iphone and not (options.live_info_retune or iphone_recovery or options.portrait_controls or iphone_quality):
-        parser.error("--iphone requires --live-info-retune, --live-recovery, --portrait-controls, or --live-quality.")
+    if options.iphone and not (retune_fixture or iphone_recovery or options.portrait_controls or iphone_quality):
+        parser.error("--iphone requires a Live TV verification scenario.")
     if options.playback_info and not options.appletv:
         parser.error("--playback-info requires --appletv.")
     if options.live_quality and not (options.appletv or options.iphone):
@@ -589,7 +636,7 @@ def main():
             playlist = root / "media/tuner.m3u"
             playlist.write_text(playlist.read_text().replace('tvg-id="fixture"', f'tvg-id="fixture" tvg-chno="{LIVE_INFO_CHANNEL_NUMBER}"'))
         tuner_source = FIXTURE["TUNER"]
-        if options.live_info_retune or recovery_retune:
+        if retune_fixture or recovery_retune:
             prepare_live_context_media(root / "media")
             tuner_source = tuner_source.replace('self.path != "/channel.ts"', 'self.path not in {"/channel.ts", "/weather.ts", "/empty.ts"}')
         if options.live_quality:
@@ -610,10 +657,14 @@ def main():
                           "--mount", f"type=bind,source={root / 'cache'},target=/cache",
                           "ghcr.io/jellyfin/jellyfin:12.4")
         cleanup.callback(docker, "stop", jellyfin)
+        if own := os.environ.get("MOONFIN_TEST_STOCK_RESOURCES"):
+            with Path(own).open("a") as output:
+                output.write(json.dumps({"network": network, "tuner": tuner, "jellyfin": jellyfin, "root": str(root)}) + "\n")
         address = "http://" + docker("port", jellyfin, "8096/tcp")
         administrator = DVR["Jellyfin"](address)
         DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
         print("Stock Jellyfin " + administrator.request("/System/Info/Public")["Version"], flush=True)
+        schedule = prepare_on_now_schedule(root / "media") if options.iphone_on_now else None
         if guided_fixture:
             FIXTURE["configure_guide"](administrator)
         else:
@@ -621,7 +672,7 @@ def main():
                 "Type": "m3u", "Url": "/media/tuner.m3u", "FriendlyName": "Synthetic tuner", "TunerCount": 1,
             })
         viewer, user, password, _ = FIXTURE["authorize_viewer"](administrator, address, can_manage=options.playback_info)
-        if options.live_info_retune or options.live_recovery or options.portrait_controls or iphone_quality:
+        if retune_fixture or options.live_recovery or options.portrait_controls or iphone_quality:
             policy = viewer.request("/Users/Me")["Policy"]
             if policy.get("IsAdministrator") or policy.get("EnableLiveTvManagement"):
                 raise RuntimeError("The fixture requires an ordinary playback viewer without recording management.")
@@ -652,7 +703,7 @@ def main():
             channel = FIXTURE["wait_for"](live_context, "Stock Jellyfin did not expose the authored number and exact on-now airing.")
             print(json.dumps({"context": {"channel": channel["Id"], "number": channel["ChannelNumber"],
                                            "name": channel["Name"], "program": channel["CurrentProgram"]["Name"]}}), flush=True)
-            if options.live_info_retune:
+            if retune_fixture:
                 def retune_lineup():
                     rows = {row["Name"]: row for row in viewer.request("/LiveTv/Channels?" + lineup_query)["Items"]}
                     weather, empty = rows.get(SECOND_INFO_NAME), rows.get(EMPTY_INFO_NAME)
@@ -672,6 +723,28 @@ def main():
 
                 retune_context = FIXTURE["wait_for"](retune_lineup, "Stock Jellyfin did not expose the retune and future-only fixtures.")
                 print(json.dumps({"retuneContext": retune_context}), flush=True)
+        if schedule:
+            def stock_epoch(text):
+                normalized = re.sub(r"(\.\d{6})\d+(?=Z|[+-])", r"\1", text).replace("Z", "+00:00")
+                return int(datetime.fromisoformat(normalized).timestamp())
+
+            def stock_schedule():
+                response = viewer.request("/LiveTv/Programs?" + urlencode({"UserId": user, "ChannelIds": channel["Id"]}))
+                programmes = {row["Name"]: row for row in response["Items"] if row.get("ChannelId") == channel["Id"]}
+                fields = ((FIXTURE["TITLE"], "EndDate", schedule["rolloverAt"]),
+                          (ROLLOVER_PROGRAM, "StartDate", schedule["rolloverAt"]),
+                          (ROLLOVER_PROGRAM, "EndDate", schedule["lateAt"]),
+                          (LATE_PROGRAM, "StartDate", schedule["lateAt"]))
+                if all(name in programmes and date in programmes[name] for name, date, _ in fields):
+                    return programmes if all(
+                        stock_epoch(programmes[name][date]) == expected
+                        for name, date, expected in fields) else None
+                return None
+            programmes = FIXTURE["wait_for"](stock_schedule, "Stock did not index the exact adjacent On Now airings.")
+            schedule.update(firstID=programmes[FIXTURE["TITLE"]]["Id"], rolloverID=programmes[ROLLOVER_PROGRAM]["Id"],
+                            lateID=programmes[LATE_PROGRAM]["Id"])
+            assert len({schedule["firstID"], schedule["rolloverID"], schedule["lateID"]}) == 3
+            print(json.dumps({"onNowSchedule": schedule}), flush=True)
         native = DVR["Jellyfin"](address)
         device = "Apple TV" if options.appletv else "iPhone Simulator"
         identity = "moonfin-stock-rewind-tv" if options.appletv else "moonfin-stock-rewind-iphone"
@@ -685,6 +758,8 @@ def main():
             tests = [IPHONE_PORTRAIT_TEST]
         elif iphone_recovery:
             tests = [IPHONE_RECOVERY_TESTS[options.live_recovery]]
+        elif options.iphone_on_now:
+            tests = [IPHONE_ON_NOW_TEST]
         elif options.iphone:
             tests = [IPHONE_INFO_TEST]
         elif info_context:
@@ -697,7 +772,8 @@ def main():
             tests = [TV_SEED, TV_TEST] if options.appletv else [TEST]
         relay = None
         if options.appletv or options.iphone:
-            handler = (LiveInfoContextRelay if options.live_info_retune else QualityRelay if options.live_quality
+            handler = (OnNowContextRelay if options.iphone_on_now else LiveInfoContextRelay if options.live_info_retune
+                       else QualityRelay if options.live_quality
                        else AutomaticRetuneRelay if automatic_retune
                        else RecoveryRelay if options.live_recovery else RewindRelay)
             relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
@@ -725,11 +801,15 @@ def main():
                 relay.retirement_outcome = None
                 relay.retirement_gates = {}
                 relay.retirement_observed = set()
-            if options.live_info_retune:
+            if retune_fixture:
                 relay.refuse_context = False
                 relay.hold_context = False
                 relay.context_release = Event()
                 relay.receipt["heldContextReads"] = 0
+            if schedule:
+                relay.on_now_first = channel["Id"]
+                relay.on_now_gap = retune_context["empty"]
+                relay.receipt.update(onNowLineups=[], onNowSchedule=schedule, onNowRetune=retune_context)
             if options.live_quality:
                 relay.quality = options.live_quality
                 relay.channel_id = channel["Id"]
@@ -739,6 +819,8 @@ def main():
             thread = Thread(target=relay.serve_forever, daemon=True)
             thread.start()
             cleanup.callback(stop_relay, relay, thread)
+            if retune_fixture:
+                cleanup.callback(relay.context_release.set)
             address = f"http://127.0.0.1:{relay.server_port}"
         environment = dict(os.environ, **{
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_REWIND_URL": address,
@@ -749,6 +831,7 @@ def main():
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_PROGRAM": FIXTURE["TITLE"] if info_context else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_CHANNEL": f"{channel['ChannelNumber']} {channel['Name']}" if guided_fixture else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_INFO_RETUNE": json.dumps(retune_context) if retune_context else "",
+            "TEST_RUNNER_MOONFIN_STOCK_LIVE_ON_NOW": json.dumps(schedule) if schedule else "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_QUALITY": options.live_quality or "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_RECOVERY": options.live_recovery or "",
             "TEST_RUNNER_MOONFIN_STOCK_LIVE_PORTRAIT": "1" if options.portrait_controls else "",
@@ -778,7 +861,7 @@ def main():
                 raise RuntimeError("Stock Jellyfin did not render the changed quality with a video encoder.")
             if relay and (not options.live_quality or iphone_quality or options.live_quality.startswith("stop-")):
                 expected_tunes = (4 if automatic_retune else 3 if options.live_info_retune or recovery_retune
-                                  else 2 if options.live_recovery == "retry" else 1)
+                                  else 2 if options.iphone_on_now or options.live_recovery == "retry" else 1)
                 if docker("logs", tuner).splitlines().count("Opened tuner channel") != expected_tunes:
                     raise RuntimeError(f"Expected exactly {expected_tunes} stock tuner opens.")
         finally:
@@ -793,7 +876,8 @@ def main():
                     receipt = {**json.loads(snapshot), "tunerOpens": tuner_opens}
                     options.receipt.write_text(json.dumps(receipt, indent=2) + "\n")
                 print(json.dumps({"tunerOpens": tuner_opens}), flush=True)
-    feature = ("live Playback Info" if info_context else "live Quality" if options.live_quality
+    feature = ("iPhone On Now" if options.iphone_on_now else "live Playback Info" if info_context
+               else "live Quality" if options.live_quality
                else "live recovery" if options.live_recovery else "portrait controls" if options.portrait_controls else "rewind")
     print(f"Stock Jellyfin {feature} test result: {result}")
 

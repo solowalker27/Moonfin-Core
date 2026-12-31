@@ -1092,6 +1092,283 @@ final class LiveTVChannelPickerUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockJellyfinIPhoneLiveOnNowTracksProgrammeRolloverAndRetune() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_STOCK_LIVE_REWIND_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let firstItem = environment["MOONFIN_STOCK_LIVE_REWIND_ITEM"], let key = environment["MOONFIN_STOCK_LIVE_REWIND_KEY"],
+              let firstLabel = environment["MOONFIN_STOCK_LIVE_INFO_CHANNEL"],
+              let firstProgramme = environment["MOONFIN_STOCK_LIVE_INFO_PROGRAM"],
+              let password = environment["MOONFIN_STOCK_LIVE_INFO_PASSWORD"],
+              let retuneData = environment["MOONFIN_STOCK_LIVE_INFO_RETUNE"],
+              let scheduleData = environment["MOONFIN_STOCK_LIVE_ON_NOW"], !scheduleData.isEmpty else {
+            throw XCTSkip("Run the disposable stock iPhone Live TV On Now fixture.")
+        }
+        continueAfterFailure = false
+        executionTimeAllowance = 300
+
+        struct Retune: Decodable {
+            let empty: String
+            let emptyLabel: String
+            let viewer: String
+        }
+        struct Schedule: Decodable {
+            let firstID: String
+            let rolloverID: String
+            let lateID: String
+            let rolloverAt: TimeInterval
+            let rolloverProgramme: String
+            let lateProgramme: String
+        }
+        struct Report: Decodable {
+            let phase: String
+            let status: Int
+            let item: String?
+            let session: String?
+            let source: String?
+            let tuner: String?
+            let ticks: Int64?
+            let paused: Bool?
+            let authorized: Bool
+        }
+        struct Receipt: Decodable {
+            struct Read: Decodable {
+                let viewer: String?
+                let status: Int
+                let authorized: Bool
+            }
+            struct Lineup: Decodable {
+                let current: String?
+                let currentID: String?
+                let currentChannel: String?
+                let gap: String?
+                let held: Bool
+            }
+            let events: [Report]
+            let onNowLineups: [Lineup]
+            let contextReads: [Read]
+            let heldContextReads: Int
+            let recordingWrites: Int
+        }
+
+        let retune = try JSONDecoder().decode(Retune.self, from: Data(retuneData.utf8))
+        let schedule = try JSONDecoder().decode(Schedule.self, from: Data(scheduleData.utf8))
+        func request(_ route: String, method: String = "GET") -> URLRequest {
+            var request = URLRequest(url: url.appending(path: "fixture/" + route))
+            request.httpMethod = method
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            return request
+        }
+        func receipt() async throws -> Receipt {
+            let (data, response) = try await URLSession.shared.data(for: request("state"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+        func control(_ route: String) async throws {
+            let (_, response) = try await URLSession.shared.data(for: request(route, method: "POST"))
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 204)
+        }
+        func until(_ message: String, timeout: Duration = .seconds(20), _ predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + timeout
+            var latest = try await receipt()
+            while !predicate(latest) && ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(200))
+                latest = try await receipt()
+            }
+            XCTAssertTrue(predicate(latest), message)
+            return latest
+        }
+
+        XCUIDevice.shared.orientation = .portrait
+        let app = launchHome(provider: "Jellyfin", address: address, username: "dvr-viewer", password: password)
+        defer { app.terminate() }
+        let window = app.windows.firstMatch
+        let libraries = app.navigationBars["Libraries"]
+        let tab = app.tabBars.buttons["Libraries"].firstMatch
+        XCTAssertTrue(tab.waitForExistence(timeout: 8), app.debugDescription)
+        for _ in 0..<4 where !libraries.exists {
+            let frame = tab.frame
+            window.coordinate(withNormalizedOffset: .zero).withOffset(
+                CGVector(dx: frame.midX - window.frame.minX, dy: frame.midY - window.frame.minY)
+            ).tap()
+            if libraries.waitForExistence(timeout: 2) { break }
+        }
+        XCTAssertTrue(libraries.exists, app.debugDescription)
+        tap(libraries.buttons["Live TV"])
+        let number = try XCTUnwrap(firstLabel.split(separator: " ").first)
+        let channel = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@",
+                                                       String(number), "DVR Channel")).firstMatch
+        tap(channel)
+        tap(app.buttons["Watch Live"])
+
+        let original = try await until("The exact Live TV channel must open once.") {
+            $0.events.contains { $0.phase == "start" && $0.item == firstItem && $0.authorized && $0.status == 204 }
+        }
+        let first = try XCTUnwrap(original.events.first { $0.phase == "start" })
+        XCTAssertLessThan(Date().timeIntervalSince1970, schedule.rolloverAt)
+        let headerChannel = app.staticTexts["playback.liveOnNow.channel"]
+        let headerProgramme = app.staticTexts["playback.liveOnNow.programme"]
+        let info = app.buttons["playback.information.open"]
+        let guide = app.buttons["playback.liveGuide"]
+        let channels = app.buttons["playback.liveChannels"]
+        let close = app.buttons["playback-close"]
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.53, dy: 0.41))
+
+        func assertHeader(channel name: String, programme: String?) {
+            let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                headerChannel.exists && headerChannel.label == name &&
+                    (programme.map { headerProgramme.exists && headerProgramme.label == $0 } ?? !headerProgramme.exists)
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed, app.debugDescription)
+            XCTAssertFalse(app.navigationBars["Playback Info"].exists)
+            XCTAssertFalse(app.buttons["playback.guide.preview"].exists)
+        }
+
+        func visibleLiveControls() -> Bool {
+            let frames = [guide.frame, close.frame]
+            let bounds = app.frame
+            guard frames.allSatisfy({ !$0.isEmpty && bounds.contains($0) }),
+                  let pixels = app.screenshot().image.cgImage else { return false }
+            return frames.allSatisfy { app.showsPlaybackControl(in: $0, screenshot: pixels, appBounds: bounds) }
+        }
+
+        func waitForVisibleLiveControls() {
+            let shown = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                visibleLiveControls()
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [shown], timeout: 4), .completed,
+                           "One picture tap must reveal the actual live controls with the On Now header.")
+        }
+
+        func revealHeader() {
+            if !visibleLiveControls() { picture.tap() }
+            waitForVisibleLiveControls()
+        }
+
+        _ = try await until("The installed player must request the exact original on-now lineup.", timeout: .seconds(14)) {
+            $0.onNowLineups.contains { $0.currentID == schedule.firstID && $0.currentChannel == firstItem }
+        }
+        revealHeader()
+        assertHeader(channel: firstLabel, programme: firstProgramme)
+        let visibleControls = [info, guide, channels, close]
+        for control in visibleControls {
+            XCTAssertTrue(control.exists && control.isHittable, app.debugDescription)
+            XCTAssertGreaterThanOrEqual(control.frame.width, 43.5)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 43.5)
+            XCTAssertFalse(control.frame.intersects(headerChannel.frame))
+            XCTAssertFalse(control.frame.intersects(headerProgramme.frame))
+        }
+        XCTAssertTrue(app.showsPlaybackControl(in: headerChannel.frame))
+        let initial = XCTAttachment(screenshot: app.screenshot())
+        initial.name = "Exact on-now programme beside the visible iPhone Live TV actions"
+        initial.lifetime = .keepAlways
+        add(initial)
+
+        let idleControlFrames = [guide.frame, close.frame]
+        let viewport = app.frame
+        let idle = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard !headerChannel.exists, !headerProgramme.exists, !app.buttons["Pause"].firstMatch.exists,
+                  let pixels = app.screenshot().image.cgImage else { return false }
+            return idleControlFrames.allSatisfy { !app.showsPlaybackControl(in: $0, screenshot: pixels, appBounds: viewport) }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [idle], timeout: 14), .completed, app.debugDescription)
+        let hidden = XCTAttachment(screenshot: app.screenshot())
+        hidden.name = "On Now and native player controls after idle"
+        hidden.lifetime = .keepAlways
+        add(hidden)
+        picture.tap()
+        waitForVisibleLiveControls()
+        assertHeader(channel: firstLabel, programme: firstProgramme)
+        let revealed = XCTAttachment(screenshot: app.screenshot())
+        revealed.name = "On Now and native player controls after one picture tap"
+        revealed.lifetime = .keepAlways
+        add(revealed)
+
+        let rolled = try await until("The same tuner must read the new genuine stock programme at its scheduled boundary.",
+                                     timeout: .seconds(120)) {
+            $0.onNowLineups.contains {
+                $0.currentChannel == firstItem && $0.currentID == schedule.rolloverID && $0.current == schedule.rolloverProgramme
+            } && $0.events.contains { $0.phase == "progress" && $0.session == first.session
+                && $0.source == first.source && $0.tuner == first.tuner && $0.paused == false
+                && ($0.ticks ?? 0) > (first.ticks ?? 0) + 10_000_000 }
+        }
+        XCTAssertTrue(rolled.onNowLineups.contains { $0.currentID == schedule.firstID && $0.currentChannel == firstItem })
+        XCTAssertEqual(rolled.events.filter { ["start", "stop", "close"].contains($0.phase) }.map(\.phase), ["start"])
+        let known = try await receipt().heldContextReads
+        try await control("hold-context")
+        revealHeader()
+        assertHeader(channel: firstLabel, programme: schedule.rolloverProgramme)
+        let rollover = XCTAttachment(screenshot: app.screenshot())
+        rollover.name = "New stock programme on the same running iPhone tuner"
+        rollover.lifetime = .keepAlways
+        add(rollover)
+
+        _ = try await until("The following old-channel context request must remain held.", timeout: .seconds(55)) {
+            $0.heldContextReads == known + 1
+        }
+        revealHeader()
+        tapVisibleLivePlaybackButton("playback.liveChannels", in: app)
+        tapAvailableChannelPicker(app.buttons["playback.channel." + retune.empty])
+        let tuned = try await until("The schedule-gap channel starts only after exact original retirement.", timeout: .seconds(25)) {
+            $0.events.contains { $0.phase == "start" && $0.item == retune.empty && $0.authorized && $0.status == 204 }
+        }
+        let gap = try XCTUnwrap(tuned.events.first { $0.phase == "start" && $0.item == retune.empty })
+        let retirement = tuned.events.filter { ["start", "stop", "close"].contains($0.phase) }
+        XCTAssertEqual(retirement.map(\.phase), ["start", "stop", "close", "start"])
+        XCTAssertEqual(retirement[1].item, firstItem)
+        XCTAssertEqual(retirement[1].source, first.source)
+        XCTAssertEqual(retirement[1].session, first.session)
+        XCTAssertEqual(retirement[2].tuner, first.tuner)
+        XCTAssertNotEqual(first.session, gap.session)
+        XCTAssertNotEqual(first.tuner, gap.tuner)
+        revealHeader()
+        assertHeader(channel: retune.emptyLabel, programme: nil)
+        XCTAssertTrue(app.showsPlaybackControl(in: headerChannel.frame))
+        let beforeRelease = try await receipt().onNowLineups.count
+        try await control("release-context")
+        let released = try await until("Stock must deliver the delayed old channel lineup response.") {
+            $0.onNowLineups.dropFirst(beforeRelease).contains {
+                $0.held && $0.currentChannel == firstItem && $0.currentID == schedule.lateID
+                    && $0.current == schedule.lateProgramme && $0.gap == nil
+            }
+        }
+        XCTAssertEqual(released.heldContextReads, known + 1)
+        revealHeader()
+        // The underlying Live TV library may retain the old channel’s programme in its accessibility tree.
+        // Verify the exact installed player header and its visible channel label.
+        assertHeader(channel: retune.emptyLabel, programme: nil)
+        XCTAssertTrue(app.showsPlaybackControl(in: headerChannel.frame))
+        let channelOnly = XCTAttachment(screenshot: app.screenshot())
+        channelOnly.name = "Current channel only after the held old-channel programme response"
+        channelOnly.lifetime = .keepAlways
+        add(channelOnly)
+
+        revealHeader()
+        tapVisibleLivePlaybackButton("playback.liveGuide", in: app)
+        let livePreview = app.buttons.matching(NSPredicate(format: "identifier == %@ AND value == %@",
+                                                           "playback.guide.preview", "Live video")).firstMatch
+        XCTAssertTrue(livePreview.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertGreaterThan(try livePreviewSample(livePreview.screenshot()).colored, 10)
+        tap(app.buttons["playback.guide.close"])
+        XCTAssertTrue(livePreview.waitForNonExistence(timeout: 8), app.debugDescription)
+        revealHeader()
+        tapVisibleLivePlaybackButton("playback-close", in: app)
+
+        let final = try await until("Native Close must confirm the second exact Stop and tuner release.") {
+            $0.events.contains { $0.phase == "close" && $0.tuner == gap.tuner }
+        }
+        let lifecycle = final.events.filter { ["start", "stop", "close"].contains($0.phase) }
+        XCTAssertEqual(lifecycle.map(\.phase), ["start", "stop", "close", "start", "stop", "close"])
+        XCTAssertEqual(lifecycle.filter { $0.phase == "start" }.map(\.item), [firstItem, retune.empty])
+        XCTAssertEqual(lifecycle.filter { $0.phase == "stop" }.map(\.session), [first.session, gap.session])
+        XCTAssertEqual(lifecycle.filter { $0.phase == "close" }.map(\.tuner), [first.tuner, gap.tuner])
+        XCTAssertEqual(lifecycle.filter { $0.phase == "stop" }.map(\.source), [first.source, gap.source])
+        XCTAssertTrue(final.events.allSatisfy { $0.authorized && (200..<300).contains($0.status) })
+        XCTAssertTrue(final.contextReads.allSatisfy { $0.viewer == retune.viewer && $0.authorized && $0.status == 200 })
+        XCTAssertEqual(final.recordingWrites, 0)
+    }
+
+
+    @MainActor
     func testStockJellyfinIPhoneLivePlaybackInfoTracksOnlyTheTunedChannel() async throws {
         let fixture = ProcessInfo.processInfo.environment
         guard let address = fixture["MOONFIN_STOCK_LIVE_REWIND_URL"], let url = URL(string: address),
