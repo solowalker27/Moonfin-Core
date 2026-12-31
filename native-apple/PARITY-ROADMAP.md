@@ -2,18 +2,18 @@
 
 ## Progress at a glance
 
-**160 of 191 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**161 of 192 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 42 | 1 | 3 | 2 |
 | iPhone and shared catalog | 48 | 0 | 3 | 1 |
-| iPhone and shared personal features | 10 | 0 | 2 | 2 |
+| iPhone and shared personal features | 11 | 0 | 2 | 2 |
 | Apple TV | 38 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **160** | **2** | **19** | **10** |
+| **Total** | **161** | **2** | **19** | **10** |
 
 **Active work** covers iPhone Live TV On Now and Apple TV album Lyrics continuity. The next Jellyfin title or Calendar workflow is being audited.
 
@@ -149,6 +149,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Jellyfin Books series browsing** | iPhone groups authorized issues across all catalog pages and offers viewer-scoped folder grouping, with exact issue Details and return. |
 | Complete | **Jellyfin Books format filtering** | iPhone Books Titles filters authorized Books, Audiobooks and Comics and retains the selected format through exact title Details and Back. |
 | Complete | **Jellyfin Book Read and Unread** | Native iPhone Details and Reader Hub update the exact Book read state while retaining the viewer’s cursor and named bookmarks. |
+| Complete | **Jellyfin Books Favorites on iPhone** | Browse the viewer’s exact authorized favorite Books, Audiobooks and Comics and return to the same format after Details. |
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Complete | **Friends message notifications** | iPhone Friends Privacy controls notification consent and announces eligible incoming previews in the active inbox. |
 | Complete | **Foreground Friends announcements and playback mute** | Authorized new iPhone Friends messages appear while browsing, with default-on mute during eligible full-screen Jellyfin Movie playback. |
@@ -342,7 +343,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - iPhone and Apple TV daily navigation and iPad top tabs, sidebar and shared playback controls on covered routes. iPad Jellyfin Settings uses adaptive native categories.
 - iPad launches on iOS 27. Calendar, Movie, Series and Episode Quick Look, Appearance, Guide and saved episodes retain their state across rotation. The standalone Guide scales with Dynamic Type, and Downloads offers wide navigation, local season queues and scoped removal.
 - Apple TV simulator Top Shelf and exact viewer-scoped title links. Jellyfin screensaver Preview respects exact genre exclusions selected with Siri.
-- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. iPhone can mark exact Jellyfin books Read or Unread without losing bookmarks. Apple TV shows viewer progress and exact Siri return.
+- Reading and audiobook formats, chapters, bookmarks, accessibility controls and supported sync. iPhone and Apple TV group authorized issues by series or optional folders and filter Titles by format. iPhone also filters exact Books Favorites and marks Jellyfin books Read or Unread while retaining bookmarks. Apple TV shows viewer progress and exact Siri return.
 - Games and RomM integration, eligible cores, saves, controllers, Jellyfin badges, recap and statistics.
 - Plex, Emby and Silo sign-in and user-facing catalog and playback foundations.
 - Jellyfin and Emby administrator dashboards and verified scoped management actions.
