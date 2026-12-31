@@ -413,12 +413,27 @@ struct NativeCaptionText: View {
     let appearance: CaptionAppearance
     var textSizeScale: CGFloat = 1
     var effects: CaptionTextEffects?
+    var styledRuns: [PlaybackSubtitlePresentation.Run]?
     @ScaledMetric(relativeTo: .title3) private var baseSize = 20.0
 
     private var pointSize: CGFloat { baseSize * appearance.renderedTextSize / 20 * textSizeScale }
 
+    private var caption: Text {
+        guard let styledRuns else { return Text(verbatim: text) }
+        var content = AttributedString()
+        for run in styledRuns {
+            var part = AttributedString(run.text)
+            let weight: Font.Weight = run.emphasis.contains(.bold) ? .bold : (appearance.emphasis ? .semibold : .regular)
+            let font = Font.system(size: pointSize, weight: weight)
+            part.font = run.emphasis.contains(.italic) ? font.italic() : font
+            if run.emphasis.contains(.underline) { part.underlineStyle = .single }
+            content.append(part)
+        }
+        return Text(content)
+    }
+
     private var label: some View {
-        Text(verbatim: text)
+        caption
             .font(.system(size: pointSize, weight: appearance.emphasis ? .semibold : .regular))
             .multilineTextAlignment(.center)
     }

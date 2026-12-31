@@ -752,7 +752,7 @@ struct NativeSubtitleOverlay: View {
                     #else
                     let usesIndependentPosition = session.selectedExternalSubtitle == nil || session.subtitleBitmap != nil
                     #endif
-                    if let secondary = session.secondarySubtitleText, usesIndependentPosition {
+                    if let secondary = session.secondarySubtitlePresentation, usesIndependentPosition {
                         // Native and image captions have their own positioning.
                         secondaryText(secondary, appearance: appearance, scale: scale)
                             .padding(.top, 68 + geometry.size.height * JellyfinSecondaryCaptionSpacing.rendered(
@@ -762,12 +762,12 @@ struct NativeSubtitleOverlay: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     } else {
                         VStack(spacing: appearance.spacing(forHeight: geometry.size.height, adjustment: secondarySpacing)) {
-                            if let secondary = session.secondarySubtitleText {
+                            if let secondary = session.secondarySubtitlePresentation {
                                 secondaryText(secondary, appearance: appearance, scale: scale)
                             }
-                            if let primary = session.subtitleText {
-                                NativeCaptionText(text: primary, appearance: primaryAppearance,
-                                                  textSizeScale: scale, effects: textEffects)
+                            if let primary = session.primarySubtitlePresentation {
+                                NativeCaptionText(text: primary.text, appearance: primaryAppearance,
+                                                  textSizeScale: scale, effects: textEffects, styledRuns: primary.styledRuns)
                                     .accessibilityIdentifier("playback.subtitleText")
                             }
                         }
@@ -842,10 +842,11 @@ struct NativeSubtitleOverlay: View {
         }
     }
 
-    private func secondaryText(_ cue: String, appearance: SecondarySubtitleAppearance, scale: CGFloat) -> some View {
-        NativeCaptionText(text: cue, appearance: appearance.style(basedOn: primaryAppearance, color: secondaryColor,
-                                                                 sizeAdjustment: secondarySizeAdjustment),
-                          textSizeScale: scale, effects: textEffects)
+    private func secondaryText(_ cue: PlaybackSubtitlePresentation, appearance: SecondarySubtitleAppearance,
+                               scale: CGFloat) -> some View {
+        NativeCaptionText(text: cue.text, appearance: appearance.style(basedOn: primaryAppearance, color: secondaryColor,
+                                                                      sizeAdjustment: secondarySizeAdjustment),
+                          textSizeScale: scale, effects: textEffects, styledRuns: cue.styledRuns)
             .accessibilityIdentifier("playback.secondarySubtitleText")
     }
 }

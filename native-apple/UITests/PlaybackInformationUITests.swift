@@ -5643,6 +5643,207 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockIPhoneCanonicalJellyfinMovieRendersPortableInlineEmphasis() async throws {
+        struct Track: Decodable {
+            let id: Int
+            let name: String
+            let cue: String
+        }
+        struct Movie: Decodable {
+            let title: String
+            let item: String
+            let source: String
+            let startTicks: Int64
+            let styledTicks: Int64
+            let tracks: [String: Track]
+        }
+        struct Fixture: Decodable {
+            let movies: [Movie]
+        }
+        let env = ProcessInfo.processInfo.environment
+        guard let address = env["MOONFIN_BROWSE_SEARCH_URL"].flatMap(URL.init(string:)), address.host == "127.0.0.1",
+              let key = env["MOONFIN_BROWSE_SEARCH_KEY"], let viewer = env["MOONFIN_BROWSE_SEARCH_USER"],
+              let password = env["MOONFIN_BROWSE_SEARCH_PASSWORD"],
+              let data = env["MOONFIN_IPHONE_PORTABLE_CAPTION_EMPHASIS"]?.data(using: .utf8) else {
+            throw XCTSkip("Run the canonical stock iPhone portable subtitle emphasis fixture.")
+        }
+        let stock = try JSONDecoder().decode(Fixture.self, from: data)
+        XCTAssertEqual(stock.movies.count, 1)
+        let movie = try XCTUnwrap(stock.movies.first)
+        let english = try XCTUnwrap(movie.tracks["eng"])
+        let french = try XCTUnwrap(movie.tracks["fra"])
+        XCTAssertEqual(movie.item, movie.source)
+        XCTAssertNotEqual(english.id, french.id)
+
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-resumePlayback", "NO", "-applyEDL", "YES",
+                               "-maximumBitrate", "0"]
+        app.launch()
+        defer { app.terminate() }
+        signInToStockJellyfin(in: app, address: address, username: viewer, password: password)
+
+        func tap(_ element: XCUIElement) {
+            XCTAssertTrue(element.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+            element.tap()
+        }
+        func reveal(_ element: XCUIElement) {
+            for _ in 0..<5 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription)
+        }
+        func reports() async throws -> [SubtitleReport] {
+            try await stockSubtitleReports(address: address, key: key)
+        }
+        func wait(_ message: String, after count: Int = 0, matching condition: (SubtitleReport) -> Bool) async throws -> SubtitleReport {
+            let deadline = ContinuousClock.now + .seconds(15)
+            repeat {
+                if let event = try await reports().dropFirst(count).first(where: condition) { return event }
+                try await Task.sleep(for: .milliseconds(140))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as SubtitleReport?, message)
+        }
+
+        openStockTab("Settings", in: app)
+        let settingsSearch = app.searchFields.firstMatch
+        tap(settingsSearch)
+        settingsSearch.typeText("secondary subtitles")
+        tap(app.buttons["settings.search.result.secondary-subtitles"].firstMatch)
+        let enabled = app.switches["settings.playback.secondarySubtitles.enabled"].firstMatch
+        XCTAssertTrue(enabled.waitForExistence(timeout: 8), app.debugDescription)
+        let toggle = enabled.switches.firstMatch
+        if enabled.value as? String == "0" {
+            if toggle.exists { tap(toggle) }
+            else { enabled.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        }
+        XCTAssertEqual(enabled.value as? String, "1")
+
+        openStockResultFromSearch(movie.title, item: movie.item, in: app)
+        let choice = app.buttons["detail.subtitles"].firstMatch
+        reveal(choice)
+        tap(choice)
+        let picker = app.navigationBars["Subtitle Track"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 8))
+        let primaryOption = app.buttons[english.name].firstMatch
+        reveal(primaryOption)
+        XCTAssertTrue((primaryOption.value as? String)?.contains("External") == true)
+        tap(primaryOption)
+        XCTAssertTrue(picker.waitForNonExistence(timeout: 8))
+        XCTAssertEqual(choice.value as? String, english.name)
+        for _ in 0..<5 where !app.buttons["detail.play"].firstMatch.isHittable { app.swipeDown() }
+        openPlayback(in: app)
+        let start = try await wait("Open the exact EDL original with SubRip already selected.") {
+            $0.event == "start" && $0.item == movie.item && $0.source == movie.source && $0.status == 204 && $0.authorized
+        }
+        XCTAssertEqual(start.method, "DirectPlay")
+        XCTAssertEqual(start.ticks, movie.startTicks)
+        let session = try XCTUnwrap(start.session)
+
+        let captions = app.buttons["playback.externalSubtitles"].firstMatch
+        if !captions.isHittable { tapPicture(in: app) }
+        tap(captions)
+        tap(app.buttons["playback.secondarySubtitle"].firstMatch)
+        tap(app.buttons[french.name].firstMatch)
+        let primary = app.staticTexts["playback.subtitleText"].firstMatch
+        let secondary = app.staticTexts["playback.secondarySubtitleText"].firstMatch
+
+        func verifyTexts() {
+            XCTAssertTrue(primary.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertTrue(secondary.waitForExistence(timeout: 8), app.debugDescription)
+            XCTAssertEqual(primary.label, english.cue)
+            XCTAssertEqual(secondary.label, french.cue)
+            XCTAssertGreaterThan(primary.frame.minY - secondary.frame.maxY, 0)
+        }
+
+        verifyTexts()
+        let beforePause = try await reports().count
+        tapIPhonePGSNativeTransport(in: app)
+        let paused = try await wait("Hold the original before the style-only change.", after: beforePause) {
+            $0.event == "progress" && $0.session == session && $0.source == movie.source && $0.paused == true
+        }
+        XCTAssertLessThan(try XCTUnwrap(paused.ticks), movie.styledTicks)
+        let plainPrimary = try measurePortableSubtitleInk(primary, in: app)
+        let plainSecondary = try measurePortableSubtitleInk(secondary, in: app)
+        attach(XCUIScreen.main.screenshot(), named: "Plain primary and secondary captions on the source clock")
+
+        let timeline = app.buttons["playback.timeline.open"].firstMatch
+        if !timeline.isHittable { _ = app.revealPlayerCloseControl() }
+        tap(timeline)
+        let chapter = app.buttons["playback.timeline.chapter.1"].firstMatch
+        reveal(chapter)
+        XCTAssertTrue(chapter.label.contains("Emphasized Speech"), chapter.debugDescription)
+        let beforeJump = try await reports().count
+        tap(chapter)
+        XCTAssertTrue(chapter.waitForNonExistence(timeout: 8))
+        let restyled = try await wait("Move both cues to the exact authored chapter while paused.", after: beforeJump) {
+            $0.event == "progress" && $0.session == session && $0.source == movie.source
+                && $0.ticks == movie.styledTicks && $0.paused == true
+        }
+        verifyTexts()
+        let styledPrimary = try measurePortableSubtitleInk(primary, in: app)
+        let styledSecondary = try measurePortableSubtitleInk(secondary, in: app)
+        for (before, after) in [(plainPrimary, styledPrimary), (plainSecondary, styledSecondary)] {
+            XCTAssertGreaterThan(before.fill, 100)
+            XCTAssertGreaterThan(Double(after.fill), Double(before.fill) * 1.18, "The authored emphasis must visibly restyle unchanged words.")
+            XCTAssertGreaterThan(after.contiguousLine, before.contiguousLine * 2, "The actual glyphs must show the authored underline.")
+        }
+        print("Portable subtitle optical plain and styled primary \(plainPrimary) and \(styledPrimary), secondary \(plainSecondary) and \(styledSecondary).")
+        attach(XCUIScreen.main.screenshot(), named: "Bold italic and underlined on both exact restyled stock cues")
+
+        await closeNativePlayer(in: app, returningTo: movie.title, checksClosePixels: true)
+        let stop = try await wait("The actual Close stops the same original and style-only landing.") {
+            $0.event == "stop" && $0.session == session && $0.status == 204 && $0.authorized
+        }
+        XCTAssertEqual(stop.source, movie.source)
+        XCTAssertEqual(stop.ticks, restyled.ticks)
+        let final = try await reports()
+        for kind in ["negotiate", "edl", "start", "stop"] {
+            XCTAssertEqual(final.filter { $0.event == kind }.count, 1)
+        }
+        let reads = final.filter { $0.event == "subtitle" }
+        XCTAssertEqual(reads.compactMap(\.subtitleIndex), [english.id, french.id])
+        XCTAssertTrue(reads.allSatisfy { $0.source == movie.source && $0.status == 200 && $0.authorized })
+        XCTAssertFalse(final.contains { $0.event == "hls" || $0.event == "encoderRelease" })
+    }
+
+    @MainActor
+    private func measurePortableSubtitleInk(_ cue: XCUIElement, in app: XCUIApplication) throws -> (fill: Int, contiguousLine: Int) {
+        let image = try XCTUnwrap(XCUIScreen.main.screenshot().image.cgImage)
+        let frame = cue.frame.offsetBy(dx: -app.frame.minX, dy: -app.frame.minY)
+        let x = CGFloat(image.width) / app.frame.width
+        let y = CGFloat(image.height) / app.frame.height
+        let region = CGRect(x: frame.minX * x, y: frame.minY * y, width: frame.width * x, height: frame.height * y).integral
+        let crop = try XCTUnwrap(image.cropping(to: region))
+        var pixels = [UInt8](repeating: 0, count: crop.width * crop.height * 4)
+        let drawn = pixels.withUnsafeMutableBytes { buffer -> Bool in
+            guard let context = CGContext(data: buffer.baseAddress, width: crop.width, height: crop.height,
+                                          bitsPerComponent: 8, bytesPerRow: crop.width * 4,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
+            return true
+        }
+        XCTAssertTrue(drawn)
+        var fill = 0
+        var contiguousLine = 0
+        for row in 0..<crop.height {
+            var stroke = 0
+            for column in 0..<crop.width {
+                let index = (row * crop.width + column) * 4
+                if pixels[index] > 210, pixels[index + 1] > 210, pixels[index + 2] > 210 {
+                    fill += 1
+                    stroke += 1
+                    contiguousLine = max(contiguousLine, stroke)
+                } else {
+                    stroke = 0
+                }
+            }
+        }
+        return (fill, contiguousLine)
+    }
+
+    @MainActor
     func testStockIPhoneCanonicalMoviesRestoreTheirOwnSecondarySubtitle() async throws {
         typealias Movie = StockSecondaryMovieFixture.Movie
         let fixture = ProcessInfo.processInfo.environment

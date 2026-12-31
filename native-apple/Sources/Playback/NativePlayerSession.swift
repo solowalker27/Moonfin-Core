@@ -173,9 +173,11 @@ final class NativePlayerSession {
     var streamingQualityError: String?
     private(set) var selectedExternalSubtitle: Int?
     private(set) var primarySubtitleDelayMilliseconds = 0
-    private(set) var subtitleText: String?
+    private(set) var primarySubtitlePresentation: PlaybackSubtitlePresentation?
+    var subtitleText: String? { primarySubtitlePresentation?.text }
     private(set) var selectedSecondaryExternalSubtitle: Int?
-    private(set) var secondarySubtitleText: String?
+    private(set) var secondarySubtitlePresentation: PlaybackSubtitlePresentation?
+    var secondarySubtitleText: String? { secondarySubtitlePresentation?.text }
     private(set) var secondarySubtitleDelay: Double = 0
     var subtitleError: String?
     var audioTrackError: String?
@@ -1826,7 +1828,8 @@ final class NativePlayerSession {
                 if let scope = loadScope {
                     let client = PlaybackSubtitleClient(baseURL: scope.serverURL, authorization: request.authorization,
                                                         itemID: scope.itemID, mediaSourceID: scope.sourceID)
-                    cues = try await client.loadExactText(trackID: trackID)
+                    let preservesEmphasis = stream.map { preservesJellyfinPortableEmphasis(track, in: $0) } == true
+                    cues = try await client.loadExactText(trackID: trackID, preservesPortableEmphasis: preservesEmphasis)
                 } else {
                     cues = try await loadExternalSubtitle(track)
                 }
@@ -1848,6 +1851,22 @@ final class NativePlayerSession {
                 }
             }
         }
+    }
+
+    private func preservesJellyfinPortableEmphasis(_ track: PlaybackSubtitleTrack, in stream: PlaybackServer.Stream) -> Bool {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone, request.serverKind == .jellyfin,
+              request.isMovie, !request.isEpisode, request.localURL == nil, request.activeRecording == nil,
+              request.cinemaPreroll == nil, !request.authorization.isEmpty,
+              stream.method == "DirectPlay", !stream.usesServerEncoder, !stream.hasEncodedJellyfinSubtitle,
+              let origin = request.serverURL, PlaybackHTTP.sameOrigin(origin, stream.url),
+              stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
+              stream.externalSubtitles.filter({ $0.id == track.id }) == [track],
+              stream.information?.subtitles.filter({ $0.id == track.id }).count == 1 else { return false }
+        return track.isJellyfinExternalSubRip || track.isJellyfinExternalWebVTT
+        #else
+        return false
+        #endif
     }
 
     private var secondarySubtitleScope: JellyfinSecondarySubtitleChoices.Scope? {
@@ -2336,25 +2355,25 @@ final class NativePlayerSession {
 
     private func updateSubtitleText() {
         if holdsJellyfinHLSReplacementSubtitle, seeking { return }
-        var primary: String?
-        var secondary: String?
+        var primary: PlaybackSubtitlePresentation?
+        var secondary: PlaybackSubtitlePresentation?
         var frameIndex: Int?
         if !seeking, !isFinished, prompt == nil, subtitleCues != nil || secondarySubtitleCues != nil || bitmapSubtitleCues != nil {
             let playerTime = currentTime
             let position = timeline.resolve(playerTime: playerTime)
             if !position.isFinished, position.playerTime <= playerTime {
                 let adjustedTextTime = position.mediaTime - Double(primarySubtitleDelayMilliseconds) / 1_000
-                primary = subtitleCues?.text(at: adjustedTextTime)
+                primary = subtitleCues?.presentation(at: adjustedTextTime)
                 let adjustsBitmapTiming = request.localURL != nil || adjustsOnlineJellyfinBitmapTiming
                 let bitmapTime = adjustsBitmapTiming ? adjustedTextTime : position.mediaTime
                 frameIndex = bitmapSubtitleCues?.frameIndex(at: bitmapTime)
-                secondary = secondarySubtitleCues?.text(
+                secondary = secondarySubtitleCues?.presentation(
                     at: SecondarySubtitleRules.cueTime(mediaTime: position.mediaTime, delay: secondarySubtitleDelay)
                 )
             }
         }
-        if primary != subtitleText { subtitleText = primary }
-        if secondary != secondarySubtitleText { secondarySubtitleText = secondary }
+        if primary != primarySubtitlePresentation { primarySubtitlePresentation = primary }
+        if secondary != secondarySubtitlePresentation { secondarySubtitlePresentation = secondary }
         bitmapRenderer.update(timeline: bitmapSubtitleCues, index: frameIndex) { [weak self] in self?.subtitleBitmap = $0 }
     }
 
@@ -3070,7 +3089,9 @@ final class NativePlayerSession {
                 let client = PlaybackSubtitleClient(baseURL: server.baseURL, authorization: request.authorization,
                                                    itemID: request.itemID, mediaSourceID: resolvedSource)
                 do {
-                    let cues = try await client.loadExactText(trackID: track.id)
+                    let cues = try await client.loadExactText(
+                        trackID: track.id, preservesPortableEmphasis: preservesJellyfinPortableEmphasis(track, in: resolved)
+                    )
                     guard !usesEpisodeExternalText || !cues.isEmpty else { throw JellyfinMovieTrackFailure.subtitleUnavailable }
                     return (track.id, cues)
                 } catch {

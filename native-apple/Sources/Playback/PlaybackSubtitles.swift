@@ -173,6 +173,33 @@ struct PrimarySubtitleCuePreview {
     let bars: [Bar]
 }
 
+struct PlaybackSubtitlePresentation: Equatable, Sendable {
+    struct Emphasis: OptionSet, Sendable {
+        let rawValue: UInt8
+
+        static let bold = Self(rawValue: 1 << 0)
+        static let italic = Self(rawValue: 1 << 1)
+        static let underline = Self(rawValue: 1 << 2)
+    }
+
+    struct Run: Equatable, Sendable {
+        var text: String
+        let emphasis: Emphasis
+    }
+
+    let text: String
+    let styledRuns: [Run]?
+
+    fileprivate static func append(_ run: Run, to runs: inout [Run]) {
+        guard !run.text.isEmpty else { return }
+        if let last = runs.indices.last, runs[last].emphasis == run.emphasis {
+            runs[last].text += run.text
+        } else {
+            runs.append(run)
+        }
+    }
+}
+
 struct PlaybackSubtitleCues: Sendable {
     static let maximumBytes = 4 * 1_048_576
 
@@ -181,9 +208,9 @@ struct PlaybackSubtitleCues: Sendable {
 
     var isEmpty: Bool { cues.isEmpty }
 
-    static func decodeEvents(_ data: Data) throws -> Self {
+    static func decodeEvents(_ data: Data, preservesPortableEmphasis: Bool = false) throws -> Self {
         let events = try JSONDecoder().decode(Events.self, from: data)
-        return Self(cues: events.entries.compactMap(\.cue))
+        return Self(cues: events.entries.compactMap { $0.cue(preservesPortableEmphasis: preservesPortableEmphasis) })
     }
 
     static func sidecar(_ data: Data, format: TextSubtitleFormat, offset: Double) throws -> Self {
@@ -266,14 +293,18 @@ struct PlaybackSubtitleCues: Sendable {
         return Double(hour) * 3_600 + Double(minute) * 60 + second
     }
 
-    static func readable(_ data: Data) throws -> Self {
+    static func readable(_ data: Data, preservesPortableEmphasis: Bool = false) throws -> Self {
         guard data.count <= maximumBytes else { throw PlaybackFailure("The subtitle text is too large.") }
-        let cues = try decodeEvents(data)
+        let cues = try decodeEvents(data, preservesPortableEmphasis: preservesPortableEmphasis)
         guard !cues.isEmpty else { throw PlaybackFailure("The selected subtitle has no readable captions.") }
         return cues
     }
 
     func text(at seconds: Double) -> String? {
+        presentation(at: seconds)?.text
+    }
+
+    func presentation(at seconds: Double) -> PlaybackSubtitlePresentation? {
         guard seconds.isFinite, seconds >= 0 else { return nil }
         var lower = 0
         var upper = cues.count
@@ -286,12 +317,32 @@ struct PlaybackSubtitleCues: Sendable {
             }
         }
 
-        var active: [String] = []
+        var active: [Cue] = []
         for index in (0..<lower).reversed() {
             if latestEnd[index] <= seconds { break }
-            if seconds < cues[index].end { active.append(cues[index].text) }
+            if seconds < cues[index].end { active.append(cues[index]) }
         }
-        return active.isEmpty ? nil : active.reversed().joined(separator: "\n")
+        guard let newest = active.first else { return nil }
+        if active.count == 1 {
+            return PlaybackSubtitlePresentation(text: newest.text, styledRuns: newest.styledRuns)
+        }
+
+        let chronological = active.reversed()
+        let text = chronological.map(\.text).joined(separator: "\n")
+        let styledCount = chronological.reduce(0) { $0 + ($1.styledRuns?.count ?? 0) }
+        guard styledCount > 0, styledCount + active.count <= 256 else {
+            return PlaybackSubtitlePresentation(text: text, styledRuns: nil)
+        }
+        var runs: [PlaybackSubtitlePresentation.Run] = []
+        for cue in chronological {
+            if !runs.isEmpty {
+                PlaybackSubtitlePresentation.append(.init(text: "\n", emphasis: []), to: &runs)
+            }
+            for run in cue.styledRuns ?? [.init(text: cue.text, emphasis: [])] {
+                PlaybackSubtitlePresentation.append(run, to: &runs)
+            }
+        }
+        return PlaybackSubtitlePresentation(text: text, styledRuns: runs)
     }
 
     func preview(at position: Double, delayMilliseconds: Int) -> PrimarySubtitleCuePreview {
@@ -335,7 +386,7 @@ struct PlaybackSubtitleCues: Sendable {
     }
 
     private struct Entry: Decodable {
-        let cue: Cue?
+        private let values: (start: Int64, end: Int64, raw: String)?
 
         enum CodingKeys: String, CodingKey {
             case start = "StartPositionTicks", end = "EndPositionTicks", text = "Text"
@@ -346,34 +397,95 @@ struct PlaybackSubtitleCues: Sendable {
                   let start = try? fields.decode(Int64.self, forKey: .start), start >= 0,
                   let end = try? fields.decode(Int64.self, forKey: .end), end > start,
                   let text = try? fields.decode(String.self, forKey: .text) else {
-                cue = nil
+                values = nil
                 return
             }
-            cue = PlaybackSubtitleCues.sanitized(text).map {
-                Cue(start: Double(start) / 10_000_000, end: Double(end) / 10_000_000, text: $0)
-            }
+            values = (start, end, text)
+        }
+
+        func cue(preservesPortableEmphasis: Bool) -> Cue? {
+            guard let values, let plain = PlaybackSubtitleCues.sanitized(values.raw) else { return nil }
+            let runs = preservesPortableEmphasis ? PlaybackSubtitleCues.emphasisRuns(in: values.raw, matching: plain) : nil
+            return Cue(start: Double(values.start) / 10_000_000, end: Double(values.end) / 10_000_000,
+                       text: plain, styledRuns: runs)
         }
     }
 
+    private static let markupPattern = #"<[^>]+>|\{\\[^}]*\}"#
+    private static let markupExpression = try? NSRegularExpression(pattern: markupPattern)
+    private static let portableMarks: [String: PlaybackSubtitlePresentation.Emphasis] = [
+        "b": .bold, "i": .italic, "u": .underline,
+    ]
+
     private static func sanitized(_ text: String) -> String? {
-        let cleaned = text
-            .replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: #"<[^>]+>|\{\\[^}]*\}"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"\\[Nn]"#, with: "\n", options: .regularExpression)
+        let stripped = normalizedBreaks(text).replacingOccurrences(of: markupPattern, with: "", options: .regularExpression)
+        let cleaned = literalCueText(stripped).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private static func normalizedBreaks(_ text: String) -> String {
+        text.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
+    }
+
+    private static func literalCueText(_ text: String) -> String {
+        text.replacingOccurrences(of: #"\\[Nn]"#, with: "\n", options: .regularExpression)
             .replacingOccurrences(of: "&lt;", with: "<")
             .replacingOccurrences(of: "&gt;", with: ">")
             .replacingOccurrences(of: "&nbsp;", with: " ")
             .replacingOccurrences(of: "&quot;", with: "\"")
             .replacingOccurrences(of: "&apos;", with: "'")
             .replacingOccurrences(of: "&amp;", with: "&")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    private static func emphasisRuns(in raw: String, matching plain: String) -> [PlaybackSubtitlePresentation.Run]? {
+        // Larger or malformed cues still use the existing plain text path.
+        guard raw.utf16.count <= 8_192, let markupExpression,
+              raw.contains("<") else { return nil }
+        let text = normalizedBreaks(raw)
+        let tokens = markupExpression.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        guard tokens.count <= 128 else { return nil }
+
+        var runs: [PlaybackSubtitlePresentation.Run] = []
+        var stack: [PlaybackSubtitlePresentation.Emphasis] = []
+        var start = text.startIndex
+
+        func appendText(upTo end: String.Index) {
+            let emphasis = stack.reduce(into: PlaybackSubtitlePresentation.Emphasis()) { $0.formUnion($1) }
+            let fragment = literalCueText(String(text[start..<end]))
+            PlaybackSubtitlePresentation.append(.init(text: fragment, emphasis: emphasis), to: &runs)
+        }
+
+        for token in tokens {
+            guard let range = Range(token.range, in: text) else { return nil }
+            appendText(upTo: range.lowerBound)
+            let mark = text[range].dropFirst().dropLast().lowercased()
+            if let emphasis = portableMarks[mark] {
+                guard stack.count < 16 else { return nil }
+                stack.append(emphasis)
+            } else if mark.hasPrefix("/"), let emphasis = portableMarks[String(mark.dropFirst())] {
+                guard stack.last == emphasis else { return nil }
+                stack.removeLast()
+            }
+            start = range.upperBound
+        }
+        guard stack.isEmpty else { return nil }
+        appendText(upTo: text.endIndex)
+        guard let first = runs.firstIndex(where: { $0.text.contains(where: { !$0.isWhitespace }) }),
+              let last = runs.lastIndex(where: { $0.text.contains(where: { !$0.isWhitespace }) }) else { return nil }
+        runs = Array(runs[first...last])
+        runs[0].text = String(runs[0].text.drop(while: \.isWhitespace))
+        let finalIndex = runs.count - 1
+        runs[finalIndex].text = String(runs[finalIndex].text.reversed().drop(while: \.isWhitespace).reversed())
+
+        guard runs.contains(where: { !$0.emphasis.isEmpty }), runs.map(\.text).joined() == plain else { return nil }
+        return runs
     }
 
     private struct Cue: Sendable {
         let start: Double
         let end: Double
         let text: String
+        var styledRuns: [PlaybackSubtitlePresentation.Run]?
     }
 }
 
@@ -388,14 +500,14 @@ struct PlaybackSubtitleClient {
         try PlaybackSubtitleCues.readable(await loadData(trackID: trackID))
     }
 
-    func loadExactText(trackID: Int) async throws -> PlaybackSubtitleCues {
+    func loadExactText(trackID: Int, preservesPortableEmphasis: Bool = false) async throws -> PlaybackSubtitleCues {
         let request = try subtitleRequest(trackID: trackID, tail: ["Stream.js"])
         let (bytes, response) = try await MediaServer.stream(for: request, allowsRedirects: false)
         let failure = PlaybackFailure("The server could not provide the subtitle text.")
         guard response.statusCode == 200 else { throw failure }
         let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
                                                        limit: PlaybackSubtitleCues.maximumBytes, oversizedError: failure)
-        return try PlaybackSubtitleCues.readable(data)
+        return try PlaybackSubtitleCues.readable(data, preservesPortableEmphasis: preservesPortableEmphasis)
     }
 
     func loadData(trackID: Int) async throws -> Data {

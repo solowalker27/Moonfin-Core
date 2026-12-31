@@ -37,6 +37,7 @@ TESTS = {
     "hls-settings": "testStockJellyfinIPhoneSecondaryHLSSettingsAndExactEpisodeChoice",
     "tv-hls-settings": "testStockAppleTVSecondaryHLSEpisodeRestoresOnlyItsOwnChoice",
     "iphone-movie": "testStockIPhoneCanonicalMoviesRestoreTheirOwnSecondarySubtitle",
+    "iphone-emphasis": "testStockIPhoneCanonicalJellyfinMovieRendersPortableInlineEmphasis",
     "tv-movie": "testStockAppleTVCanonicalMovieHLSRestoresItsOwnSecondarySubtitle",
 }
 
@@ -242,6 +243,81 @@ def prepare_movies(address):
     return stock, user, password
 
 
+EMPHASIS_MOVIE = "Portable Emphasis Original"
+EMPHASIS_CUT = 8
+EMPHASIS_RESTYLE = 40
+EMPHASIS_TRACKS = (("eng", "srt", "PRIMARY VOICE"), ("fra", "vtt", "SECONDARY VOICE"))
+
+
+def write_emphasis_movie(root):
+    folder = root / "media" / f"{EMPHASIS_MOVIE} (2025)"
+    (folder / "edl").mkdir(parents=True)
+    stem = folder / folder.name
+    original = root / "plain.mp4"
+    DIAGNOSTICS["write_movie"](original, "libx264", "240x520", duration=88, color="navy")
+    chapters = root / "chapters.txt"
+    chapters.write_text(
+        ";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=40000\ntitle=Plain Speech\n"
+        "[CHAPTER]\nTIMEBASE=1/1000\nSTART=40000\nEND=88000\ntitle=Emphasized Speech\n"
+    )
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-i", str(original),
+        "-f", "ffmetadata", "-i", str(chapters), "-map", "0", "-map_chapters", "1", "-c", "copy",
+        "-movflags", "+faststart", str(stem.with_suffix(".mp4")),
+    ], check=True)
+    stem.with_suffix(".nfo").write_text(f"<movie><title>{EMPHASIS_MOVIE}</title><year>2025</year></movie>\n")
+    (folder / "edl" / f"{stem.name}.edl").write_text(f"0 {EMPHASIS_CUT} 0\n")
+    for language, extension, cue in EMPHASIS_TRACKS:
+        marks = f"<b><i><u>{cue}</u></i></b>"
+        if extension == "srt":
+            subtitle = f"1\n00:00:06,000 --> 00:00:40,000\n{cue}\n\n2\n00:00:40,000 --> 00:01:25,000\n{marks}\n"
+        else:
+            subtitle = f"WEBVTT\n\n00:06.000 --> 00:40.000\n{cue}\n\n00:40.000 --> 01:25.000\n{marks}\n"
+        Path(f"{stem}.{language}.{extension}").write_text(subtitle)
+
+
+def prepare_emphasis_movie(address):
+    viewer, user, password = prepare_viewer(address, MOVIE_LIBRARY, "movies")
+    query = urlencode({"Recursive": "true", "IncludeItemTypes": "Movie", "Fields": "MediaSources,Chapters"})
+    for _ in range(50):
+        items = viewer.request(f"/Users/{user}/Items?{query}")["Items"]
+        matches = [item for item in items if item["Name"] == EMPHASIS_MOVIE and item.get("Chapters")]
+        if len(matches) == 1 and matches[0].get("MediaSources") and len([
+                track for track in matches[0]["MediaSources"][0]["MediaStreams"]
+                if track["Type"] == "Subtitle" and track.get("IsExternal")
+        ]) == len(EMPHASIS_TRACKS):
+            movie = matches[0]
+            break
+        sleep(1)
+    else:
+        raise RuntimeError("Stock Jellyfin did not index the source video, two chapters and both text captions.")
+    original, = movie["MediaSources"]
+    item = original["Id"]
+    assert movie["Id"] == item and original["Container"] == "mp4"
+    assert [chapter["StartPositionTicks"] for chapter in movie["Chapters"]] == [0, EMPHASIS_RESTYLE * 10_000_000]
+    assert viewer.request(f"/Plugins/Edl/ByItem/{item}?mediaSourceId={item}").decode().strip() == f"0 {EMPHASIS_CUT} 0"
+    library, = [row["Id"] for row in viewer.request(f"/Users/{user}/Views")["Items"] if row["Name"] == MOVIE_LIBRARY]
+    tracks = {}
+    for language, extension, cue in EMPHASIS_TRACKS:
+        track, = [track for track in original["MediaStreams"]
+                  if track["Type"] == "Subtitle" and track["Language"] == language
+                  and track.get("IsExternal") and track["Path"].endswith(f".{language}.{extension}")]
+        output = viewer.request(f"/Videos/{item}/{item}/Subtitles/{track['Index']}/Stream.js")
+        cues = (json.loads(output) if isinstance(output, bytes) else output)["TrackEvents"]
+        assert [event["StartPositionTicks"] for event in cues] == [60_000_000, EMPHASIS_RESTYLE * 10_000_000]
+        assert cues[0]["Text"] == cue
+        assert all(f"<{mark}>" in cues[1]["Text"] and f"</{mark}>" in cues[1]["Text"] for mark in ("b", "i", "u"))
+        tracks[language] = {"id": track["Index"], "name": track["DisplayTitle"], "cue": cue}
+    assert len({track["id"] for track in tracks.values()}) == 2
+    stock = {
+        "library": library, "movies": [{"title": EMPHASIS_MOVIE, "item": item, "source": item,
+                                       "startTicks": EMPHASIS_CUT * 10_000_000,
+                                       "styledTicks": EMPHASIS_RESTYLE * 10_000_000, "tracks": tracks}],
+    }
+    print("Stock Jellyfin preserved authored bold, italic and underline in exact SubRip and WebVTT cue responses.", flush=True)
+    return stock, user, password
+
+
 class SecondaryChoiceRelay(DIAGNOSTICS["DiagnosticRelay"]):
     def observe_response(self, path, query, body, status):
         super().observe_response(path, query, body, status)
@@ -268,9 +344,19 @@ def run_suite(args, address, stock, user, password):
     selectors = [f"{target}/PlaybackInformationUITests/{TESTS[args.scenario]}"]
     if is_tv:
         selectors.insert(0, "MoonfinNativeTVTests/LiveTVChannelPickerTests/testSeedAppleTVJellyfinSecondaryHLSViewer")
-    movie_case = args.scenario in {"iphone-movie", "tv-movie"}
+    emphasis_case = args.scenario == "iphone-emphasis"
+    movie_case = emphasis_case or args.scenario in {"iphone-movie", "tv-movie"}
+    if emphasis_case:
+        selectors[:0] = [
+            f"MoonfinNativeTests/ExternalSubtitleTests/{name}" for name in (
+                "testPortableTrackEventsPreserveBoundedEmphasisAndAccessiblePlainText",
+                "testPortableTrackEventDepthFallsBackToPlainAndKeepsOtherCuesStyled",
+            )
+        ]
     fixture_variable = "MOONFIN_TV_SECONDARY_EPISODE_CHOICE" if is_tv else "MOONFIN_IPHONE_SECONDARY_EPISODE_CHOICE"
-    if movie_case:
+    if emphasis_case:
+        fixture_variable = "MOONFIN_IPHONE_PORTABLE_CAPTION_EMPHASIS"
+    elif movie_case:
         fixture_variable = "MOONFIN_SECONDARY_MOVIE_CHOICE"
         for movie in stock["movies"]:
             assert movie["tracks"]["fra"]["id"] < movie["tracks"]["spa"]["id"]
@@ -331,22 +417,29 @@ def main():
         if args.scenario in {"hls-settings", "tv-hls-settings"}:
             title, cut, captions = EPISODES[0]
             authored_episodes = ((title, cut, dict(captions, spa="UNSELECTED SPANISH FIRST EPISODE")), EPISODES[1])
+        emphasis_case = args.scenario == "iphone-emphasis"
         movie_case = args.scenario in {"iphone-movie", "tv-movie"}
-        if movie_case:
+        if emphasis_case:
+            write_emphasis_movie(root)
+        elif movie_case:
             write_movies(root)
         else:
             write_episodes(root, authored_episodes)
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
         (root / "cache").mkdir()
+        labels = ["--label", "org.moonfin.fixture=iphone-portable-caption-emphasis"] if emphasis_case else []
         container = subprocess.check_output([
-            "docker", "run", "--rm", "--detach", "--pull=never", "--publish", "127.0.0.1::8096",
+            "docker", "run", "--rm", "--detach", "--pull=never", "--publish", "127.0.0.1::8096", *labels,
             *(part for directory in ("media", "cache", "config") for part in
               ("--mount", f"type=bind,source={root / directory},target=/{directory}")),
             "ghcr.io/jellyfin/jellyfin:12.4",
         ], text=True).strip()
         try:
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
-            stock, user, password = prepare_movies(address) if movie_case else prepare(address, authored_episodes)
+            if emphasis_case:
+                stock, user, password = prepare_emphasis_movie(address)
+            else:
+                stock, user, password = prepare_movies(address) if movie_case else prepare(address, authored_episodes)
             print(json.dumps({"stockSecondaryChoice": stock}, sort_keys=True), flush=True)
             if args.device:
                 run_suite(args, address, stock, user, password)
