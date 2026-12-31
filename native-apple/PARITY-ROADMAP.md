@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**128 of 157 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**129 of 158 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 31 | 1 | 3 | 2 |
 | iPhone and shared catalog | 40 | 1 | 3 | 1 |
 | iPhone and shared personal features | 6 | 0 | 2 | 1 |
-| Apple TV | 36 | 0 | 3 | 1 |
+| Apple TV | 37 | 0 | 3 | 1 |
 | iPad | 11 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **128** | **2** | **19** | **8** |
+| **Total** | **129** | **2** | **19** | **8** |
 
-**Active work** covers iPhone timed watched-download removal and Seerr Discover genre filtering. The next Apple TV user workflow is being audited.
+**Active work** covers iPhone timed watched-download removal and Seerr Discover genre filtering. The next dedicated iPad layout or accessibility workflow is being audited alongside remaining Apple TV routes.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -174,6 +174,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Books Series on Apple TV** | Apple TV groups authorized Jellyfin issues by metadata or optional folders, shows viewer progress and restores exact Siri focus through Details. |
 | Complete | **Companion Search return** | Authorized Apple TV Jellyfin companion Search returns through result Details and the current query to the original exact library title. GoHome clears that return. |
 | Complete | **Home account access** | Apple TV Home opens the native account chooser, returns focus on Cancel and switches to the exact saved Jellyfin viewer. |
+| Complete | **Companion navigation past idle overlays** | Authorized Apple TV Jellyfin GoHome and GoToSearch dismiss the Home account sheet or remote notice before restoring native focus. |
 | Planned | **Remaining Siri and navigation routes** | Finish focus and one-level Back in long lists, keyboard suggestions, account setup, Settings, books, games and remote destinations. |
 | Complete | **Private music playlist Repeat** | Eligible Apple TV Jellyfin Direct Play playlists offer Repeat One, All and Off with exact duplicate occurrences and Siri focus. |
 | Planned | **Remaining player controls and focus** | Extend Music transport to other eligible encoded formats and verify remaining Queue transitions. Restore first Play/Pause after Timeline, Quality, fallback Playback Info and refused Playlist Previous. Keep Full Screen Timeline Jump accurate and native controls usable. Preserve original playback and confirmed Quality values. |
@@ -274,7 +275,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
 - Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
-- Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title.
+- Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title, and authorized destination commands dismiss owned idle overlays.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice. iPhone offers viewer-specific Jellyfin Details sections, authorized parent Collections and companion-gated Reviews.
 - iPhone and Apple TV show typed Jellyfin People credits and per-viewer sorting. iPhone publishes the Global sort, and Apple TV can import its resolved Moonbase value.
