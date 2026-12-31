@@ -6,6 +6,30 @@ import XCTest
 
 final class LiveSmartDownloadsTests: XCTestCase {
     @MainActor
+    func testSeedStockMobileAudioViewer() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_MOBILE_AUDIO_URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let owner = environment["MOONFIN_MOBILE_AUDIO_OWNER"] else {
+            throw XCTSkip("Seed only the disposable stock Mobile audio viewer.")
+        }
+        continueAfterFailure = false
+        let defaults = UserDefaults.standard
+        let accounts = Accounts(demo: false, defaults: defaults)
+        let user = try XCTUnwrap(environment["MOONFIN_MOBILE_AUDIO_USER"])
+        let password = try XCTUnwrap(environment["MOONFIN_MOBILE_AUDIO_PASSWORD"])
+        let session = try await MediaServer.signIn(baseURL: origin, kind: .jellyfin, username: user, password: password,
+                                                   deviceID: accounts.deviceID)
+        XCTAssertEqual(session.userID, owner)
+        let styles = NativeDetailStylePreferences(data: Data())
+        defaults.set(styles.data, forKey: NativeDetailStylePreferences.storageKey)
+        try AccountKeychain().save([session])
+        defaults.set(true, forKey: "finishedWelcome")
+        defaults.set(false, forKey: "alwaysAuthenticateSavedProfiles")
+        defaults.set(AccountStartupBehavior.lastUsed.rawValue, forKey: "startupAccountBehavior")
+        defaults.set(session.accountID, forKey: "activeAccount")
+    }
+
+    @MainActor
     func testSeedStockEpisodeBatchViewers() async throws {
         let environment = ProcessInfo.processInfo.environment
         let prefix = "MOONFIN_EPISODE_BATCH_"

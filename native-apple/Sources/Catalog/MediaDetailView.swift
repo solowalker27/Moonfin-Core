@@ -1039,6 +1039,17 @@ struct MediaDetailView: View {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(current) else { return }
         var selected = current
         selected.preferredMediaSourceID = mediaSourceID
+        #if os(iOS)
+        if quality == .mobile360p, let scope = explicitMovieAudioScope, let index = trackSelection.audioIndex,
+           JellyfinMobileMovieAudio.canonicalSource(for: selected) != nil {
+            guard phonePreplayTrackScope == scope, trackSelection.sourceID == scope.sourceID,
+                  let audio = JellyfinMobileMovieAudio(item: selected, index: index) else {
+                message = String(localized: JellyfinMobileMovieAudio.unavailable)
+                return
+            }
+            selected.jellyfinMobileMovieAudio = audio
+        }
+        #endif
         download?(selected, quality)
     }
 

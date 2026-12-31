@@ -43,7 +43,7 @@ struct JellyfinMovieEmbeddedText: Hashable, Sendable {
     }
 }
 
-struct JellyfinMovieNativeAudio: Hashable, Sendable {
+struct JellyfinMovieNativeAudio: Codable, Hashable, Sendable {
     let index: Int
     let identity: PlaybackEpisodeTrackIdentity
     let channels: Int

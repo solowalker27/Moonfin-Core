@@ -2297,6 +2297,188 @@ final class OfflineDownloadEditionUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockMobileDownloadKeepsExplicitAudioThroughExactRetry() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_MOBILE_AUDIO_"
+        guard let address = environment[prefix + "URL"], let origin = URL(string: address), origin.host == "127.0.0.1",
+              let key = environment[prefix + "KEY"], let user = environment[prefix + "USER"] else {
+            throw XCTSkip("Run the signed stock iPhone Mobile soundtrack fixture.")
+        }
+        continueAfterFailure = false
+        executionTimeAllowance = 360
+
+        struct Receipt: Decodable {
+            struct Movie: Decodable {
+                let item: String
+                let title: String
+                let source: String
+                let japanese: Int
+            }
+            struct Contract: Decodable { let assets: [Movie] }
+            struct Transfer: Decodable {
+                let item: String
+                let source: String?
+                let audio: String?
+                let width: String?
+                let status: Int
+                let authorized: Bool
+            }
+            struct Metadata: Decodable { let item: String; let source: String; let index: Int }
+            struct Saved: Decodable { let item: String; let source: String?; let quality: String? }
+            let contract: Contract
+            let transfers: [Transfer]
+            let changedDescriptors: [Metadata]
+            let saved: [Saved]
+        }
+
+        func fixture(_ mode: String? = nil) async throws -> Receipt {
+            var request = URLRequest(url: origin.appending(path: "fixture/mobile-audio" + (mode.map { "/" + $0 } ?? "")))
+            request.httpMethod = mode == nil ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        func waitForFixture(_ message: String, after predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(65)
+            var state = try await fixture()
+            while !predicate(state), ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(240))
+                state = try await fixture()
+            }
+            XCTAssertTrue(predicate(state), message)
+            return state
+        }
+
+        let assets = try await fixture().contract.assets
+        XCTAssertEqual(assets.count, 2)
+        let selectedMovie = try XCTUnwrap(assets.first)
+        let automaticMovie = try XCTUnwrap(assets.last)
+        let app = XCUIApplication()
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "lastUsed",
+                               "-downloadWiFiOnly", "NO", "-downloadStorageLimitMB", "0"]
+        app.launch()
+        defer { app.terminate() }
+        let home = app.navigationBars["Home"]
+        if !home.waitForExistence(timeout: 4) {
+            let account = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", user + ",")).firstMatch
+            tap(account, in: app)
+        }
+        XCTAssertTrue(home.waitForExistence(timeout: 15), app.debugDescription)
+        selectTab("Settings", in: app)
+        let reporting = app.switches["settings.downloads.reportActivity"].firstMatch
+        if !reporting.exists {
+            let downloadsSettings = app.buttons["settings.downloads"].firstMatch
+            for _ in 0..<9 where !downloadsSettings.isHittable { app.swipeUp() }
+            tap(downloadsSettings, in: app)
+        }
+        XCTAssertTrue(reporting.waitForExistence(timeout: 8), app.debugDescription)
+        if reporting.value as? String != "0" {
+            let control = reporting.switches.firstMatch
+            if control.exists { tap(control, in: app) }
+            else { reporting.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        }
+        XCTAssertEqual(reporting.value as? String, "0", app.debugDescription)
+        tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+
+        func openMovie(_ movie: Receipt.Movie) {
+            selectTab("Search", in: app)
+            let search = app.searchFields.firstMatch
+            tap(search, in: app)
+            let clear = search.buttons["Clear text"].firstMatch
+            if clear.isHittable { clear.tap() }
+            let entry = search.coordinate(withNormalizedOffset: CGVector(dx: 0.18, dy: 0.5))
+            entry.tap()
+            if !app.keyboards.firstMatch.waitForExistence(timeout: 3) { entry.tap() }
+            search.typeText(movie.title)
+            tap(app.buttons["catalog.item." + movie.item].firstMatch, in: app)
+            XCTAssertTrue(app.staticTexts["detail.style.nouveau"].waitForExistence(timeout: 8), app.debugDescription)
+        }
+
+        func revealQuality() {
+            let download = app.buttons["detail.download"].firstMatch
+            for _ in 0..<6 where !download.isHittable { app.swipeUp() }
+            tap(download, in: app)
+        }
+
+        func leaveMovieForDownloads() {
+            tap(app.navigationBars.buttons["BackButton"].firstMatch, in: app)
+            let closeSearch = app.navigationBars.buttons["Close"].firstMatch
+            if closeSearch.isHittable { closeSearch.tap() }
+            selectTab("Downloads", in: app)
+        }
+
+        let audio = app.buttons["detail.audio"].firstMatch
+        let mobile = app.buttons["Mobile (360p)"].firstMatch
+        let alert = app.alerts["Downloads"].firstMatch
+        let changed = alert.staticTexts["The selected audio track is unavailable."].firstMatch
+        let retry = app.buttons["downloads.retry." + selectedMovie.item].firstMatch
+        openMovie(selectedMovie)
+        tap(audio, in: app)
+        let japanese = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "Japanese")).firstMatch
+        tap(japanese, in: app)
+        XCTAssertTrue(audio.label.contains("Japanese") || (audio.value as? String)?.contains("Japanese") == true, app.debugDescription)
+
+        revealQuality()
+        _ = try await fixture("stale")
+        tap(mobile, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 12), app.debugDescription)
+        let initialRefusal = try await fixture()
+        XCTAssertTrue(initialRefusal.transfers.isEmpty && initialRefusal.saved.isEmpty)
+        XCTAssertTrue(initialRefusal.changedDescriptors.contains {
+            $0.item == selectedMovie.item && $0.source == selectedMovie.source && $0.index == selectedMovie.japanese
+        })
+        tap(alert.buttons["OK"], in: app)
+
+        _ = try await fixture("fail")
+        revealQuality()
+        tap(mobile, in: app)
+        let failed = try await waitForFixture("The approved exact conversion must reach the simulated temporary failure.") {
+            $0.transfers.contains { $0.item == selectedMovie.item && $0.status == 403 }
+        }
+        XCTAssertTrue(failed.saved.isEmpty)
+        XCTAssertTrue(alert.waitForExistence(timeout: 10), app.debugDescription)
+        tap(alert.buttons["OK"], in: app)
+        leaveMovieForDownloads()
+        XCTAssertTrue(retry.waitForExistence(timeout: 10), app.debugDescription)
+        let beforeRetry = try await fixture("stale")
+        tap(retry, in: app)
+        XCTAssertTrue(changed.waitForExistence(timeout: 12), app.debugDescription)
+        let staleRetry = try await fixture()
+        XCTAssertEqual(staleRetry.transfers.count, failed.transfers.count)
+        XCTAssertGreaterThan(staleRetry.changedDescriptors.count, beforeRetry.changedDescriptors.count)
+        XCTAssertTrue(staleRetry.saved.isEmpty)
+        tap(alert.buttons["OK"], in: app)
+
+        _ = try await fixture("allow")
+        tap(retry, in: app)
+        let saved = try await waitForFixture("Retry must save the original exact requested soundtrack.") {
+            $0.saved.contains { $0.item == selectedMovie.item && $0.source == selectedMovie.source && $0.quality == "mobile360p" }
+        }
+        let selectedRequests = saved.transfers.filter { $0.item == selectedMovie.item }
+        XCTAssertEqual(selectedRequests.map(\.status), [403, 200])
+        XCTAssertTrue(selectedRequests.allSatisfy { $0.authorized && $0.source == selectedMovie.source
+            && $0.audio == String(selectedMovie.japanese) && $0.width == "640" })
+
+        openMovie(automaticMovie)
+        XCTAssertTrue(audio.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(audio.label.contains("Automatic") || (audio.value as? String)?.contains("Automatic") == true, app.debugDescription)
+        revealQuality()
+        tap(mobile, in: app)
+        let complete = try await waitForFixture("The second exact Movie must save with Automatic audio.") {
+            $0.saved.contains { $0.item == automaticMovie.item && ($0.source == nil || $0.source == automaticMovie.source) && $0.quality == "mobile360p" }
+        }
+        let automaticRequests = complete.transfers.filter { $0.item == automaticMovie.item }
+        XCTAssertEqual(automaticRequests.count, 1)
+        XCTAssertTrue(automaticRequests.allSatisfy { $0.authorized && ($0.source == nil || $0.source == automaticMovie.source)
+            && $0.audio == nil && $0.width == "640" && $0.status == 200 })
+        leaveMovieForDownloads()
+        XCTAssertTrue(app.buttons["downloads.item." + selectedMovie.item].firstMatch.waitForExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["downloads.item." + automaticMovie.item].firstMatch.exists)
+    }
+
+    @MainActor
     private func selectTab(_ name: String, in app: XCUIApplication) {
         let nativeTab = app.tabBars.buttons[name].firstMatch
         let tab = nativeTab.exists ? nativeTab : app.buttons[name].firstMatch

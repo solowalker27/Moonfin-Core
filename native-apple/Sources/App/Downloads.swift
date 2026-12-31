@@ -22,6 +22,7 @@ struct FailedDownload: Codable, Identifiable {
     var estimatedBytes: Int64? = nil
     var downloadFileItemID: String? = nil
     var jellyfinMobileSubtitlesSeparate: Bool? = nil
+    var jellyfinMobileMovieAudio: JellyfinMobileMovieAudio? = nil
 }
 
 struct DownloadOriginalNoticeBatch: Codable, Hashable {
@@ -132,6 +133,7 @@ final class DownloadLibrary {
         var automaticKind: AutomaticDownloadKind? = nil
         var originalNoticeBatch: DownloadOriginalNoticeBatch? = nil
         var jellyfinMobileSubtitlesSeparate: Bool? = nil
+        var jellyfinMobileMovieAudio: JellyfinMobileMovieAudio? = nil
 
         var automation: AutomaticDownloadKind? { automatic ? automaticKind ?? .smart : nil }
         var id: String { "\(accountID)|\(itemID)" }
@@ -456,7 +458,8 @@ final class DownloadLibrary {
         presentationMetadata: DownloadPresentationMetadata? = nil, estimatedBytes: Int64? = nil,
         downloadFileItemID: String? = nil,
         requiresBackgroundTransfer: Bool = false, terminalBatch: UUID? = nil,
-        originalNoticeBatch: DownloadOriginalNoticeBatch? = nil, jellyfinMobileSubtitlesSeparate: Bool = false
+        originalNoticeBatch: DownloadOriginalNoticeBatch? = nil, jellyfinMobileSubtitlesSeparate: Bool = false,
+        jellyfinMobileMovieAudio: JellyfinMobileMovieAudio? = nil
     ) {
         let id = "\(accountID)|\(itemID)"
         if let item = items.first(where: { $0.id == id }) {
@@ -496,7 +499,8 @@ final class DownloadLibrary {
                                 presentationMetadata: presentationMetadata, estimatedBytes: estimate,
                                 downloadFileItemID: downloadFileItemID, automaticKind: automatic ? automaticKind : nil,
                                 originalNoticeBatch: originalNoticeBatch,
-                                jellyfinMobileSubtitlesSeparate: jellyfinMobileSubtitlesSeparate ? true : nil)
+                                jellyfinMobileSubtitlesSeparate: jellyfinMobileSubtitlesSeparate ? true : nil,
+                                jellyfinMobileMovieAudio: jellyfinMobileMovieAudio)
         let noticeItem = DownloadTerminalNoticeItem(id: itemID, title: title, episode: episodeMetadata)
         if let batch = terminalBatch ?? terminalNotices?.begin(accountID: accountID, items: [noticeItem]) {
             terminalBatches[id] = TerminalBatch(id: batch, recoverable: terminalBatch == nil && !automatic)
@@ -918,7 +922,8 @@ final class DownloadLibrary {
             mediaSourceID: transfer.mediaSourceID, reason: reason, quality: transfer.quality, chapters: transfer.chapters,
             coverArtwork: transfer.coverArtwork, presentationMetadata: transfer.presentationMetadata,
             estimatedBytes: transfer.estimatedBytes, downloadFileItemID: transfer.downloadFileItemID,
-            jellyfinMobileSubtitlesSeparate: transfer.jellyfinMobileSubtitlesSeparate)
+            jellyfinMobileSubtitlesSeparate: transfer.jellyfinMobileSubtitlesSeparate,
+            jellyfinMobileMovieAudio: transfer.jellyfinMobileMovieAudio)
         saveFailures(failedDownloads.filter { $0.id != transfer.id } + [failure])
     }
 
@@ -927,9 +932,18 @@ final class DownloadLibrary {
         return failedDownloads.filter { $0.accountID == accountID && transfers[$0.id] == nil && !saved.contains($0.id) }
     }
 
-    func retry(_ id: String, accountID: String, session: ServerSession?, localSource: URL? = nil) {
+    func retry(_ id: String, accountID: String, session: ServerSession?, localSource: URL? = nil,
+               authorizesSelectedAudio: @escaping @MainActor () -> Bool = { false }) {
         guard let failure = failed(for: accountID).first(where: { $0.id == id }) else { return }
         if let session, session.accountID == accountID, !canPrepareRemoteDownload(for: accountID) { return }
+        if let audio = failure.jellyfinMobileMovieAudio {
+            guard let session, session.kind == .jellyfin, session.accountID == accountID,
+                  UIDevice.current.userInterfaceIdiom == .phone, authorizesSelectedAudio(),
+                  failure.itemID == audio.itemID, failure.mediaSourceID == audio.sourceID,
+                  failure.quality == .mobile360p else { return }
+            retryMobileMovie(failure, audio: audio, session: session, authorizes: authorizesSelectedAudio)
+            return
+        }
         if let session, session.accountID == accountID, session.kind == .plex {
             Task {
                 do {
@@ -960,6 +974,28 @@ final class DownloadLibrary {
         }
     }
 
+    private func retryMobileMovie(_ failure: FailedDownload, audio: JellyfinMobileMovieAudio, session: ServerSession,
+                                  authorizes: @escaping @MainActor () -> Bool) {
+        func isCurrent() -> Bool {
+            authorizes() && failed(for: session.accountID).contains {
+                $0.id == failure.id && $0.jellyfinMobileMovieAudio == audio
+            }
+        }
+        Task {
+            let server = MediaServer(session: session)
+            do {
+                try await audio.authorize(using: server)
+                guard !Task.isCancelled, isCurrent(), canPrepareRemoteDownload(for: session.accountID) else { return }
+                let request = try server.downloadRequest(for: failure.itemID, mediaSourceID: failure.mediaSourceID,
+                                                         quality: .mobile360p, jellyfinMobileMovieAudio: audio)
+                beginRetry(failure, request: request, useBackgroundTransfer: true)
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                self.error = String(localized: JellyfinMobileMovieAudio.unavailable)
+            }
+        }
+    }
+
     private func beginRetry(_ failure: FailedDownload, request: URLRequest, useBackgroundTransfer: Bool,
                             estimatedBytes: Int64? = nil) {
         download(itemID: failure.itemID, title: failure.title, accountID: failure.accountID, request: request,
@@ -969,7 +1005,8 @@ final class DownloadLibrary {
                  chapters: failure.chapters ?? [], coverArtwork: failure.coverArtwork,
                  presentationMetadata: failure.presentationMetadata, estimatedBytes: estimatedBytes ?? failure.estimatedBytes,
                  downloadFileItemID: failure.downloadFileItemID,
-                 jellyfinMobileSubtitlesSeparate: failure.jellyfinMobileSubtitlesSeparate == true && request.url?.isFileURL == false)
+                 jellyfinMobileSubtitlesSeparate: failure.jellyfinMobileSubtitlesSeparate == true && request.url?.isFileURL == false,
+                 jellyfinMobileMovieAudio: failure.jellyfinMobileMovieAudio)
     }
 
     func discardFailure(_ id: String, accountID: String) {
@@ -2004,6 +2041,7 @@ struct DownloadsView: View {
     @State private var askingToDelete = false
     @State private var hasWideDownloadsViewport = false
     @Environment(\.authorizesAutoDownload) private var authorizesAutoDownload
+    @Environment(Accounts.self) private var accounts: Accounts?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var showsSavedShowActions: Bool {
@@ -2076,7 +2114,12 @@ struct DownloadsView: View {
                                 Spacer()
                                 Button("Retry", systemImage: "arrow.clockwise") {
                                     let demo = session == nil ? Bundle.main.url(forResource: "Demo", withExtension: "mp4") : nil
-                                    library.retry(item.id, accountID: accountID, session: session, localSource: demo)
+                                    let revision = accounts?.activeProfileRevision
+                                    library.retry(item.id, accountID: accountID, session: session, localSource: demo) {
+                                        guard let accounts, let session, let revision else { return false }
+                                        return accounts.active == session && accounts.activeProfileRevision == revision
+                                            && !accounts.kidsMode.isEnabled
+                                    }
                                 }
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.borderless)

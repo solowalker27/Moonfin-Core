@@ -2357,6 +2357,13 @@ struct MoonfinLibraryShell: View {
     private func download(_ item: MediaItem, quality: OfflineDownloadQuality) {
         guard kidsModePolicy.allows(.download), kidsModePolicy.allows(item) else { return }
         guard session == nil || downloads.canPrepareRemoteDownload(for: session?.accountID) else { return }
+        if let audio = item.jellyfinMobileMovieAudio {
+            guard let session, session.kind == .jellyfin, accounts.active == session,
+                  quality == .mobile360p, UIDevice.current.userInterfaceIdiom == .phone,
+                  item.id == audio.itemID else { return }
+            downloadMobileMovie(item, audio: audio, owner: session)
+            return
+        }
         if let session, session.kind == .plex {
             Task {
                 do {
@@ -2409,6 +2416,31 @@ struct MoonfinLibraryShell: View {
         }
     }
 
+    private func downloadMobileMovie(_ item: MediaItem, audio: JellyfinMobileMovieAudio, owner: ServerSession) {
+        let revision = accounts.activeProfileRevision
+        func isCurrent() -> Bool {
+            accounts.active == owner && accounts.activeProfileRevision == revision && catalog.server?.session == owner
+                && kidsModePolicy.allows(.download) && kidsModePolicy.allows(item)
+        }
+        Task {
+            let server = MediaServer(session: owner)
+            do {
+                try await audio.authorize(using: server)
+                guard !Task.isCancelled, isCurrent(),
+                      downloads.canPrepareRemoteDownload(for: owner.accountID) else { return }
+                let request = try server.downloadRequest(for: item.id, mediaSourceID: audio.sourceID, quality: .mobile360p,
+                                                         jellyfinMobileMovieAudio: audio)
+                var selected = item
+                selected.preferredMediaSourceID = audio.sourceID
+                saveDownload(selected, request: request, quality: .mobile360p, useBackgroundTransfer: true,
+                             jellyfinMobileMovieAudio: audio)
+            } catch {
+                guard !Task.isCancelled, isCurrent() else { return }
+                downloads.error = String(localized: JellyfinMobileMovieAudio.unavailable)
+            }
+        }
+    }
+
     private func downloadAudiobook(_ item: MediaItem, quality: OfflineDownloadQuality, session: ServerSession,
                                   downloadFileItemID: String?) {
         var item = item
@@ -2438,7 +2470,8 @@ struct MoonfinLibraryShell: View {
     private func saveDownload(_ item: MediaItem, request: URLRequest, quality: OfflineDownloadQuality,
                               useBackgroundTransfer: Bool, chapters: [PlaybackChapter] = [], coverArtwork: Data? = nil,
                               estimatedBytes: Int64? = nil, downloadFileItemID: String? = nil,
-                              jellyfinMobileSubtitlesSeparate: Bool = false) {
+                              jellyfinMobileSubtitlesSeparate: Bool = false,
+                              jellyfinMobileMovieAudio: JellyfinMobileMovieAudio? = nil) {
         let estimate = estimatedBytes ?? DownloadStoragePolicy.estimate(
             runtimeTicks: item.runtimeTicks, sources: item.mediaSources ?? [], sourceID: item.preferredMediaSourceID,
             quality: quality
@@ -2454,7 +2487,8 @@ struct MoonfinLibraryShell: View {
                 overview: session?.kind == .jellyfin && item.type == "Episode" ? item.overview : nil
             ),
             estimatedBytes: estimate, downloadFileItemID: downloadFileItemID,
-            jellyfinMobileSubtitlesSeparate: jellyfinMobileSubtitlesSeparate
+            jellyfinMobileSubtitlesSeparate: jellyfinMobileSubtitlesSeparate,
+            jellyfinMobileMovieAudio: jellyfinMobileMovieAudio
         )
     }
 
