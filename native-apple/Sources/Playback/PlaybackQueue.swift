@@ -534,7 +534,23 @@ struct PlaybackQueue {
         return true
     }
 
+    var downloadedEpisodeNavigationRequest: PlaybackRequest? {
+        #if os(iOS)
+        if currentDownloadedOriginal != nil { return items[position].request }
+        #endif
+        return nil
+    }
+
     #if os(iOS)
+    mutating func useDownloadedEpisode(_ original: PlaybackRequest) {
+        let target = items[position].request
+        guard target.isEpisode, target.serverKind == .jellyfin, original.isEpisode,
+              original.itemID == target.itemID, original.accountID == target.accountID,
+              original.mediaSourceID?.caseInsensitiveCompare(target.mediaSourceID ?? target.itemID) == .orderedSame,
+              original.serverURL == nil, original.localURL != nil, original.resumeTicks == target.resumeTicks else { return }
+        currentDownloadedOriginal = original
+    }
+
     mutating func advance(_ prompt: NextUp, usingDownloadedOriginal original: PlaybackRequest) -> Bool {
         guard nextUp == prompt, let successor = upcomingEntries.first?.request,
               original.itemID == successor.itemID, original.accountID == successor.accountID,

@@ -1256,8 +1256,15 @@ final class NativePlayerSession {
         return navigation.canonicalChapterSourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame
     }
 
-    func retireJellyfinPlaybackForEpisodeStep() async -> JellyfinQueueRetirement {
-        await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: true)
+    func retireJellyfinPlaybackForEpisodeStep(usesDownloadedOriginal: Bool = false) async -> JellyfinQueueRetirement {
+        #if os(iOS)
+        if usesDownloadedOriginal, request.isEpisode, request.localURL != nil, request.serverURL == nil,
+           request.serverKind == .jellyfin, canStepVideo {
+            stop()
+            return .stopped
+        }
+        #endif
+        return await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: true)
     }
 
     func jellyfinEpisodeStepIntent() -> JellyfinEpisodeStepIntent {
@@ -2708,6 +2715,14 @@ final class NativePlayerSession {
         return await retireJellyfinQueuePlayback(requiresAcceptedEncoderRelease: true, isTVAlbumEncoder: true)
     }
     #endif
+
+    var permitsDownloadedOriginalAtEpisodeSwitch: Bool {
+        #if os(iOS)
+        canConfirmJellyfinStopForQueueSelection && !player.isExternalPlaybackActive && isExactJellyfinDownloadedEpisodePredecessor
+        #else
+        false
+        #endif
+    }
 
     var canConfirmJellyfinStopForQueueSelection: Bool {
         request.serverKind == .jellyfin && startedReporting && !isLoading && !seeking && !isFinished && prompt == nil
@@ -5679,7 +5694,7 @@ final class NativePlayerSession {
     }
 
     #if os(iOS)
-    private var canFinishForDownloadedJellyfinNextUp: Bool {
+    private var isExactJellyfinDownloadedEpisodePredecessor: Bool {
         guard request.isEpisode, request.serverKind == .jellyfin, request.supportsTimedNextUpPreview,
               request.trackSelection?.isExplicit != true, request.jellyfinSeriesAudioStartup == nil,
               request.jellyfinSeriesPrimarySubtitleStartup == nil, recordedEpisodeTracks.isEmpty,
@@ -5689,7 +5704,7 @@ final class NativePlayerSession {
               !stream.usesServerEncoder, stream.liveStreamID == nil, stream.sessionID?.isEmpty == false,
               stream.sourceID?.caseInsensitiveCompare(request.itemID) == .orderedSame,
               PlaybackHTTP.sameOrigin(origin, stream.url) else { return false }
-        return canUseDownloadedJellyfinNextUp()
+        return true
     }
     #endif
 
@@ -5743,7 +5758,8 @@ final class NativePlayerSession {
         #elseif os(iOS)
         finishedExactJellyfinMusicDirectPlay = trigger == .playbackEnd && startedReporting
             && offersChapterlessAlbumTransport && !player.isExternalPlaybackActive
-        finishedExactJellyfinEpisodeForOriginal = naturalPlaybackEnd && startedReporting && canFinishForDownloadedJellyfinNextUp
+        finishedExactJellyfinEpisodeForOriginal = naturalPlaybackEnd && startedReporting
+            && isExactJellyfinDownloadedEpisodePredecessor && canUseDownloadedJellyfinNextUp()
         #endif
         isFinished = true
         nextUpWindow = .outside

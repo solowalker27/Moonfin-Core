@@ -1829,7 +1829,8 @@ struct MediaDetailView: View {
             #if os(iOS)
             .contextMenu {
                 if localResume != nil, let original, let playFromServer, !kidsModePolicy.enabled {
-                    Button("Play from Server", systemImage: "cloud") { playFromServer(original) }
+                    let title = original.type == "Episode" ? LocalizedStringKey("Play Queue from Server") : LocalizedStringKey("Play from Server")
+                    Button(title, systemImage: "cloud") { playFromServer(original) }
                         .accessibilityIdentifier("detail.playFromServer")
                 }
             }

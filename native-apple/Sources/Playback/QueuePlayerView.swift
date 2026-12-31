@@ -82,7 +82,7 @@ final class AlbumBrowsing {
 }
 
 struct QueuePlayerView: View {
-    struct DownloadedEpisodeNextUp {
+    struct DownloadedEpisodeQueue {
         let hasCopy: @MainActor (PlaybackRequest) -> Bool
         let prepare: @MainActor (PlaybackRequest) async -> PlaybackRequest?
     }
@@ -205,7 +205,7 @@ struct QueuePlayerView: View {
     let episodeBrowserProfile: ServerSession?
     let episodeBrowserAccess: @MainActor () -> Bool
     let makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)?
-    let downloadedEpisodeNextUp: DownloadedEpisodeNextUp?
+    let downloadedEpisodeQueue: DownloadedEpisodeQueue?
     let onOpenGuideRecordings: (() -> Void)?
     let onOpenCastPerson: ((MediaItem.Person) -> Bool)?
     let makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)?
@@ -232,7 +232,7 @@ struct QueuePlayerView: View {
         episodeBrowserProfile: ServerSession? = nil,
         episodeBrowserAccess: @escaping @MainActor () -> Bool = { false },
         makeEpisodePlayback: ((MediaItem) -> PlaybackRequest)? = nil,
-        downloadedEpisodeNextUp: DownloadedEpisodeNextUp? = nil,
+        downloadedEpisodeQueue: DownloadedEpisodeQueue? = nil,
         onOpenGuideRecordings: (() -> Void)? = nil,
         onOpenCastPerson: ((MediaItem.Person) -> Bool)? = nil,
         makeRecordingPlayback: ((LiveTVItem, Int64) -> PlaybackRequest)? = nil,
@@ -258,7 +258,7 @@ struct QueuePlayerView: View {
         self.episodeBrowserProfile = episodeBrowserProfile
         self.episodeBrowserAccess = episodeBrowserAccess
         self.makeEpisodePlayback = makeEpisodePlayback
-        self.downloadedEpisodeNextUp = downloadedEpisodeNextUp
+        self.downloadedEpisodeQueue = downloadedEpisodeQueue
         self.onOpenGuideRecordings = onOpenGuideRecordings
         self.onOpenCastPerson = onOpenCastPerson
         self.makeRecordingPlayback = makeRecordingPlayback
@@ -854,6 +854,12 @@ struct QueuePlayerView: View {
         #endif
     }
 
+    private var downloadedEpisodeNavigationRequest: PlaybackRequest? {
+        guard downloadedEpisodeQueue != nil, !kidsModePolicy.enabled, episodeBrowserAccess(), authorizesAutomation()
+        else { return nil }
+        return queue.downloadedEpisodeNavigationRequest
+    }
+
     @ViewBuilder private var playerSurface: some View {
         let request = currentPlaybackRequest
         let playbackID = queue.playbackID
@@ -863,7 +869,8 @@ struct QueuePlayerView: View {
         let countdown = countdownPrompt
         let upcomingLookup = upcomingEpisodeScope
         let upcomingCountdown = upcomingCountdownID
-        let browseRequest = episodeBrowserProfile.flatMap { PlaybackEpisodeBrowserRequest(playback: request, session: $0) }
+        let episodeRequest = downloadedEpisodeNavigationRequest ?? request
+        let browseRequest = episodeBrowserProfile.flatMap { PlaybackEpisodeBrowserRequest(playback: episodeRequest, session: $0) }
         let prepareGuideRecording: ((LiveTVItem, Int64) -> LiveTVGuideRecordingPlayback?)? = makeRecordingPlayback.map { make in
             { item, ticks in
                 let isAuthorized = { !isClosing && authorizesLiveChannelSelection() }
@@ -903,7 +910,7 @@ struct QueuePlayerView: View {
             guard queue.playbackID == playbackID, let successor = queue.upcoming.first,
                   managesIPhoneJellyfinEpisodeNextUp, jellyfinNextUpTrackScope(for: successor) != nil,
                   restoredNextUpPrimarySubtitle(carrying: nil) == nil, restoredNextUpAudio() == nil else { return false }
-            return downloadedEpisodeNextUp?.hasCopy(successor) == true
+            return successor.resumeTicks == 0 && downloadedEpisodeQueue?.hasCopy(successor) == true
         }, authorizesJellyfinSecondaryChoice: {
             queue.playbackID == playbackID && !isClosing && !kidsModePolicy.enabled && authorizesAutomation()
                 && episodeBrowserProfile.map(request.matchesServerSession) == true
@@ -1240,13 +1247,15 @@ struct QueuePlayerView: View {
         var requests = choice.episodes.map(makeEpisodePlayback)
         requests[choice.index].resumeTicks = max(0, choice.episodes[choice.index].userData?.positionTicks ?? 0)
         let picked = requests[choice.index]
-        let previous = queue.current
+        let localPredecessor = downloadedEpisodeNavigationRequest
+        let previous = localPredecessor ?? queue.current
         guard picked.id != previous.id else { return }
         let directHandoff = browser.directPlexEpisodeHandoff(from: previous, to: picked)
         let carriesTracks = browser.permitsTrackCarry(to: picked)
-        let confirmsJellyfinStop = restoresJellyfinPrimarySubtitleForManualEpisodes && !kidsModePolicy.enabled
+        let sameJellyfinSeries = restoresJellyfinPrimarySubtitleForManualEpisodes && !kidsModePolicy.enabled
             && authorizesAutomation() && carriesTracks
             && JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: previous, to: picked, viewer: browser.profile) != nil
+        let confirmsJellyfinStop = sameJellyfinSeries && localPredecessor == nil
         let requirement: PlaybackEpisodeStop.Requirement
         if confirmsJellyfinStop {
             requirement = .confirmedJellyfin
@@ -1277,12 +1286,15 @@ struct QueuePlayerView: View {
             }
             #endif
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current else { return }
+            #if os(iOS)
+            let allowsDownloadedOriginal = confirmsJellyfinStop && stop.allowsDownloadedOriginal()
+            #endif
             let result = await stop.perform(requirement)
             guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
                   !confirmsJellyfinStop || authorizesAutomation() else { return }
             switch result {
             case .ordinary(var tracks), .jellyfinHLSAudio(_, _, var tracks), .jellyfinDirectEpisodeText(_, _, var tracks):
-                var restoresSeriesTracks = confirmsJellyfinStop
+                var restoresSeriesTracks = sameJellyfinSeries
                 #if os(iOS)
                 var directStartup: JellyfinEpisodeStepStartup?
                 if confirmsJellyfinStop, case .jellyfinDirectEpisodeText(let selection, let subtitle, _) = result {
@@ -1317,6 +1329,25 @@ struct QueuePlayerView: View {
                     restoresSeriesTracks = false
                     tracks = PlaybackEpisodeTrackSelection()
                 }
+                #if os(iOS)
+                if case .ordinary = result, sameJellyfinSeries, tracks.isEmpty,
+                   allowsDownloadedOriginal || localPredecessor != nil, let downloadedEpisodeQueue,
+                   restoredEpisodePrimarySubtitle(from: previous, to: picked, viewer: browser.profile, carrying: nil) == nil,
+                   restoredEpisodeAudio(from: previous, to: picked, viewer: browser.profile) == nil {
+                    let original = await downloadedEpisodeQueue.prepare(picked)
+                    guard !Task.isCancelled, !isClosing, episodeBrowserAccess(), queue.playbackID == current,
+                          authorizesAutomation(), !kidsModePolicy.enabled else { return }
+                    if let original {
+                        guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
+                        queue.useDownloadedEpisode(original)
+                        episodeSeriesStartup = nil
+                        pickedEpisodeTracks = nil
+                        hasReplacedEpisodeQueue = true
+                        stillWatching.noteActivity()
+                        return
+                    }
+                }
+                #endif
                 guard queue.replaceSeason(with: requests, startingAt: choice.index) else { return }
                 #if os(iOS)
                 if let directStartup {
@@ -1631,10 +1662,13 @@ struct QueuePlayerView: View {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .phone else { return nil }
         #endif
+        let downloadedRequest = downloadedEpisodeNavigationRequest
+        let episodeRequest = downloadedRequest ?? request
         guard !allowRepeats, !offersNativeQueue,
-              !kidsModePolicy.enabled, request.isEpisode, request.supportsTimedNextUpPreview,
-              request.serverKind == .jellyfin, request.episodeContext != nil, let viewer = episodeBrowserProfile,
-              request.matchesServerSession(viewer), request.mediaSourceID == nil || request.mediaSourceID == request.itemID
+              !kidsModePolicy.enabled, episodeRequest.isEpisode, episodeRequest.supportsTimedNextUpPreview,
+              episodeRequest.serverKind == .jellyfin, episodeRequest.episodeContext != nil, let viewer = episodeBrowserProfile,
+              episodeRequest.matchesServerSession(viewer),
+              episodeRequest.mediaSourceID == nil || episodeRequest.mediaSourceID == episodeRequest.itemID
         else { return nil }
 
         func isCurrent() -> Bool {
@@ -1647,9 +1681,9 @@ struct QueuePlayerView: View {
         func select(_ direction: PlaybackQueue.AdjacentDirection) -> NativePlayerView.EpisodeStep? {
             guard let target = queue.adjacentOccurrence(direction),
                   target.request.mediaSourceID == nil || target.request.mediaSourceID == target.request.itemID,
-                  JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: request, to: target.request, viewer: viewer) != nil
+                  JellyfinSeriesPrimarySubtitleChoices.episodeScope(from: episodeRequest, to: target.request, viewer: viewer) != nil
             else { return nil }
-            return { intent, retire in
+            return { intent, allowsDownloadedOriginal, retire in
                 func stillEligible() -> Bool {
                     isCurrent() && queue.adjacentOccurrence(direction)?.id == target.id
                 }
@@ -1660,8 +1694,19 @@ struct QueuePlayerView: View {
                     switch intent {
                     case .direct(let selection, let externalText):
                         let startup = await JellyfinEpisodeStepStartup.approve(
-                            selection, from: request, to: target.request, viewer: viewer, externalText: externalText
+                            selection, from: episodeRequest, to: target.request, viewer: viewer, externalText: externalText
                         )
+                        #if os(iOS)
+                        if allowsDownloadedOriginal || downloadedRequest != nil, let downloadedEpisodeQueue,
+                           selection.isEmpty, externalText == nil, !Task.isCancelled, stillEligible() {
+                            var next = target.request
+                            next.resumeTicks = 0
+                            let original = await downloadedEpisodeQueue.prepare(next)
+                            guard advance() else { return false }
+                            if let original { queue.useDownloadedEpisode(original) }
+                            return true
+                        }
+                        #endif
                         guard advance() else { return false }
                         if let startup { episodeSeriesStartup = (queue.playbackID, startup.primarySubtitle, startup.audio) }
                     case .hls(let audio, let primarySubtitle):
@@ -1675,7 +1720,8 @@ struct QueuePlayerView: View {
                 }
             }
         }
-        return .init(next: select(.next), previous: select(.previous), isCurrent: {
+        return .init(usesDownloadedOriginal: downloadedRequest != nil,
+                     next: select(.next), previous: select(.previous), isCurrent: {
             isCurrent() && episodeTransition == nil && nextUpTransition == nil
         }, isAtEnd: {
             isCurrent() && (finishedLoadingQueue || hasReplacedEpisodeQueue) && queue.adjacentOccurrence(.next) == nil
@@ -2113,9 +2159,9 @@ struct QueuePlayerView: View {
                 let audio = restoredNextUpAudio()
                 #if os(iOS)
                 if stopReport.report.finishedExactJellyfinEpisodeForOriginal,
-                   primarySubtitle == nil, audio == nil, let downloadedEpisodeNextUp,
+                   primarySubtitle == nil, audio == nil, let downloadedEpisodeQueue,
                    let target = queue.adjacentOccurrence(.next), let scope = jellyfinNextUpTrackScope(for: target.request) {
-                    let original = await downloadedEpisodeNextUp.prepare(target.request)
+                    let original = await downloadedEpisodeQueue.prepare(target.request)
                     guard !Task.isCancelled, !isClosing, queue.nextUp == prompt,
                           queue.adjacentOccurrence(.next)?.id == target.id,
                           jellyfinNextUpTrackScope(for: target.request) == scope else { return }

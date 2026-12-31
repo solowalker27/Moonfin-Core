@@ -789,9 +789,9 @@ struct MoonfinLibraryShell: View {
         let selection = playback.automationSelection
         let automation = accounts.playbackAutomation(for: selection.scope)
         #if os(iOS)
-        let downloadedNextUp = downloadedEpisodeNextUp(for: playback)
+        let downloadedEpisodes = downloadedEpisodeQueue(for: playback)
         #else
-        let downloadedNextUp: QueuePlayerView.DownloadedEpisodeNextUp? = nil
+        let downloadedEpisodes: QueuePlayerView.DownloadedEpisodeQueue? = nil
         #endif
         return QueuePlayerView(
             request: playback.request,
@@ -834,7 +834,7 @@ struct MoonfinLibraryShell: View {
             episodeBrowserProfile: session,
             episodeBrowserAccess: { accounts.active == session && kidsModePolicy.allows(.play) },
             makeEpisodePlayback: { makeRequest(for: $0, startAtBeginning: true) },
-            downloadedEpisodeNextUp: downloadedNextUp,
+            downloadedEpisodeQueue: downloadedEpisodes,
             onOpenGuideRecordings: guideRecordingsAction(for: playback),
             onOpenCastPerson: castPersonAction(for: playback),
             makeRecordingPlayback: { item, resumeTicks in
@@ -1411,7 +1411,8 @@ struct MoonfinLibraryShell: View {
         play(item, chapterStart: startTicks)
     }
 
-    private func play(_ item: MediaItem, chapterStart: Int64?, restoresTVSeriesPrimarySubtitle: Bool = false) {
+    private func play(_ item: MediaItem, chapterStart: Int64?, restoresTVSeriesPrimarySubtitle: Bool = false,
+                      streamsEpisodeQueue: Bool = false) {
         guard kidsModePolicy.allows(item), kidsModePolicy.allows(.play) else { return }
         let startsInGroup = syncPlay?.group != nil && item.type != "TvChannel"
         var request = makeRequest(for: item, synchronized: startsInGroup, chapterStart: chapterStart)
@@ -1444,7 +1445,8 @@ struct MoonfinLibraryShell: View {
             let audiobookLeaf: MediaItem? = nil
             #endif
             presentPlayback(request, episode: item.type == "Episode" ? item : nil,
-                            jellyfinAudiobookLeaf: audiobookLeaf, cinemaMode: cinema)
+                            jellyfinAudiobookLeaf: audiobookLeaf, cinemaMode: cinema,
+                            streamsEpisodeQueue: streamsEpisodeQueue)
         }
     }
 
@@ -1592,7 +1594,7 @@ struct MoonfinLibraryShell: View {
         _ request: PlaybackRequest, episode: MediaItem? = nil, jellyfinAudiobookLeaf: MediaItem? = nil,
         plannedUpcoming: [MediaItem] = [], plannedPreceding: [MediaItem] = [], containerKind: ContainerPlaybackPlan.Kind? = nil,
         cinemaMode: CinemaModeOptions? = nil, syncPlay: SyncPlayPlayback? = nil, watchParty: MoonbaseWatchPartyPlayer? = nil,
-        savedSeason: SavedSeasonPlayback? = nil, retainsScopedMusic: Bool = false
+        savedSeason: SavedSeasonPlayback? = nil, retainsScopedMusic: Bool = false, streamsEpisodeQueue: Bool = false
     ) {
         guard (!request.isLive || kidsModePolicy.allows(.liveTV)),
               let automationSelection = accounts.playbackAutomationSelection(for: session) else { return }
@@ -1605,7 +1607,7 @@ struct MoonfinLibraryShell: View {
             request: request, episode: episode, jellyfinAudiobookLeaf: jellyfinAudiobookLeaf,
             plannedUpcoming: plannedUpcoming, plannedPreceding: plannedPreceding, containerKind: containerKind,
             cinemaMode: cinemaMode, syncPlay: syncPlay, watchParty: watchParty, automationSelection: automationSelection,
-            savedSeason: savedSeason
+            savedSeason: savedSeason, streamsEpisodeQueue: streamsEpisodeQueue
         )
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone, let session, session.kind == .jellyfin,
@@ -1919,9 +1921,10 @@ struct MoonfinLibraryShell: View {
         }
     }
 
-    private func downloadedEpisodeNextUp(for presentation: PresentedPlayback) -> QueuePlayerView.DownloadedEpisodeNextUp? {
+    private func downloadedEpisodeQueue(for presentation: PresentedPlayback) -> QueuePlayerView.DownloadedEpisodeQueue? {
         guard UIDevice.current.userInterfaceIdiom == .phone, let owner = session, owner.kind == .jellyfin,
-              presentation.episode != nil, presentation.containerKind == nil, presentation.savedSeason == nil,
+              !presentation.streamsEpisodeQueue, presentation.episode != nil,
+              presentation.containerKind == nil, presentation.savedSeason == nil,
               presentation.syncPlay == nil, presentation.watchParty == nil else { return nil }
 
         let revision = accounts.activeProfileRevision
@@ -1931,7 +1934,7 @@ struct MoonfinLibraryShell: View {
                 && playback?.phonePresentationID == presentationID && syncPlay?.group == nil
                 && !kidsModePolicy.enabled && kidsModePolicy.allows(.play) && kidsModePolicy.allows(.downloads)
                 && maximumBitrate <= 0 && next.maxStreamingBitrate == nil && next.matchesServerSession(owner)
-                && next.isEpisode && !next.isLive && !next.isAudio && next.localURL == nil && next.resumeTicks == 0
+                && next.isEpisode && !next.isLive && !next.isAudio && next.localURL == nil && next.resumeTicks >= 0
                 && next.trackSelection?.isExplicit != true && next.jellyfinSeriesAudioStartup == nil
                 && next.jellyfinSeriesPrimarySubtitleStartup == nil
                 && JellyfinEdlService.isGUID(next.itemID)
@@ -1954,7 +1957,7 @@ struct MoonfinLibraryShell: View {
                   episode.seasonID == context.seasonID, episode.parentIndexNumber == context.seasonNumber,
                   episode.indexNumber == context.episodeNumber,
                   let copy = matchingDownloadedOriginal(for: episode),
-                  await permitsDownloadedOriginal(copy, item: episode, owner: owner, verifiesEdits: verifiesEdits, isNextUp: true),
+                  await permitsDownloadedOriginal(copy, item: episode, owner: owner, verifiesEdits: verifiesEdits, isQueueTransition: true),
                   !Task.isCancelled, permits(next), !applyEDL || verifiesEdits,
                   let current = matchingDownloadedOriginal(for: episode), current.id == copy.id,
                   current.fileName == copy.fileName else { return nil }
@@ -1975,7 +1978,7 @@ struct MoonfinLibraryShell: View {
     }
 
     private func permitsDownloadedOriginal(_ copy: DownloadedMedia, item: MediaItem, owner: ServerSession,
-                                           verifiesEdits: Bool, isNextUp: Bool = false) async -> Bool {
+                                           verifiesEdits: Bool, isQueueTransition: Bool = false) async -> Bool {
         let asset = AVURLAsset(url: downloads.file(for: copy))
         guard (try? await asset.load(.isPlayable)) == true,
               let video = try? await asset.loadTracks(withMediaType: .video), !video.isEmpty else { return false }
@@ -1984,7 +1987,7 @@ struct MoonfinLibraryShell: View {
 
         let networkRequest = makeRequest(for: item)
         let opening = resume ? copy.resumeTicks : 0
-        if !isNextUp, let cinema = cinemaMode(for: item, request: networkRequest, openingTicks: opening) {
+        if !isQueueTransition, let cinema = cinemaMode(for: item, request: networkRequest, openingTicks: opening) {
             guard let prerolls = try? await MediaServer(session: owner).cinemaPrerolls(for: itemID), !Task.isCancelled,
                   CinemaModePlan.requests(from: prerolls, before: networkRequest, skipButton: cinema.skipButton).isEmpty
             else { return false }
@@ -1994,7 +1997,7 @@ struct MoonfinLibraryShell: View {
         let service = JellyfinEdlService(serverURL: owner.baseURL, authorization: owner.authorization) { request in
             var bounded = request
             bounded.timeoutInterval = 5
-            if isNextUp {
+            if isQueueTransition {
                 let (bytes, response) = try await MediaServer.stream(for: bounded, allowsRedirects: false)
                 guard response.url == request.url else { throw MediaServerError.invalidResponse }
                 let data = try await MediaServer.readBoundedBody(bytes, expectedLength: response.expectedContentLength,
@@ -2013,7 +2016,7 @@ struct MoonfinLibraryShell: View {
         guard matchingDownloadedOriginal(for: item) != nil else { return }
         detailsOriginalPlayback?.cancel()
         detailsOriginalPlayback = nil
-        play(item)
+        play(item, chapterStart: nil, streamsEpisodeQueue: item.type == "Episode")
     }
 
     private func download(_ item: MediaItem, quality: OfflineDownloadQuality) {
@@ -2287,6 +2290,7 @@ private struct PresentedPlayback: Identifiable {
     let watchParty: MoonbaseWatchPartyPlayer?
     let automationSelection: PlaybackAutomationSelection
     let savedSeason: SavedSeasonPlayback?
+    let streamsEpisodeQueue: Bool
 
     var id: String { watchParty?.selection.id ?? syncPlay?.selection.id ?? request.id }
     var continuousPlayback: Bool {

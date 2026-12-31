@@ -16,14 +16,14 @@ final class OfflineDownloadEditionTests: XCTestCase {
         let user = try XCTUnwrap(environment["MOONFIN_EDITION_USER"])
         let password = try XCTUnwrap(environment["MOONFIN_EDITION_PASSWORD"])
         let current = try XCTUnwrap(environment["MOONFIN_EDITION_DOWNLOADED_ITEM"] ?? environment["MOONFIN_EDITION_ITEM"])
-        let later = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
+        let sibling = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_SIBLING"] ?? environment["MOONFIN_EDITION_SAVED_LATER"])
         let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"].flatMap(Int.init))
         let session = try await MediaServer.signIn(baseURL: url, kind: .jellyfin, username: user,
                                                    password: password, deviceID: "episode-details-local-first-seed")
         XCTAssertEqual(session.userID, environment["MOONFIN_EDITION_OWNER"])
         let server = MediaServer(session: session)
         let library = DownloadLibrary.production
-        for identity in [current, later] {
+        for identity in [current, sibling] {
             let episode = try await server.item(identity)
             XCTAssertEqual(episode.mediaSources?.count, 1)
             let edition = try XCTUnwrap(episode.mediaSources?.first)

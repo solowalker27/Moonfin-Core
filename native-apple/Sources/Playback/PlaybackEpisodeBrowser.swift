@@ -150,6 +150,7 @@ struct PlaybackEpisodeStop {
         case unconfirmedJellyfinEncoderRelease
     }
 
+    var allowsDownloadedOriginal: @MainActor () -> Bool = { false }
     let perform: @MainActor (Requirement) async -> Result
 }
 

@@ -389,9 +389,10 @@ struct NativePlayerView: View {
     }
 
     typealias EpisodeStepRetirement = @MainActor () async -> NativePlayerSession.JellyfinQueueRetirement
-    typealias EpisodeStep = (JellyfinEpisodeStepIntent, @escaping EpisodeStepRetirement) -> Void
+    typealias EpisodeStep = (JellyfinEpisodeStepIntent, Bool, @escaping EpisodeStepRetirement) -> Void
 
     struct EpisodeVideoSteps {
+        let usesDownloadedOriginal: Bool
         let next: EpisodeStep?
         let previous: EpisodeStep?
         let isCurrent: () -> Bool
@@ -2430,8 +2431,8 @@ struct NativePlayerView: View {
               !session.player.isExternalPlaybackActive else { return nil }
         #endif
         guard !synchronized, !hasCompatibilityPlayback, !isPresentingNextUp,
-              session.offersVideoSteps, session.hasExactJellyfinEpisodeChapters,
-              let steps = episodeVideoSteps, steps.isCurrent() else { return nil }
+              session.offersVideoSteps, let steps = episodeVideoSteps, steps.isCurrent(),
+              session.hasExactJellyfinEpisodeChapters || steps.usesDownloadedOriginal else { return nil }
         return steps
     }
 
@@ -2468,8 +2469,8 @@ struct NativePlayerView: View {
         case .seek(let position):
             Task { await session.seekFromNavigation(to: position) }
         case .previousOccurrence:
-            steps.previous?(session.jellyfinEpisodeStepIntent()) {
-                await session.retireJellyfinPlaybackForEpisodeStep()
+            steps.previous?(session.jellyfinEpisodeStepIntent(), session.permitsDownloadedOriginalAtEpisodeSwitch) {
+                await session.retireJellyfinPlaybackForEpisodeStep(usesDownloadedOriginal: steps.usesDownloadedOriginal)
             }
         }
     }
@@ -2481,8 +2482,8 @@ struct NativePlayerView: View {
         case .seek(let position):
             Task { await session.seekFromNavigation(to: position) }
         case .nextOccurrence:
-            steps.next?(session.jellyfinEpisodeStepIntent()) {
-                await session.retireJellyfinPlaybackForEpisodeStep()
+            steps.next?(session.jellyfinEpisodeStepIntent(), session.permitsDownloadedOriginalAtEpisodeSwitch) {
+                await session.retireJellyfinPlaybackForEpisodeStep(usesDownloadedOriginal: steps.usesDownloadedOriginal)
             }
         }
     }
@@ -2797,7 +2798,7 @@ struct NativePlayerView: View {
     private func openEpisodeBrowser() {
         guard canBrowseEpisodes else { return }
         let session = session
-        onShowEpisodes?(PlaybackEpisodeStop { requirement in
+        onShowEpisodes?(PlaybackEpisodeStop(allowsDownloadedOriginal: { session.permitsDownloadedOriginalAtEpisodeSwitch }) { requirement in
             await session.stopForEpisodeSwitch(requiring: requirement)
         })
     }

@@ -1,9 +1,246 @@
 #if os(iOS)
 import CoreGraphics
 import Foundation
+import Vision
 import XCTest
 
 final class OfflineDownloadEditionUITests: XCTestCase {
+    @MainActor
+    func testStockManualEpisodeQueueUsesExactSavedOriginalAndCanStreamTheQueue() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let address = environment["MOONFIN_EDITION_URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let key = environment["MOONFIN_EDITION_LOCAL_KEY"], let saved = environment["MOONFIN_EDITION_DOWNLOADED_ITEM"],
+              let first = environment["MOONFIN_EDITION_SAVED_SIBLING"] else {
+            throw XCTSkip("Run with the stock manual episode queue Original fixture.")
+        }
+        continueAfterFailure = false
+        let firstTitle = try XCTUnwrap(environment["MOONFIN_EDITION_TITLE"])
+        let savedTitle = try XCTUnwrap(environment["MOONFIN_EDITION_NEXT_TITLE"])
+        let unsaved = try XCTUnwrap(environment["MOONFIN_EDITION_SAVED_LATER"])
+        let caption = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT"])
+        let captionTitle = try XCTUnwrap(environment["MOONFIN_EDITION_LOCAL_TEXT_TITLE"])
+        XCTAssertEqual(saved, environment["MOONFIN_EDITION_NEXT_EPISODE"])
+
+        struct Receipt: Decodable {
+            struct Event: Decodable {
+                let kind: String
+                let item: String
+                let source: String
+                let session: String?
+                let method: String?
+                let status: Int?
+                let ticks: Int64?
+            }
+            let savedItems: [String]
+            let bookmark: Int64?
+            let transport: [Event]
+        }
+        func exchange(_ action: String? = nil) async throws -> Receipt? {
+            let path = action.map { "fixture/local-episode/\($0)" } ?? "fixture/local-episode"
+            var request = URLRequest(url: url.appending(path: path))
+            request.httpMethod = action == nil ? "GET" : "POST"
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, action == nil ? 200 : 204)
+            return action == nil ? try JSONDecoder().decode(Receipt.self, from: data) : nil
+        }
+        func state(_ name: String, until predicate: (Receipt) -> Bool) async throws -> Receipt {
+            let deadline = ContinuousClock.now + .seconds(17)
+            repeat {
+                let value = try await exchange()
+                let receipt = try XCTUnwrap(value)
+                if predicate(receipt) { return receipt }
+                try await Task.sleep(for: .milliseconds(120))
+            } while ContinuousClock.now < deadline
+            return try XCTUnwrap(nil as Receipt?, name)
+        }
+        func reports(_ receipt: Receipt, since offset: Int = 0) -> [Receipt.Event] {
+            Array(receipt.transport.filter { $0.kind != "bookmark" }.dropFirst(offset))
+        }
+        func contains(_ receipt: Receipt, item: String, kind: String, after offset: Int = 0,
+                      status: Int? = nil) -> Bool {
+            reports(receipt, since: offset).contains { $0.kind == kind && $0.item == item && (status == nil || $0.status == status) }
+        }
+
+        let app = try openEditionViewer(address: address, environment: environment, additionalArguments: [
+            "-applyEDL", "YES", "-maximumBitrate", "0", "-resumePlayback", "NO", "-autoplayNextEpisode", "NO"
+        ])
+        defer { app.terminate() }
+        let seeded = try await state("The owner’s exact two saved Originals") { Set($0.savedItems) == [first, saved] }
+        XCTAssertEqual(seeded.bookmark, 130_000_000)
+        XCTAssertTrue(reports(seeded).isEmpty)
+        selectTab("Search", in: app)
+        let search = app.searchFields.firstMatch
+        tap(search, in: app)
+        search.typeText(firstTitle)
+        tap(app.buttons["catalog.item.\(first)"].firstMatch, in: app)
+        let details = app.buttons["detail.quickLook.fullDetails"].firstMatch
+        if details.waitForExistence(timeout: 2) { tap(details, in: app) }
+        let play = app.buttons["detail.play"].firstMatch
+        let picture = app.coordinate(withNormalizedOffset: CGVector(dx: 0.27, dy: 0.60))
+        func reveal(_ identifier: String) -> XCUIElement {
+            let button = app.buttons[identifier].firstMatch
+            if !button.isHittable { picture.tap() }
+            XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 6), app.debugDescription)
+            return button
+        }
+        func pause() {
+            let transport = app.buttons["Play/Pause"].firstMatch
+            if !transport.waitForExistence(timeout: 1) { picture.tap() }
+            XCTAssertTrue(transport.waitForExistence(timeout: 5), app.debugDescription)
+            let frame = transport.frame
+            XCTAssertTrue(app.frame.contains(CGPoint(x: frame.midX, y: frame.midY)))
+            app.coordinate(withNormalizedOffset: .zero)
+                .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY)).tap()
+        }
+        func pick(_ item: String) {
+            reveal("playback.episodes.open").tap()
+            let sheet = app.navigationBars["Episodes"].firstMatch
+            XCTAssertTrue(sheet.waitForExistence(timeout: 6), app.debugDescription)
+            tap(app.buttons["playback.episodes.item.\(item)"].firstMatch, in: app)
+            XCTAssertTrue(sheet.waitForNonExistence(timeout: 6), app.debugDescription)
+        }
+        func next() {
+            reveal("playback.episodeSteps").tap()
+            tap(app.buttons["Next"].firstMatch, in: app)
+        }
+        func close() {
+            tap(app.revealPlayerCloseControl(), in: app)
+            XCTAssertTrue(play.waitForExistence(timeout: 8), app.debugDescription)
+        }
+        func start(_ item: String, after offset: Int, at ticks: Int64? = nil) async throws -> (String, Receipt) {
+            let receipt = try await state("The exact online episode starts at its original EDL position") {
+                contains($0, item: item, kind: "start", after: offset, status: 204)
+            }
+            let row = try XCTUnwrap(reports(receipt, since: offset).first { $0.kind == "start" && $0.item == item })
+            XCTAssertEqual(row.source, item)
+            XCTAssertEqual(row.method, "DirectPlay")
+            if let ticks { XCTAssertEqual(row.ticks, ticks) }
+            return (try XCTUnwrap(row.session), receipt)
+        }
+        func heldStop(_ session: String, after offset: Int) async throws -> Receipt {
+            let receipt = try await state("The exact original Stop is held before looking at the destination") {
+                reports($0, since: offset).contains { $0.kind == "stop-held" && $0.item == first && $0.session == session }
+            }
+            XCTAssertFalse(reports(receipt, since: offset).contains { $0.item == saved || $0.item == unsaved })
+            return receipt
+        }
+        func verifyFallbackReceipts(_ receipt: Receipt, after offset: Int, from session: String, to target: String) throws {
+            let rows = reports(receipt, since: offset)
+            let stop = try XCTUnwrap(rows.firstIndex { $0.kind == "stop" && $0.status == 204 && $0.session == session })
+            let opened = try XCTUnwrap(rows.firstIndex { $0.kind == "start" && $0.item == target })
+            XCTAssertLessThan(stop, opened)
+        }
+
+        tap(play, in: app)
+        let (firstSession, _) = try await start(first, after: 0, at: 90_000_000)
+        pause()
+        pick(saved)
+        _ = try await heldStop(firstSession, after: 0)
+        _ = try await exchange("refuse")
+        let issue = app.alerts["Playback Unavailable"].firstMatch
+        XCTAssertTrue(issue.waitForExistence(timeout: 8), app.debugDescription)
+        issue.buttons["OK"].tap()
+        let refused = try await state("Refusal preserves the exact in-player original") {
+            contains($0, item: first, kind: "stop", status: 503)
+        }
+        XCTAssertEqual(refused.bookmark, 130_000_000)
+        XCTAssertTrue(reports(refused).allSatisfy { $0.item == first && $0.source == first })
+        let afterRefusal = reports(refused).count
+        next()
+        reveal("playback.timeline.open").tap()
+        let elapsed = app.staticTexts["playback.timeline.elapsed"].firstMatch
+        XCTAssertTrue(elapsed.waitForExistence(timeout: 6), app.debugDescription)
+        let chapterTime = elapsed.label.split(separator: ":").compactMap { Int($0) }.reduce(0) { $0 * 60 + $1 }
+        XCTAssertEqual(chapterTime, 20)
+        tap(app.buttons["Done"].firstMatch, in: app)
+        next()
+        _ = try await heldStop(firstSession, after: afterRefusal)
+        _ = try await exchange("accept")
+        let local = try await state("The accepted step checks the exact saved successor's EDL") {
+            contains($0, item: saved, kind: "edl", after: afterRefusal, status: 404)
+        }
+        let localEvents = reports(local, since: afterRefusal)
+        let stop = try XCTUnwrap(localEvents.firstIndex { $0.kind == "stop" && $0.session == firstSession })
+        let edl = try XCTUnwrap(localEvents.firstIndex { $0.kind == "edl" && $0.item == saved })
+        XCTAssertLessThan(stop, edl)
+        XCTAssertEqual(localEvents[stop].status, 204)
+        XCTAssertEqual(localEvents[stop].ticks, 200_000_000)
+        XCTAssertEqual(localEvents[edl].source, saved)
+        pause()
+        reveal("playback.externalSubtitles").tap()
+        let localCaption = app.buttons["playback.captions.primary.external.\(caption)"].firstMatch
+        tap(localCaption.exists ? localCaption : app.buttons[captionTitle].firstMatch, in: app)
+        let cue = app.staticTexts["playback.subtitleText"].firstMatch
+        XCTAssertTrue(cue.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(cue.label, "Caption for \(savedTitle)")
+        let photo = app.screenshot()
+        let recognition = VNRecognizeTextRequest()
+        try VNImageRequestHandler(data: photo.pngRepresentation).perform([recognition])
+        let visibleWords = recognition.results?.compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ") ?? ""
+        XCTAssertTrue(visibleWords.localizedCaseInsensitiveContains("Caption for \(savedTitle)"), visibleWords)
+        let localProof = XCTAttachment(screenshot: photo)
+        localProof.name = "Exact saved Original selected by manual episode step"
+        localProof.lifetime = .keepAlways
+        add(localProof)
+        pick(unsaved)
+        let (unsavedSession, sibling) = try await start(unsaved, after: afterRefusal, at: 0)
+        XCTAssertEqual(reports(sibling, since: afterRefusal).filter { $0.item == saved }.map(\.kind), ["edl"])
+        XCTAssertTrue((1...90_000_000).contains(try XCTUnwrap(sibling.bookmark)))
+        close()
+        let afterSibling = try await state("Closing the regularly streamed sibling stops only its own session") {
+            contains($0, item: unsaved, kind: "stop", status: 204)
+        }
+        XCTAssertEqual(reports(afterSibling).last { $0.kind == "stop" }?.session, unsavedSession)
+
+        let serverOffset = reports(afterSibling).count
+        play.press(forDuration: 0.8)
+        let bypass = app.buttons["detail.playFromServer"].firstMatch
+        XCTAssertTrue(bypass.waitForExistence(timeout: 6), app.debugDescription)
+        XCTAssertEqual(bypass.label, "Play Queue from Server")
+        bypass.tap()
+        let (serverFirst, _) = try await start(first, after: serverOffset, at: 90_000_000)
+        pause()
+        pick(saved)
+        _ = try await heldStop(serverFirst, after: serverOffset)
+        _ = try await exchange("accept")
+        let (serverSaved, server) = try await start(saved, after: serverOffset)
+        try verifyFallbackReceipts(server, after: serverOffset, from: serverFirst, to: saved)
+        pause()
+        let serverSavedOffset = reports(server).count
+        pick(unsaved)
+        let (serverSibling, onlineSibling) = try await start(unsaved, after: serverSavedOffset)
+        try verifyFallbackReceipts(onlineSibling, after: serverSavedOffset, from: serverSaved, to: unsaved)
+        pause()
+        let returnOffset = reports(onlineSibling).count
+        pick(saved)
+        let (serverSavedAgain, returned) = try await start(saved, after: returnOffset)
+        try verifyFallbackReceipts(returned, after: returnOffset, from: serverSibling, to: saved)
+        close()
+        let bypassClosed = try await state("Native Close stops the saved episode after re-entry in the server-only queue") {
+            reports($0).contains { $0.kind == "stop" && $0.session == serverSavedAgain && $0.status == 204 }
+        }
+
+        _ = try await exchange("edit")
+        let editedOffset = reports(bypassClosed).count
+        tap(play, in: app)
+        let (editedFirst, _) = try await start(first, after: editedOffset, at: 90_000_000)
+        pause()
+        pick(saved)
+        _ = try await heldStop(editedFirst, after: editedOffset)
+        _ = try await exchange("accept")
+        let (editedSaved, edited) = try await start(saved, after: editedOffset, at: 90_000_000)
+        try verifyFallbackReceipts(edited, after: editedOffset, from: editedFirst, to: saved)
+        XCTAssertTrue(contains(edited, item: saved, kind: "edl", after: editedOffset, status: 200))
+        close()
+        let final = try await state("Native Close stops the exact edited server stream") {
+            reports($0).contains { $0.kind == "stop" && $0.session == editedSaved && $0.status == 204 }
+        }
+        XCTAssertEqual(Set(final.savedItems), [first, saved])
+        XCTAssertEqual(reports(final).filter { $0.kind == "stop" && $0.status == 204 }.compactMap(\.session),
+                       [firstSession, unsavedSession, serverFirst, serverSaved, serverSibling, serverSavedAgain, editedFirst, editedSaved])
+    }
+
     // A pinned terminal auto-advance moves one occurrence before resolving a local Original.
     @MainActor
     func testStockTerminalNextUpSelectsTheExactSavedOriginalAfterStop() async throws {

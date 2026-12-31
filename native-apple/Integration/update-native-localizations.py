@@ -101,6 +101,15 @@ WRONG_CONTEXT_TRANSLATIONS = {
         "在详情页隐藏媒体描述",
     },
 }
+NATIVE_TRANSLATIONS = {
+    "Play Queue from Server": {
+        "de": "Warteschlange vom Server wiedergeben",
+        "es": "Reproducir la cola desde el servidor",
+        "fr": "Lire la file d’attente depuis le serveur",
+        "it": "Riproduci la coda dal server",
+        "ja": "キューをサーバーから再生",
+    },
+}
 INTERPOLATED_TRANSLATION_KEYS = {
     "Version %@": ("versionNumber", "{number}"),
     "Failed to play %@": ("failedToPlayChannel", "{name}"),
@@ -196,6 +205,17 @@ def build_catalog():
                 continue
             strings[value]["localizations"][locale] = {"stringUnit": {"state": "translated", "value": text}}
             languages.add(locale)
+
+    for value, translations in NATIVE_TRANSLATIONS.items():
+        if value in keys:
+            strings[value] = {
+                "extractionState": "manual",
+                "localizations": {
+                    locale: {"stringUnit": {"state": "translated", "value": text}}
+                    for locale, text in translations.items()
+                },
+            }
+            languages.update(translations)
 
     published = {key: entry for key, entry in strings.items() if entry["localizations"]}
     return {"sourceLanguage": "en", "strings": published, "version": "1.0"}, len(languages)
