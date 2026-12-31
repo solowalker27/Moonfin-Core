@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**153 of 184 work packages complete. 31 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**154 of 184 work packages complete. 30 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
-| iPhone and shared playback | 39 | 1 | 3 | 2 |
+| iPhone and shared playback | 40 | 0 | 3 | 2 |
 | iPhone and shared catalog | 45 | 0 | 3 | 1 |
 | iPhone and shared personal features | 10 | 0 | 2 | 2 |
 | Apple TV | 37 | 1 | 3 | 1 |
 | iPad | 18 | 0 | 3 | 3 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **153** | **2** | **19** | **10** |
+| **Total** | **154** | **1** | **19** | **10** |
 
-**Active work** covers repeat-aware Next in the iPhone mini-player and Apple TV Details section preferences. The next Jellyfin title or Calendar action is being audited.
+**Active work** covers Apple TV Details section preferences. The next Jellyfin title and playback workflows are being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -60,7 +60,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Recap, Preview and Commercial markers** | Eligible iPhone Jellyfin Direct Play episodes offer independent Ask, Automatic and Off settings and respect the original EDL clock. |
 | Complete | **Deliberate seeks and Ask markers** | Eligible iPhone Jellyfin chapter and picture seeks keep Ask prompts quiet at the landing, preserve automatic skips and restore Ask on genuine re-entry. |
 | Complete | **Private music playlist Repeat on iPhone** | Eligible Jellyfin Direct Play preserves exact duplicate occurrences and Repeat One, All and Off through iPhone full-screen and minimized playback. |
-| In progress | **Repeat-aware Next in the iPhone mini-player** | Apply the eligible Jellyfin private playlist’s exact repeat mode when advancing from the mini-player. |
+| Complete | **Repeat-aware Next in the iPhone mini-player** | Next honors the eligible Jellyfin playlist’s exact One, All or Off mode and preserves the current occurrence when Jellyfin refuses Stop. |
 | Planned | **Remaining queue, marker and automation behavior** | Resolve preview timing and marker precedence, finish supported Timeline routes, and cover reminders and automation transport or sync. |
 | Complete | **Original downloads from Movie Details** | iPhone Jellyfin resumes a matching playable saved MP4 Original without a server playback session when no edit applies, with one-shot Play from Server. |
 | Complete | **Original downloads from Episode Details** | iPhone Jellyfin can start the exact saved Original and retain the authorized Series queue, including an unsaved next episode. |
@@ -319,7 +319,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Native iPhone mini-player continues the same album while browsing and in the background.
 - An authorized standalone Jellyfin song keeps playing while browsing on iPhone and Apple TV.
 - iPhone Lyrics stays open through Jellyfin album track changes and displays the current song’s lyrics.
-- Expanded and inline iPhone artwork, Play/Pause, Next and Stop, with exact profile retirement.
+- Expanded and inline iPhone artwork, Play/Pause, Repeat-aware Next for eligible albums and playlists, and Stop, with exact profile retirement.
 - Apple TV Menu returns from an album to browsing and Now Playing reopens the same session.
 - iPhone and Apple TV offer Previous, Next and Repeat on eligible Jellyfin Direct Play albums. Apple TV also supports chapters and eligible Opus-to-AAC HLS transport.
 - Private music-only playlists retain playback and duplicate occurrences on both platforms, with Repeat on eligible Direct Play playlists.
