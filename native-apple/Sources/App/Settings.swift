@@ -65,6 +65,10 @@ struct MoonfinSettingsView: View {
     @State private var searchText = ""
     @State private var showsSearch = false
     @State private var searchSelection: SettingsSearchIndex.Selection?
+    #if os(iOS)
+    @State private var tabletSettingsCategory = TabletSettingsCategory.all
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    #endif
 
     private func automationPreference<Value>(_ field: KeyPath<PlaybackAutomationOptions, Value>,
                                              edit: @escaping (Value) -> PlaybackAutomationEdit) -> Binding<Value> {
@@ -325,24 +329,7 @@ struct MoonfinSettingsView: View {
 
     private var fullSettings: some View {
         let terms = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        return Form {
-            if terms.isEmpty {
-                accountSettings
-                serverSettings
-                familySettings
-                calendarSection
-                appearanceSettings
-                librarySettings()
-                #if os(tvOS)
-                if !demo { topShelfSettings }
-                #endif
-                downloadsSettings
-                playbackSettings
-                aboutSettings
-            } else {
-                SettingsSearchResults(terms: terms, scope: searchScope, locale: locale, open: openSearchResult)
-            }
-        }
+        return settingsLayout(terms: terms)
         .navigationTitle("Settings")
         #if os(iOS)
         .searchable(text: $searchText, isPresented: $showsSearch, placement: .navigationBarDrawer(displayMode: .always),
@@ -355,6 +342,9 @@ struct MoonfinSettingsView: View {
             searchText = ""
             showsSearch = false
             searchSelection = nil
+            #if os(iOS)
+            tabletSettingsCategory = .all
+            #endif
         }
         .task(id: calendarContext) {
             guard let context = calendarContext else { return }
@@ -420,6 +410,116 @@ struct MoonfinSettingsView: View {
             Text(message ?? "")
         }
     }
+
+    @ViewBuilder
+    private func settingsLayout(terms: String) -> some View {
+        #if os(iOS)
+        if UIDevice.current.userInterfaceIdiom == .pad, !demo, accounts.active?.kind == .jellyfin {
+            GeometryReader { geometry in
+                if geometry.size.width >= 800, !dynamicTypeSize.isAccessibilitySize {
+                    HStack(spacing: 0) {
+                        tabletSettingsSidebar.frame(width: 220)
+                        Divider()
+                        settingsForm(terms: terms) { tabletSettingsSections }
+                    }
+                } else {
+                    VStack(spacing: 0) {
+                        tabletSettingsPicker
+                        settingsForm(terms: terms) { tabletSettingsSections }
+                    }
+                }
+            }
+            .onChange(of: tabletSettingsCategory) {
+                searchText = ""
+                showsSearch = false
+            }
+        } else {
+            settingsForm(terms: terms) { allSettingsSections }
+        }
+        #else
+        settingsForm(terms: terms) { allSettingsSections }
+        #endif
+    }
+
+    private func settingsForm<Sections: View>(terms: String, @ViewBuilder sections: () -> Sections) -> some View {
+        Form {
+            if terms.isEmpty {
+                sections()
+            } else {
+                SettingsSearchResults(terms: terms, scope: searchScope, locale: locale, open: openSearchResult)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var allSettingsSections: some View {
+        accountSettings
+        serverSettings
+        familySettings
+        calendarSection
+        appearanceSettings
+        librarySettings()
+        #if os(tvOS)
+        if !demo { topShelfSettings }
+        #endif
+        downloadsSettings
+        playbackSettings
+        aboutSettings
+    }
+
+    #if os(iOS)
+    private var tabletSettingsSidebar: some View {
+        List {
+            ForEach(TabletSettingsCategory.allCases) { category in
+                Button { tabletSettingsCategory = category } label: {
+                    tabletSettingsLabel(category)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .listRowBackground(category == tabletSettingsCategory ? Color.accentColor.opacity(0.16) : Color.clear)
+                .accessibilityAddTraits(category == tabletSettingsCategory ? .isSelected : [])
+                .accessibilityIdentifier("settings.tablet.category." + category.rawValue)
+            }
+        }
+        .listStyle(.sidebar)
+        .accessibilityIdentifier("settings.tablet.categories")
+    }
+
+    private func tabletSettingsLabel(_ category: TabletSettingsCategory) -> some View {
+        Label { Text(category.title) } icon: { Image(systemName: category.symbol) }
+    }
+
+    private var tabletSettingsPicker: some View {
+        Picker("Category", selection: $tabletSettingsCategory) {
+            ForEach(TabletSettingsCategory.allCases) { category in
+                tabletSettingsLabel(category).tag(category)
+            }
+        }
+        .pickerStyle(.menu)
+        .accessibilityValue(Text(tabletSettingsCategory.title))
+        .accessibilityIdentifier("settings.tablet.category-picker")
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private var tabletSettingsSections: some View {
+        switch tabletSettingsCategory {
+        case .all: allSettingsSections
+        case .account:
+            accountSettings
+            serverSettings
+        case .general:
+            familySettings
+            calendarSection
+        case .appearance: appearanceSettings
+        case .playback: playbackSettings
+        case .downloads: downloadsSettings
+        case .about: aboutSettings
+        }
+    }
+    #endif
 
     private func openSearchResult(_ selection: SettingsSearchIndex.Selection) {
         guard searchScope.allows(selection) else { return }
@@ -1771,6 +1871,36 @@ private struct TVSkipBackLengthSettings: View {
 #endif
 
 #if os(iOS)
+private enum TabletSettingsCategory: String, CaseIterable, Identifiable {
+    case all, account, general, appearance, playback, downloads, about
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .all: "All Settings"
+        case .account: "Account"
+        case .general: "General"
+        case .appearance: "Appearance"
+        case .playback: "Playback"
+        case .downloads: "Downloads"
+        case .about: "About"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: "gearshape"
+        case .account: "person.crop.circle"
+        case .general: "slider.horizontal.3"
+        case .appearance: "swatchpalette"
+        case .playback: "play.circle"
+        case .downloads: "arrow.down.circle"
+        case .about: "info.circle"
+        }
+    }
+}
+
 private struct TabletAppearancePreviewLayout<Selection, Choices: View, Preview: View>: View {
     @Binding var selection: Selection
     let choices: Choices

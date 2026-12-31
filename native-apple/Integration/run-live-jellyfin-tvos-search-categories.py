@@ -40,6 +40,8 @@ IPAD_TV_QUICK_LOOK_TEST = ("MoonfinNativeUITests/FederatedSearchUITests/"
                            "testStockJellyfinIPadSearchTVTitleQuickLookAdaptsAcrossRotation")
 IPAD_APPEARANCE_TEST = ("MoonfinNativeUITests/SettingsSearchUITests/"
                         "testStockJellyfinIPadAppearancePreviewsKeepChoicesAcrossWidthsAndEntryPoints")
+IPAD_SETTINGS_CATEGORIES_TEST = ("MoonfinNativeUITests/SettingsSearchUITests/"
+                                "testStockJellyfinIPadSettingsCategoriesRetainSelectionAcrossWidthsAndBack")
 KEYBOARD_DEVICE = "moonfin-stock-search-categories-tv"
 KEYBOARD_INPUT = "fixture-keyboard-search"
 KEYBOARD_TERMS = {"station", "aperture", "obsolete snapshot", "detached query"}
@@ -265,8 +267,18 @@ def main():
                        help="Check exact iPad Series and Episode Quick Look across orientations.")
     modes.add_argument("--ipad-appearance-previews", action="store_true",
                        help="Check native iPad Appearance previews and their saved choices.")
+    modes.add_argument("--ipad-settings-categories", action="store_true",
+                       help="Check native iPad Settings category navigation and global Search.")
     args = parser.parse_args()
-    if args.ipad_appearance_previews:
+    ipad_settings = args.ipad_appearance_previews or args.ipad_settings_categories
+    if args.ipad_settings_categories:
+        handler = IPadAppearanceRelay
+        scope = "stock-ipados-settings-categories"
+        temporary_prefix = "moonfin-stock-ipad-settings-categories-"
+        prefix = "TEST_RUNNER_MOONFIN_IPAD_SETTINGS_CATEGORIES_"
+        scheme = "MoonfinNative"
+        selectors = [IPAD_SETTINGS_CATEGORIES_TEST]
+    elif args.ipad_appearance_previews:
         handler = IPadAppearanceRelay
         scope = "stock-ipados-appearance-previews"
         temporary_prefix = "moonfin-stock-ipad-appearance-previews-"
@@ -313,11 +325,11 @@ def main():
                 relay.released = Event()
                 relay.receipt = {"heldPeople": 0, "peopleAnswers": 0, "exactTitleAnswers": 0,
                                  "details": [], "unexpectedWrites": [], "invalid": []}
-                if args.ipad_quick_look or args.ipad_tv_quick_look or args.ipad_appearance_previews:
+                if args.ipad_quick_look or args.ipad_tv_quick_look or ipad_settings:
                     relay.released.set()
                     relay.receipt.update(playbackRequests=[], fixtureContainer=container,
                                          fixtureStockPort=urlsplit(address).port, fixtureRelayPort=relay.server_port)
-                if args.ipad_appearance_previews:
+                if ipad_settings:
                     relay.receipt["settingsWrites"] = []
                 if args.keyboard_back:
                     relay.released.set()

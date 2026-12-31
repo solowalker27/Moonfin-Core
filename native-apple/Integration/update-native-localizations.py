@@ -109,6 +109,20 @@ NATIVE_TRANSLATIONS = {
         "it": "Film mancanti nella collezione",
         "ja": "コレクションにない映画",
     },
+    "All Settings": {
+        "de": "Alle Einstellungen",
+        "es": "Todos los ajustes",
+        "fr": "Tous les réglages",
+        "it": "Tutte le impostazioni",
+        "ja": "すべての設定",
+    },
+    "Category": {
+        "de": "Kategorie",
+        "es": "Categoría",
+        "fr": "Catégorie",
+        "it": "Categoria",
+        "ja": "カテゴリ",
+    },
     "Review and Publish Calendar Filters": {
         "de": "Kalenderfilter prüfen und veröffentlichen",
         "es": "Revisar y publicar filtros del calendario",

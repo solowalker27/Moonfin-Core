@@ -212,6 +212,147 @@ final class SettingsSearchUITests: XCTestCase {
         XCTAssertTrue(final.playbackRequests.isEmpty)
     }
 
+    // Pinned Settings keeps its selected category while opening that category's screens and global search destinations.
+    @MainActor
+    func testStockJellyfinIPadSettingsCategoriesRetainSelectionAcrossWidthsAndBack() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        let prefix = "MOONFIN_IPAD_SETTINGS_CATEGORIES_"
+        guard UIDevice.current.userInterfaceIdiom == .pad,
+              let address = environment[prefix + "URL"], let url = URL(string: address), url.host() == "127.0.0.1",
+              let username = environment[prefix + "USERNAME"], let password = environment[prefix + "PASSWORD"],
+              let key = environment[prefix + "KEY"] else {
+            throw XCTSkip("Run the stock iPad Settings fixture with --ipad-settings-categories.")
+        }
+        struct Receipt: Decodable {
+            let exactTitleAnswers: Int
+            let details: [String]
+            let invalid: [String]
+            let settingsWrites: [String]
+            let playbackRequests: [String]
+        }
+        let device = XCUIDevice.shared
+        let app = XCUIApplication()
+        continueAfterFailure = false
+        app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime",
+                               "-alwaysAuthenticateSavedProfiles", "NO", "-showServerMessagesButton", "NO"]
+        device.orientation = .portrait
+        app.launch()
+        defer {
+            app.terminate()
+            device.orientation = .portrait
+        }
+
+        func until(_ predicate: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) {
+            let waiting = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in predicate() }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [waiting], timeout: 10), .completed, app.debugDescription, file: file, line: line)
+        }
+        func tap(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+            for _ in 0..<8 where !element.isHittable { app.swipeUp() }
+            XCTAssertTrue(element.isHittable, app.debugDescription, file: file, line: line)
+            element.tap()
+        }
+        func receipt() async throws -> Receipt {
+            var request = URLRequest(url: url.appending(path: "fixture/state"))
+            request.setValue(key, forHTTPHeaderField: "X-Moonfin-Fixture-Key")
+            let (data, response) = try await URLSession.shared.data(for: request)
+            XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+            return try JSONDecoder().decode(Receipt.self, from: data)
+        }
+
+        for (field, value) in [(app.textFields["login.address"], address), (app.textFields["login.username"], username),
+                               (app.secureTextFields["login.password"], password)] {
+            tap(field)
+            field.typeText(value)
+        }
+        tap(app.buttons["login.signIn"])
+        XCTAssertTrue(app.textFields["login.address"].waitForNonExistence(timeout: 12), app.debugDescription)
+        let notNow = app.sheets["Save Password?"].buttons["Not Now"]
+        if notNow.waitForExistence(timeout: 3) { tap(notNow) }
+        XCTAssertTrue(app.navigationBars["Home"].waitForExistence(timeout: 15), app.debugDescription)
+        let before = try await receipt()
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width > app.frame.height }
+        let settingsTab = app.cells["gearshape"].firstMatch
+        XCTAssertTrue(settingsTab.waitForExistence(timeout: 10), app.debugDescription)
+        settingsTab.tap()
+        let settings = app.navigationBars["Settings"].firstMatch
+        let sidebar = app.descendants(matching: .any)["settings.tablet.categories"].firstMatch
+        let chooser = app.descendants(matching: .any)["settings.tablet.category-picker"].firstMatch
+        let all = app.buttons["settings.tablet.category.all"].firstMatch
+        let playback = app.buttons["settings.tablet.category.playback"].firstMatch
+        let downloads = app.buttons["settings.tablet.category.downloads"].firstMatch
+        let switchAccount = app.buttons["Switch or Add Account"].firstMatch
+        let subtitlesLink = app.buttons["Subtitle Appearance"].firstMatch
+        let downloadsLink = app.descendants(matching: .any)["settings.downloads"].firstMatch
+
+        XCTAssertTrue(settings.waitForExistence(timeout: 8), app.debugDescription)
+        until { sidebar.exists && all.isSelected && switchAccount.isHittable }
+        XCTAssertFalse(chooser.exists || app.buttons["Server Administration"].exists)
+        tap(playback)
+        until { playback.isSelected && !switchAccount.exists }
+        let formBottom = app.coordinate(withNormalizedOffset: CGVector(dx: 0.79, dy: 0.81))
+        let formTop = app.coordinate(withNormalizedOffset: CGVector(dx: 0.79, dy: 0.35))
+        for _ in 0..<7 where !subtitlesLink.isHittable {
+            formBottom.press(forDuration: 0.1, thenDragTo: formTop, withVelocity: .slow, thenHoldForDuration: 0.15)
+        }
+        XCTAssertTrue(subtitlesLink.isHittable, app.debugDescription)
+        XCTAssertLessThan(sidebar.frame.maxX, subtitlesLink.frame.minX + 1)
+        let wideCanvas = app.frame
+        print("iPad Settings wide viewport \(wideCanvas) category list \(sidebar.frame) setting \(subtitlesLink.frame)")
+        subtitlesLink.tap()
+        let captions = app.navigationBars["Subtitle Appearance"].firstMatch
+        XCTAssertTrue(captions.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["settings.captions.textSize"].firstMatch.exists)
+        tap(captions.buttons["BackButton"].firstMatch)
+        until { settings.exists && playback.isSelected && sidebar.exists && !switchAccount.exists }
+
+        device.orientation = .portrait
+        until { app.frame.width < wideCanvas.width && chooser.isHittable && !sidebar.exists
+            && (chooser.value as? String) == "Playback" }
+        XCTAssertFalse(downloadsLink.exists || switchAccount.exists)
+        print("iPad Settings narrow viewport \(app.frame) compact category picker \(chooser.frame)")
+        let chooserTop = chooser.frame.minY
+        tap(chooser)
+        func downloadsOption() -> XCUIElement? {
+            app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Downloads"))
+                .allElementsBoundByIndex.first {
+                    ($0.elementType == .button || $0.elementType == .menuItem)
+                        && $0.frame.midY >= chooserTop && $0.isHittable
+                }
+        }
+        until { downloadsOption() != nil }
+        try XCTUnwrap(downloadsOption()).tap()
+        until { chooser.exists && (chooser.value as? String) == "Downloads" && downloadsLink.isHittable }
+        XCTAssertFalse(subtitlesLink.exists)
+        tap(downloadsLink)
+        let downloadSettings = app.navigationBars["Download Settings"].firstMatch
+        XCTAssertTrue(downloadSettings.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.switches["settings.downloads.wifiOnly"].firstMatch.exists)
+        tap(downloadSettings.buttons["BackButton"].firstMatch)
+        until { settings.exists && (chooser.value as? String) == "Downloads" && downloadsLink.isHittable }
+
+        search("detail style", in: app)
+        tapResult("detail-style", in: app)
+        let detailStyle = app.navigationBars["Detail Style"].firstMatch
+        XCTAssertTrue(detailStyle.waitForExistence(timeout: 8), app.debugDescription)
+        XCTAssertTrue(app.descendants(matching: .any)["settings.detailStyle.preview"].firstMatch.exists)
+        tap(detailStyle.buttons["BackButton"].firstMatch)
+        until { settings.exists && (chooser.value as? String) == "Downloads" && downloadsLink.isHittable }
+
+        device.orientation = .landscapeLeft
+        until { app.frame.width == wideCanvas.width && sidebar.exists && downloads.isSelected && downloadsLink.isHittable }
+        XCTAssertFalse(chooser.exists || switchAccount.exists)
+        tap(all)
+        until { all.isSelected && switchAccount.exists }
+        let final = try await receipt()
+        XCTAssertEqual(final.exactTitleAnswers, before.exactTitleAnswers)
+        XCTAssertEqual(final.details, before.details)
+        XCTAssertTrue(final.invalid.isEmpty)
+        XCTAssertTrue(final.settingsWrites.isEmpty)
+        XCTAssertTrue(final.playbackRequests.isEmpty)
+    }
+
     @MainActor
     private func search(_ term: String, in app: XCUIApplication) {
         let field = app.searchFields.firstMatch
