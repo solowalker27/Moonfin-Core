@@ -2,20 +2,20 @@
 
 ## Progress at a glance
 
-**144 of 173 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
+**145 of 174 work packages complete. 29 remain.** Each detailed milestone status row counts once. The totals measure tracked scope, and work packages vary in size.
 
 | Milestone | Complete | In progress | Planned | Needs verification |
 | --- | ---: | ---: | ---: | ---: |
 | iPhone and shared playback | 36 | 1 | 3 | 2 |
 | iPhone and shared catalog | 44 | 0 | 3 | 1 |
-| iPhone and shared personal features | 8 | 0 | 2 | 1 |
+| iPhone and shared personal features | 8 | 1 | 2 | 1 |
 | Apple TV | 37 | 0 | 3 | 1 |
-| iPad | 15 | 1 | 3 | 2 |
+| iPad | 16 | 0 | 3 | 2 |
 | Plex, Emby and Silo | 3 | 0 | 3 | 1 |
 | Administration and release | 1 | 0 | 2 | 0 |
-| **Total** | **144** | **2** | **19** | **8** |
+| **Total** | **145** | **2** | **19** | **8** |
 
-**Active work** covers the iPad Library Alphabet rail and saved-Original secondary captions on iPhone. Foreground Friends notifications outside the inbox are being audited.
+**Active work** covers saved-Original secondary captions and foreground Friends announcements on iPhone. The next dedicated iPad layout is being audited.
 
 - **Complete** means the scope in that row has shipped with acceptance evidence. Related work may have a separate row.
 - **In progress** means implementation or focused verification is active.
@@ -141,6 +141,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Jellyfin Book Read and Unread** | Native iPhone Details and Reader Hub update the exact Book read state while retaining the viewer’s cursor and named bookmarks. |
 | Planned | **Reading and audiobook expansion** | Finish format and provider gaps, public catalog interoperability, and resumable companion synchronization. |
 | Complete | **Friends message notifications** | iPhone Friends Privacy controls notification consent and announces eligible incoming previews in the active inbox. |
+| In progress | **Foreground Friends announcements and playback mute** | Deliver authorized new iPhone Friends previews while browsing, with a default-on mute during Movie playback. |
 | Planned | **Games, achievements and privacy** | Expand supported cores, controller configuration and save conflict resolution, plus After Hours and remaining Friends privacy actions. |
 | Needs verification | **Accessibility and localization** | Cover physical VoiceOver and keyboard access, larger text, Reduce Motion, right-to-left layout, plurals, theme detail and Kids Mode or screensaver edge cases. |
 
@@ -213,7 +214,7 @@ Use the [feature inventory](PARITY-INVENTORY.md) for the provider and platform b
 | Complete | **Larger text in the iPad Guide** | The standalone Jellyfin Guide scales its rail, rows and time headers with Dynamic Type while retaining exact airings, filters and Details return. |
 | Complete | **Settings category navigation on iPad** | iPad Jellyfin Settings adapts its native category list or picker and preserves the category through width changes, leaf Details and Search Back. |
 | Complete | **Downloads navigation pane on iPad** | Wide iPad Jellyfin layouts keep storage, media filters and Active Downloads beside the saved list and retain the exact selection in compact width. |
-| In progress | **Library Alphabet rail on iPad** | Scrub the eligible Jellyfin Library Alphabet rail in wide or narrow iPad layouts with existing sort and accessibility behavior. |
+| Complete | **Library Alphabet rail on iPad** | Eligible iPad Jellyfin Libraries support wide and narrow Alphabet touch jumps, exact title return and native Jump to Letter with large text. |
 | Planned | **Dedicated layouts** | Test compact and regular size classes and multitasking. Finish remaining Settings and sidebar adaptation, Quick Look, Search, Downloads and DVR. |
 | Needs verification | **Search keyboard Back** | Confirm hardware Escape reaches the active iPad Quick Look or Details layer, then verify one-layer Back with the same query and result. |
 | Planned | **Tablet input and accessibility** | Verify keyboard navigation, shortcuts, VoiceOver, larger text, trackpad, controller and sheet or popover dismissal. |
@@ -289,7 +290,7 @@ These are planning windows. Update the estimates at milestone handoff as hardwar
 - Rewatch and Since You Watched respect visible libraries for eligible Moonfin-ranked queries. Media Server keeps Jellyfin’s authorized order.
 - Movie, TV Shows and mixed recommendation shelves reach beyond the first 15 cards on iPhone and Apple TV.
 - Exact Home Details and return focus, including grouped Favorites and Apple TV Rewatch and recommendations.
-- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. iPhone Jellyfin Library grids have independent progress and unwatched-count visibility. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags.
+- Library visibility, ordering, typed filters, letter jumps, activity sorts and Random browsing. iPhone Jellyfin Library grids have independent progress and unwatched-count visibility. Apple TV adds exact folder ancestor jumps and searchable Genres and Tags. iPad Jellyfin supports Alphabet touch jumps and a larger-text picker.
 - Ordinary Favorites, watched and hide actions, and exact Movie, Series, Episode and recording shortcuts where covered. Apple TV Saved Titles offers typed Favorites with Siri pagination and return. Companion Search restores the exact interrupted library title, and authorized destination commands dismiss owned idle overlays.
 - iPhone private playlist Details and Edit support exact move and drag. Eligible playlists sort and filter exact occurrences for Play or Shuffle.
 - Typed Search, search history and Voice Search controls, linked server matching and exact source choice. iPhone offers viewer-specific Jellyfin Details sections, authorized parent Collections and companion-gated Reviews. Eligible BoxSets show verified missing movies and exact Seerr requests.
