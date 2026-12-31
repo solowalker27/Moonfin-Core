@@ -101004,6 +101004,29 @@
         }
       }
     },
+    "Import Upcoming Releases Settings from Moonbase": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen aus Moonbase importieren"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importar ajustes de próximos estrenos desde Moonbase"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Importer les réglages des prochaines sorties depuis Moonbase"
+          }
+        }
+      }
+    },
     "Import only favorite channels": {
       "extractionState": "manual",
       "localizations": {
@@ -134099,6 +134122,29 @@
         }
       }
     },
+    "No Saved Upcoming Releases Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Keine Einstellungen für kommende Veröffentlichungen gespeichert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No hay ajustes guardados de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Aucun réglage des prochaines sorties enregistré"
+          }
+        }
+      }
+    },
     "No backups found": {
       "extractionState": "manual",
       "localizations": {
@@ -160946,6 +160992,29 @@
         }
       }
     },
+    "Publish Upcoming Releases Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publicar ajustes de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Publier les réglages des prochaines sorties"
+          }
+        }
+      }
+    },
     "QSV device": {
       "extractionState": "manual",
       "localizations": {
@@ -185793,6 +185862,29 @@
         }
       }
     },
+    "Review and Publish Upcoming Releases Settings": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen prüfen und veröffentlichen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Revisar y publicar ajustes de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vérifier et publier les réglages des prochaines sorties"
+          }
+        }
+      }
+    },
     "Reviews": {
       "extractionState": "manual",
       "localizations": {
@@ -189090,6 +189182,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "已儲存的主題"
+          }
+        }
+      }
+    },
+    "Saved Upcoming Releases Settings Differ. Review Again.": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Gespeicherte Einstellungen für kommende Veröffentlichungen weichen ab. Erneut prüfen."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los ajustes guardados de próximos estrenos son distintos. Revísalos de nuevo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les réglages enregistrés des prochaines sorties diffèrent. Vérifiez-les à nouveau."
           }
         }
       }
@@ -244004,6 +244119,144 @@
           "stringUnit": {
             "state": "translated",
             "value": "Gelecek Yayınlar"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Settings Already Up to Date": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen sind bereits aktuell"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Los ajustes de próximos estrenos ya están actualizados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les réglages des prochaines sorties sont déjà à jour"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Settings Could Not Be Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen konnten nicht importiert werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron importar los ajustes de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’importer les réglages des prochaines sorties"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Settings Could Not Be Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen konnten nicht veröffentlicht werden"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudieron publicar los ajustes de próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de publier les réglages des prochaines sorties"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Settings Imported": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen importiert"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes de próximos estrenos importados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réglages des prochaines sorties importés"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Settings Published": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Einstellungen für kommende Veröffentlichungen veröffentlicht"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ajustes de próximos estrenos publicados"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Réglages des prochaines sorties publiés"
+          }
+        }
+      }
+    },
+    "Upcoming Releases Sync": {
+      "extractionState": "manual",
+      "localizations": {
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sync für kommende Veröffentlichungen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sincronizar próximos estrenos"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Synchronisation des prochaines sorties"
           }
         }
       }

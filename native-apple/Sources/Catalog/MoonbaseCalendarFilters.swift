@@ -91,24 +91,133 @@ fileprivate extension MoonbaseCalendarPresentation {
     }
 }
 
+struct MoonbaseUpcomingReleases: Codable, Equatable {
+    enum Field: String, CaseIterable, Codable, Identifiable {
+        case cinema = "radarrCalendarShowCinema"
+        case digital = "radarrCalendarShowDigital"
+        case physical = "radarrCalendarShowPhysical"
+        case movieDates = "radarrCalendarShowDate"
+        case episodeDates = "sonarrCalendarShowDate"
+        case episodeNumbers = "sonarrCalendarShowEpisodeInfo"
+        case hideDownloadedMovies = "radarrCalendarHideDownloaded"
+        case hideDownloadedShows = "sonarrCalendarHideDownloaded"
+        case seeAll = "calendarRowSeeAll"
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .cinema: ReleaseCalendarEntry.Release.cinema.title
+            case .digital: ReleaseCalendarEntry.Release.digital.title
+            case .physical: ReleaseCalendarEntry.Release.physical.title
+            case .movieDates: "Show Movie Release Dates"
+            case .episodeDates: "Show Episode Air Dates"
+            case .episodeNumbers: "Show Episode Numbers"
+            case .hideDownloadedMovies: "Hide Downloaded Movies"
+            case .hideDownloadedShows: "Hide Downloaded Episodes"
+            case .seeAll: "See All card"
+            }
+        }
+
+        private enum Option {
+            case format(ReleaseCalendarEntry.Release)
+            case toggle(WritableKeyPath<HomeReleaseCalendarOptions, Bool>)
+        }
+
+        private var option: Option {
+            switch self {
+            case .cinema: .format(.cinema)
+            case .digital: .format(.digital)
+            case .physical: .format(.physical)
+            case .movieDates: .toggle(\.showMovieDates)
+            case .episodeDates: .toggle(\.showEpisodeDates)
+            case .episodeNumbers: .toggle(\.showEpisodeNumbers)
+            case .hideDownloadedMovies: .toggle(\.hideDownloadedMovies)
+            case .hideDownloadedShows: .toggle(\.hideDownloadedShows)
+            case .seeAll: .toggle(\.showsSeeAllCard)
+            }
+        }
+
+        func value(in options: HomeReleaseCalendarOptions) -> Bool {
+            switch option {
+            case .format(let release): options.releases.contains(release)
+            case .toggle(let keyPath): options[keyPath: keyPath]
+            }
+        }
+
+        func set(_ value: Bool, in options: inout HomeReleaseCalendarOptions) {
+            switch option {
+            case .format(let release):
+                if value { options.releases.insert(release) } else { options.releases.remove(release) }
+            case .toggle(let keyPath):
+                options[keyPath: keyPath] = value
+            }
+        }
+    }
+
+    private var values: [Field: Bool]
+
+    fileprivate init(_ values: [Field: Bool] = [:]) { self.values = values }
+
+    fileprivate init(_ options: HomeReleaseCalendarOptions) {
+        values = Dictionary(uniqueKeysWithValues: Field.allCases.map { ($0, $0.value(in: options)) })
+    }
+
+    fileprivate init(json: [String: Any]) throws {
+        values = [:]
+        for field in Field.allCases {
+            values[field] = try MoonbaseCalendarFilters.boolean(field.rawValue, in: json)
+        }
+    }
+
+    subscript(_ field: Field) -> Bool? { values[field] }
+
+    var wire: [String: Any] { Dictionary(uniqueKeysWithValues: values.map { ($0.key.rawValue, $0.value) }) }
+
+    func inheriting(_ fallback: Self) -> Self {
+        .init(fallback.values.merging(values) { _, override in override })
+    }
+
+    func changes(comparedWith effective: Self) -> Self {
+        .init(values.filter { effective.values[$0.key] != $0.value })
+    }
+
+    func contradicts(_ patch: Self, since original: Self) -> Bool {
+        patch.values.contains { field, desired in
+            values[field] != desired && values[field] != original.values[field]
+        }
+    }
+
+    func applying(to local: HomeReleaseCalendarOptions) -> HomeReleaseCalendarOptions {
+        var options = local
+        for (field, value) in values { field.set(value, in: &options) }
+        return options
+    }
+}
+
 struct MoonbaseCalendarFilters: Codable, Equatable {
-    enum Group: Equatable { case filters, presentation }
+    enum Group: Equatable { case filters, presentation, upcoming }
 
     var showsMovies: Bool?
     var showsEpisodes: Bool?
     var showsSpecials: Bool?
     var libraryIDs: Set<String>?
     var presentation: MoonbaseCalendarPresentation?
+    var upcomingReleases: MoonbaseUpcomingReleases?
 
-    var group: Group { presentation == nil ? .filters : .presentation }
+    var group: Group {
+        if upcomingReleases != nil { return .upcoming }
+        return presentation == nil ? .filters : .presentation
+    }
 
     private init(movies: Bool? = nil, episodes: Bool? = nil, specials: Bool? = nil, libraries: Set<String>? = nil,
-                 presentation: MoonbaseCalendarPresentation? = nil) {
+                 presentation: MoonbaseCalendarPresentation? = nil, upcoming: MoonbaseUpcomingReleases? = nil) {
         showsMovies = movies
         showsEpisodes = episodes
         showsSpecials = specials
         libraryIDs = libraries
         self.presentation = presentation
+        upcomingReleases = upcoming
     }
 
     init(_ options: ReleaseCalendarPreferences.Options, group: Group = .filters) {
@@ -118,10 +227,20 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
                       specials: options.showsSpecials, libraries: options.libraryIDs)
         case .presentation:
             self.init(presentation: .init(options))
+        case .upcoming:
+            self.init(upcomingReleases: HomeReleaseCalendarOptions())
         }
     }
 
+    init(upcomingReleases: HomeReleaseCalendarOptions) {
+        self.init(upcoming: .init(upcomingReleases))
+    }
+
     init(json: [String: Any] = [:], group: Group = .filters) throws {
+        if group == .upcoming {
+            self.init(upcoming: try .init(json: json))
+            return
+        }
         if group == .presentation {
             self.init(presentation: try .init(json: json))
             return
@@ -139,11 +258,15 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var isEmpty: Bool {
+        if let upcomingReleases { return upcomingReleases.wire.isEmpty }
         if let presentation { return presentation.wire.isEmpty }
         return showsMovies == nil && showsEpisodes == nil && showsSpecials == nil && libraryIDs == nil
     }
 
     func inheriting(_ fallback: Self) -> Self {
+        if let upcomingReleases {
+            return .init(upcoming: upcomingReleases.inheriting(fallback.upcomingReleases ?? .init()))
+        }
         if let presentation {
             return .init(presentation: presentation.inheriting(fallback.presentation ?? .init()))
         }
@@ -152,6 +275,7 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     }
 
     var wire: [String: Any] {
+        if let upcomingReleases { return upcomingReleases.wire }
         if let presentation { return presentation.wire }
         var fields: [String: Any] = [:]
         fields["calendarShowMovies"] = showsMovies
@@ -163,6 +287,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
 
     func changes(comparedWith remote: Self) -> Self {
         let effective = remote.inheriting(Self(ReleaseCalendarPreferences.Options(), group: group))
+        if let upcomingReleases {
+            return .init(upcoming: upcomingReleases.changes(comparedWith: effective.upcomingReleases ?? .init()))
+        }
         if let presentation {
             return .init(presentation: presentation.changes(comparedWith: effective.presentation ?? .init()))
         }
@@ -175,6 +302,9 @@ struct MoonbaseCalendarFilters: Codable, Equatable {
     func contains(_ patch: Self) -> Bool { patch.inheriting(self) == self }
 
     func contradicts(_ patch: Self, since original: Self) -> Bool {
+        if let upcomingReleases, let desired = patch.upcomingReleases {
+            return upcomingReleases.contradicts(desired, since: original.upcomingReleases ?? .init())
+        }
         if let presentation, let desired = patch.presentation {
             return presentation.contradicts(desired, since: original.presentation ?? .init())
         }

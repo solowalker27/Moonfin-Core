@@ -337,6 +337,61 @@ NATIVE_TRANSLATIONS = {
         "es": "La apariencia y las acciones guardadas del calendario son distintas. Revísalas de nuevo.",
         "fr": "L’apparence et les actions enregistrées diffèrent. Vérifiez-les à nouveau.",
     },
+    "Upcoming Releases Sync": {
+        "de": "Sync für kommende Veröffentlichungen",
+        "es": "Sincronizar próximos estrenos",
+        "fr": "Synchronisation des prochaines sorties",
+    },
+    "Import Upcoming Releases Settings from Moonbase": {
+        "de": "Einstellungen für kommende Veröffentlichungen aus Moonbase importieren",
+        "es": "Importar ajustes de próximos estrenos desde Moonbase",
+        "fr": "Importer les réglages des prochaines sorties depuis Moonbase",
+    },
+    "Review and Publish Upcoming Releases Settings": {
+        "de": "Einstellungen für kommende Veröffentlichungen prüfen und veröffentlichen",
+        "es": "Revisar y publicar ajustes de próximos estrenos",
+        "fr": "Vérifier et publier les réglages des prochaines sorties",
+    },
+    "Publish Upcoming Releases Settings": {
+        "de": "Einstellungen für kommende Veröffentlichungen veröffentlichen",
+        "es": "Publicar ajustes de próximos estrenos",
+        "fr": "Publier les réglages des prochaines sorties",
+    },
+    "Upcoming Releases Settings Imported": {
+        "de": "Einstellungen für kommende Veröffentlichungen importiert",
+        "es": "Ajustes de próximos estrenos importados",
+        "fr": "Réglages des prochaines sorties importés",
+    },
+    "No Saved Upcoming Releases Settings": {
+        "de": "Keine Einstellungen für kommende Veröffentlichungen gespeichert",
+        "es": "No hay ajustes guardados de próximos estrenos",
+        "fr": "Aucun réglage des prochaines sorties enregistré",
+    },
+    "Upcoming Releases Settings Could Not Be Imported": {
+        "de": "Einstellungen für kommende Veröffentlichungen konnten nicht importiert werden",
+        "es": "No se pudieron importar los ajustes de próximos estrenos",
+        "fr": "Impossible d’importer les réglages des prochaines sorties",
+    },
+    "Upcoming Releases Settings Already Up to Date": {
+        "de": "Einstellungen für kommende Veröffentlichungen sind bereits aktuell",
+        "es": "Los ajustes de próximos estrenos ya están actualizados",
+        "fr": "Les réglages des prochaines sorties sont déjà à jour",
+    },
+    "Upcoming Releases Settings Published": {
+        "de": "Einstellungen für kommende Veröffentlichungen veröffentlicht",
+        "es": "Ajustes de próximos estrenos publicados",
+        "fr": "Réglages des prochaines sorties publiés",
+    },
+    "Upcoming Releases Settings Could Not Be Published": {
+        "de": "Einstellungen für kommende Veröffentlichungen konnten nicht veröffentlicht werden",
+        "es": "No se pudieron publicar los ajustes de próximos estrenos",
+        "fr": "Impossible de publier les réglages des prochaines sorties",
+    },
+    "Saved Upcoming Releases Settings Differ. Review Again.": {
+        "de": "Gespeicherte Einstellungen für kommende Veröffentlichungen weichen ab. Erneut prüfen.",
+        "es": "Los ajustes guardados de próximos estrenos son distintos. Revísalos de nuevo.",
+        "fr": "Les réglages enregistrés des prochaines sorties diffèrent. Vérifiez-les à nouveau.",
+    },
     "Play Queue from Server": {
         "de": "Warteschlange vom Server wiedergeben",
         "es": "Reproducir la cola desde el servidor",

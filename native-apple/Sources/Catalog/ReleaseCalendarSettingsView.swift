@@ -13,6 +13,7 @@ struct ReleaseCalendarSettingsView: View {
     #if os(iOS)
     @Environment(\.releaseCalendarAgendaAccounts) private var calendarAccounts
     @AppStorage("calendarMoonbasePendingByAccount") private var calendarPendingData = Data()
+    @AppStorage(HomeLayout.storageKey) private var homeLayoutData = Data()
     @State private var calendarSyncCapability: CalendarSyncOwner?
     @State private var calendarSyncWork: CalendarSyncWork?
     @State private var calendarSyncOutcome: CalendarSyncOutcome?
@@ -272,6 +273,18 @@ private extension ReleaseCalendarSettingsView {
         case imported, absent, importRejected, upToDate, published, publishRejected, needsVerification, reviewAgain
 
         func title(for group: MoonbaseCalendarFilters.Group) -> LocalizedStringKey {
+            if group == .upcoming {
+                return switch self {
+                case .imported: "Upcoming Releases Settings Imported"
+                case .absent: "No Saved Upcoming Releases Settings"
+                case .importRejected: "Upcoming Releases Settings Could Not Be Imported"
+                case .upToDate: "Upcoming Releases Settings Already Up to Date"
+                case .published: "Upcoming Releases Settings Published"
+                case .publishRejected: "Upcoming Releases Settings Could Not Be Published"
+                case .needsVerification: "Calendar Publish Needs Verification"
+                case .reviewAgain: "Saved Upcoming Releases Settings Differ. Review Again."
+                }
+            }
             if group == .presentation {
                 return switch self {
                 case .imported: "Calendar Appearance and Actions Imported"
@@ -347,6 +360,21 @@ private extension ReleaseCalendarSettingsView {
                 .disabled(calendarSyncWork != nil || storedCalendarReceipts == nil)
                 .accessibilityIdentifier("calendar.preferences.publish-presentation")
             }
+            Menu("Upcoming Releases Sync", systemImage: "calendar.badge.clock") {
+                Button("Import Upcoming Releases Settings from Moonbase", systemImage: "arrow.down.circle") {
+                    beginCalendarSync(.read(.upcoming), owner: owner)
+                }
+                .accessibilityIdentifier("calendar.preferences.import-upcoming")
+                if pendingCalendarPublish == nil {
+                    Button("Review and Publish Upcoming Releases Settings", systemImage: "arrow.up.circle") {
+                        beginCalendarSync(.review(.upcoming), owner: owner)
+                    }
+                    .disabled(storedCalendarReceipts == nil)
+                    .accessibilityIdentifier("calendar.preferences.publish-upcoming")
+                }
+            }
+            .disabled(calendarSyncWork != nil)
+            .accessibilityIdentifier("calendar.preferences.upcoming-sync")
             if let calendarSyncOutcome {
                 Text(calendarSyncOutcome.title(for: calendarSyncGroup))
                     .foregroundStyle(.secondary)
@@ -357,8 +385,21 @@ private extension ReleaseCalendarSettingsView {
 
     func calendarPublishSheet(_ presentation: CalendarPublishReview) -> some View {
         let patch = presentation.review.patch
+        let title: LocalizedStringKey = switch patch.group {
+        case .filters: "Publish Calendar Filters"
+        case .presentation: "Publish Calendar Appearance and Actions"
+        case .upcoming: "Publish Upcoming Releases Settings"
+        }
         return NavigationStack {
             Form {
+                if let upcomingReleases = patch.upcomingReleases {
+                    ForEach(MoonbaseUpcomingReleases.Field.allCases) { field in
+                        if let value = upcomingReleases[field] {
+                            LabeledContent(LocalizedStringKey(field.title)) { Text(value ? "On" : "Off") }
+                                .accessibilityIdentifier("calendar.publish.review.upcoming.\(field.rawValue)")
+                        }
+                    }
+                }
                 if let appearance = patch.presentation {
                     calendarPresentationReview(appearance)
                 }
@@ -382,8 +423,7 @@ private extension ReleaseCalendarSettingsView {
                     .accessibilityIdentifier("calendar.publish.review.libraries")
                 }
             }
-            .navigationTitle(patch.group == .presentation ? LocalizedStringKey("Publish Calendar Appearance and Actions")
-                                                            : LocalizedStringKey("Publish Calendar Filters"))
+            .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { calendarPublishReview = nil }
@@ -445,8 +485,14 @@ private extension ReleaseCalendarSettingsView {
             ReleaseCalendarPreferences(data: preferenceData).options(accountID: accountID)
         }
         let group = work.action.group
-        let original = MoonbaseCalendarFilters(localOptions(), group: group)
-        func isUnedited() -> Bool { isCurrent() && MoonbaseCalendarFilters(localOptions(), group: group) == original }
+        func localFields() -> MoonbaseCalendarFilters {
+            if group == .upcoming {
+                return MoonbaseCalendarFilters(upcomingReleases: HomeLayout(data: homeLayoutData).releaseCalendar(accountID: accountID))
+            }
+            return MoonbaseCalendarFilters(localOptions(), group: group)
+        }
+        let original = localFields()
+        func isUnedited() -> Bool { isCurrent() && localFields() == original }
         let client = MoonbaseCalendarFilterSync(server: MediaServer(session: work.owner.session))
         do {
             guard try await client.supportsSync(whileCurrent: isCurrent) else { throw MediaServerError.invalidResponse }
@@ -457,6 +503,17 @@ private extension ReleaseCalendarSettingsView {
                 guard isUnedited() else { throw MediaServerError.invalidResponse }
                 guard let selection else {
                     calendarSyncOutcome = .absent
+                    return
+                }
+                if let upcomingReleases = selection.filters.upcomingReleases {
+                    var layout = HomeLayout(data: homeLayoutData)
+                    let current = layout.releaseCalendar(accountID: accountID)
+                    let applied = upcomingReleases.applying(to: current)
+                    if applied != current {
+                        layout.setReleaseCalendar(applied, accountID: accountID)
+                        homeLayoutData = layout.data
+                    }
+                    calendarSyncOutcome = .imported
                     return
                 }
                 var saved = ReleaseCalendarPreferences(data: preferenceData)

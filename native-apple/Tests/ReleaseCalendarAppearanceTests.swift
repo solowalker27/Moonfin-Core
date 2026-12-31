@@ -4,6 +4,48 @@ import XCTest
 
 final class ReleaseCalendarAppearanceTests: XCTestCase {
     #if os(iOS)
+    func testMobileUpcomingReleasesTransferIsSparseAndKeepsOtherOptions() throws {
+        let keys: [String: Bool] = [
+            "radarrCalendarShowCinema": false, "radarrCalendarShowDigital": true, "radarrCalendarShowPhysical": false,
+            "radarrCalendarShowDate": false, "sonarrCalendarShowEpisodeInfo": false,
+            "radarrCalendarHideDownloaded": false, "sonarrCalendarHideDownloaded": true, "calendarRowSeeAll": false,
+        ]
+        let ordinary = try MoonbaseCalendarFilters(json: keys.merging(["calendarShowMovies": true]) { first, _ in first },
+                                                   group: .upcoming)
+        let inherited = try MoonbaseCalendarFilters(json: ["sonarrCalendarShowDate": true], group: .upcoming)
+        var home = HomeReleaseCalendarOptions()
+        home.merge = true
+        home.showEpisodeDates = false
+        let transferred = try XCTUnwrap(ordinary.upcomingReleases).applying(to: home)
+        XCTAssertEqual(transferred.releases, [.digital])
+        XCTAssertTrue(transferred.merge)
+        XCTAssertFalse(transferred.showMovieDates)
+        XCTAssertFalse(transferred.showEpisodeDates)
+        XCTAssertFalse(transferred.showEpisodeNumbers)
+        XCTAssertFalse(transferred.hideDownloadedMovies)
+        XCTAssertTrue(transferred.hideDownloadedShows)
+        XCTAssertFalse(transferred.showsSeeAllCard)
+        let effective = ordinary.inheriting(inherited)
+        XCTAssertTrue(try XCTUnwrap(effective.upcomingReleases).applying(to: home).showEpisodeDates)
+        XCTAssertEqual(effective.wire.count, 9)
+
+        var selected = transferred
+        selected.showEpisodeDates = true
+        selected.releases.insert(.cinema)
+        let patch = MoonbaseCalendarFilters(upcomingReleases: selected).changes(comparedWith: ordinary)
+        XCTAssertEqual(patch.wire as NSDictionary, ["radarrCalendarShowCinema": true] as NSDictionary)
+        let pending = MoonbaseCalendarFilterSync.Pending(patch: patch, reviewedMobile: ordinary, reviewedRevision: 100)
+        let bytes = try JSONEncoder().encode(pending)
+        let restored = try JSONDecoder().decode(MoonbaseCalendarFilterSync.Pending.self, from: bytes)
+        XCTAssertEqual(restored.patch.group, .upcoming)
+        let provider = try MoonbaseCalendarFilters(json: patch.wire, group: .upcoming)
+        XCTAssertEqual(restored.verification(revision: 101, mobile: provider, effective: provider), .confirmed)
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["radarrCalendarShowCinema": 1], group: .upcoming))
+        XCTAssertThrowsError(try MoonbaseCalendarFilters(json: ["calendarRowSeeAll": false, "CalendarRowSeeAll": true], group: .upcoming))
+    }
+    #endif
+
+    #if os(iOS)
     func testMobileCalendarAppearanceAndActionsUseTypedSparseFields() throws {
         let remote = try MoonbaseCalendarFilters(json: [
             "showCalendarButton": false,
