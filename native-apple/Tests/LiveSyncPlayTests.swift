@@ -242,6 +242,16 @@ final class LiveSyncPlayTests: XCTestCase {
     #if os(iOS)
     @MainActor
     func testPausedIPhoneRejoinWaitsForTheExactOriginalOccurrenceAndSourceClock() async throws {
+        try await verifyIPhoneRejoinWaitsForTheExactOriginal(whilePlaying: false)
+    }
+
+    @MainActor
+    func testPlayingIPhoneRejoinWaitsForTheExactOccurrenceAndStockUnpause() async throws {
+        try await verifyIPhoneRejoinWaitsForTheExactOriginal(whilePlaying: true)
+    }
+
+    @MainActor
+    private func verifyIPhoneRejoinWaitsForTheExactOriginal(whilePlaying: Bool) async throws {
         let environment = ProcessInfo.processInfo.environment
         guard let address = environment["MOONFIN_LIVE_JELLYFIN_URL"], let url = URL(string: address),
               url.host() == "127.0.0.1", let key = environment["MOONFIN_SYNCPLAY_REJOIN_KEY"],
@@ -254,6 +264,15 @@ final class LiveSyncPlayTests: XCTestCase {
             let heldOccurrence: String?
             let heldTicks: Int64?
             let acknowledgedPausedRejoin: Bool
+            let acknowledgedPlayingRejoin: Bool?
+            let guestReadyRequests: Int?
+            struct StockUnpause: Decodable {
+                let occurrence: String
+                let ticks: Int64
+                let readyCount: Int
+                let afterAuthority: Bool
+            }
+            let stockUnpauses: [StockUnpause]?
             let guestReadyTicks: [Int64]
             let guestReadyOccurrences: [String]
             let guestReadyPlaying: [Bool]
@@ -318,14 +337,22 @@ final class LiveSyncPlayTests: XCTestCase {
         try await eventually("Both players rendered the unedited Original after stock Ready") {
             first.player.rate == 1 && second.player.rate == 1
         }
-        await owner.perform(.pause)
-        try await eventually("The owner and guest deliberately paused") {
-            owner.group?.state == .paused && guest.group?.state == .paused && first.player.rate == 0 && second.player.rate == 0
-        }
-        await owner.perform(.seek(8))
-        try await eventually("Both players parked on original source time eight") {
-            owner.group?.state == .paused && guest.group?.state == .paused
-                && abs(first.navigationPosition - 8) < 0.1 && abs(second.navigationPosition - 8) < 0.1
+        if whilePlaying {
+            try await eventually("The exact two players are active before interrupting the guest socket") {
+                owner.group?.state == .playing && guest.group?.state == .playing
+                    && first.player.timeControlStatus == .playing && second.player.timeControlStatus == .playing
+                    && second.navigationPosition > 8.1
+            }
+        } else {
+            await owner.perform(.pause)
+            try await eventually("The owner and guest deliberately paused") {
+                owner.group?.state == .paused && guest.group?.state == .paused && first.player.rate == 0 && second.player.rate == 0
+            }
+            await owner.perform(.seek(8))
+            try await eventually("Both players parked on original source time eight") {
+                owner.group?.state == .paused && guest.group?.state == .paused
+                    && abs(first.navigationPosition - 8) < 0.1 && abs(second.navigationPosition - 8) < 0.1
+            }
         }
         XCTAssertEqual(guest.selection?.id, secondSelection.id)
         XCTAssertEqual(second.playbackInformation?.methodTitle, "Direct Play")
@@ -339,12 +366,23 @@ final class LiveSyncPlayTests: XCTestCase {
         XCTAssertTrue(baseline.stops.isEmpty)
 
         _ = try await signal("interrupt")
-        try await eventually("The actual guest socket was interrupted and native recovery began") { guest.isReconnecting }
-        await owner.perform(.seek(17))
-        try await eventually("Only the uninterrupted host reached and parked at original time seventeen") {
-            owner.group?.state == .paused && first.player.rate == 0 && abs(first.navigationPosition - 17) < 0.1
+        try await eventually("The actual guest socket was interrupted and native recovery parked the original") {
+            guest.isReconnecting && second.player.rate == 0
         }
-        XCTAssertEqual(second.navigationPosition, 8, accuracy: 0.1)
+        let parkedGuestTime = second.navigationPosition
+        await owner.perform(.seek(17))
+        if whilePlaying {
+            try await eventually("The uninterrupted host resumed on the same occurrence after the isolated seek") {
+                owner.group?.state == .playing && first.player.rate == 1 && first.navigationPosition > 17
+            }
+            XCTAssertLessThan(parkedGuestTime, 16)
+        } else {
+            try await eventually("Only the uninterrupted host reached and parked at original time seventeen") {
+                owner.group?.state == .paused && first.player.rate == 0 && abs(first.navigationPosition - 17) < 0.1
+            }
+            XCTAssertEqual(parkedGuestTime, 8, accuracy: 0.1)
+        }
+        XCTAssertEqual(second.navigationPosition, parkedGuestTime, accuracy: 0.1)
         _ = try await signal("allow-connect")
 
         let clock = ContinuousClock()
@@ -354,26 +392,46 @@ final class LiveSyncPlayTests: XCTestCase {
             try await clock.sleep(for: .milliseconds(75))
             held = try await signal()
         }
-        XCTAssertTrue(held.acknowledgedPausedRejoin)
+        if whilePlaying {
+            XCTAssertEqual(held.acknowledgedPlayingRejoin, true)
+        } else {
+            XCTAssertTrue(held.acknowledgedPausedRejoin)
+        }
         XCTAssertEqual(held.heldOccurrence, occurrences[1].id)
-        XCTAssertEqual(held.heldTicks, 170_000_000)
+        let authorityTicks = try XCTUnwrap(held.heldTicks)
+        if whilePlaying {
+            XCTAssertTrue((170_000_000..<200_000_000).contains(authorityTicks))
+        } else {
+            XCTAssertEqual(authorityTicks, 170_000_000)
+        }
+        let authorityTime = Double(authorityTicks) / 10_000_000
         XCTAssertEqual(held.guestJoins, 1)
         try await Task.sleep(for: .milliseconds(650))
         await guest.perform(.seek(32))
         await guest.perform(.play)
         XCTAssertTrue(guest.isReconnecting)
-        XCTAssertEqual(second.navigationPosition, 8, accuracy: 0.1)
+        XCTAssertEqual(second.navigationPosition, parkedGuestTime, accuracy: 0.1)
         XCTAssertEqual(second.player.rate, 0)
         let beforeAuthority = try await signal()
         XCTAssertTrue(beforeAuthority.guestReadyTicks.isEmpty)
+        if whilePlaying { XCTAssertEqual(beforeAuthority.guestReadyRequests, 0) }
+        XCTAssertTrue(beforeAuthority.stockUnpauses?.isEmpty ?? true)
         XCTAssertTrue(beforeAuthority.guestWrites.isEmpty)
         XCTAssertTrue(beforeAuthority.stops.isEmpty)
         XCTAssertEqual(beforeAuthority.starts, baseline.starts)
 
         _ = try await signal("release-queue")
-        try await eventually("The same held guest applied the confirmed paused original clock") {
-            !guest.isReconnecting && guest.group?.state == .paused
-                && second.player.rate == 0 && abs(second.navigationPosition - 17) < 0.1
+        if whilePlaying {
+            try await eventually("The server resumed both originals after the recovered guest's exact Ready") {
+                !guest.isReconnecting && guest.group?.state == .playing && owner.group?.state == .playing
+                    && first.player.rate == 1 && second.player.rate == 1
+                    && first.navigationPosition > authorityTime + 0.2 && second.navigationPosition > authorityTime + 0.2
+            }
+        } else {
+            try await eventually("The same held guest applied the confirmed paused original clock") {
+                !guest.isReconnecting && guest.group?.state == .paused
+                    && second.player.rate == 0 && abs(second.navigationPosition - 17) < 0.1
+            }
         }
         let readyDeadline = clock.now + .seconds(4)
         var confirmed = try await signal()
@@ -385,7 +443,7 @@ final class LiveSyncPlayTests: XCTestCase {
         XCTAssertEqual(confirmed.guestReadyPlaying, [false])
         XCTAssertEqual(confirmed.guestReadyTicks.count, 1)
         let readyTicks = try XCTUnwrap(confirmed.guestReadyTicks.first)
-        XCTAssertEqual(Double(readyTicks), 170_000_000, accuracy: 500_000)
+        XCTAssertEqual(Double(readyTicks), Double(authorityTicks), accuracy: whilePlaying ? 20 : 500_000)
         XCTAssertEqual(guest.selection?.id, secondSelection.id)
         XCTAssertEqual(guest.queue?.items, occurrences)
         XCTAssertTrue(second.player.currentItem === nativeItem)
@@ -395,10 +453,20 @@ final class LiveSyncPlayTests: XCTestCase {
         XCTAssertTrue(confirmed.stops.isEmpty)
         XCTAssertTrue(confirmed.guestWrites.isEmpty)
 
-        await owner.perform(.play)
-        try await eventually("The host's subsequent authorized Unpause resumed both same Original sessions") {
-            first.player.rate == 1 && second.player.rate == 1
-                && first.navigationPosition > 17.2 && second.navigationPosition > 17.2
+        if whilePlaying {
+            let unpauses = try XCTUnwrap(confirmed.stockUnpauses)
+            XCTAssertEqual(unpauses.count, 1)
+            let unpause = try XCTUnwrap(unpauses.first)
+            XCTAssertEqual(unpause.occurrence, secondSelection.item.id)
+            XCTAssertEqual(unpause.ticks, authorityTicks)
+            XCTAssertEqual(unpause.readyCount, 1)
+            XCTAssertTrue(unpause.afterAuthority)
+        } else {
+            await owner.perform(.play)
+            try await eventually("The host's subsequent authorized Unpause resumed both same Original sessions") {
+                first.player.rate == 1 && second.player.rate == 1
+                    && first.navigationPosition > 17.2 && second.navigationPosition > 17.2
+            }
         }
         XCTAssertEqual(first.navigationPosition, second.navigationPosition, accuracy: 0.6)
         XCTAssertTrue(second.player.currentItem === nativeItem)
@@ -416,6 +484,7 @@ final class LiveSyncPlayTests: XCTestCase {
         XCTAssertEqual(afterClose.edlRequests, 0)
         XCTAssertEqual(afterClose.transcodeRequests, 0)
     }
+
     @MainActor
     func testPausedIPhoneRejoinRetiresTheExactPredecessorBeforeTheAuthorizedSuccessor() async throws {
         let environment = ProcessInfo.processInfo.environment

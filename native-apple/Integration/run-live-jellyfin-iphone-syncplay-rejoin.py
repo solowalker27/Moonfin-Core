@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the signed iPhone’s paused SyncPlay rejoin on stock two-viewer Jellyfin."""
+"""Verify the signed iPhone’s exact SyncPlay rejoin on stock two-viewer Jellyfin."""
 
 import argparse
 from contextlib import ExitStack
@@ -24,6 +24,7 @@ DOWNLOAD = runpy.run_path(SCRIPTS / "run-download-edition-fixture.py")
 TITLE = "Exact SyncPlay Rejoin Fixture"
 EDL = "0 4 0\n12 14 3\n"
 SELECTOR = "MoonfinNativeTests/LiveSyncPlayTests/testPausedIPhoneRejoinWaitsForTheExactOriginalOccurrenceAndSourceClock"
+ACTIVE_SELECTOR = "MoonfinNativeTests/LiveSyncPlayTests/testPlayingIPhoneRejoinWaitsForTheExactOccurrenceAndStockUnpause"
 
 
 def stock(cleanup, edl_plugin, titles=(TITLE,), fixture_label="iphone-syncplay-rejoin"):
@@ -90,6 +91,10 @@ def stock(cleanup, edl_plugin, titles=(TITLE,), fixture_label="iphone-syncplay-r
 
 
 class RejoinRelay(LEAVE["DVR_RELAY"]):
+    on_join = "Paused"
+    acknowledgement = "acknowledgedPausedRejoin"
+    authority_positions = range(170_000_000, 170_000_001)
+
     def catalog_rejection(self, path, query):
         return None
 
@@ -270,15 +275,15 @@ class RejoinRelay(LEAVE["DVR_RELAY"]):
             if update["Type"] == "GroupJoined":
                 status = update["Data"]["State"]
                 self.server.receipt["preReleaseFrames"].append({"event": "GroupJoined", "status": status})
-                self.server.receipt["acknowledgedPausedRejoin"] = status == "Paused"
-            if update["Type"] != "PlayQueue" or not self.server.receipt["acknowledgedPausedRejoin"]:
+                self.server.receipt[self.acknowledgement] = status == self.on_join
+            if update["Type"] != "PlayQueue" or not self.server.receipt[self.acknowledgement]:
                 return False
             queue = update["Data"]
             self.server.receipt["preReleaseFrames"].append(
                 {"event": "PlayQueue", "reason": queue["Reason"], "ticks": queue["StartPositionTicks"]})
             current = queue["Playlist"][queue["PlayingItemIndex"]]
             if not (queue["Reason"] == "NewPlaylist" and queue["PlayingItemIndex"] == 1
-                    and not queue["IsPlaying"] and queue["StartPositionTicks"] == 170_000_000
+                    and not queue["IsPlaying"] and queue["StartPositionTicks"] in self.authority_positions
                     and current["ItemId"] == self.server.item):
                 return False
             self.server.receipt["heldOccurrence"] = current["PlaylistItemId"]
@@ -286,9 +291,38 @@ class RejoinRelay(LEAVE["DVR_RELAY"]):
             return True
 
 
+class ActiveRejoinRelay(RejoinRelay):
+    on_join = "Playing"
+    acknowledgement = "acknowledgedPlayingRejoin"
+    # The still-playing owner can advance slightly before Jellyfin parks it.
+    authority_positions = range(170_000_000, 200_000_000)
+
+    def request_rejection(self, path, query, body):
+        if path == "/SyncPlay/Ready" and self.viewer() == "guest" and self.server.interrupted.is_set():
+            with self.server.lock:
+                self.server.receipt["guestReadyRequests"] += 1
+        return super().request_rejection(path, query, body)
+
+    def observe_rejoin_frame(self, frame, start):
+        if frame[0] != 0x81 or frame[1] & 128:
+            return
+        packet = json.loads(frame[start:])
+        command = packet.get("Data") or {}
+        if packet.get("MessageType") != "SyncPlayCommand" or command.get("Command") != "Unpause":
+            return
+        with self.server.lock:
+            if command.get("PlaylistItemId") == self.server.receipt["heldOccurrence"]:
+                self.server.receipt["stockUnpauses"].append(dict(
+                    occurrence=command["PlaylistItemId"], ticks=command["PositionTicks"],
+                    readyCount=self.server.receipt["guestReadyRequests"],
+                    afterAuthority=self.server.release_queue.is_set(),
+                ))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True)
+    parser.add_argument("--active", action="store_true", help="Rejoin the exact occurrence of an actively playing group.")
     parser.add_argument("--edl-plugin", type=Path, required=True, help="Directory containing an installed test EDL plugin.")
     parser.add_argument("--xctestrun", type=Path, required=True)
     parser.add_argument("--result", type=Path, required=True)
@@ -296,8 +330,10 @@ def main():
     options = parser.parse_args()
     assert (options.edl_plugin / "Jellyfin.Plugin.Edl.dll").is_file()
     with ExitStack() as cleanup:
-        address, identities, credentials, version = stock(cleanup, options.edl_plugin)
-        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), RejoinRelay))
+        fixture_label = "iphone-syncplay-active-rejoin" if options.active else "iphone-syncplay-rejoin"
+        address, identities, credentials, version = stock(cleanup, options.edl_plugin, fixture_label=fixture_label)
+        relay_type = ActiveRejoinRelay if options.active else RejoinRelay
+        relay = cleanup.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), relay_type))
         relay.upstream = urlsplit(address)
         relay.identities = identities
         relay.item = credentials["MOONFIN_SYNCPLAY_REJOIN_ITEM"]
@@ -316,6 +352,8 @@ def main():
                              guestWrites=[], guestJoins=0,
                              starts={}, stops={}, playbackInfo={}, unexpectedMediaReports=[], edlRequests=0,
                              transcodeRequests=0)
+        if options.active:
+            relay.receipt.update(acknowledgedPlayingRejoin=False, guestReadyRequests=0, stockUnpauses=[])
         worker = Thread(target=relay.serve_forever, daemon=True)
         worker.start()
         cleanup.callback(worker.join)
@@ -327,7 +365,7 @@ def main():
         print(f"Stock Jellyfin {version} authenticated the exact EDL for both ordinary viewers.", flush=True)
         try:
             DOWNLOAD["run_hosted_test"](options.device, options.xctestrun.resolve(), options.result.resolve(),
-                                        environment, SELECTOR)
+                                        environment, ACTIVE_SELECTOR if options.active else SELECTOR)
         finally:
             options.receipt.write_text(json.dumps(relay.receipt, indent=2) + "\n")
         assert not relay.receipt["unexpectedMediaReports"]

@@ -61,6 +61,7 @@ final class SyncPlayCoordinator {
         let selection: SyncPlaySelection
         let item: AVPlayerItem
         let playSessionID: String
+        let wasPlaying: Bool
         var joined = false
         var snapshot: SyncPlayQueue?
         var command: SyncPlayCommand?
@@ -236,9 +237,13 @@ final class SyncPlayCoordinator {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone,
            let selection, queue?.currentItem == selection.item, activePlayerID == selection.id,
-           let player = activePlayer, player.player.rate == 0, player.isExactJellyfinSyncPlayOriginal,
+           let player = activePlayer, player.isExactJellyfinSyncPlayOriginal,
            let item = player.player.currentItem, let playSessionID = player.resolvedPlaySessionID {
-            return PausedVideoRejoin(selection: selection, item: item, playSessionID: playSessionID)
+            let wasPlaying = group?.state == .playing && player.player.timeControlStatus == .playing && player.player.rate > 0
+            if player.player.rate == 0 || wasPlaying {
+                return PausedVideoRejoin(selection: selection, item: item, playSessionID: playSessionID,
+                                        wasPlaying: wasPlaying)
+            }
         }
         #endif
         return nil
@@ -953,8 +958,10 @@ final class SyncPlayCoordinator {
         switch event {
         case .joined(var joined):
             guard changingMembership || joined.id == group?.id else { return }
-            if pausedVideoRejoin != nil {
-                if joined.state == .paused {
+            if let recovery = pausedVideoRejoin {
+                let needsConfirmedQueue = recovery.wasPlaying ? joined.state == .playing : joined.state == .paused
+                if needsConfirmedQueue {
+                    // Jellyfin parks the group in Waiting before it sends the authoritative queue.
                     pausedVideoRejoin?.joined = true
                 } else {
                     pausedVideoRejoin = nil
@@ -983,7 +990,8 @@ final class SyncPlayCoordinator {
                     return
                 }
                 guard queue.reason == .newPlaylist, let current = queue.currentItem else { return }
-                if current.id != recovery.selection.item.id, current.itemID != recovery.selection.item.itemID, !queue.isPlaying {
+                if !recovery.wasPlaying, !queue.isPlaying,
+                   current.id != recovery.selection.item.id, current.itemID != recovery.selection.item.itemID {
                     pausedVideoRejoin?.snapshot = queue
                     return
                 }
