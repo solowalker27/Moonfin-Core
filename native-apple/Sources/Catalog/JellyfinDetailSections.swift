@@ -3,7 +3,7 @@ import SwiftUI
 
 struct JellyfinDetailSections {
     enum Section: String, CaseIterable, Identifiable {
-        case cast, crew, studios, extras, moreLikeThis, reviews
+        case cast, crew, studios, extras, collections, moreLikeThis, reviews
 
         var id: String { rawValue }
 
@@ -13,6 +13,7 @@ struct JellyfinDetailSections {
             case .crew: "Directors and Writers"
             case .studios: "Studios"
             case .extras: "Extras"
+            case .collections: "Collections"
             case .moreLikeThis: "More Like This"
             case .reviews: "Reviews"
             }

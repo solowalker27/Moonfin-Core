@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum NativeTitleSection: String, Identifiable {
-    case overview, items, seasons, episodes, cast, studios, chapters, trailers, extras, related, reviews, details
+    case overview, items, seasons, episodes, cast, studios, chapters, trailers, extras, collections, related, reviews, details
 
     var id: String { rawValue }
 
@@ -16,6 +16,7 @@ enum NativeTitleSection: String, Identifiable {
         case .chapters: Text("Chapters")
         case .trailers: Text("Trailers")
         case .extras: Text("Extras")
+        case .collections: Text("Collections")
         case .related: Text("Similar")
         case .reviews: Text("Reviews")
         case .details: Text("Details")
@@ -37,7 +38,7 @@ enum NativeTitleSection: String, Identifiable {
         if allowsExpandedInformation {
             if loaded.contains(.cast) { sections.append(.cast) }
             if style != .frost { sections += [Self.studios, .chapters].filter(loaded.contains) }
-            sections += [Self.trailers, .extras, .related, .reviews].filter(loaded.contains)
+            sections += [Self.trailers, .extras, .collections, .related, .reviews].filter(loaded.contains)
             if style == .frost || loaded.contains(.details) { sections.append(.details) }
         }
         return sections

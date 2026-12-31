@@ -4,6 +4,57 @@ import XCTest
 
 final class TitleReviewTests: XCTestCase {
     #if os(iOS)
+    func testJellyfinParentCollectionsScopeAndPaging() throws {
+        let session = ServerSession(baseURL: URL(string: "https://media.example.test/jellyfin")!, serverName: "Fixture",
+                                    kind: .jellyfin, userID: "exact-viewer", userName: "Viewer", token: "viewer-token",
+                                    deviceID: "fixture")
+        let client = JellyfinParentCollections(server: MediaServer(session: session))
+        func params(_ request: URLRequest) throws -> [String: String] {
+            let url = try XCTUnwrap(request.url)
+            XCTAssertEqual(url.path, "/jellyfin/Users/exact-viewer/Items")
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertTrue(request.value(forHTTPHeaderField: "Authorization")?.contains("viewer-token") == true)
+            let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            return Dictionary(uniqueKeysWithValues: query.map { ($0.name, $0.value ?? "") })
+        }
+        let containers = try params(client.request(parentID: nil, offset: 80))
+        XCTAssertEqual(containers["IncludeItemTypes"], "BoxSet")
+        XCTAssertEqual(containers["Recursive"], "true")
+        XCTAssertEqual(containers["StartIndex"], "80")
+        XCTAssertEqual(containers["EnableTotalRecordCount"], "true")
+
+        let membership = try params(client.request(parentID: "exact-collection", offset: 0))
+        XCTAssertEqual(membership["ParentId"], "exact-collection")
+        XCTAssertEqual(membership["Recursive"], "false")
+        XCTAssertEqual(membership["SortBy"], "PremiereDate,SortName")
+        XCTAssertNil(membership["IncludeItemTypes"])
+
+        let movie = MediaItem(id: "movie", name: "Fixture Movie", type: "Movie")
+        let series = MediaItem(id: "series", name: "Fixture Series", type: "Series")
+        var cursor = JellyfinParentCollections.Cursor()
+        XCTAssertEqual(try cursor.consume(MediaPage(items: [movie], total: 2)), 1)
+        XCTAssertThrowsError(try cursor.consume(MediaPage(items: [movie], total: 2)))
+        XCTAssertThrowsError(try cursor.consume(MediaPage(items: [], total: 2)))
+        XCTAssertThrowsError(try cursor.consume(MediaPage(items: [series], total: 3)))
+        XCTAssertNil(try cursor.consume(MediaPage(items: [series], total: 2)))
+        var empty = JellyfinParentCollections.Cursor()
+        XCTAssertNil(try empty.consume(MediaPage(items: [], total: 0)))
+        var incomplete = JellyfinParentCollections.Cursor()
+        XCTAssertThrowsError(try incomplete.consume(MediaPage(items: [movie], total: nil)))
+
+        var preferences = JellyfinDetailSections.Preferences()
+        XCTAssertTrue(preferences.visibility(accountID: "first").shows(.collections))
+        preferences.setVisible(false, section: .collections, accountID: "first")
+        XCTAssertFalse(preferences.visibility(accountID: "first").shows(.collections))
+        XCTAssertTrue(preferences.visibility(accountID: "second").shows(.collections))
+        XCTAssertTrue(JellyfinParentCollections.supports(.nouveau))
+        XCTAssertTrue(JellyfinParentCollections.supports(.modern))
+        XCTAssertFalse(JellyfinParentCollections.supports(.frost))
+        XCTAssertFalse(JellyfinParentCollections.supports(.minimalist))
+    }
+    #endif
+
+    #if os(iOS)
     func testJellyfinDetailsSectionsKeepViewerRolesAndCapabilityIndependent() throws {
         let actor = MediaItem.Person(id: "actor", name: "Actor", role: "Character", type: "Actor", primaryImageTag: nil)
         let guest = MediaItem.Person(id: "guest", name: "Guest", role: "Guest Role", type: "GuestStar", primaryImageTag: nil)
