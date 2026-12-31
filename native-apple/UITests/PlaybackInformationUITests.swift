@@ -7450,9 +7450,15 @@ final class PlaybackInformationUITests: XCTestCase {
     }
 
     @MainActor
+    func testStockIPhoneJellyfinEarlyCreditsNextUpCarriesExactWebVTT() async throws {
+        try await verifyStockIPhoneJellyfinEpisodeStepCarry(hls: false, directWebVTT: true, earlyCredits: true)
+    }
+
+    @MainActor
     private func verifyStockIPhoneJellyfinEpisodeStepCarry(hls: Bool, nativeText: Bool = false, hlsSubRip: Bool = false,
                                                          hlsPGS: Bool = false, directWebVTT: Bool = false,
-                                                         useEpisodesSheet: Bool = false, terminalAutoplay: Bool = false) async throws {
+                                                         useEpisodesSheet: Bool = false, terminalAutoplay: Bool = false,
+                                                         earlyCredits: Bool = false) async throws {
         struct Stock: Decodable {
             struct Episode: Decodable {
                 let item: String
@@ -7460,6 +7466,8 @@ final class PlaybackInformationUITests: XCTestCase {
                 let title: String
                 let opening: Int64
                 let runtime: Int64?
+                let creditsStart: Int64?
+                let creditsEnd: Int64?
                 struct Audio: Decodable { let index: Int; let language: String }
                 let subRipIndices: [Int]?
                 let bitmapIndices: [Int]?
@@ -7493,7 +7501,9 @@ final class PlaybackInformationUITests: XCTestCase {
         }
         let fixture = ProcessInfo.processInfo.environment
         let carriesAppCaption = hlsSubRip || hlsPGS || directWebVTT
-        let fixtureKey = terminalAutoplay ? "MOONFIN_IPHONE_DIRECT_WEBVTT_TERMINAL_AUTOPLAY"
+        let nextUpWebVTT = terminalAutoplay || earlyCredits
+        let fixtureKey = earlyCredits ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EARLY_CREDITS"
+            : terminalAutoplay ? "MOONFIN_IPHONE_DIRECT_WEBVTT_TERMINAL_AUTOPLAY"
             : useEpisodesSheet ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_BROWSER"
             : directWebVTT ? "MOONFIN_IPHONE_DIRECT_WEBVTT_EPISODE_STEP_CARRY"
             : hlsPGS ? "MOONFIN_IPHONE_HLS_PGS_EPISODE_STEP_CARRY"
@@ -7648,15 +7658,17 @@ final class PlaybackInformationUITests: XCTestCase {
 
         XCUIDevice.shared.orientation = .portrait
         app.launchArguments = ["-finishedWelcome", "YES", "-startupAccountBehavior", "chooseEveryTime", "-resumePlayback", "NO",
-                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", terminalAutoplay ? "YES" : "NO"]
-        if terminalAutoplay {
+                               "-applyEDL", "YES", "-maximumBitrate", "0", "-autoplayNextEpisode", nextUpWebVTT ? "YES" : "NO"]
+        if nextUpWebVTT {
             app.launchArguments += ["-playback.nextUpTimeout", "13000", "-playback.nextUpDisplay", "extended",
-                                    "-playback.mediaSegmentCountdown", "both", "-replace_skip_outro_with_next_up", "NO"]
+                                    "-playback.mediaSegmentCountdown", "both",
+                                    "-replace_skip_outro_with_next_up", earlyCredits ? "YES" : "NO"]
         }
+        if earlyCredits { app.launchArguments += ["-siloMediaSegmentActions", "intro:askToSkip,outro:askToSkip"] }
         app.launch()
         defer { app.terminate() }
         signInToStockJellyfin(in: app, address: address, username: user, password: password)
-        let opensExactEpisode = hls || terminalAutoplay
+        let opensExactEpisode = hls || nextUpWebVTT
         let originTitle = opensExactEpisode ? first.title : stock.title
         openStockResultFromSearch(originTitle, item: opensExactEpisode ? first.item : stock.series, in: app)
         if hls {
@@ -7719,6 +7731,124 @@ final class PlaybackInformationUITests: XCTestCase {
             }
         }
         try verifyTracks("Japanese", primaryOff: !nativeText && !carriesAppCaption)
+        if earlyCredits {
+            let runtime = try XCTUnwrap(first.runtime)
+            XCTAssertEqual(first.creditsStart, 200_000_000)
+            XCTAssertEqual(first.creditsEnd, 400_000_000)
+            XCTAssertGreaterThan(runtime, 800_000_000)
+            let originalIndex = try XCTUnwrap(first.webVTTIndices?.first)
+            let nextIndex = try XCTUnwrap(second.webVTTIndices?.first)
+            XCTAssertNotEqual(originalIndex, nextIndex)
+            XCTAssertNotEqual(first.audio.last?.index, second.audio.last?.index)
+
+            func openOriginalAgain() {
+                for identifier in ["detail.audio", "detail.subtitles"] {
+                    let picker = app.buttons[identifier].firstMatch
+                    for _ in 0..<5 where !picker.isHittable { app.swipeUp() }
+                    XCTAssertTrue(picker.isHittable, app.debugDescription)
+                    picker.tap()
+                    let automatic = app.buttons["Automatic"].firstMatch
+                    XCTAssertTrue(automatic.waitForExistence(timeout: 6), app.debugDescription)
+                    automatic.tap()
+                    XCTAssertTrue(automatic.waitForNonExistence(timeout: 6), app.debugDescription)
+                    XCTAssertEqual(picker.value as? String, "Automatic")
+                }
+                for _ in 0..<5 where !play.isHittable { app.swipeDown() }
+                XCTAssertTrue(play.wait(for: \.isHittable, toEqual: true, timeout: 8), app.debugDescription)
+                play.tap()
+            }
+
+            func nextDuringCredits(from session: String, timed: Bool) async throws {
+                try appTextCue("AUTHORIZED WEBVTT FIRST", stage: timed ? "before Credits timer" : "before Credits Play Next")
+                let earlier = try await receipt()
+                let parked = try await moveToFinalChapter(session, after: earlier.count)
+                XCTAssertTrue(parked.dropFirst(earlier.count).contains {
+                    $0.event == "progress" && $0.position == first.creditsStart && $0.paused == true && exact($0, first, session)
+                })
+                let offer = app.buttons["playback.next-up.play"].firstMatch
+                XCTAssertTrue(offer.waitForExistence(timeout: 8), app.debugDescription)
+                XCTAssertTrue(offer.label.contains(second.title), app.debugDescription)
+                XCTAssertFalse(parked.dropFirst(earlier.count).contains {
+                    $0.item == second.item || ($0.event == "stopPending" && exact($0, first, session))
+                })
+                let clock = ContinuousClock()
+                let actionStart = clock.now
+                var remaining = 0
+                if timed {
+                    let countdown = app.descendants(matching: .any)["playback.next-up.countdown"].firstMatch
+                    XCTAssertTrue(countdown.waitForExistence(timeout: 5), app.debugDescription)
+                    remaining = try XCTUnwrap(countdown.label.split(separator: ":").last.flatMap { Int($0) })
+                    XCTAssertTrue((1...13).contains(remaining), countdown.label)
+                    attach(XCUIScreen.main.screenshot(), named: "iPhone exact early Credits WebVTT countdown")
+                } else {
+                    XCTAssertTrue(offer.isHittable, app.debugDescription)
+                    offer.tap()
+                }
+                let held = try await wait("The early Credits action holds the original’s exact Stop.") {
+                    $0.dropFirst(parked.count).contains { $0.event == "stopPending" && exact($0, first, session) }
+                }
+                if timed {
+                    XCTAssertGreaterThanOrEqual(actionStart.duration(to: clock.now), .seconds(max(1, remaining - 2)))
+                }
+                let pending = try XCTUnwrap(held.last { $0.event == "stopPending" && exact($0, first, session) })
+                XCTAssertEqual(pending.position, runtime)
+                XCTAssertFalse(held.dropFirst(earlier.count).contains { $0.item == second.item || $0.item == ambiguous.item })
+                XCTAssertFalse(held.contains { $0.event == "stop" && exact($0, first, session) })
+                _ = try await receipt("release")
+            }
+
+            try await nextDuringCredits(from: original, timed: false)
+            let (manualNext, manualStarted) = try await start(second, ordinal: 2)
+            _ = try await pause(second, manualNext, after: manualStarted.count)
+            try verifyTracks("Japanese", primaryOff: false)
+            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: "early Credits Play Next successor")
+            await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
+            _ = try await wait("Native Close stopped the first Credits successor once.") {
+                $0.contains { $0.event == "stop" && $0.status == 204 && exact($0, second, manualNext) }
+            }
+
+            openOriginalAgain()
+            let (timedOriginal, timedStarted) = try await start(first, ordinal: 3)
+            XCTAssertNotEqual(timedOriginal, original)
+            _ = try await pause(first, timedOriginal, after: timedStarted.count)
+            choose("playback.audioTracks", label: "Japanese")
+            choose("playback.externalSubtitles", label: try XCTUnwrap(first.webVTTTitle))
+            try verifyTracks("Japanese", primaryOff: false)
+            try await nextDuringCredits(from: timedOriginal, timed: true)
+            let (timedNext, countdownStarted) = try await start(second, ordinal: 4)
+            _ = try await pause(second, timedNext, after: countdownStarted.count)
+            try verifyTracks("Japanese", primaryOff: false)
+            try appTextCue("AUTHORIZED WEBVTT SECOND", stage: "early Credits countdown successor")
+            await closeNativePlayer(in: app, returningTo: originTitle, playActionIdentifier: playIdentifier)
+
+            let final = try await wait("Native Close stopped the second exact Credits successor once.") {
+                $0.contains { $0.event == "stop" && $0.status == 204 && exact($0, second, timedNext) }
+            }
+            let stops = final.enumerated().filter { $0.element.event == "stop" }
+            XCTAssertEqual(stops.map(\.element.session), [original, manualNext, timedOriginal, timedNext])
+            XCTAssertTrue(stops.allSatisfy { $0.element.status == 204 && $0.element.authorized })
+            XCTAssertEqual(stops[0].element.position, runtime)
+            XCTAssertEqual(stops[2].element.position, runtime)
+            let approvals = final.enumerated().filter { $0.element.event == "approval" }
+            XCTAssertEqual(approvals.map(\.element.item), [second.item, second.item])
+            XCTAssertTrue(approvals.allSatisfy { $0.element.status == 200 && $0.element.authorized })
+            let reads = final.enumerated().filter { $0.element.event == "subtitleRead" }
+            XCTAssertEqual(reads.map(\.element.item), [first.item, second.item, first.item, second.item])
+            XCTAssertEqual(reads.map(\.element.subtitleIndex), [originalIndex, nextIndex, originalIndex, nextIndex])
+            XCTAssertTrue(reads.allSatisfy {
+                $0.element.source == $0.element.item && $0.element.subtitleRoute == "Stream.js"
+                    && $0.element.authorized && $0.element.status == 200
+            })
+            for (visit, successor) in [manualNext, timedNext].enumerated() {
+                XCTAssertLessThan(stops[visit * 2].offset, approvals[visit].offset)
+                XCTAssertLessThan(approvals[visit].offset, reads[visit * 2 + 1].offset)
+                let started = try XCTUnwrap(final.firstIndex { $0.event == "start" && exact($0, second, successor) })
+                XCTAssertLessThan(reads[visit * 2 + 1].offset, started)
+            }
+            XCTAssertEqual(final.filter { $0.event == "edl" }.map(\.item), [first.item, second.item, first.item, second.item])
+            XCTAssertFalse(final.contains { $0.event == "encoderRelease" || $0.item == ambiguous.item })
+            return
+        }
         let chapter = try await moveToFinalChapter(original, after: settled.count)
         XCTAssertFalse(chapter.dropFirst(settled.count).contains { $0.event == "stop" || $0.event == "approval" })
         if nativeText {

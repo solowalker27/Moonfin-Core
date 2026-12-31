@@ -5706,7 +5706,7 @@ final class NativePlayerSession {
             ? activeJellyfinPrimarySubtitleForHandoff(includingIPhoneExternalPGS: includesEligibleIPhonePGS) : nil
         let carriesJellyfinNextUpTracks = observesNextUp && carriesEpisodePGS && canCarryJellyfinNextUpTracks()
         #if os(iOS)
-        if trigger == .playbackEnd, carriesJellyfinNextUpTracks,
+        if carriesJellyfinNextUpTracks,
            case .direct(let selection, .some(let subtitle)) = jellyfinEpisodeStepIntent() {
             finishedJellyfinDirectWebVTT = (selection, subtitle)
         }

@@ -4,6 +4,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 import json
@@ -18,6 +19,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from time import sleep
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from zipfile import ZipFile
 
 NATIVE = Path(__file__).resolve().parents[1]
 STEPS = runpy.run_path(str(NATIVE / "Integration/run-live-jellyfin-iphone-episode-steps.py"))
@@ -30,6 +32,8 @@ IPHONE_TEXT_SELECTORS = [
 IPHONE_BROWSER_WEBVTT_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinEpisodeBrowserCarriesExactWebVTT"
 IPHONE_DIRECT_WEBVTT_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinDirectEpisodeStepsCarryExactWebVTT"
 IPHONE_TERMINAL_WEBVTT_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinTerminalAutoplayCarriesExactWebVTT"
+IPHONE_EARLY_WEBVTT_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinEarlyCreditsNextUpCarriesExactWebVTT"
+CHAPTER_SEGMENTS_SHA = "b8dc37e2f3522495e5a41d1d04d21506840f06d659ffe1189532d70e4aae5337"
 IPHONE_HLS_SUBRIP_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimarySubRip"
 APPLE_TV_HLS_PGS_SELECTOR = "MoonfinNativeTVUITests/PlaybackInformationUITests/testStockAppleTVJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryPGS"
 IPHONE_HLS_PGS_SELECTOR = "MoonfinNativeUITests/PlaybackInformationUITests/testStockIPhoneJellyfinHLSEpisodeStepsCarryAuthorizedAudioAndPrimaryPGS"
@@ -103,7 +107,7 @@ HLS_PGS = (
 
 
 def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False,
-                browser_webvtt=False, terminal_webvtt=False):
+                browser_webvtt=False, terminal_webvtt=False, early_webvtt=False):
     series = root / "media" / SERIES
     season = series / "Season 01"
     (season / "edl").mkdir(parents=True)
@@ -116,6 +120,9 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
     if terminal_webvtt:
         chapter_text = chapter_text.replace("END=90000", "END=88000")
         chapter_text += "[CHAPTER]\nTIMEBASE=1/1000\nSTART=88000\nEND=90000\ntitle=Terminal Carrier\n"
+    elif early_webvtt:
+        chapter_text = chapter_text.replace("END=90000\ntitle=Closing Carrier", "END=40000\ntitle=Credits")
+        chapter_text += "[CHAPTER]\nTIMEBASE=1/1000\nSTART=40000\nEND=90000\ntitle=Final Scene\n"
     chapters.write_text(chapter_text)
     caption = root / "forced.srt"
     caption.write_text("1\n00:00:00,200 --> 00:01:27,000\nAUTOMATIC CARRIER CAPTION\n")
@@ -192,7 +199,7 @@ def write_media(root, *, hls=False, native_text=False, hls_subrip=False, hls_pgs
 
 
 def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=False, direct_webvtt=False,
-            browser_webvtt=False, terminal_webvtt=False):
+            browser_webvtt=False, terminal_webvtt=False, early_webvtt=False):
     administrator = DVR["Jellyfin"](address)
     DVR["initialize_server"](administrator, secrets.token_urlsafe(18))
     version = administrator.request("/System/Info/Public")["Version"]
@@ -263,13 +270,15 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
         expected_chapters = [0, 200_000_000] if has_chapters else []
         if terminal_webvtt and has_chapters:
             expected_chapters.append(880_000_000)
+        if early_webvtt and has_chapters:
+            expected_chapters.append(400_000_000)
         assert [row["StartPositionTicks"] for row in (detail.get("Chapters") or [])] == expected_chapters
         edl = viewer.request(f"/Plugins/Edl/ByItem/{item}?" + urlencode({"mediaSourceId": source["Id"]}))
         assert edl.decode().splitlines() == [f"0 {opening} 0"] + (["14 19 0"] if has_chapters else [])
         records.append({"item": item, "source": source["Id"], "title": title, "opening": opening * 10_000_000,
                         "primary": caption["Index"], "audio": [{"index": row["Index"], "language": language,
                         "name": row["DisplayTitle"], "tone": frequency} for row, (language, frequency, _) in zip(tracks, audio)]})
-        if terminal_webvtt:
+        if terminal_webvtt or early_webvtt:
             records[-1]["runtime"] = detail["RunTimeTicks"]
         if hls_subrip:
             records[-1]["subRipIndices"] = [row["Index"] for row in spanish]
@@ -292,6 +301,21 @@ def prepare(address, *, hls=False, native_text=False, hls_subrip=False, hls_pgs=
                 assert cue["Text"] in webvtt[ordinal - 1].values() and "RIP DECOY" not in cue["Text"]
             records[-1]["webVTTIndices"] = [row["Index"] for row in vtts]
             records[-1]["webVTTTitle"] = vtts[0]["DisplayTitle"]
+    if early_webvtt:
+        task, = (entry for entry in administrator.request("/ScheduledTasks") if entry["Name"] == "Media Segment Scan")
+        administrator.request(f"/ScheduledTasks/Running/{task['Id']}", "POST")
+        first = records[0]
+        for _ in range(45):
+            markers = viewer.request(f"/MediaSegments/{first['item']}")["Items"]
+            credits = [row for row in markers if row["Type"] == "Outro" and row["ItemId"] == first["item"]]
+            if credits:
+                break
+            sleep(1)
+        else:
+            raise RuntimeError("Chapter Segments did not publish the exact first episode’s Outro.")
+        marker, = credits
+        assert (marker["StartTicks"], marker["EndTicks"]) == (200_000_000, 400_000_000)
+        first.update(creditsStart=marker["StartTicks"], creditsEnd=marker["EndTicks"])
     if direct_webvtt:
         successor = records[2 if browser_webvtt else 1]
         assert records[0]["webVTTIndices"] != successor["webVTTIndices"]
@@ -359,6 +383,8 @@ class NativeTextCarryRelay(CarryRelay):
 
 
 class TerminalWebVTTCarryRelay(NativeTextCarryRelay):
+    refuses_first_stop = True
+
     def request_rejection(self, path, query, body):
         if self.command != "POST" or path != "/Sessions/Playing/Stopped" or not self.authenticated(query):
             return None
@@ -376,10 +402,14 @@ class TerminalWebVTTCarryRelay(NativeTextCarryRelay):
             attempt = server.attempts
             server.released.clear()
             server.receipt["transport"].append(dict(original, event="stopPending", status=0, position=report["PositionTicks"]))
-        if not server.released.wait(timeout=40) or attempt == 1:
+        if not server.released.wait(timeout=40) or (self.refuses_first_stop and attempt == 1):
             self.observe_response(path, query, body, 409)
             return 409
         return None
+
+
+class EarlyCreditsWebVTTCarryRelay(TerminalWebVTTCarryRelay):
+    refuses_first_stop = False
 
 
 class HLSCarryRelay(CarryRelay):
@@ -510,7 +540,7 @@ class HLSCaptionCarryRelay(HLSCarryRelay):
 
 
 def verify(args, address, stock, password):
-    relay_type = TerminalWebVTTCarryRelay if args.terminal_webvtt else HLSCaptionCarryRelay if args.hls_subrip or args.hls_pgs else (
+    relay_type = EarlyCreditsWebVTTCarryRelay if args.early_webvtt else TerminalWebVTTCarryRelay if args.terminal_webvtt else HLSCaptionCarryRelay if args.hls_subrip or args.hls_pgs else (
         HLSCarryRelay if args.hls else NativeTextCarryRelay if args.native_text or args.direct_webvtt or args.browser_webvtt else CarryRelay
     )
     with ExitStack() as cleanup:
@@ -547,6 +577,9 @@ def verify(args, address, stock, password):
         elif args.hls_subrip:
             selectors = [IPHONE_HLS_SUBRIP_SELECTOR]
             fixture_key = "MOONFIN_IPHONE_HLS_SUBRIP_EPISODE_STEP_CARRY"
+        elif args.early_webvtt:
+            selectors = [IPHONE_EARLY_WEBVTT_SELECTOR]
+            fixture_key = "MOONFIN_IPHONE_DIRECT_WEBVTT_EARLY_CREDITS"
         elif args.terminal_webvtt:
             selectors = [IPHONE_TERMINAL_WEBVTT_SELECTOR]
             fixture_key = "MOONFIN_IPHONE_DIRECT_WEBVTT_TERMINAL_AUTOPLAY"
@@ -603,6 +636,8 @@ def main():
     captions.add_argument("--direct-webvtt", action="store_true")
     captions.add_argument("--browser-webvtt", action="store_true")
     captions.add_argument("--terminal-webvtt", action="store_true")
+    captions.add_argument("--early-webvtt", action="store_true")
+    parser.add_argument("--chapter-segments", type=Path)
     parser.add_argument("--plugin-build", type=Path, required=True)
     parser.add_argument("--derived-data", type=Path)
     parser.add_argument("--result-bundle", type=Path)
@@ -612,23 +647,33 @@ def main():
         parser.error("Embedded PGS step carry uses clean HLS.")
     if args.hls_subrip and not args.hls:
         parser.error("External SubRip step carry uses clean HLS.")
-    if (args.direct_webvtt or args.browser_webvtt or args.terminal_webvtt) and (args.apple_tv or args.hls or args.native_text):
+    direct_webvtt = args.direct_webvtt or args.browser_webvtt or args.terminal_webvtt or args.early_webvtt
+    if direct_webvtt and (args.apple_tv or args.hls or args.native_text):
         parser.error("The selected WebVTT case covers only iPhone Direct Play.")
+    if args.early_webvtt and (args.chapter_segments is None or not args.chapter_segments.is_file()
+                             or sha256(args.chapter_segments.read_bytes()).hexdigest() != CHAPTER_SEGMENTS_SHA):
+        parser.error("--early-webvtt requires the official Chapter Segments Provider 5.0.0.0 archive.")
     if args.native_text and args.hls:
         parser.error("Native text step carry uses Direct Play.")
     if args.device and (not args.derived_data or not args.result_bundle or args.result_bundle.exists()
                         or not args.receipt or args.receipt.exists()):
         parser.error("The simulator requires DerivedData and fresh result and receipt paths.")
-    direct_webvtt = args.direct_webvtt or args.browser_webvtt or args.terminal_webvtt
     with TemporaryDirectory(prefix="moonfin-stock-iphone-episode-step-tracks-") as temporary:
         root = Path(temporary)
         write_media(root, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip,
                     hls_pgs=args.hls_pgs, direct_webvtt=direct_webvtt, browser_webvtt=args.browser_webvtt,
-                    terminal_webvtt=args.terminal_webvtt)
+                    terminal_webvtt=args.terminal_webvtt, early_webvtt=args.early_webvtt)
         (root / "cache").mkdir()
         shutil.copytree(args.plugin_build, root / "config/plugins/Edl")
+        if args.early_webvtt:
+            directory = root / "config/plugins/chapter-segments"
+            directory.mkdir()
+            with ZipFile(args.chapter_segments) as archive:
+                for filename in ("Jellyfin.Plugin.ChapterSegments.dll", "meta.json"):
+                    (directory / filename).write_bytes(archive.read(filename))
         container = subprocess.check_output([
             "docker", "run", "--rm", "--detach", "--pull=never", "--publish", "127.0.0.1::8096",
+            *(["--label", "org.moonfin.fixture=iphone-credits-webvtt"] if args.early_webvtt else []),
             *(argument for directory in ("media", "cache", "config") for argument in
               ("--mount", f"type=bind,source={root / directory},target=/{directory}")),
             "ghcr.io/jellyfin/jellyfin:12.4",
@@ -637,7 +682,7 @@ def main():
             address = "http://" + subprocess.check_output(["docker", "port", container, "8096/tcp"], text=True).strip()
             stock, password = prepare(address, hls=args.hls, native_text=args.native_text, hls_subrip=args.hls_subrip,
                     hls_pgs=args.hls_pgs, direct_webvtt=direct_webvtt, browser_webvtt=args.browser_webvtt,
-                    terminal_webvtt=args.terminal_webvtt)
+                    terminal_webvtt=args.terminal_webvtt, early_webvtt=args.early_webvtt)
             print(json.dumps({key: stock[key] for key in ("series", "version", "episodes")}, sort_keys=True), flush=True)
             if args.device:
                 verify(args, address, stock, password)
